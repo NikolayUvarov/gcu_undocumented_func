@@ -15,3 +15,5 @@ ed25519-dalek = { version = "2", default-features = false }
 [profile.release]
 panic = "abort"
 opt-level = 3
+# `cargo rustc --release --bin NAME -- -C strip=none` makes the same code with its symbols (000-APP-0368).
+strip = "symbols"

@@ -94,6 +94,7 @@
     - the refusals.
 
   `docs/pipe.txt`, which the `tools` suite puts on its disk, stands in for `log:boot0001.log` in the stage 2 criterion: a log being written could change between two reads.
+- **Over the cable it cannot be run:** the shell refuses lines with `>`, `<` and `|` from the link, on purpose (LNK, 2026-12-30). They are not typed at the console through the link either, for that would go around the refusal.
 - **Left:** the MacBook Pro's `dmesg -s battery > data/battery.txt`, the maintainer's run on the machine.
 
 ## Related

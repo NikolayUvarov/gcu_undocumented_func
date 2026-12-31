@@ -3,8 +3,9 @@
 //! Open, read, write, truncate, list page by page, remove, rename, stat and volume, each change of a directory one
 //! publication; a file written, flushed and read back by SHA-256, and random writes against a model; the flush of a
 //! directory publishes what is under it at once; a reader's open tree follows other writers' publications; of two
-//! writers from one version the second is told of the conflict, nothing of it is published, and it writes again and
-//! publishes; a publication stopped at each write of the medium leaves the old root or the new one; a client's handles
+//! writers from one version each publishes its own file, and of two writers of one file the second is told of the
+//! conflict, nothing of it is published, and it writes again and publishes (311-STO-0069), as a model of four clients
+//! writing at random has it; a publication stopped at each write of the medium leaves the old root or the new one; a client's handles
 //! refused to another, a read-only volume refused a change, and a handle allowing no more than its parent; each bound,
 //! and each client's share, refused with nothing changed; the errors as `vfs.wit` 2.6 has them. Scopes (311-STO-0037;
 //! MC-3.1, 3.4): a scope's root is its directory on its volume alone, and no path leaves it; a read-only scope, or one
@@ -121,7 +122,7 @@ const APP: Client = Client { pid: 12, badge: 0 };
 /// The service's predicate: the user's badge writes every volume, others none.
 fn writable(badge: u16, _: &str) -> bool { badge == 1 }
 
-/// Runs a test on a thread whose stack holds the service's state while it is made (786 KiB).
+/// Runs a test on a thread whose stack holds the service's state while it is made (1400 KiB).
 fn run(test: impl FnOnce() + Send + 'static) {
     if let Err(panic) = std::thread::Builder::new().stack_size(64 << 20).spawn(test).unwrap().join() { std::panic::resume_unwind(panic); }
 }
@@ -536,8 +537,41 @@ fn a_tree_that_holds_nothing_unpublished_follows_the_name() {
     });
 }
 
+/// A change of `path` on volume `name` by a writer that is not a client of storefs, as `blocks` makes one.
+fn by_blocks(store: &mut Local, name: &str, path: &str, data: &[u8]) {
+    let mut builder = Box::new(Builder::new());
+    builder.write(store, data).unwrap();
+    let (file, size) = builder.finish(store).unwrap();
+    let mut tree = Box::new(worktree::Worktree::new());
+    let (version, root) = store.snapshot(name.as_bytes()).unwrap();
+    tree.start(root, version);
+    tree.replace(store, path, &file, size).unwrap();
+    tree.publish(store, name).unwrap();
+}
+
+/// The store with another writer's change made before each of the next `left` publications, after storefs looked at the name.
+struct Raced<'a, 'b> { store: &'a mut Local<'b>, left: usize, path: &'static str }
+impl dag::Blocks for Raced<'_, '_> {
+    fn put(&mut self, codec: cid::Codec, data: &[u8]) -> Result<Cid, dag::Error> { dag::Blocks::put(self.store, codec, data) }
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, dag::Error> { dag::Blocks::get(self.store, cid, out) }
+    fn has(&mut self, cid: &Cid) -> Result<bool, dag::Error> { dag::Blocks::has(self.store, cid) }
+}
+impl worktree::Names for Raced<'_, '_> {
+    fn publish(&mut self, name: &str, expected: u64, root: &Cid) -> Result<Option<u64>, dag::Error> {
+        if self.left > 0 {
+            self.left -= 1;
+            by_blocks(self.store, name, self.path, &pattern(self.left + 100, 20));
+        }
+        worktree::Names::publish(self.store, name, expected, root)
+    }
+    fn version(&mut self, name: &str) -> Result<u64, dag::Error> { worktree::Names::version(self.store, name) }
+}
+impl fs::Roots for Raced<'_, '_> {
+    fn current(&mut self, name: &str) -> Result<(u64, Option<Cid>), dag::Error> { fs::Roots::current(self.store, name) }
+}
+
 #[test]
-fn of_two_writers_from_one_version_the_second_is_told_of_the_conflict_and_writes_again() {
+fn of_two_writers_from_one_version_each_publishes_its_file_and_one_file_is_the_firsts() {
     run(|| {
         let mut medium = Memory::new();
         let mut room = Room::new();
@@ -547,29 +581,31 @@ fn of_two_writers_from_one_version_the_second_is_told_of_the_conflict_and_writes
         let first = fs.root(s, USER, "home", writable).unwrap();
         for (name, data) in [("a", &b"a0"[..]), ("b", b"b0"), ("shared", b"one")] { make(&mut fs, s, USER, first, name, data); }
         let read = version(s, "fs/home");
-        // Both write from that version.
+        // Both write from that version, one file of each and one both write.
         let second = fs.root(s, OTHER, "home", writable).unwrap();
-        let f = fs.open(s, USER, first, "a", WRITE).unwrap();
-        write_all(&mut fs, s, USER, f, 0, b"alpha");
-        let g = fs.open(s, OTHER, second, "b", WRITE).unwrap();
-        write_all(&mut fs, s, OTHER, g, 0, b"bravo");
-        let h = fs.open(s, OTHER, second, "shared", WRITE).unwrap();
-        write_all(&mut fs, s, OTHER, h, 0, b"two");
+        let open = |fs: &mut Fs, s: &mut Local, client, dir, name: &str, data: &[u8]| {
+            let f = fs.open(s, client, dir, name, WRITE).unwrap();
+            write_all(fs, s, client, f, 0, data);
+            f
+        };
+        let (f, i) = (open(&mut fs, s, USER, first, "a", b"alpha"), open(&mut fs, s, USER, first, "shared", b"the first's"));
+        let (g, h) = (open(&mut fs, s, OTHER, second, "b", b"bravo"), open(&mut fs, s, OTHER, second, "shared", b"the second's"));
         fs.close(s, USER, f).unwrap();
         // The second's tree holds unpublished data: it reads the version it read until it publishes.
         assert_eq!(listed(&mut fs, s, OTHER, second)[0], entry("a", File, 2));
-        let conflict = fs.close(s, OTHER, g);
-        assert_eq!(conflict, Err(Error::Conflict { read, current: read + 1 }));
-        assert_eq!(conflict.unwrap_err().wire(), vfs::Error::Conflict);
-        assert_eq!(fs.stat(s, OTHER, g), Err(Error::Invalid));
-        // Nothing of it is published: the name is at the first writer's tree, with the versions it keeps.
-        let (version_now, tree) = published(s, "fs/home");
-        assert_eq!((version_now, &tree["a"], &tree["b"], &tree["shared"]), (read + 1, &Err(b"alpha".to_vec()), &Err(b"b0".to_vec()), &Err(b"one".to_vec())));
-        assert_eq!(s.history(b"fs/home").unwrap().iter().map(|v| v.version).take(2).collect::<Vec<_>>(), [read + 1, read]);
-        // Its tree dropped what it did not publish and follows the name, never merged: a handle that held such data
-        // answers the conflict to every call until it is closed.
+        // Its own file goes on the first's version, which stays; what it wrote to the other is still held.
+        fs.close(s, OTHER, g).unwrap();
+        assert_eq!(listed(&mut fs, s, OTHER, second), [entry("a", File, 5), entry("b", File, 5), entry("shared", File, 12)]);
+        fs.close(s, USER, i).unwrap();
+        let (now, tree) = published(s, "fs/home");
+        assert_eq!((now, &tree["a"], &tree["b"], &tree["shared"]), (read + 3, &Err(b"alpha".to_vec()), &Err(b"bravo".to_vec()), &Err(b"the first's".to_vec())));
+        // The file both wrote is the first's: the second is told, nothing of it is published, and its handle answers the
+        // conflict to every call until it is closed.
+        let refused = Err(Error::Conflict { read: read + 2, current: read + 3 });
+        assert_eq!(fs.flush(s, OTHER, h), refused);
+        assert_eq!(refused.unwrap_err().wire(), vfs::Error::Conflict);
+        assert_eq!(published(s, "fs/home"), (now, tree));
         assert_eq!(fs.held_by(OTHER).3, 0);
-        let refused = Err(Error::Conflict { read, current: read + 1 });
         assert_eq!(fs.write(s, OTHER, h, 0, b"x"), refused.map(|()| 1));
         assert_eq!(fs.truncate(s, OTHER, h, 0), refused);
         assert_eq!(fs.flush(s, OTHER, h), refused);
@@ -577,20 +613,73 @@ fn of_two_writers_from_one_version_the_second_is_told_of_the_conflict_and_writes
         assert_eq!(fs.stat(s, OTHER, h).map(|e| e.size), refused.map(|()| 0));
         assert_eq!(fs.close(s, OTHER, h), refused);
         assert_eq!(fs.stat(s, OTHER, h), Err(Error::Invalid));
-        // Its root reads the new version, and it writes again and publishes.
-        assert_eq!(fs.volume(s, OTHER, second).map(|v| v.version), Ok(read + 1));
-        let a = fs.open(s, OTHER, second, "a", 0).unwrap();
-        assert_eq!(read_all(&mut fs, s, OTHER, a), b"alpha");
-        let g = fs.open(s, OTHER, second, "b", WRITE).unwrap();
-        write_all(&mut fs, s, OTHER, g, 0, b"bravo");
-        fs.close(s, OTHER, g).unwrap();
-        let (version_now, tree) = published(s, "fs/home");
-        assert_eq!((version_now, &tree["a"], &tree["b"]), (read + 2, &Err(b"alpha".to_vec()), &Err(b"bravo".to_vec())));
+        // It reads what the first wrote, writes again and publishes.
+        let h = fs.open(s, OTHER, second, "shared", WRITE).unwrap();
+        assert_eq!(read_all(&mut fs, s, OTHER, h), b"the first's");
+        write_all(&mut fs, s, OTHER, h, 0, b"the second's");
+        fs.close(s, OTHER, h).unwrap();
+        let (now, tree) = published(s, "fs/home");
+        assert_eq!((now, &tree["shared"]), (read + 4, &Err(b"the second's".to_vec())));
+        // A file emptied, removed, moved or put in a directory's place by the first meanwhile is a conflict too; one it
+        // wrote the same bytes to is not, being the same object.
+        for (k, told) in [(0, true), (1, true), (2, true), (3, true), (4, false)] {
+            make(&mut fs, s, USER, first, "x", b"x0");
+            let h = open(&mut fs, s, OTHER, second, "x", b"x1");
+            match k {
+                0 => fs.open(s, USER, first, "x", WRITE | TRUNCATE).and_then(|f| fs.close(s, USER, f)).unwrap(),
+                1 => fs.remove(s, USER, first, "x").unwrap(),
+                2 => fs.rename(s, USER, first, "x", first, "y").unwrap(),
+                3 => { fs.remove(s, USER, first, "x").unwrap(); mkdir(&mut fs, s, USER, first, "x"); }
+                _ => make(&mut fs, s, USER, first, "x", b"x0"),
+            }
+            let before = published(s, "fs/home");
+            let closed = fs.close(s, OTHER, h);
+            assert_eq!(matches!(closed, Err(Error::Conflict { .. })), told, "{k}: {closed:?}");
+            assert_eq!(fs.held_by(OTHER), (1, 1, 0, 0), "{k}");
+            if told { assert_eq!(published(s, "fs/home"), before, "{k}"); } else { assert_eq!(published(s, "fs/home").1["x"], Err(b"x1".to_vec())); }
+            fs.remove(s, USER, first, if k == 2 { "y" } else { "x" }).or_else(|e| if k == 1 { Ok(()) } else { Err(e) }).unwrap();
+        }
     });
 }
 
 #[test]
-fn a_change_of_a_directory_is_one_publication_and_its_conflict_is_told_on_it() {
+fn a_directorys_flush_publishes_none_of_its_files_when_another_wrote_one_and_keeps_the_others() {
+    run(|| {
+        let mut medium = Memory::new();
+        let mut room = Room::new();
+        let mut store = mount(&mut medium, &mut room);
+        let mut fs = Box::new(Fs::new());
+        let s = &mut store;
+        let first = fs.root(s, USER, "home", writable).unwrap();
+        for name in ["d/x", "d/y", "z"] { mkdir(&mut fs, s, USER, first, "d"); make(&mut fs, s, USER, first, name, b"old"); }
+        let second = fs.root(s, OTHER, "home", writable).unwrap();
+        let d = fs.open_dir(s, OTHER, second, "d", false).unwrap();
+        let files = ["d/x", "d/y", "z"].map(|name| { let f = fs.open(s, OTHER, second, name, WRITE).unwrap(); write_all(&mut fs, s, OTHER, f, 0, b"second"); f });
+        make(&mut fs, s, USER, first, "d/x", b"first");
+        let before = published(s, "fs/home");
+        assert!(matches!(fs.flush(s, OTHER, d), Err(Error::Conflict { .. })));
+        assert_eq!(published(s, "fs/home"), before);
+        // What it wrote to the others is held yet, and goes in one version once the file in conflict is closed.
+        assert!(matches!(fs.close(s, OTHER, files[0]), Err(Error::Conflict { .. })));
+        fs.flush(s, OTHER, second).unwrap();
+        let (now, tree) = published(s, "fs/home");
+        assert_eq!((now, &tree["d/x"], &tree["d/y"], &tree["z"]), (before.0 + 1, &Err(b"first".to_vec()), &Err(b"second".to_vec()), &Err(b"second".to_vec())));
+        // The directory gone with its files: told, and only its handle and theirs end.
+        write_all(&mut fs, s, OTHER, files[1], 0, b"SECOND");
+        write_all(&mut fs, s, OTHER, files[2], 0, b"SECOND");
+        for path in ["d/x", "d/y", "d"] { fs.remove(s, USER, first, path).unwrap(); }
+        assert!(matches!(fs.flush(s, OTHER, d), Err(Error::Conflict { .. })));
+        assert_eq!(fs.flush(s, OTHER, d), Err(Error::Invalid));
+        assert!(matches!(fs.close(s, OTHER, files[1]), Err(Error::Conflict { .. })));
+        fs.close(s, OTHER, files[2]).unwrap();
+        assert_eq!(published(s, "fs/home").1, BTreeMap::from([("z".to_string(), Err(b"SECOND".to_vec()))]));
+        fs.close(s, OTHER, second).unwrap();
+        assert_eq!(fs.held_by(OTHER), (0, 0, 0, 0));
+    });
+}
+
+#[test]
+fn a_change_of_a_directory_is_one_publication_on_the_names_current_version() {
     run(|| {
         let mut medium = Memory::new();
         let mut room = Room::new();
@@ -599,32 +688,183 @@ fn a_change_of_a_directory_is_one_publication_and_its_conflict_is_told_on_it() {
         let s = &mut store;
         let first = fs.root(s, USER, "home", writable).unwrap();
         make(&mut fs, s, USER, first, "x", b"x0");
-        let read = version(s, "fs/home");
-        // The second holds unpublished data, so its tree stays at `read`; the first publishes.
+        // The second holds unpublished data, so its tree stays where it was; the first publishes.
         let second = fs.root(s, OTHER, "home", writable).unwrap();
         let g = fs.open(s, OTHER, second, "x", WRITE).unwrap();
         write_all(&mut fs, s, OTHER, g, 0, b"draft");
-        fs.open_dir(s, USER, first, "m", true).and_then(|d| fs.close(s, USER, d)).unwrap();
-        // Each change of a directory is refused on its own call, with nothing published.
-        let refused = Err(Error::Conflict { read, current: read + 1 });
-        assert_eq!(fs.open_dir(s, OTHER, second, "n", true), refused.map(|()| 0));
-        assert_eq!(published(s, "fs/home").1.keys().map(String::as_str).collect::<Vec<_>>(), ["m", "x"]);
-        assert_eq!(fs.write(s, OTHER, g, 0, b"x"), refused.map(|()| 1));
-        // Followed to the new version, the same call is made.
+        mkdir(&mut fs, s, USER, first, "m");
+        let read = version(s, "fs/home");
+        // Each change of the second's is made on the first's version, one publication each, and what it wrote is held.
         let n = fs.open_dir(s, OTHER, second, "n", true).unwrap();
         fs.rename(s, OTHER, second, "m", n, "m").unwrap();
-        fs.remove(s, OTHER, second, "x").unwrap();
+        fs.open(s, OTHER, n, "new", CREATE).and_then(|f| fs.close(s, OTHER, f)).unwrap();
+        fs.remove(s, OTHER, n, "new").unwrap();
         assert_eq!(version(s, "fs/home"), read + 4);
-        assert_eq!(published(s, "fs/home").1.keys().map(String::as_str).collect::<Vec<_>>(), ["n", "n/m"]);
-        // A rename and a removal refused so.
-        let h = fs.open(s, OTHER, second, "n/f", WRITE | CREATE).unwrap();
-        write_all(&mut fs, s, OTHER, h, 0, b"f");
-        let read = version(s, "fs/home");
-        make(&mut fs, s, USER, first, "y", b"y");
-        let refused = Err(Error::Conflict { read, current: read + 2 });
-        assert_eq!(fs.rename(s, OTHER, second, "n/m", second, "m"), refused);
-        assert_eq!(fs.remove(s, OTHER, second, "n/m"), Ok(()));
-        assert_eq!(published(s, "fs/home").1.keys().map(String::as_str).collect::<Vec<_>>(), ["n", "n/f", "y"]);
+        assert_eq!(published(s, "fs/home").1, BTreeMap::from([("n".into(), Ok(1)), ("n/m".into(), Ok(0)), ("x".into(), Err(b"x0".to_vec()))]));
+        assert_eq!(fs.held_by(OTHER).3, 1);
+        fs.flush(s, OTHER, g).unwrap();
+        assert_eq!(published(s, "fs/home").1["x"], Err(b"draft".to_vec()));
+        // A handle that may not write drops nothing of its tree by a change it is refused.
+        let r = fs.root(s, APP, "home", writable).unwrap();
+        assert_eq!((fs.open_dir(s, APP, r, "q", true), fs.remove(s, APP, r, "x")), (Err(Error::Denied), Err(Error::Denied)));
+    });
+}
+
+#[test]
+fn a_writer_that_is_no_client_between_the_look_and_the_publication_loses_nobodys_file() {
+    run(|| {
+        let mut medium = Memory::new();
+        let mut room = Room::new();
+        let mut store = mount(&mut medium, &mut room);
+        let mut fs = Box::new(Fs::new());
+        let s = &mut store;
+        let r = fs.root(s, USER, "home", writable).unwrap();
+        for name in ["a", "b"] { make(&mut fs, s, USER, r, name, b"old"); }
+        let f = fs.open(s, USER, r, "a", WRITE).unwrap();
+        // Another file changed under it three times: the flush is made again on each version and both are there.
+        write_all(&mut fs, s, USER, f, 0, b"new");
+        let at = version(s, "fs/home");
+        fs.flush(&mut Raced { store: s, left: 3, path: "b" }, USER, f).unwrap();
+        let (now, tree) = published(s, "fs/home");
+        assert_eq!((now, &tree["a"], &tree["b"]), (at + 4, &Err(b"new".to_vec()), &Err(pattern(100, 20))));
+        // More often than it tries: told, nothing published, and what was written is held for another flush.
+        write_all(&mut fs, s, USER, f, 0, b"NEW");
+        assert!(matches!(fs.flush(&mut Raced { store: s, left: 9, path: "b" }, USER, f), Err(Error::Conflict { .. })));
+        assert_eq!((published(s, "fs/home").1["a"].clone(), fs.held_by(USER).3), (Err(b"new".to_vec()), 1));
+        fs.flush(s, USER, f).unwrap();
+        assert_eq!(published(s, "fs/home").1["a"], Err(b"NEW".to_vec()));
+        // The very file changed: told, and the other's stays.
+        write_all(&mut fs, s, USER, f, 0, b"mine");
+        assert!(matches!(fs.close(&mut Raced { store: s, left: 1, path: "a" }, USER, f), Err(Error::Conflict { .. })));
+        assert_eq!(published(s, "fs/home").1["a"], Err(pattern(100, 20)));
+        // A change of a directory is told, with nothing changed, and made when asked again.
+        let before = published(s, "fs/home").1.len();
+        assert!(matches!(fs.open_dir(&mut Raced { store: s, left: 1, path: "b" }, USER, r, "d", true), Err(Error::Conflict { .. })));
+        assert_eq!(published(s, "fs/home").1.len(), before);
+        fs.open_dir(s, USER, r, "d", true).unwrap();
+    });
+}
+
+/// The loader's client (`mind::fs::BADGE_OWNERS`) and a program's own directory `own:<name>/` it makes for task `pid`.
+const LOADER: Client = Client { pid: 5, badge: 8 };
+fn own(fs: &mut Fs, store: &mut Local, name: &str, pid: u64) -> Client {
+    let r = fs.root(store, LOADER, "own", every).unwrap();
+    let d = fs.open_dir(store, LOADER, r, name, true).unwrap();
+    let (badge, _) = fs.scope(store, LOADER, d, true, 0, mint).unwrap();
+    for h in [d, r] { fs.close(store, LOADER, h).unwrap(); }
+    fs.adopt(LOADER, badge, pid).unwrap();
+    Client { pid, badge }
+}
+
+#[test]
+fn programs_with_directories_of_their_own_on_one_volume_lose_nothing_to_each_other() {
+    run(|| {
+        let mut medium = Memory::new();
+        let mut room = Room::new();
+        let mut store = mount(&mut medium, &mut room);
+        let mut fs = Box::new(Fs::new());
+        let s = &mut store;
+        // As many programs as the loader may give a directory; each writes its file as `mind::fs::own::write` does, the
+        // file emptied, written and flushed, all of them that fit between one's writes and its flush.
+        let programs: Vec<Client> = (0..SCOPES_EACH as u64).map(|n| own(&mut fs, s, &format!("p{n:02}"), 100 + n)).collect();
+        for round in 0..3usize {
+            for group in programs.chunks(TREES) {
+                let open: Vec<(u32, u32)> = group.iter().map(|&p| {
+                    let r = fs.root(s, p, "own", every).unwrap();
+                    (r, fs.open(s, p, r, "state", WRITE | CREATE | TRUNCATE).unwrap())
+                }).collect();
+                for (&p, &(_, f)) in group.iter().zip(&open) { write_all(&mut fs, s, p, f, 0, &pattern(round * 100 + p.pid as usize, 3000)); }
+                for (&p, &(r, f)) in group.iter().zip(&open) { fs.flush(s, p, f).unwrap(); for h in [f, r] { fs.close(s, p, h).unwrap(); } }
+            }
+            let tree = published(s, "fs/own").1;
+            for (n, p) in programs.iter().enumerate() { assert_eq!(tree[&format!("p{n:02}/state")], Err(pattern(round * 100 + p.pid as usize, 3000)), "{round} {n}"); }
+        }
+        // A directory made for a program that starts, while one holds what it wrote, loses nothing either.
+        let p = programs[0];
+        let r = fs.root(s, p, "own", every).unwrap();
+        let f = fs.open(s, p, r, "state", WRITE | TRUNCATE).unwrap();
+        write_all(&mut fs, s, p, f, 0, b"held");
+        fs.sweep_scopes(1, |pid| pid != programs[1].pid, |_, _| {});
+        own(&mut fs, s, "late", 99);
+        fs.close(s, p, f).unwrap();
+        let tree = published(s, "fs/own").1;
+        assert_eq!((&tree["p00/state"], &tree["late"]), (&Err(b"held".to_vec()), &Ok(0)));
+    });
+}
+
+#[test]
+fn files_written_at_random_by_four_clients_are_as_a_model_has_them() {
+    run(|| {
+        let (mut published_ok, mut told, mut gone) = (0, 0, 0);
+        for seed in 1..=60u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut random = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) as usize % n };
+            let mut medium = Memory::new();
+            let mut room = Room::new();
+            let mut store = mount(&mut medium, &mut room);
+            let mut fs = Box::new(Fs::new());
+            let s = &mut store;
+            // Two tasks of one program and one of another in their own directories, and a client of the whole volume.
+            let clients = [own(&mut fs, s, "a", 30), own(&mut fs, s, "a", 31), own(&mut fs, s, "b", 32), USER];
+            let at = ["a/", "a/", "b/", ""];
+            let roots = clients.map(|c| fs.root(s, c, "own", every).unwrap());
+            // The files as published, and what each client holds: a path, its handle and, once written, the bytes it wrote
+            // from, the bytes it wrote and whether its tree met another's change of the file since.
+            let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            type Open = (String, u32, Option<(Vec<u8>, Vec<u8>, bool)>);
+            let mut held: [Vec<Open>; 4] = Default::default();
+            // A client's tree follows the name: what it wrote to a file another changed is dropped.
+            let follow = |held: &mut Vec<Open>, model: &BTreeMap<String, Vec<u8>>| for (path, _, written) in held.iter_mut() {
+                if let Some((from, _, dropped)) = written { *dropped |= model.get(path) != Some(from); }
+            };
+            for step in 0..220 {
+                let c = random(4);
+                let name = ["f", "g"][random(2)];
+                let own = if c == 3 { format!("{}{name}", ["a/", "b/"][random(2)]) } else { name.to_string() };
+                let path = format!("{}{own}", at[c]);
+                let k = held[c].iter().position(|(p, ..)| *p == path);
+                match (random(8), k) {
+                    (0 | 1, None) => {
+                        let mode = [WRITE | CREATE, WRITE | CREATE | TRUNCATE][random(2)];
+                        follow(&mut held[c], &model);
+                        let f = fs.open(s, clients[c], roots[c], &own, mode).unwrap();
+                        let now = model.entry(path.clone()).or_default();
+                        if mode & TRUNCATE != 0 { now.clear(); }
+                        held[c].push((path, f, None));
+                    }
+                    (2 | 3, Some(k)) => {
+                        let (_, f, written) = &mut held[c][k];
+                        if written.is_none() {
+                            // Its tree may have followed a removal, which closed the handle.
+                            if fs.stat(s, clients[c], *f) == Err(Error::Invalid) { gone += 1; held[c].remove(k); continue; }
+                            let from = read_all(&mut fs, s, clients[c], *f);
+                            *written = Some((from.clone(), from, false));
+                        }
+                        let data = pattern(random(200), 1 + random(40));
+                        let (_, w, dropped) = written.as_mut().unwrap();
+                        let wrote = fs.write(s, clients[c], *f, 0, &data);
+                        assert_eq!(matches!(wrote, Err(Error::Conflict { .. })), *dropped, "{seed} {step}: {wrote:?}");
+                        if let Ok(n) = wrote { if w.len() < n { w.resize(n, 0); } w[..n].copy_from_slice(&data); }
+                    }
+                    (4 | 5, Some(k)) => {
+                        if held[c][k].2.as_ref().is_some_and(|(.., dropped)| !dropped) { follow(&mut held[c], &model); }
+                        let (path, f, written) = held[c].remove(k);
+                        let closed = fs.close(s, clients[c], f);
+                        // Told exactly when another changed the file since.
+                        match written {
+                            None => assert!(matches!(closed, Ok(()) | Err(Error::Invalid)), "{seed} {step}: {closed:?}"),
+                            Some((.., true)) => { told += 1; assert!(matches!(closed, Err(Error::Conflict { .. })), "{seed} {step}: {closed:?}"); }
+                            Some((_, bytes, false)) => { published_ok += 1; assert_eq!(closed, Ok(()), "{seed} {step}"); model.insert(path, bytes); }
+                        }
+                    }
+                    (6, None) if model.contains_key(&path) => { follow(&mut held[c], &model); fs.remove(s, clients[c], roots[c], &own).unwrap(); model.remove(&path); }
+                    _ => {}
+                }
+                let files: BTreeMap<String, Vec<u8>> = published(s, "fs/own").1.into_iter().filter_map(|(p, e)| e.err().map(|b| (p, b))).collect();
+                assert_eq!(files, model, "{seed} {step}");
+            }
+        }
+        assert!(published_ok > 400 && told > 100 && gone > 10, "{published_ok} {told} {gone}");
     });
 }
 
@@ -777,16 +1017,17 @@ fn each_bound_is_refused_with_nothing_changed() {
         let mut fs = Box::new(Fs::new());
         let s = &mut store;
 
-        // TREES: two roots a client, four in all.
+        // TREES: two roots a client, eight in all.
         let mine: Vec<u32> = (0..TREES_EACH).map(|k| fs.root(s, USER, &format!("v{k}"), writable).unwrap()).collect();
         let before = fs.held();
         assert_eq!(fs.root(s, USER, "more", writable), Err(Error::Handles));
-        let theirs: Vec<u32> = (0..TREES - TREES_EACH).map(|k| fs.root(s, OTHER, &format!("w{k}"), writable).unwrap()).collect();
+        let others = |k: usize| Client { pid: 50 + (k / TREES_EACH) as u64, badge: 1 };
+        let theirs: Vec<u32> = (0..TREES - TREES_EACH).map(|k| fs.root(s, others(k), &format!("w{k}"), writable).unwrap()).collect();
         assert_eq!(fs.held().1, TREES);
         assert_eq!(fs.root(s, APP, "v0", writable), Err(Error::Handles));
-        assert_eq!(fs.held(), (before.0 + 2, TREES, 0, 0));
+        assert_eq!(fs.held(), (before.0 + TREES - TREES_EACH, TREES, 0, 0));
         for &h in &mine[1..] { fs.close(s, USER, h).unwrap(); }
-        for &h in &theirs { fs.close(s, OTHER, h).unwrap(); }
+        for (k, &h) in theirs.iter().enumerate() { fs.close(s, others(k), h).unwrap(); }
         let r = mine[0];
 
         // FILES: sixteen a client, each made by its open; the one refused is not made.
@@ -884,7 +1125,7 @@ fn each_bound_is_refused_with_nothing_changed() {
 }
 
 #[test]
-fn a_client_holds_at_most_half_of_each_table_and_another_still_gets_its_share() {
+fn a_client_holds_at_most_its_share_of_each_table_and_another_still_gets_its_own() {
     run(|| {
         let mut medium = Memory::new();
         let mut room = Room::new();
@@ -912,7 +1153,8 @@ fn a_client_holds_at_most_half_of_each_table_and_another_still_gets_its_share() 
         assert_eq!(fs.held(), (HANDLES_EACH, TREES_EACH, FILES_EACH, CHUNKS_EACH));
         // Another client still gets a root, handles, a file and chunks: as many as the first.
         let (_, theirs) = take(&mut fs, s, OTHER, ["w0", "w1"]);
-        assert_eq!(fs.held(), (HANDLES, TREES, FILES, CHUNKS));
+        assert_eq!(fs.held(), (HANDLES, 2 * TREES_EACH, FILES, 2 * CHUNKS_EACH));
+        assert_eq!((HANDLES, 4 * TREES_EACH, FILES, 4 * CHUNKS_EACH), (2 * HANDLES_EACH, TREES, 2 * FILES_EACH, CHUNKS));
         assert_eq!(fs.root(s, APP, "v0", writable), Err(Error::Handles));
         // Chunks one client gives back are not another's past its share; what an ended client held, a third may take.
         fs.flush(s, USER, f).unwrap();
@@ -925,9 +1167,9 @@ fn a_client_holds_at_most_half_of_each_table_and_another_still_gets_its_share() 
 
 #[test]
 fn the_errors_are_vfs_wits() {
-    // The stand-in above is vfs.wit 2.6's enum as generated, `conflict` among it (311-KRN-0189).
+    // The stand-in above is vfs.wit 2.7's enum as generated, `conflict` among it (311-KRN-0189).
     let generated = include_str!("../libmind/src/idl/vfs.rs");
-    assert!(generated.contains("pub const VERSION: (u8, u8, u8) = (2, 6, 0);"));
+    assert!(generated.contains("pub const VERSION: (u8, u8, u8) = (2, 7, 0);"));
     assert!(generated.contains("pub enum Error { #[default] NotFound = 0, Exists = 1, NotEmpty = 2, Invalid = 3, Denied = 4, NoSpace = 5, ReadOnly = 6, Io = 7, Handles = 8, Name = 9, NotDirectory = 10, IsDirectory = 11, Conflict = 12 }"));
     let modes = include_str!("../libmind/src/fs.rs");
     for (name, value) in [("MODE_WRITE", WRITE), ("MODE_CREATE", CREATE), ("MODE_TRUNCATE", TRUNCATE), ("MODE_NEW", NEW)] {
@@ -1270,7 +1512,7 @@ fn the_scopes_table_and_each_clients_share_are_refused_past_them_with_nothing_ch
         let mut store = mount(&mut medium, &mut room);
         let mut fs = Box::new(Fs::new());
         let s = &mut store;
-        assert_eq!((SCOPES, SCOPES_EACH, SCOPE_BADGE_FIRST, SCOPE_UNUSED_MS), (16, 8, 0x100, 60_000));
+        assert_eq!((SCOPES, SCOPES_EACH, SCOPE_BADGE_FIRST, SCOPE_UNUSED_MS), (32, 16, 0x100, 60_000));
         let (r, o, a) = (fs.root(s, USER, "home", writable).unwrap(), fs.root(s, OTHER, "home", writable).unwrap(), fs.root(s, APP, "home", writable).unwrap());
         let minted = Cell::new(0);
         let counted = |badge| { minted.set(minted.get() + 1); mint(badge) };

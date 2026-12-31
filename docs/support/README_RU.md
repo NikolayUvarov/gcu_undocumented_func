@@ -431,7 +431,7 @@ mindhub call --key "$SUP_KEY" --hub "https://$HUB_HOST" --ca "$CA_BUNDLE" \
 
 ## Related
 
-[102000](102000-incoming-requests-read-sorted-and-answered.md), <related issues and docs>.
+[102000](../../issues-done/102000-incoming-requests-read-sorted-and-answered.done), <related issues and docs>.
 ```
 
 ---

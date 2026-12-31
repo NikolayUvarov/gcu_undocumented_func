@@ -44,7 +44,7 @@ Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by 
 
 ## Related
 
-[100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), [205-KRN-0345](../issues/205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md).
+[100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.done).
 
 ## Review follow-up, 2026-12-23
 

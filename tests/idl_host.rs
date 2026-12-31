@@ -106,6 +106,8 @@ mod ipc {
 }
 
 mod idl {
+    #[path = "../../libmind/src/idl/battery.rs"]
+    pub mod battery;
     #[path = "../../libmind/src/idl/codec.rs"]
     pub mod codec;
     #[path = "../../libmind/src/idl/wire.rs"]
@@ -215,6 +217,39 @@ fn word_calls_with_enums_options_and_system_errors() {
     assert_eq!(wire::with_timeout(2000, || sample::ping(endpoint, 1, false)), Ok(1));
     assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
     assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [2000, 0]);
+}
+
+#[test]
+fn a_threads_timeout_and_answer_are_its_own() {
+    // 000-LNK-0069: `link` asks the shell with a limit of a minute on one thread and serves its cable on the other.
+    // Both are registered: the first thread's place is every other test's in this process, which this limit would reach.
+    let endpoint = serve(server);
+    let here = 0usize;
+    let at = std::ptr::addr_of!(here) as usize;
+    let first = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
+    ipc::WAITED.with(|w| w.borrow_mut().clear());
+    assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+    assert_eq!(wire::replied_by(), 1);
+    wire::with_timeout(60_000, || {
+        std::thread::spawn(|| {
+            // As `mind::thread::spawn` registers a thread's stack: this one's lies around the frame's address.
+            let here = 0usize;
+            let at = std::ptr::addr_of!(here) as usize;
+            let place = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
+            assert_eq!(sys::thread_index(), place + 1);
+            assert_eq!(wire::replied_by(), 0, "no answer of its own yet");
+            let endpoint = serve(server);
+            assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+            assert_eq!(wire::with_timeout(100, || sample::ping(endpoint, 1, false)), Ok(1));
+            assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [0, 100], "not the other thread's minute");
+            assert_eq!(wire::replied_by(), 1);
+            sys::unregister_stack(place);
+        }).join().unwrap();
+        assert_eq!(sys::thread_index(), first + 1);
+        assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+    });
+    assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [0, 60_000], "nor this one's lost to the other's");
+    sys::unregister_stack(first);
 }
 
 #[test]
@@ -371,6 +406,7 @@ fn video_gateway_1_1(request: &ipc::Received) {
         }
         Ok((Request::Opened, call)) => video::reply_opened(call, Ok(&video::Opened { camera: 0, index: 1, mode: video_mode(320, 240, 30), scaled: false })),
         Ok((Request::Read { .. }, _)) => unreachable!("no read is asked"),
+        Ok((Request::Follow { .. }, _)) => unreachable!("no follow is asked"),
         Err(reason) => wire::reject(reason),
     };
 }
@@ -394,7 +430,7 @@ fn a_video_1_0_program_works_with_a_1_1_gateway() {
     assert_eq!(old::open(endpoint, 0, 640, 480, 30), Ok(Err(old::Error::Busy)));
     assert_eq!(old::frame(endpoint).unwrap().unwrap().sequence, 7);
     assert_eq!(old::close(endpoint), Ok(Ok(())));
-    assert_eq!((old::VERSION, idl::video::VERSION), ((1, 0, 0), (1, 2, 0)), "the same major version: the same wire for 1.0's calls (1.2, 158-DRV-0084, adds none)");
+    assert_eq!((old::VERSION, idl::video::VERSION), ((1, 0, 0), (1, 3, 0)), "the same major version: the same wire for 1.0's calls (1.3, 205-DRV-0166, adds `follow`)");
 }
 
 #[test]
@@ -505,4 +541,53 @@ fn loader_2_1_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limi
     assert_eq!(loader::program_of(endpoint, 99), Ok(Err(loader::Error::NotFound)));
     assert_eq!(loader::linux(endpoint, 77, true), Ok(Ok(())));
     assert_eq!(loader::linux(endpoint, 78, false), Ok(Err(loader::Error::NotFound)));
+}
+
+#[path = "../libmind/src/battery.rs"]
+mod sbs;
+use idl::battery as api;
+#[path = "../battery/src/smart_sample.rs"]
+mod smart_sample;
+
+#[test]
+fn smart_sample_does_not_turn_the_gauges_discharge_bit_into_a_supply_sensor() {
+    use api::Supply::*;
+    let read = |r| smart_sample::sample(true, Ok(r), 1000, 1200).unwrap();
+    let mut r = sbs::Reading { percent: 45, current: 1400, ..Default::default() };
+    assert!(r.state().on_ac);
+    assert_eq!(read(r).supply, Unknown);
+    assert_eq!(read(r).filling, api::Filling::Yes);
+    r.status = 0x40;
+    assert!(!r.state().on_ac);
+    assert_eq!(read(r).supply, Unknown);
+    assert_eq!(read(r).filling, api::Filling::No);
+    r.ac = Some(true);
+    assert_eq!(read(r).supply, External);
+    r.charger = Some(0x10);
+    assert_eq!(read(r).supply, Battery);
+    r.ac = Some(false);
+    r.charger = Some(0x8010);
+    assert_eq!(read(r).supply, External);
+    r.charger = None;
+    assert_eq!(read(r).supply, Battery);
+}
+
+#[test]
+fn smart_sample_uses_the_poll_time_and_rejects_invalid_raw_charge() {
+    use api::Error::*;
+    let r = sbs::Reading { percent: 100, millivolts: 12200, ..Default::default() };
+    let sample = smart_sample::sample;
+    let first = sample(true, Ok(r), 100, 100).unwrap();
+    assert_eq!((first.sampled_ms, first.millivolts, first.percent), (100, 12200, 100));
+    assert_eq!(sample(true, Ok(r), 100, 10099), Ok(first));
+    assert_eq!(sample(true, Ok(r), 100, 10100), Err(Unavailable));
+    assert_eq!(sample(true, Ok(r), 100, 99), Err(Unavailable));
+    assert_eq!(sample(true, Ok(r), 5100, 5100).unwrap().sampled_ms, 5100);
+    assert_eq!(sample(false, Ok(r), 0, 0), Err(NoBattery));
+    assert_eq!(sample(true, Err(sbs::SmbusError::Controller), 0, 0), Err(Unavailable));
+    for percent in [101, 256, u16::MAX] {
+        let bad = sbs::Reading { percent, ..r };
+        assert_eq!(bad.state().percent, 100);
+        assert_eq!(sample(true, Ok(bad), 0, 0), Err(Unavailable));
+    }
 }

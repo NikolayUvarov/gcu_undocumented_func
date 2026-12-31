@@ -11,7 +11,7 @@ pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", 
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 // sunxi_mmc#1: the H5's eMMC, always read-only, in no list of the system's disks (100004-KRN-0379).
-pub const SERVICE_INSTANCES: [&str; 10] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1", "sunxi_i2c#1", "sunxi_i2c#2"]; // sunxi_i2c#1: the A733's S_TWI0, its PMIC read only (205-KRN-0389); sunxi_i2c#2: its TWI7, the audio codec's registers (205-KRN-0399); ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
+pub const SERVICE_INSTANCES: [&str; 11] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1", "sunxi_i2c#1", "battery#1", "sunxi_i2c#2"]; // sunxi_i2c#1: the A733's S_TWI0, its PMIC read only (205-KRN-0389); sunxi_i2c#2: its TWI7, the audio codec's registers (205-KRN-0399); ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
 // The largest task or endpoint quota SPAWN can delegate (16 bits): the root quota init holds (issue 171).
 pub const QUOTA_MAX: usize = 0xFFFF;
 pub const NAME_MAX: usize = 16; // task name in ps and in spawn requests
@@ -122,11 +122,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // hashes no program (000-KRN-0434).
 // ABI 58 moves SLOT_DYNAMIC to 50 for SLOT_MICROPHONE, audio_gw's client that captures sound, which a launcher may fill
 // (205-KRN-0429).
+// ABI 59 adds PLATFORM_NODE and CAP_KIND_NODE, the registers of one node for NODE_UPDATE, which init keeps past READY for the
+// services whose restart writes them (100004-KRN-0464).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 58;
+pub const ABI_VERSION: u32 = 59;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -410,6 +412,8 @@ pub const CAP_KIND_FIRMWARE: usize = 16;
 pub const CAP_KIND_TEXT: usize = 17;
 // The writer of the console channel (PLATFORM_CONSOLE, TEXT_WRITE; ABI 29, 100000-KRN-0222).
 pub const CAP_KIND_CONSOLE: usize = 18;
+// NODE_UPDATE on one platform node (PLATFORM_NODE; ABI 59, 100004-KRN-0464): CAP_INFO's arg2 is the node's index.
+pub const CAP_KIND_NODE: usize = 19;
 
 // Error codes: usize::MAX - n. ALLOC still returns 0 on failure.
 pub const ERR_INVALID: usize = usize::MAX;
@@ -745,6 +749,9 @@ pub const PLATFORM_DEVICE_TREE: usize = 20;
 // The boot screen as a DMA region, ERR_NOT_FOUND unless the kernel made it (ABI 44, 100004-KRN-0321): with no screen from
 // the firmware and the H616's display blocks, one frame of MADE_SCREEN below 4 GiB, which PLATFORM_FRAMEBUFFER gives too.
 pub const PLATFORM_SCREEN_DMA: usize = 21;
+// Node index: a CAP_KIND_NODE capability, with which NODE_UPDATE writes that node's registers and no other's, under the
+// kernel's other rules; ERR_NOT_FOUND past the last node (ABI 59, 100004-KRN-0464).
+pub const PLATFORM_NODE: usize = 22;
 pub const MADE_SCREEN: (usize, usize) = (1920, 1080);
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
@@ -956,7 +963,7 @@ pub const SYSCALL_WORKER_START: usize = 64;
 // RANDOM (100000-KRN-0279): msg[0..4] = 32 bytes of the kernel's generator, result = 32; ERR_NOT_FOUND while it has no
 // seed (FEATURE_SEEDED clear). Any task may call it; libmind::random takes it where the CPU has no RDRAND or RNDR.
 pub const SYSCALL_RANDOM: usize = 65;
-// NODE_UPDATE (platform privilege; 100004-KRN-0305): arg1 = node index, arg2 = byte offset in its first range (4-aligned),
+// NODE_UPDATE (platform privilege, or that node's CAP_KIND_NODE; 100004-KRN-0305): arg1 = node index, arg2 = byte offset in its first range (4-aligned),
 // msg[0] = mask, msg[1] = value -> the register read back after its mask bits were set to the value's. ERR_RIGHTS in a
 // range lent to a driver, over RAM or the kernel's own registers; each write is logged. init's clocks, resets and pins.
 pub const SYSCALL_NODE_UPDATE: usize = 66;

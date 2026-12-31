@@ -8,6 +8,7 @@
 //! Usage: videostub CAMERA SECONDS [WxH] [RATE]   (default 320x240 at 10 a second)
 //!        videostub modes CAMERA
 //!        videostub step CAMERA SECONDS            (each offered mode for SECONDS)
+//!        videostub follow CAMERA SECONDS          (another program's stream, video.wit 1.3; ends with it, 205-DRV-0166)
 use mind::abi::*;
 use mind::idl::video as idl;
 use mind::ipc::Endpoint;
@@ -16,7 +17,7 @@ use mind::mem::Pages;
 mind::request!(REQUEST_CAMERA);
 
 const CAMERA: Endpoint = Endpoint(SLOT_CAMERA);
-const USAGE: &str = "usage: videostub CAMERA SECONDS [WxH] [RATE] | modes CAMERA | step CAMERA SECONDS";
+const USAGE: &str = "usage: videostub CAMERA SECONDS [WxH] [RATE] | modes CAMERA | step CAMERA SECONDS | follow CAMERA SECONDS";
 
 fn fail(message: core::fmt::Arguments) -> ! { mind::println!("VIDEO STUB: {}", message); mind::process::exit_with(1) }
 
@@ -61,8 +62,6 @@ fn buffer(bytes: usize) -> Buffer {
 // refusal.
 #[allow(clippy::too_many_arguments)]
 fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, synthetic: bool, name: &str, into: &Buffer) -> Result<Got, idl::Error> {
-    let bytes = width as usize * height as usize * 4;
-    let (pages, cap) = (&into.pages, into.cap);
     let started = mind::time::monotonic_ns();
     match idl::open(CAMERA, camera, width, height, rate) {
         Ok(Ok(())) => {}
@@ -74,6 +73,19 @@ fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, synthetic
             o.index, encoding(o.mode.encoding), o.mode.width, o.mode.height, o.mode.rate, if o.scaled { ", SCALED" } else { "" }),
         other => mind::println!("VIDEO STUB: OPENED CAMERA {} \"{}\" {}X{} AT {}/S; OPENED: {:?}", camera, name, width, height, rate, other),
     }
+    let (mut got, ended) = frames(started, seconds, width, height, synthetic, into);
+    if let Some(why) = ended { let _ = idl::close(CAMERA); fail(format_args!("READ AFTER {} FRAMES: {:?}", got.frames, why)) }
+    let _ = idl::close(CAMERA);
+    got.elapsed_ms = (mind::time::monotonic_ns() - started) / 1_000_000;
+    Ok(got)
+}
+
+// The program's stream, or the one it follows, read into `into` until `seconds` after `started`: what came, and the
+// gateway's refusal when a read ended it sooner.
+fn frames(started: u64, seconds: u32, width: u16, height: u16, synthetic: bool, into: &Buffer) -> (Got, Option<idl::Error>) {
+    let bytes = width as usize * height as usize * 4;
+    let (pages, cap) = (&into.pages, into.cap);
+    let mut ended = None;
     let mut got = Got { frames: 0, first: 0, last: 0, first_ms: 0, elapsed_ms: 0, longest_ms: 0, sized: true, counter: Counter::None };
     let mut ahead = None::<Option<u32>>;
     let until = started + seconds as u64 * 1_000_000_000;
@@ -84,6 +96,7 @@ fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, synthetic
         let _ = mind::ipc::revoke(cap);
         let sequence = match read {
             Ok(Ok(Ok(sequence))) => sequence,
+            Ok(Ok(Err(why))) => { ended = Some(why); break; }
             other => { let _ = idl::close(CAMERA); fail(format_args!("READ AFTER {} FRAMES: {:?}", got.frames, other)) }
         };
         if got.frames == 0 { got.first = sequence; got.first_ms = (mind::time::monotonic_ns() - started) / 1_000_000; } else { got.longest_ms = got.longest_ms.max((mind::time::monotonic_ns() - asked) / 1_000_000); }
@@ -99,10 +112,9 @@ fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, synthetic
             ahead = Some(match ahead { None => offset, Some(seen) => seen.filter(|&s| offset == Some(s)) });
         }
     }
-    let _ = idl::close(CAMERA);
     got.elapsed_ms = (mind::time::monotonic_ns() - started) / 1_000_000;
     got.counter = match ahead { Some(Some(n)) => Counter::Ahead(n), Some(None) => Counter::Differs, None => Counter::None };
-    Ok(got)
+    (got, ended)
 }
 
 fn said(camera: u8, width: u16, height: u16, got: &Got) {
@@ -132,6 +144,24 @@ fn main(_info: &'static BootInfo) {
                 mind::println!("VIDEO STUB: MODE {}: {} {}X{} AT {}/S (INTERVAL {}){}", i, encoding(m.encoding), m.width, m.height, m.rate, m.interval, if m.offered { ", OFFERED" } else { "" });
             }
             mind::println!("VIDEO STUB: CAMERA {}: {} MODES, {} OFFERED", camera, list.len(), list.as_slice().iter().filter(|m| m.offered).count());
+        }
+        Some("follow") => {
+            let (Some(camera), Some(seconds)) = (words.next().and_then(|w| w.parse::<u8>().ok()), words.next().and_then(|w| w.parse::<u32>().ok())) else { fail(format_args!("{}", USAGE)) };
+            let started = mind::time::monotonic_ns();
+            let f = match idl::follow(CAMERA, camera) {
+                Ok(Ok(f)) => f,
+                Ok(Err(e)) => fail(format_args!("FOLLOW CAMERA {}: {:?}", camera, e)),
+                Err(e) => fail(format_args!("FOLLOW CAMERA {}: THE GATEWAY DOES NOT ANSWER: {:?}", camera, e)),
+            };
+            mind::println!("VIDEO STUB: FOLLOWS CAMERA {}: {}X{} AT {}/S, MODE {}", camera, f.width, f.height, f.rate, f.opened.index);
+            let into = buffer(f.width as usize * f.height as usize * 4);
+            let synthetic = cameras.as_slice().get(camera as usize).is_some_and(|c| c.synthetic);
+            let (got, ended) = frames(started, seconds, f.width, f.height, synthetic, &into);
+            said(camera, f.width, f.height, &got);
+            match ended {
+                Some(why) => mind::println!("VIDEO STUB: THE STREAM FOLLOWED ENDED: {:?}", why),
+                None => mind::println!("VIDEO STUB: STOPPED FOLLOWING: {:?}", idl::close(CAMERA)),
+            }
         }
         Some("step") => {
             let (Some(camera), Some(seconds)) = (words.next().and_then(|w| w.parse::<u8>().ok()), words.next().and_then(|w| w.parse::<u32>().ok())) else { fail(format_args!("{}", USAGE)) };

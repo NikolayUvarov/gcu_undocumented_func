@@ -4,9 +4,10 @@
 //! subsystem, version 3 (draft-ietf-secsh-filexfer-02, 351-NET-0026), or a terminal: a pty if asked, then a shell or a
 //! command. Or none, when the server's host key alone is asked: then nothing is signed.
 use crate::login::{self, USERAUTH_REQUEST};
+use crate::pipe::Pipe;
 use crate::transport::{Kex, Kexed, Transport, PACKET_MAX};
 use crate::wire::{Reader, Writer};
-use crate::{Error, Io, Keys};
+use crate::{Error, Keys};
 use alloc::vec::Vec;
 
 const SERVICE_REQUEST: u8 = 5;
@@ -55,21 +56,6 @@ const SFTP_MAX: usize = READ_MAX + 1024;
 const INPUT_MAX: usize = 2 * (PACKET_MAX + 64);
 /// The bytes to send held at most before more channel data is queued for them.
 const OUTPUT_MAX: usize = 64 * 1024;
-
-/// The connection's bytes, moved by the caller: what came and the transport did not take yet, and what it is to send.
-#[derive(Default)]
-pub struct Pipe { incoming: Vec<u8>, outgoing: Vec<u8>, ended: bool }
-
-impl Io for Pipe {
-    fn send(&mut self, data: &[u8]) -> Result<(), Error> { self.outgoing.extend_from_slice(data); Ok(()) }
-    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        if self.incoming.is_empty() { return if self.ended { Ok(0) } else { Err(Error::Again) }; }
-        let n = buffer.len().min(self.incoming.len());
-        buffer[..n].copy_from_slice(&self.incoming[..n]);
-        self.incoming.drain(..n);
-        Ok(n)
-    }
-}
 
 /// A terminal: `term` for the pty (none when empty), its size in characters, and `command` (the login shell when empty).
 pub struct Terminal { pub term: Vec<u8>, pub cols: u32, pub rows: u32, pub command: Vec<u8> }

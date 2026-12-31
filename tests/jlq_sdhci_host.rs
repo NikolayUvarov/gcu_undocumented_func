@@ -56,6 +56,12 @@ struct Faults {
     // The controller's own divider divides (else it is not wired, as JLQ's driver says of its hardware).
     divider_wired: bool,
     no_switch: bool,
+    // Error bits the next CMD12, and the next CMD13, report once.
+    stop_status: u32,
+    after_status: u32,
+    // CMD13s after a write that find the card still programming; `never`: all of them.
+    programming: u32,
+    never_done: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -209,8 +215,13 @@ impl Model {
                 self.int |= WRITE_READY;
                 self.present_busy |= WRITE_ENABLE;
             }
-            (12, _) => { self.card.state = State::Tran; let r = self.r1(); short(self, r); self.busy_reads = 2; self.done_after_busy = true; self.transfer = Transfer::None; }
-            (13, _) => { let r = self.r1(); short(self, r); }
+            (12, _) => { self.card.state = State::Tran; let r = self.r1() | std::mem::take(&mut self.faults.stop_status); short(self, r); self.busy_reads = 2; self.done_after_busy = true; self.transfer = Transfer::None; }
+            (13, _) if card_rca == RCA => {
+                let programming = self.faults.never_done || self.faults.programming > 0;
+                self.faults.programming = self.faults.programming.saturating_sub(1);
+                let r = if programming { (State::Prg as u32) << 9 } else { self.r1() } | std::mem::take(&mut self.faults.after_status);
+                short(self, r);
+            }
             _ => self.pending_complete = COMMAND_TIMEOUT,
         }
         if flags & DATA_PRESENT != 0 { assert_eq!(self.card.four, control & FOUR_BIT != 0, "CMD{} on a bus the card is not on", index); }
@@ -455,6 +466,75 @@ fn sectors_move_through_the_buffer_port() {
     assert_eq!(card::write(&mut host, &card, card.sectors, 1, &data), Err(card::Error::Range));
 }
 
+// 100005-DRV-0162: a write is done once the card's status after it says so.
+#[test]
+fn a_write_asks_the_cards_status_after_it() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+    let data = vec![0x11u8; 4 * 512];
+    let from = host.bus.seen.len();
+    card::write(&mut host, &card, 40, 4, &data).unwrap();
+    card::write(&mut host, &card, 50, 1, &data).unwrap();
+    assert_eq!(indices(&host.bus.seen[from..]), [25, 12, 13, 24, 13]);
+    assert!(host.bus.seen[from..].iter().filter(|s| s.index == 13).all(|s| s.arg == (RCA as u32) << 16 && s.flags == 13 << 8 | RESPONSE_48 | CHECK_CRC | CHECK_INDEX));
+    let from = host.bus.seen.len();
+    let mut out = vec![0u8; 4 * 512];
+    card::read(&mut host, &card, 40, 4, &mut out).unwrap();
+    assert_eq!(indices(&host.bus.seen[from..]), [18, 12], "a read asks nothing after its CMD12");
+}
+
+#[test]
+fn an_error_in_cmd12s_status_or_cmd13s_only_fails_the_write() {
+    let data = vec![0x22u8; 4 * 512];
+    for bit in [1 << 19, 1 << 20, 1 << 21, 1 << 26] {
+        let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+        host.bus.faults.stop_status = bit;
+        match card::write(&mut host, &card, 40, 4, &data) {
+            Err(card::Error::Fault(f)) => assert_eq!((f.what, f.index, f.response & card::R1_ERRORS), (What::Status, 12, bit)),
+            other => panic!("{:?}", other),
+        }
+        assert_eq!(indices(&host.bus.seen).last(), Some(&13), "the card is asked after an error too");
+        for (count, before) in [(4, 12), (1, 24)] {
+            host.bus.faults.after_status = bit;
+            match card::write(&mut host, &card, 40, count, &data) {
+                Err(card::Error::Fault(f)) => assert_eq!((f.what, f.index, f.arg, f.response & card::R1_ERRORS), (What::Status, 13, (RCA as u32) << 16, bit)),
+                other => panic!("{:?}", other),
+            }
+            assert_eq!(indices(&host.bus.seen).into_iter().rev().take(2).collect::<Vec<_>>(), [13, before]);
+        }
+        card::write(&mut host, &card, 40, 4, &data).expect("the next write, with nothing reported");
+    }
+    // OUT_OF_RANGE after several blocks to the card's last is no error, as for the commands' own statuses.
+    let (mut host, card) = ready(Kind::Sdhc, Faults { stop_status: 1 << 31, after_status: 1 << 31, ..Faults::default() });
+    card::write(&mut host, &card, card.sectors - 4, 4, &data).unwrap();
+}
+
+#[test]
+fn an_error_in_cmd12s_status_fails_a_read() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { stop_status: 1 << 21, ..Faults::default() });
+    let mut out = vec![0u8; 4 * 512];
+    assert!(matches!(card::read(&mut host, &card, 40, 4, &mut out), Err(card::Error::Fault(f)) if f.what == What::Status && f.index == 12));
+    card::read(&mut host, &card, 40, 4, &mut out).unwrap();
+}
+
+#[test]
+fn a_card_that_programs_on_is_asked_until_it_is_done_and_its_errors_are_kept() {
+    let data = vec![0x33u8; 512];
+    let (mut host, card) = ready(Kind::Sdhc, Faults { programming: 5, ..Faults::default() });
+    card::write(&mut host, &card, 9, 1, &data).unwrap();
+    assert_eq!(host.bus.seen.iter().filter(|s| s.index == 13).count(), 6);
+    // The error is said once, while the card still programs: it fails the write once the card is done.
+    host.bus.faults.programming = 3;
+    host.bus.faults.after_status = 1 << 19;
+    assert!(matches!(card::write(&mut host, &card, 9, 1, &data), Err(card::Error::Fault(f)) if f.what == What::Status && f.index == 13 && f.response & 1 << 19 != 0));
+    assert_eq!(host.bus.seen.iter().filter(|s| s.index == 13).count(), 6 + 4);
+    // Never done: a deadline, and the wait sleeps past its spin.
+    host.bus.faults.never_done = true;
+    let (start, sleeps) = (host.clock.ns, host.clock.sleeps);
+    assert!(matches!(card::write(&mut host, &card, 9, 1, &data), Err(card::Error::Fault(f)) if f.what == What::Deadline(Stage::Busy) && f.index == 13));
+    let took = host.clock.ns - start;
+    assert!(took >= host::BUSY_NS && took < host::BUSY_NS + 100_000_000 && host.clock.sleeps > sleeps + 100, "{took} ns");
+}
+
 #[test]
 fn an_sd_1_card_is_addressed_by_bytes() {
     let (mut host, card) = ready(Kind::SdscV1, Faults::default());
@@ -467,7 +547,7 @@ fn an_sd_1_card_is_addressed_by_bytes() {
     let mut out = vec![0u8; 1024];
     card::read(&mut host, &card, 3, 2, &mut out).unwrap();
     assert_eq!(out, data);
-    assert_eq!(host.bus.seen.iter().rev().filter(|s| s.index != 12).take(2).map(|s| (s.index, s.arg)).collect::<Vec<_>>(), [(18, 1536), (25, 1536)]);
+    assert_eq!(host.bus.seen.iter().rev().filter(|s| !matches!(s.index, 12 | 13)).take(2).map(|s| (s.index, s.arg)).collect::<Vec<_>>(), [(18, 1536), (25, 1536)]);
 }
 
 #[test]

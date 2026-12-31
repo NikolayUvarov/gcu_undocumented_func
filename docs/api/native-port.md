@@ -2,7 +2,7 @@
 
 **Issue:** [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) · **Program:** [`skeleton/`](../../skeleton/src/main.rs) · **Interfaces:** the system calls `CLOCK` and `LOG` ([README](README.md)), `idl/rtc.wit`, `idl/sysinfo.wit`, the launch requests in `libmind/src/process.rs` · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
 
-This page is for a team that ports a program written for Linux, such as the external team's video recorder, to MIND Core. It says what a native program can rely on today, what is a gap, and whose the gap is. The recorder's own control interface belongs to that team, and this page names none of it. The window side has its own page: [pixel-window.md](pixel-window.md).
+This page is for a team that ports a program written for Linux, such as the external team's video recorder, to MIND Core. It says what a native program can rely on today, what is a gap, and whose the gap is. The recorder's own control interface belongs to that team, and this page names none of it. The window side has its own page: [pixel-window.md](pixel-window.md). How such a program is built outside this repository, signed and installed: [outside-package.md](outside-package.md).
 
 ## The smallest program: `skeleton`
 
@@ -83,7 +83,7 @@ What each grant does when it is passed on, read from the services' code at this 
 | System information (`SLOT_SYSINFO`) | to a program that asks for it (`REQUEST_SYSINFO`) | answers the second program or the worker as it answers the first | with the holder | the shell suite's `skeleton --pass`: lent to the second program, which reads it |
 | Network (`SLOT_NETWORK`) | through the policy broker, as a grant bound to the program's PID; refused (`NoPolicy`) where the policy names no such program. `wm` cannot lend it, so such a program starts in the shell's window | works while the program it was bound to lives | when that program ends, the broker revokes every copy and closes their sockets (`netpolicy`, `end`) | only the refusal: the suite's policy has no line for `skeleton`, so neither program has the network |
 | Window (`SLOT_WINDOW`) | a copy of the shell's window client, to a program that asks for one (`REQUEST_WINDOW`) and to any program that is not a console one started from the shell's window under `wm` | opens windows of its own. Each window belongs to the PID that opened it, at most 8 a PID | a window ends with the PID that opened it (`windows`, `expire`). The copy itself is not tied to the first program | the shell suite's `faces`: the window face, a second program, opens its own window |
-| Camera (`SLOT_CAMERA`) | the shell's camera client, to a program that asks for it (`REQUEST_CAMERA`) where the camera service runs | either program may open a camera. A camera has one owner at a time, so a second open of it is refused as busy | a stream closes when its owner's PID ends (`video_gw`) | the shell suite's `skeleton --pass`: the second program's camera answers (no camera on that disk) |
+| Camera (`SLOT_CAMERA`) | the shell's camera client, to a program that asks for it (`REQUEST_CAMERA`) where the camera service runs | either program may open a camera. A camera has one owner at a time, so a second open of it is refused as busy; up to 3 more programs may follow its stream (`video.wit` 1.3 `follow`) | a stream closes when its owner's PID ends (`video_gw`), and its followers are told | the shell suite's `skeleton --pass`: the second program's camera answers (no camera on that disk) |
 
 A worker holds the copies it was given under the same rules. The windows it opens and the streams it reads are its own PID's.
 
@@ -136,7 +136,7 @@ This is what the kernel does on the configuration where it was checked, not a gu
 
 **Within one program: covered.** One program can split a stream between a preview and a writer. `pixwin` keeps its source apart from its view ([pixel-window.md](pixel-window.md)).
 
-**A second reader across programs is DRV's.** It is asked in [requests-DRV.md](../../issues/requests-DRV.md#a-second-reader-of-one-camera-apps-2026-12-16-for-205-app-0195). Until then, the only way is for the owner to relay its frames through pages it lends. The pieces exist (`mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`), but they are not tried end to end as a relay yet. That is step 2 of the issue.
+**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. The check with a recorder's two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
 
 ## Media formats (205-APP-0196)
 

@@ -61,4 +61,4 @@
 
 ## Related
 
-[750-KRN-0192](750-KRN-0192-the-compositor-learns-whose-screen-is-in-front.md), [800-KRN-0156](800-KRN-0156-the-remote-marks-in-the-compositor.md), [750-APP-0110](750-APP-0110-wm-offers-its-top-bar-for-the-marks.md), [750-EFF-0015](750-EFF-0015-the-agents-mark-on-the-screen.md), issue 165 (the capture dot), issue 158 (the camera mark).
+[750-KRN-0192](../issues-done/750-KRN-0192-the-compositor-learns-whose-screen-is-in-front.done), [800-KRN-0156](800-KRN-0156-the-remote-marks-in-the-compositor.md), [750-APP-0110](750-APP-0110-wm-offers-its-top-bar-for-the-marks.md), [750-EFF-0015](750-EFF-0015-the-agents-mark-on-the-screen.md), issue 165 (the capture dot), issue 158 (the camera mark).

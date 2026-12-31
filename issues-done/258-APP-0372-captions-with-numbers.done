@@ -1,0 +1,66 @@
+# 258-APP-0372 — Captions of pictures and tables, with numbers that follow the text — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The plan of [258](258-wysiwyg-document-editor.done) has images with captions. `write` has no captions:
+
+- "Figure 3" is typed by hand, and is wrong as soon as a figure is put before it.
+- The number in a caption of a `.docx` file is a field, which `write` keeps as grey words. It stays as it is when captions are put in or taken out.
+- Captions have styles of their own in Word and LibreOffice. `write` takes them for text and gives new ones none.
+- A caption may stand on the page after its picture.
+
+## Plan
+
+1. **An eleventh kind of paragraphs, `Caption`,** with a look in one place as the other ten have it (258-APP-0355): `{.caption}` in Markdown, the styles named `caption` in `.docx` and `.odt` files, `<figcaption>` and `<caption>` of web pages, `Caption` in a PDF's tags.
+2. **A number in the text that counts its series:** `Figure`, `Table`, or any other word. It is the number of those of its series before it, and one more, wherever it is shown. What was put in or taken out changes the ones after it at once.
+   - Markdown: `[#]{.number of="Figure"}`; no number is in the file, as with those of pages.
+   - `.docx`: the field `SEQ`; `.odt`: `text:sequence`. The numbers of all captions of the file are right after a save, also in paragraphs that were not touched.
+   - A series that is counted in a way `write` does not know (other digits, by chapters, in text boxes) stays as the file has it, all of it.
+3. **"Caption" in the menu "Insert":** below the picture or above the table at the cursor, with the word, its number and what is typed. The word is that of the last one of its sort, else by the text's own tongue.
+4. **On the pages** a caption stays with what it is of: with the picture before it, or with the table or the picture after it.
+
+## Acceptance criteria
+
+- [x] Host tests: the numbers after any steps and steps back in random documents; the same document out of each kind of file; captions and their pictures on one page.
+- [x] Real files: those with `SEQ` fields and `text:sequence` opened, changed and saved; numbers as Word and LibreOffice wrote them; the others as before.
+- [x] In QEMU: a caption from the menu, on the pages; one more before it; the numbers in the files.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "Caption with a number" in the menu "Insert". [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/doc.rs`: an eleventh kind of paragraphs, `Caption`, and a thing in the text that counts, `Nth`. `write/src/series.rs` numbers them all after each step, as the text has them.
+- `write/src/office/captions.rs`: which series of a file can be counted here, and what is said of the others. `write/src/docx/captions.rs` and `write/src/odt/captions.rs`: the field `SEQ` and `text:sequence`, read and written.
+- `write/src/pages/flow.rs`: a caption stays with its picture or its table. `write/src/screen.rs`: the item of the menu and its dialog.
+- `write/src/packed.rs`: its form is 16.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md) and [docs/write/pages.md](../docs/write/pages.md), section 4. What real files have is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md), "Numbers of captions".
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_captions.rs`** (nine tests, a part of `write_screen_host`): the numbers after any steps and steps back in random documents, each kind of file read again, series that are not counted here, captions and their pictures on one page, the dialog.
+- **All nine host tests of `write`** pass, 321 in all, without warnings. Random documents with captions are among them, and in longer rounds: 15 000 `.docx`, 8000 web pages, 3000 PDF files, and 4000 documents changed at random in each of `.docx` and `.odt` files. The one loss in 15 000 `.odt` files (seed 2273) was there before.
+- **1986 real `.docx` and 362 real `.odt` files:** left as they were, written anew as a whole, and changed at random, with the results the program before had. The PDF files of 2320 of 2335 of them are the same byte for byte; the other 15 have captions.
+- **The numbers of ten real files** whose series stand in the text alone are those the file has in seven. The other three were cut out of longer texts; `write` tells so when they are opened.
+- **By the schemas** (ECMA-376 transitional, OpenDocument 1.3): 61 random files of each kind have no findings but those known before.
+- **LibreOffice 24.2.7** opens both kinds. Made to count 121 files anew, it comes to the same 134 numbers but for four in the titles of lists of contents, which it replaces.
+- **QEMU** (TCG, 4 CPUs), `write_captions_check` (new, in the `edit` suite): captions from the menu below a picture and above a table, one more before them; the numbers in `.docx`, `.odt` and web files, and none in Markdown; a `.docx` file opened with them and one more put in. The 24 other checks of `write` pass as well.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites; the group "host tests"; AArch64 in QEMU; a real machine; Word.
+
+**Known limits:**
+
+- **What the text says of a caption** ("see Figure 3") does not follow it. `write` says at the save if such a number is another one now.
+- **A series with other digits, by chapters or in text boxes** stays as the file has it. A new caption beside such ones shows a number of its own on the pages until another program updates the file's fields, and `write` says so at the save.
+- A field in which a bookmark begins stays as it is, and its series with it.
+- Lists of figures are not made, and those of a file stay as they are.
+
+## Related
+
+[258](258-wysiwyg-document-editor.done) · [258-APP-0355](258-APP-0355-how-each-kind-looks.done) (kinds of paragraphs) · [258-APP-0366](258-APP-0366-a-list-of-contents.done) (what is made of the text where it is shown)

@@ -24,8 +24,8 @@ MOB's request of 2026-12-14. An outside team ships a recorder for the A733 as a 
 
 ## Acceptance criteria
 
-- [ ] The test of points 1 and 2 passes on aarch64 in QEMU and is part of a gate group.
-- [ ] The page exists in both languages, and following it word for word gives a package that the test accepts.
+- [x] The test of points 1 and 2 passes on aarch64 in QEMU and is part of a gate group.
+- [x] The page exists in both languages, and following it word for word gives a package that the test accepts.
 - [ ] On the A733 (MOB): the start log, a refused start's log, and what a restart keeps on the Live boot.
 
 ## Progress (2026-12-30)
@@ -36,5 +36,7 @@ On `claude/205-UPD-0068-a-package-from-outside`, not in `main` yet:
 - **The whole way:** version 1 laid onto the disk by hand, started, stopped, started again; version 2 through the Effector server; a changed archive, another key, another architecture and an older version refused, version 2 running through all four; then the step back.
 - **The step back takes two steps today:** remove, then install the older archive. The contract of [750-UPD-0019](750-UPD-0019-signed-application-packages.md) names a policy line `package-downgrade`, which the gateway does not have.
 - **A Linux program** is not signed by the tool. Signed by another tool it is installed and not run, and the loader now says which interpreter it asks for.
-- **What a package cannot carry:** a request in the note's second word, a worker among them. That is [205-UPD-0069](205-UPD-0069-a-packages-manifest-carries-both-request-words.md).
+- **What a package cannot carry:** a request in the note's second word, a worker among them. That is [205-UPD-0069](../issues-done/205-UPD-0069-a-packages-manifest-carries-both-request-words.done).
 - **For licences:** a program has secrets of its own and no identity of the machine. The page says so.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). The suite `package` passed there on both architectures, inside the groups of a developer's release. The A733's run is left.

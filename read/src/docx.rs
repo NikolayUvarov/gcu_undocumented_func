@@ -7,7 +7,7 @@ use crate::book::Align;
 use crate::documents::{utf8, Documents, Kept};
 use crate::flow::{add, About};
 use crate::making::{full, target, whole as with_notes, Font, Kind, Left, Making, Run, Shape, CELL, CELL_LINES, TABLES};
-use crate::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
+use mind::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
 use crate::xhtml::string;
 use alloc::format;
 use alloc::string::String;

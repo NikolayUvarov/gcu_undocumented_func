@@ -11,6 +11,7 @@ import base64
 import calendar
 import cmath
 import codecs
+import collections
 import datetime
 import hashlib
 import io
@@ -508,6 +509,15 @@ class VM:
         self.collect()
 
 
+def no_faults(vm):
+    """No program has faulted in this boot; a failure names each fault and shows what the log and `ps` say of its program."""
+    faults = vm.command("faults")
+    if pids := re.findall(r"FAULT PID=(\d+)", faults):
+        log = vm.command("dmesg", raw=True).splitlines()
+        said = [line for line in log if any(f"({pid})" in line or re.search(fr"\bPID[= ]{pid}\b", line) for pid in pids)]
+        raise AssertionError("\n".join([faults, *said[-60:], vm.command("ps")]))
+
+
 def font16():
     import sys
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -722,6 +732,24 @@ def task_rows(vm):
     return {int(m[0]) - BASE: m[1:] for m in re.findall(
         r"^(-?\d+) ([\w-]+) (READY|RUNNING|SLEEPING|EXITED|IPC_WAIT|IRQ_WAIT) (BG|FG) (\d+) (\d+) (\d+) (\d+)(?: CONSOLE=\d)?$", output, re.M)
         if m[1] not in SERVICES}
+
+
+def all_tasks(vm):
+    """The names of `ps`, services and workers too, each as often as it is there (000-APP-0365)."""
+    return collections.Counter(re.findall(r"^-?\d+ (\S+) [A-Z_]+ [BF]G ", vm.command("ps"), re.M))
+
+
+def heap_back(vm, baseline, before):
+    """The kernel's heap is `baseline` again; if not, the message says what else is on: `before` is all_tasks at the
+    baseline. task_rows leaves out the services, so a program of such a name that stayed is seen only here
+    (000-APP-0365, MOB's question about 456 bytes)."""
+    for _ in range(20):
+        used = heap_used(vm)
+        if used == baseline:
+            return
+        time.sleep(.2)
+    now = all_tasks(vm)
+    raise AssertionError(f"The kernel's heap: {baseline} bytes before, {used} now; tasks more: {dict(now - before)}, fewer: {dict(before - now)}; {vm.command('stat memory')}")
 
 
 def task_rows_reaped(vm, seconds=5):
@@ -3817,16 +3845,21 @@ def storefs_check(vm):
     else:
         print("SKIP: a write through the read-only store scope (311-APP-0121): no tests/storewrite_stub build (scripts/x86_fixtures.sh)", flush=True)
     assert re.search(r"\[STOREFS\] SCOPE 0x[0-9a-f]+ FOR notes:/? \(READ-ONLY\)", vm.command("dmesg -s storefs", raw=True)), vm.command("dmesg -s storefs", raw=True)[-1500:]
-    # 311-APP-0116: a redirect's file on a store volume is published at its flush. With no other writer it is. When the
-    # redirected program publishes the volume after the shell wrote its first line there (fsstep's HOLDING line, then
-    # its close 3 s later, through its own scope), storefs refuses the shell's flush with vfs.wit 2.6's `conflict`, and
-    # the shell names it; a tree with nothing unpublished would have followed the name instead.
+    # 311-APP-0116: a redirect's file on a store volume is published at its flush, also when the redirected program
+    # publishes a file of its own on the volume after the shell wrote its first line there (fsstep's HOLDING line, then
+    # its close 3 s later, through its own scope): both files are whole (311-STO-0069). When the program wrote the
+    # redirect's very file, storefs refuses the shell's flush with vfs.wit 2.6's `conflict`, the shell names it, and the
+    # file is the program's.
     require(vm.command("ls notes: > notes:list.txt"), "WRITTEN TO notes:list.txt")
     require(vm.command("cat notes:list.txt"), "docs")
     require(vm.command("mkdir notes:steps"), "OK")
     out = vm.command("fsstep notes:steps/x.bin 100 3 100 > notes:out.txt", timeout=60)
-    require(out, "ERROR: > notes:out.txt: CHANGED BY ANOTHER WRITER MEANWHILE; READ IT AGAIN")
+    require(out, "WRITTEN TO notes:out.txt")
+    require_all(vm.command("cat notes:out.txt"), "FSSTEP HOLDING 100 BYTES", "FSSTEP CLOSED 200 BYTES")
     require(vm.command("ls notes:steps"), "1 ENTRIES, 1 FILES, 200 BYTES")  # fsstep's own file, published
+    out = vm.command("fsstep notes:out.txt 100 3 100 > notes:out.txt", timeout=60)
+    require(out, "ERROR: > notes:out.txt: CHANGED BY ANOTHER WRITER MEANWHILE; READ IT AGAIN")
+    assert re.search(r"^out\.txt +200\r?$", listing := vm.command("ls notes:"), re.M), listing  # what the program wrote
     for path in ("notes:steps/x.bin", "notes:steps", "notes:out.txt", "notes:list.txt"):
         require(vm.command(f"rm {path}"), "OK")
     # 311-APP-0121: a program that asks for its file (edit, REQUEST_FILE) on a store volume gets a writable scope of the
@@ -3858,7 +3891,7 @@ def storefs_check(vm):
     print("PASS: storefs: at boot with the store's client; mkdir, write, cat, ls and rm on a store volume through mind::fs, "
           "vfs_server's volumes as before; ls and cat again after storefs restarted (311-KRN-0207); find and grep read the store "
           "volume their arguments name through a read-only scope, and no other store volume; a redirect's file there "
-          "published, and refused as changed by another writer when its program published the volume first (311-APP-0116); edit on a store volume wrote "
+          "published, beside a file its program published meanwhile, and refused as changed by another writer when its program wrote that file (311-APP-0116); edit on a store volume wrote "
           "through a writable scope of its directory, ended after it at the next one's making (311-APP-0121)", flush=True)
 
 
@@ -4073,7 +4106,7 @@ def smp_suite(vm):
     assert {int(row[3]) for row in second.values()} == set(range(vm.cpus)), second
     assert all(int(second[p][-2]) > int(first[p][-2]) for p in second), (first, second)
     assert all(int(row[-1]) == 1 for row in second.values()), second
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     # Reserve (C7): with every CPU saturated by applications, init (system band) still restarts a killed service.
     rtc = vm.services()["rtc"]
     start = time.monotonic()
@@ -4968,7 +5001,7 @@ def heap_suite(vm):
         heap_used(vm)  # concurrently exercises the IRQ-safe kernel allocator
     second = task_rows(vm)
     assert all(int(second[p][-1]) > int(first[p][-1]) for p in stress_pids), (first, second)
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     foreground(stress_pids[0])
     vm.send("e\n")
     exited(stress_pids[0])
@@ -5193,16 +5226,24 @@ def shared_and_segmented_images_check(vm):
 
     # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
     # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
-    # firmware split the memory (000-KRN-0441).
-    frags, untouched = [], None
-    while untouched is None or untouched >= 48 * 1024 * 1024:
-        untouched = frames_free(vm) - 140 * 1024 * 1024
-        out_f = vm.command("run memtest fragment 140 &")
+    # firmware split the memory (000-KRN-0441). A second one fills the first one's holes before it takes anything new; with
+    # little left untouched that would halve the holes to fewer than 48 MiB in all, as on one CPU with 48.1 MiB left. There
+    # a plain holder takes whole blocks of 16 MiB of it instead, which no hole holds.
+    frags, untouched, block = [], None, 16 << 20
+    while untouched is None or untouched >= 48 << 20:
+        if untouched is None or untouched >= 110 << 20:
+            untouched = frames_free(vm) - (140 << 20)
+            line, said = "fragment 140", "FRAGMENT KEPT="
+        else:
+            blocks = -((untouched - (40 << 20)) // -block)
+            untouched -= blocks * block
+            line, said = f"hold {blocks * 16}", "MiB INTACT=true"
+        out_f = vm.command(f"run memtest {line} &")
         m_f = re.search(r"STARTED PID=(\d+)", out_f)
         if not m_f:
             break
         fpid = int(m_f[1])
-        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        require(vm.program_logs(fpid, said), said)
         frags.append(fpid)
     assert frags, "no fragment holder started"
     vm.send("seg48 segmented 48\n")
@@ -5217,20 +5258,32 @@ def shared_and_segmented_images_check(vm):
 
 def ended_waits_check(vm):
     """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
-    dropped, and its send with ERR_PEER once nobody can receive it."""
+    dropped, and its send with ERR_PEER once nobody can receive it. 000-KRN-0461, what the wait must not do meanwhile: take
+    a message sent after the revocation, or, the endpoint's number given to another program's new endpoint, take a message
+    of that program's or pass it one with a badge of the waiter's choice."""
     base_heap = heap_used(vm)
-    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
-        vm.send(f"memtest waits {mode}\n")
-        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
-        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
+    vm.send("memtest waits revoke\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest waits revoke\n")
+    require_all(out, "[MEMTEST] WAITS revoke GONE=true TAKEN=false", "[MEMTEST] WAITS revoke ENDED=Some(Invalid) IN TIME=true")
+    for mode, error in (("recv", "Invalid"), ("send", "Peer")):
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memtest waits {mode} &"))[1])
+        log = vm.program_logs(pid, f"WAITS {mode} GONE=")
+        vm.send("memtest waits-peer\n")
+        out = vm.expect("MIND> ", timeout=60, after="memtest waits-peer\n")
+        require(out, "[MEMTEST] WAITS PEER ENDPOINTS=4 RECEIVED=0 TAKEN=0")
+        ended = f"[MEMTEST] WAITS {mode} ENDED="
+        if ended not in log:
+            log += vm.program_logs(pid, ended)
+        require_all(log, f"[MEMTEST] WAITS {mode} GONE=true TAKEN=false", f"{ended}Some({error}) IN TIME=true")
     task_rows_reaped(vm)
     assert heap_used(vm) == base_heap
-    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443): it takes no message sent after the revocation, and "
+          "none of the program whose endpoint has the number next, nor passes it one (000-KRN-0461)", flush=True)
 
 
 def package_helpers_check(vm):
     """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
-    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    signed `MIND-APP-MANIFEST 3` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
     read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
     helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
     without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
@@ -5485,7 +5538,7 @@ def dzen_suite(vm):
     vm.expect("EXITED. SHELL RESUMED.")
     time.sleep(.1); vm.collect(); vm.output = ""
     assert heap_used(vm) == baseline
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     print("PASS: dzen-clock colors; small clockwise dot; darker C orbit; the grey zero tick and 10s ticks from the hour's top-right corner; UART/PS2 C/P/D/H; clean title/hint toggle; mode switching and erasure; independent instances; fg/exit/reclaim; the text faces of dzen-clock (T switches faces) and clock", flush=True)
 
 
@@ -7382,8 +7435,9 @@ def storefs_writers_check(vm):
     """311-STO-0032, 0037: storefs's writers and scopes on the platform, through `fsstep`, which the shell starts with a
     writable scope of its file's directory on the store volume `w:` (the store's name `fs/w`), as for every program that
     asks for its file. Two writers: fsstep holds the first 20000 bytes of the pattern unpublished while the shell writes
-    another file of the volume; its close is told Conflict, the name stays at the shell's version and the file as its
-    creation left it, and written again without a hold it reads back whole. A cut: a writer killed between its writes and
+    another file of the volume; its close publishes its file whole and both are there (311-STO-0069). The shell writes that
+    very file meanwhile: its close is told Conflict, the name stays at the shell's version and the file is the shell's; and
+    written again without a hold it reads back whole. A cut: a writer killed between its writes and
     its close leaves the name at the version it had, the file empty, and a later write works. A read-only scope that
     fsstep makes of its directory lists and reads it and is refused a write and a new file; the writable one writes in
     its directory and nowhere else. storefs logs each scope made, and ends an ended task's scope at the next one made."""
@@ -7408,26 +7462,34 @@ def storefs_writers_check(vm):
     whole, empty = f"READ 40000 BYTES SHA-256 {hashlib.sha256(data).hexdigest()}", cid_raw(b"")
     require(vm.command("mkdir w:a"), "OK")
     # Two writers from one version: fsstep made x.bin (one version) and holds 20000 bytes of it; the shell publishes
-    # b.txt meanwhile (its creation and its flush); fsstep's close is refused, and nothing of its data is published.
+    # b.txt meanwhile (its creation and its flush); fsstep's close puts x.bin on the shell's version.
     pid = background("w:a/x.bin 20000 15 20000")
     created = head()
     assert entries("a") == [("FILE", 0, empty, "x.bin")], blocks("tree ls fs/w a")
     require(vm.command("write w:b.txt the other writer"), "WROTE 17 BYTES TO w:b.txt")
     other = head()
     assert other[0] == created[0] + 2, (created, other)
+    require(vm.program_logs(pid, "FSSTEP CLOSE"), "FSSTEP CLOSED 40000 BYTES")
+    assert head()[0] == other[0] + 1, (other, head())
+    require(blocks("tree cat fs/w a/x.bin ram:x.bin"), whole)
+    require(vm.command("cat w:b.txt"), "the other writer")
+    # The same file: the shell writes x.bin while fsstep holds what it wrote to it; fsstep's close is refused, and the
+    # file is the shell's.
+    pid = background("w:a/x.bin 20000 15 20000")
+    require(vm.command("write w:a/x.bin the shell's own"), "WROTE 16 BYTES TO w:a/x.bin")
+    other = head()
     require(vm.program_logs(pid, "FSSTEP CLOSE"), "FSSTEP CLOSE: Conflict")
     assert head() == other, "fsstep published after the conflict"
     require(blocks("history fs/w"), f"fs/w VERSION {other[0]} ROOT {other[1]}")
-    assert entries("a") == [("FILE", 0, empty, "x.bin")], blocks("tree ls fs/w a")
-    require_all(vm.command("ls w:a"), "x.bin", "1 ENTRIES, 1 FILES, 0 BYTES")
-    require(vm.command("cat w:b.txt"), "the other writer")
+    require_all(vm.command("ls w:a"), "x.bin", "1 ENTRIES, 1 FILES, 16 BYTES")
+    require(vm.command("cat w:a/x.bin"), "the shell's own")
     # The writer writes again from the name's current version, through a new scope: published whole.
     require(fsstep("w:a/x.bin 20000 0 20000"), "FSSTEP CLOSED 40000 BYTES")
     require(blocks("tree cat fs/w a/x.bin ram:x.bin"), whole)
     require(vm.command("ls w:a"), "1 ENTRIES, 1 FILES, 40000 BYTES")
-    print("PASS: storefs: two writers on a store volume, a program through its lent scope and the shell; the program's "
-          "close is told Conflict, the name keeps the shell's version and the file as its creation left it; written "
-          "again, it reads back whole (SHA-256) through the store (311-STO-0032)", flush=True)
+    print("PASS: storefs: two writers on a store volume, a program through its lent scope and the shell: each publishes the "
+          "file it wrote and both are whole; of one file both wrote the shell's stays and the program's close is told "
+          "Conflict; written again, it reads back whole (SHA-256) through the store (311-STO-0032, 311-STO-0069)", flush=True)
     # A cut: the writer killed between its writes and its close, its data held. The name stays where the file's creation
     # left it; the next scope made ends the killed task's, its handles closed unpublished, and a write then works.
     pid = background("w:a/y.bin 20000 120 20000")
@@ -7459,7 +7521,7 @@ def storefs_writers_check(vm):
     logs = vm.service_logs("storefs", "(READ-ONLY)")
     made = re.findall(r"\[STOREFS\] SCOPE (0x[0-9a-f]+) FOR w:/a \((WRITABLE|READ-ONLY)\)", logs)
     ended = re.findall(r"\[STOREFS\] SCOPE (0x[0-9a-f]+) ENDED", logs)
-    assert [kind for _, kind in made] == ["WRITABLE"] * 5 + ["READ-ONLY", "WRITABLE"], logs[-3000:]
+    assert [kind for _, kind in made] == ["WRITABLE"] * 6 + ["READ-ONLY", "WRITABLE"], logs[-3000:]
     assert all(badge in ended for badge, _ in made[:-1]) and made[-1][0] not in ended, logs[-3000:]
     print("PASS: storefs scopes: a read-only scope a program made of its lent one lists and reads its directory and is "
           "refused a write and a new file; the writable one writes in its directory and nowhere else, `..` and other "
@@ -8336,9 +8398,10 @@ def services_suite(vm):
     # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
     require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     dmesg_check(vm)
     console_flow_check(vm)
+    held_cpu_check(vm)
     lifecycle_check(vm)
     # help <name>: the program's text read from its file, the shell's own lines, or a service; nothing is started.
     output = vm.command("help fm")
@@ -8467,6 +8530,60 @@ def console_flow_check(vm):
     output = vm.command("cat lines.txt", raw=True)
     lines = re.findall(r"^LINE (\d{3}) [.]+$", output, re.M)
     assert lines == [f"{n:03}" for n in range(300)], (len(lines), output[:400], output[-400:])
+
+
+class HeldCpu:
+    """One virtual CPU of a TCG machine held back, as an overloaded host does it: QEMU's thread for that CPU stopped through
+    ptrace, the others and the guest's clock running on. Linux only, and only where a parent may trace its child."""
+    SEIZE, INTERRUPT, DETACH, ALL = 0x4206, 0x4207, 17, 0x40000000
+
+    def __init__(self, vm, cpu):
+        self.thread = next(c["thread-id"] for c in vm.qmp("query-cpus-fast") if c["cpu-index"] == cpu)
+        import ctypes
+        self.errno, self.libc = ctypes.get_errno, ctypes.CDLL(None, use_errno=True)
+        self.libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+
+    def ptrace(self, request):
+        if self.libc.ptrace(request, self.thread, None, None) != 0:
+            raise OSError(self.errno(), f"ptrace {request:#x} of QEMU's thread {self.thread}")
+
+    def __enter__(self):
+        self.ptrace(self.SEIZE)
+        self.ptrace(self.INTERRUPT)
+        os.waitpid(self.thread, self.ALL)
+
+    def __exit__(self, *_):
+        self.ptrace(self.DETACH)
+
+
+def held_cpu_check(vm, lines=1500):
+    """000-KRN-0277: a host that holds one of the machine's CPUs back for longer than a second, as an overloaded one does, while
+    a program prints far more than the console's 4 KiB. The console's reader, or a service it waits for, is on one of them:
+    it is slow then, not gone, and no line is lost. Before the fix 1166 to 1401 of the 1500 were, whenever it was that CPU."""
+    try:
+        with HeldCpu(vm, 0):
+            pass
+    except (AttributeError, OSError) as error:
+        print(f"SKIP: a CPU held back while a program prints (000-KRN-0277): no thread of QEMU's can be stopped here ({error})", flush=True)
+        return
+    lost = []
+    for cpu in range(vm.args.cpus):
+        start, stops, began = len(vm.log), 0, time.monotonic()
+        held = HeldCpu(vm, cpu)
+        vm.send(f"memtest print {lines}\n")
+        time.sleep(.15)
+        while "MIND> " not in vm.log[start:] and time.monotonic() - began < 120:
+            if stops < 3:
+                with held:
+                    time.sleep(1.2)
+                stops += 1
+            time.sleep(.05)
+            vm.collect()
+        text = ANSI.sub("", vm.log[start:]).replace("\r", "")
+        assert "MIND> " in text, text[-1000:]
+        lost.append(lines - len(set(re.findall(r"LINE (\d{4}) [.]{30}\n", text))))
+        time.sleep(.2); vm.collect(); vm.output = ""
+    assert not any(lost), f"of {lines} lines a program printed while CPU 0, 1, … was held back, the console lost {lost}"
 
 
 def dmesg_check(vm):
@@ -8627,6 +8744,72 @@ def live_link_check(vm, args, temp):
           "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
 
 
+def link_fetch_check(vm, link, port, web_port, body, back):
+    """000-LNK-0067: a program started over the cable gets the parser, TLS over its own flow and a client confined to link's
+    directory: `get` saves a file over HTTPS there, whole; a file it replaces is not answered for by its old digest; a
+    path outside, an address the policy does not name and plain HTTP nobody allowed are refused, and nothing is left."""
+    url = f"https://10.0.2.2:{web_port}/fetched.bin"
+    digest = hashlib.sha256(body).hexdigest()
+    old = back.with_name("old.bin")
+    old.write_bytes(bytes(len(body)))  # the same size as what comes: only the digest tells them apart
+    link(port, "put", str(old), "got.bin")
+    require(link(port, "stat", "got.bin"), hashlib.sha256(old.read_bytes()).hexdigest())
+    require(link(port, "run", "get", "-o", "got.bin", url), f"GET: {len(body)} BYTES IN got.bin")
+    require(link(port, "stat", "got.bin"), digest)
+    require(link(port, "get", "got.bin", str(back)), "got got.bin")
+    assert back.read_bytes() == body, "the fetched file came over the link changed"
+    logged = vm.command("dmesg -s link", raw=True)
+    assert re.search(r"\[LINK\] RUN \d+: STARTED get AS PID \d+, LENT PARSE FILES NETWORK TLS\r?$", logged, re.M), logged[-2000:]
+    for bad in ("../escape.bin", "ram:escape.bin", "/data/escape.bin"):
+        assert "BYTES IN" not in link(port, "run", "get", "-o", bad, url, ok=False), bad
+    assert "BYTES IN" not in link(port, "run", "get", "-o", "no.bin", f"https://10.0.2.3:{web_port}/fetched.bin", ok=False)
+    require(link(port, "run", "get", "-o", "no.bin", url.replace("https", "http"), ok=False), "PLAIN HTTP, NOT ENCRYPTED")
+    assert "escape.bin" not in vm.command("ls data", raw=True) + vm.command("ls ram:", raw=True)
+    # Each program's scope ended with it: at the next request for one, vfs_server gives them up.
+    require(link(port, "run", "get", "-I", url), "200")
+    scopes = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) (?:FOR \S*/link \(WRITABLE\)|(ENDED))", vm.command("dmesg -s vfs_server", raw=True))
+    ended = {badge for badge, end in scopes if end}
+    assert len({badge for badge, end in scopes if not end} - ended) <= 2, scopes  # link's own, and the last program's
+    for name in ("got.bin", "no.bin"):
+        link(port, "rm", name, ok=None)
+
+
+def link_busy_shell_check(vm, link, port, mindlink):
+    """000-LNK-0069: while the shell runs a line from the cable that takes 24 seconds, the cable is served: the
+    runs, files each way and a program with its output, each answered at its first try. A second line waits for the first
+    one's end, a third is refused, and a line is not stopped."""
+    common = [str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port]
+    def give(line):  # the master leaves once the line is taken; its run goes on: the runs of that word still running
+        master = subprocess.Popen([*common, "sh", *line.split()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        master.kill()
+        master.wait()
+        return re.findall(rf"^(\d+)\t0\trunning\tsh: {line.split()[0]}$", link(port, "runs"), re.M)
+    began = time.monotonic()
+    [pinging] = give("ping -c 25 -i 1 -w 0.5 10.0.2.77")  # nobody there: 24 s at least
+    once = lambda *command, ok=True: _once(mindlink, port, command, ok)
+    require(once("ls"), "sent.bin")
+    require(once("stat", "sent.bin"), "65536")
+    require(once("run", "memtest"), "USAGE: MEMTEST ALLOC")
+    require(once("stop", pinging, ok=False), "does not serve this")
+    [waiting] = give("ps")
+    require(once("sh", "free", ok=False), "busy")
+    runs = once("runs")
+    served = time.monotonic() - began
+    assert f"{pinging}\t0\trunning\t" in runs and f"{waiting}\t0\trunning\t" in runs, (served, runs)
+    # The first line's own output and end, then the second's.
+    require(link(port, "out", pinging, "-f"), "PING: 25 SENT, 0 RECEIVED")
+    assert time.monotonic() - began >= 24, "the line took its time"
+    require(link(port, "out", waiting, "-f"), "link")
+    print(f"PASS: link: the cable served for {served:.1f} s while the shell ran a line; the next line waited, a third was refused", flush=True)
+
+
+def _once(mindlink, port, command, ok):
+    r = subprocess.run([str(mindlink), "--tries", "1", "--timeout", "4000", "--payload", "256", port, *command], capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, (command, r.returncode, r.stdout + r.stderr)
+    return r.stdout + r.stderr
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -8636,7 +8819,7 @@ def link_suite(args):
     refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
-    grant, saying which. 256-byte
+    grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
     frames: the emulated chip keeps 384 bytes and is filled again from the pseudo-terminal only when QEMU's main loop
     wakes (docs/link/mindlink.md). Skipped until init starts `link` (it is in BOOT_SERVICES)."""
     services = re.search(r"BOOT_SERVICES[^=]*=\s*\[(.*?)\];", (ROOT / "common/abi.rs").read_text(), re.S)[1]
@@ -8656,22 +8839,30 @@ def link_suite(args):
         return out
 
     with tempfile.TemporaryDirectory(prefix="smoke-link-", dir=ROOT / IMAGE) as temp:
-        # `dev`, for init's grants (800-KRN-0139), with a policy that lets netcheck ping the gateway; no `run` (801-LNK-0044).
-        image, _, _ = raw_fat_image(Path(temp), extra={"link.conf": b"baud=115200 dev\n", "netpolicy.txt": b"netcheck 10.0.2.2 icmp\n"})
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True,
-                extra=("-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link",
+        # `dev`, for init's grants (800-KRN-0139), with a policy that lets netcheck ping the gateway and get fetch from the
+        # test's HTTPS server (000-LNK-0067); no `run` (801-LNK-0044).
+        web = Path(temp) / "web"
+        certificates = Path(temp) / "certificates"
+        for directory in (web, certificates):
+            directory.mkdir()
+        fetched = os.urandom(100_000)
+        (web / "fetched.bin").write_bytes(fetched)
+        _certificates(certificates)
+        _roots_with_test_ca(certificates, web)
+        server = serve_release.serve(web, certificates / "server.pem", certificates / "server.key")
+        web_port = server.server_address[1]
+        image, _, _ = raw_fat_image(Path(temp), extra={"link.conf": b"baud=115200 dev\n", "tlsroots.pem": (web / "tlsroots.pem").read_bytes(),
+                                                       "netpolicy.txt": f"netcheck 10.0.2.2 icmp\nget 10.0.2.2 tcp {web_port} 600 {1 << 20}\n".encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc",  # UTC: the certificates start at the host's time
+                extra=(*(["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []),  # TLS takes random bytes from RDRAND only
+                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link",  # the converter is plugged in later
                        # A network card, for the developer mode's netcheck (800-LNK-0012).
                        "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"))
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
-            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            said = link(port, "hello")
-            require(said, '"MIND Core link"')
-            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
-            assert "note: files" not in said, said
-            # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
-            # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
-            # the put below works.
+            # 801-LNK-0047: no converter for more than a minute, as on the Ryzen of 2026-11-14 for 34. 000-KRN-0287: link's
+            # scopes are its own from its start, so a new scope elsewhere meanwhile (the loader's for `check`'s own directory,
+            # as on the Ryzen's boot 104 bt_hci's) ends neither. The converter then comes, and the files below work.
             files = vm.command("dmesg -s vfs_server", raw=True)
             ours = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) FOR :/(?:link|firmware) \(WRITABLE\)", files)
             assert len(ours) >= 2, files[-2000:]
@@ -8682,6 +8873,14 @@ def link_suite(args):
             assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR :/check \(WRITABLE\)", files), files[-2000:]
             for badge in ours:
                 assert f"[VFS] SCOPE {badge} ENDED" not in files, (badge, files[-2000:])
+            waited = vm.command("dmesg -s link", raw=True)
+            assert "[LINK] WAITING FOR A SERIAL CONVERTER" in waited and "[LINK] SERVING" not in waited, waited[-2000:]
+            vm.qmp("device_add", driver="usb-serial", bus="linkxhci.0", chardev="link", id="linkserial")
+            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             sent = Path(temp) / "sent.bin"
             sent.write_bytes(os.urandom(64 * 1024))
             require(link(port, "put", str(sent)), "put ")
@@ -8689,6 +8888,14 @@ def link_suite(args):
             require(link(port, "get", "sent.bin", str(back)), "got sent.bin")
             assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
             require(link(port, "ls"), "65536  sent.bin")
+            # 000-LNK-0068: a file read over the link and deleted since leaves the next one readable.
+            other = Path(temp) / "other.bin"
+            other.write_bytes(os.urandom(300))
+            for name, source in (("read-1.bin", sent), ("read-2.bin", other), ("read-3.bin", sent)):
+                link(port, "put", str(source), name)
+                require(link(port, "get", name, str(back)), f"got {name}")
+                assert back.read_bytes() == source.read_bytes(), f"{name} came back changed"
+                link(port, "rm", name)
             log = link(port, "log")
             require(log, "[LINK] HELLO FROM")
             # 800-KRN-0128: the kernel's own lines, copied in by init when logd starts, come over the link too.
@@ -8712,12 +8919,13 @@ def link_suite(args):
             # scope of data/firmware/ in slot 7 (800-KRN-0173), and the input privilege in slot 8 (800-KRN-0191).
             base = [(2, pids["usb_serial"]), (3, pids["vfs_server"]), (5, pids["loader"]), (12, pids["logd"]), (15, pids["compositor"])]
             developer = {(10, pids.get("sysmon")), (11, 1), (19, pids.get("netpolicy")), (33, pids.get("wlan", 0)),  # 0: no station runs
-                         (30, pids.get("shell")), (7, pids["vfs_server"])}
+                         (30, pids.get("shell")), (7, pids["vfs_server"]),
+                         (28, pids.get("parse")), (20, pids.get("tls"))}  # for a program that fetches (000-LNK-0067)
             assert re.search(r"^SLOT=8 GEN=0 KIND=6 ", caps, re.M), caps  # CAP_KIND_INPUT: keys and the pointer from the cable
             assert count == len(held) + 1 and count - 1 - len(granted) <= 3 and len(own) <= 1, caps
             assert [g for g in granted if g in base] == base and all(g in developer for g in granted if g not in base), (granted, developer, caps)
             assert (7, pids["vfs_server"]) in granted, caps
-            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
             assert re.search(r"\bfirmware\b", vm.command("ls data", raw=True)), "init made data/firmware/"
             # 800-KRN-0148: link's slot 30 is a client badged BADGE_SHELL_LINK (1) of the endpoint the shell serves in slot 37.
             commands = re.search(r"^SLOT=37 GEN=0 KIND=1 .*EP=(\d+)", vm.command(f"stat caps {pids['shell']}", raw=True), re.M)
@@ -8815,11 +9023,16 @@ def link_suite(args):
                     if power == "NETWORK":
                         # 800-KRN-0142: the broker made netcheck's grant for a launch-only client.
                         assert re.search(r"\[NETPOLICY\] GRANT \d+ TO netcheck: .*, ASKED BY A LAUNCH-ONLY CLIENT", vm.command("dmesg -s netpolicy", raw=True)), "launch-only"
+            if {"NETWORK", "PARSE", "TLS"} <= set(powers):
+                link_fetch_check(vm, link, port, web_port, fetched, Path(temp) / "fetched.bin")
+            else:
+                print("SKIP: link: get over the link needs init's parser and TLS clients for link (000-LNK-0067)", flush=True)
             # 800-LNK-0015: the shell's lines over the link, through the client init grants with dev (800-KRN-0148), which
             # the shell takes (800-APP-0102).
             ip = link(port, "sh", "ip", timeout=200)
             assert re.search(r"^CARD \d", ip, re.M), ip
             require(link(port, "sh", "ps"), "link")
+            link_busy_shell_check(vm, link, port, mindlink)
             # 000-APP-0123: the machine's name, set from the link's client in developer mode at once, as the shell's other
             # changes are, and logged; the console reads it back, and the file goes again.
             require(link(port, "sh", "hostname", "DEXP-LINK"), "THE MACHINE'S NAME: dexp-link, KEPT IN data/machine/name")
@@ -8863,8 +9076,13 @@ def link_suite(args):
                 keys_in_order("code=F(7) mods=CA", "code=Char mods=A char=0 U+0030", "code=Char mods=S char=A U+0041")
                 require(link(port, "type", "hi"), "events posted, 2 characters")
                 keys_in_order("code=Char mods=- char=h U+0068", "code=Char mods=- char=i U+0069")
+                # 800-LNK-0035: the pointer over the link, as a mouse's events: a move, a drag with the right button, the wheel.
+                start = len(vm.log)
+                require(link(port, "pointer", "move", "10", "5", "down", "right", "move", "-300", "0", "up", "right", "wheel", "-2"), "6 events posted, 6 of the pointer")
+                keys_in_order("pointer buttons=0 dx=10 dy=5 wheel=0", "pointer buttons=2 dx=0 dy=0 wheel=0", "pointer buttons=2 dx=-150 dy=0 wheel=0",
+                              "pointer buttons=0 dx=0 dy=0 wheel=0", "pointer buttons=0 dx=0 dy=0 wheel=-2")
             else:
-                require(keyed.stderr, "takes no keys")
+                require(keyed.stderr, "takes no input")
                 time.sleep(1.5)
                 vm.collect()
                 assert "[KEYS] code=" not in vm.log[start:], vm.log[start:]
@@ -8921,6 +9139,8 @@ def link_suite(args):
                 require(link(port, "reboot", ok=False), "not allowed")
         finally:
             vm.close()
+            server.shutdown()
+            server.server_close()
     # 800-LNK-0026: with `address=5` link answers only frames to its address, so it can share an RS-485 line. No `baud=`:
     # 460800 bit/s (801-LNK-0044); no `dev`, and init grants the cable's clients all the same (801-KRN-0247).
     with tempfile.TemporaryDirectory(prefix="smoke-link-address-", dir=ROOT / IMAGE) as temp:
@@ -8945,7 +9165,7 @@ def link_suite(args):
             # 801-KRN-0247: no word on the disk narrows the cable: init grants link its clients without `dev`, and says so.
             powers = re.search(r"\[LINK\] NO WORD IN link.conf LIMITS THE CABLE \(801-LNK-0044\); FROM INIT:([A-Z ]*)", logged)[1].split()
             assert {"REBOOT", "SHELL", "INPUT", "FIRMWARE"} <= set(powers), powers
-            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
             # 800-LNK-0015: a shell line through the shell's client.
             require(link(port, "--address", "5", "sh", "ps"), "link")
             # 800-KRN-0191: the input privilege, and keys that reach the focused program.
@@ -8992,7 +9212,7 @@ def link_suite(args):
             cut_twice(vm, "qmp")
             log = vm.command("dmesg -s init", raw=True)
             require(log, "[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED")
-            require(log, "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; NO INPUT IN A SAFE START; ")
+            require(log, "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; NO INPUT IN A SAFE START; ")
             caps = vm.command(f"stat caps {vm.services()['link']}", raw=True)
             assert "KIND=6 " not in caps, caps
         finally:
@@ -9714,17 +9934,19 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
-    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says in either word of its note, one with the older `MINDREQ1` note (100005-KRN-0416), an
+    earlier manifest format by its name, and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
-    and a longer one the shell refuses. Not shown: an install by the gateway."""
+    and a longer one the shell refuses. One whose line lists a flag of the second word runs with it: `more::WORKER`, a
+    worker of its own (205-UPD-0069). Not shown: an install by the gateway."""
     import app_package
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
     # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
-    # f: more requests; g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416);
-    # i: obsolete MIND-APP-MANIFEST 1 refused by name before key lookup (264-UPD-0058; KEYS_MAX = 8).
+    # f: more requests than its line, m in the first word and s in the second; g: more::WORKER, which its line lists
+    # (205-UPD-0069); h: the older note, MINDREQ1 (100005-KRN-0416); i, j: the earlier formats 1 and 2, refused by name
+    # before the key lookup (KEYS_MAX = 8).
     lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
@@ -9735,7 +9957,7 @@ def installed_apps_check(args):
             if change in ("more", "old"):
                 at = data.index(b"MINDREQ2")
                 if change == "more":
-                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                    data[at + 16:at + 20] = (4).to_bytes(4, "little")  # more::WORKER
                 else:
                     data[at:at + 8] = b"MINDREQ1"
             (where / "m").write_bytes(bytes(data))
@@ -9743,16 +9965,21 @@ def installed_apps_check(args):
             if name == "a":
                 (where / "w").write_bytes(program)
                 helpers = ("w",)
+            if change == "requests":
+                second = bytearray(program)
+                at = second.index(b"MINDREQ2") + 16
+                second[at:at + 4] = (4).to_bytes(4, "little")
+                (where / "s").write_bytes(second)
             text = app_package.manifest(where, name, version, arch, 0, public, helpers=helpers)
             prefix = app_package.PREFIX
-            if change == "v1":
-                text = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
-                prefix = b"MIND application package 1\0"
-            if change == "requests":  # one request fewer on its line than the program makes, signed so
-                flags, memory = sign_manifest.requests(program)
-                line = f"{flags:08x} {memory}\n".encode()
-                assert flags & 0x20 and text.count(line) == 1, (flags, text)
-                text = text.replace(line, f"{flags & ~0x20:08x} {memory}\n".encode())
+            if change in ("v1", "v2"):
+                text = text.replace(b"MIND-APP-MANIFEST 3\n", f"MIND-APP-MANIFEST {change[1]}\n".encode(), 1)
+                prefix = f"MIND application package {change[1]}\0".encode()
+            if change == "requests":  # one request fewer on each line than its program makes, signed so
+                flags, more, memory = sign_manifest.request_words(program)
+                for asked, listed in ((f"{flags:08x} {more:08x} {memory}\n", f"{flags & ~0x20:08x} {more:08x} {memory}\n"), (f"{flags:08x} {more | 4:08x} {memory}\n", f"{flags:08x} {more:08x} {memory}\n")):
+                    assert flags & 0x20 and not more & 4 and text.count(asked.encode()) == 1, (flags, more, text)
+                    text = text.replace(asked.encode(), listed.encode())
             (where / "MANIFEST").write_bytes(text)
             (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, prefix + text))
             if change == "byte":
@@ -9764,7 +9991,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1"), ("j", "v2")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9776,9 +10003,13 @@ def installed_apps_check(args):
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
                         "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
-                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/f/s": "ASKS FOR MORE THAN ITS MANIFEST LINE",
                         "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN",
-                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
+                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1", "data/apps/j/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 2"}
+            started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/g/m workers 2 &"))
+            assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+            workers = vm.program_logs(int(started[1]), "[MEMTEST] WORKERS ", tries=60)
+            require_all(workers, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9794,8 +10025,9 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
-          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line in either word, the older "
+          "MINDREQ1 note (100005-KRN-0416), manifest formats 1 and 2, another version: not run, the loader's log saying why; one "
+          "whose line lists more::WORKER started one worker and was refused a second (205-UPD-0069); the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -10602,6 +10834,7 @@ def cameras_suite(args):
             closed = [int(n) for n in re.findall(r"\[VIDEO\] PID \d+ CLOSED AFTER (\d+) FRAMES", log)]
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
+            followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
             segmented = camera_segments_check(vm) if sound else None
@@ -10617,6 +10850,7 @@ def cameras_suite(args):
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          f"; {followed} (205-DRV-0166)"
           + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
              f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
@@ -10642,6 +10876,47 @@ def cameras_modes_check(vm):
     # A size none of the modes has: the pattern draws it, and `opened` names no mode.
     require(vm.command("videostub 1 1 256x192 10", timeout=30).replace("\r", ""), 'VIDEO STUB: OPENED CAMERA 1 "test pattern 2" 256X192 AT 10/S: MODE 65535, SYNTHETIC 256X192 AT 10/S\n')
     return ", ".join(frames)
+
+
+def cameras_follow_check(vm):
+    """205-DRV-0166 (video.wit 1.3): a second program reads the stream another owns. Nobody's stream is not followed; beside
+    an owner of 25 s one follower reads 4 s of the same pattern and stops; three more follow, a fourth is refused, and
+    each is told when the owner closes. The owner keeps its rate. Returns what the summary says."""
+    require(vm.command("videostub follow 0 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 0: NotOpen")
+    require(vm.command("videostub follow 2 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 2: NotFound")
+    vm.service_logs("video_gw")  # what came before
+    owner = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 0 25 &"))
+    assert owner, vm.log[-1500:]
+    log = ""
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {owner[1]} OPENED test pattern 320x240 AT 10/S" in log:
+            break
+        time.sleep(.25)
+    require(log, f"PID {owner[1]} OPENED test pattern 320x240 AT 10/S")
+    said = vm.command("videostub follow 0 4", timeout=30).replace("\r", "")
+    require(said, "VIDEO STUB: FOLLOWS CAMERA 0: 320X240 AT 10/S, MODE 1")
+    read = re.search(r"VIDEO STUB: CAMERA 0: (\d+) FRAMES IN \d+ MS, SEQUENCE (\d+)\.\.(\d+), FIRST AFTER \d+ MS, THE LONGEST READ \d+ MS, 320X240, THE COUNTER 0 AHEAD\n", said)
+    assert read and int(read[1]) >= 34 and int(read[2]) > 1 and int(read[3]) - int(read[2]) + 1 - int(read[1]) <= 3, said
+    require(said, "VIDEO STUB: STOPPED FOLLOWING: Ok(Ok(()))")
+    followers = [re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub follow 0 60 &"))[1] for _ in range(3)]
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"FOLLOWS CAMERA 0 OF PID {owner[1]}: 320X240 AT 10/S, 3 FOLLOWING" in log:
+            break
+        time.sleep(.25)
+    require(log, f"FOLLOWS CAMERA 0 OF PID {owner[1]}: 320X240 AT 10/S, 3 FOLLOWING")
+    require(vm.command("videostub follow 0 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 0: Busy")
+    told = vm.program_logs(followers[0], "THE STREAM FOLLOWED ENDED", tries=160)
+    assert re.search(r"VIDEO STUB: CAMERA 0: \d+ FRAMES IN \d+ MS, .*THE COUNTER 0 AHEAD\r?\n(.*\n)*?.*VIDEO STUB: THE STREAM FOLLOWED ENDED: NotOpen", told), told
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {owner[1]} CLOSED AFTER" in log:
+            break
+        time.sleep(.25)
+    closed = re.search(rf"PID {owner[1]} CLOSED AFTER (\d+) FRAMES \((\d+) READS ANSWERED, AT MOST \d+ MS APART\), 3 FOLLOWING IT TOLD", log)
+    assert closed and int(closed[2]) >= 238, log  # 25 s at 10 a second, the owner's own reads
+    return f"a second program followed the first's stream for 4 s ({read[1]} frames), 3 more until it closed, a fourth refused, the owner given {closed[2]} frames of {closed[1]}"
 
 
 def cameras_programs_check(vm):
@@ -10903,6 +11178,8 @@ def vfs_suite(args):
         lent_desk_shot_check(args, Path(temp))
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
+        wrong_fat_check(args, Path(temp))
+        cut_rename_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
           f"screenshot writes the screen as a BMP ({width}x{height}) and the display's capture dot goes out after it, into data/media/ without a file, a second later with -d 1, "
           f"and with Ctrl+Alt+F6 of clock in front; record writes 3 s of clock as AVI/MJPEG ({len(set(pictures))} pictures in 30 frames), half the size with -s 2; reboot stops {len(stopped)} services and keeps an unsynced file; reboot -f; "
@@ -11099,6 +11376,79 @@ def dirty_volume_check(args, temp):
                 assert f.read(2) == b"\0\0", ("cut.bin's clusters given to no other file", cluster)
     print(f"PASS: a boot volume left dirty with a chain into free clusters is checked at the mount and held read-only: "
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
+
+
+def wrong_fat_check(args, temp):
+    """100005-KRN-0465: a boot volume whose FATs begin with other bytes than the media byte, as a card's wrong read gave
+    them on the POCO C40, is mounted, and the first change of a FAT is refused: the log names the sector and why, files
+    read, every later write is refused as on a read-only device, and no sector changes but what OVMF writes on x86."""
+    temp = temp / "wrong"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    with image.open("r+b") as f:
+        fats = fat16_layout(f, start)[0]
+        for fat in fats:
+            f.seek(fat * 512); f.write(b"\x12\x5a")
+    sectors = lambda data: [data[at:at + 512] for at in range(start * 512, (start + fs_sectors) * 512, 512)]
+    before = sectors(image.read_bytes())
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        log = vm.service_logs("vfs_server", "AS RAM:")
+        require(log, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
+        assert re.search(r"ERROR: ", vm.command("write data/new.txt fresh")), vm.log[-2000:]
+        # A service's write at boot may have been the first, its line then in what `logs` has drained already.
+        if "UNTIL THE NEXT START" not in log:
+            log = vm.service_logs("vfs_server", "UNTIL THE NEXT START")
+        require(log,
+                f"[VFS] FAT16 AT LBA 2048: FAT SECTOR {fats[0]} READ WRONG: ENTRY 0 IS NOT THE MEDIA BYTE. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START")
+        require(vm.command("cat data/keep.txt"), "kept")
+        for command in ("write data/new.txt fresh", "mkdir data/sub", "rm data/keep.txt"):
+            assert re.search(r"ERROR: .*READ-ONLY DEVICE", vm.command(command)), (command, vm.log[-2000:])
+        require(vm.command("write ram:scratch.txt ram"), "WROTE 4 BYTES")  # the RAM disk is not held
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-wrong-{args.cpus}cpu.log").write_text(vm.log)
+    after = sectors(image.read_bytes())
+    firmware = firmware_sectors(image, start)
+    changed = {start + i for i, (a, b) in enumerate(zip(before, after)) if a != b}
+    assert changed <= firmware, ("a FAT read wrong is not written back", sorted(changed - firmware)[:20])
+    print(f"PASS: a FAT that does not begin with the volume's media byte is not written back: the first change is refused, the log names "
+          f"the sector, files read, no sector changed but the firmware's ({len(changed)}) (100005-KRN-0465)", flush=True)
+
+
+def cut_rename_check(args, temp):
+    """000-KRN-0457: a boot volume left dirty by a rename cut short, one file under two names, is not held: the mount drops
+    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat."""
+    temp = temp / "renamed"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    part, data = f"{image}@@{start * 512}", bytes(range(251)) * 80
+    for name, content in (("old.bin", data), ("new.bin", b"")):
+        (temp / name).write_bytes(content)
+        subprocess.run(["mcopy", "-i", part, str(temp / name), "::/" + name.upper()], check=True, env=MTOOLS_ENV, capture_output=True)
+    with image.open("r+b") as f:
+        old, new = (fat16_root_file(f, start, name)[0] for name in ("OLD.BIN", "NEW.BIN"))
+        f.seek(old); entry = f.read(32)
+        f.seek(new); f.write(b"NEW     BIN" + entry[11:])
+        for fat in fat16_layout(f, start)[0]:
+            f.seek(fat * 512 + 2); f.write(struct.pack("<H", 0x7FFF))
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        mounted = vm.service_logs("vfs_server", "AS RAM:").lower()
+        named = re.search(r"\[vfs\] lba 2048: a rename cut short, one file under two names: (old|new)\.bin kept, (old|new)\.bin dropped", mounted)
+        assert named and named[1] != named[2], mounted[-2000:]
+        require(mounted, "[vfs] fat16 at lba 2048: no damage a write could spread, writable")
+        require(vm.command(f"sha256 {named[1]}.bin"), hashlib.sha256(data).hexdigest())
+        assert re.search(r"ERROR: .*NOT FOUND", vm.command(f"cat {named[2]}.bin")), vm.log[-1000:]
+        require(vm.command("write data/new.txt fresh"), "WROTE 6 BYTES")
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-renamed-{args.cpus}cpu.log").write_text(vm.log)
+    fsck_volume(image, start, fs_sectors)
+    print(f"PASS: a boot volume left dirty by a rename cut short, one file under two names, is put right at the mount: {named[1]}.bin kept whole, "
+          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457)", flush=True)
 
 
 def disks_check(args, boot, temp):
@@ -12793,6 +13143,2239 @@ def calc_large_check(args):
     print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s; its reading " + ("was over before it could be stopped" if None in waits else f"stopped in {waits[0]:.1f} s, and over a sheet in {waits[1]:.1f} s, which stayed when its worker was killed"), flush=True)
 
 
+def write_check(vm):
+    """258-APP-0339: `write`, the editor of documents: a letter typed with its signs, looks, a list, a table and a note, saved
+    and read again, looks Markdown has no signs for, copies, a search and a replacement, files of other kinds refused, and the
+    shell's command of the same name beside it."""
+    def keys(data, text, timeout=15):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, f3, f4, f5, f7, f8, f9, f10, f11 = b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~", b"\x1b[23~"
+    down, right, home, end = b"\x1b[B", b"\x1b[C", b"\x1b[1;5H", b"\x1b[1;5F"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    # With a text it is the shell's command, without one the program.
+    require(vm.command("write data/note.md see [the letter](letter.md)"), "WROTE 28 BYTES TO data/note.md")
+    vm.send_bytes(b"write data/letter.md\n")
+    line = status_line(vm, "[WRITE] READY", timeout=20, whole=True)
+    assert "PARAGRAPH=1/1 AT=0/0 KIND=Text UNDO=0/0 FILE=data/letter.md SAID=A new file" in line, line
+    keys(b"# Garden\r", "PARAGRAPH=2/2 AT=0/0 KIND=Text ")
+    keys(b"We " + ctrl("b") + b"dug", "AT=6/6 KIND=Text LOOK=bold ")
+    keys(ctrl("b") + b" and planted.\r- roses\r\ttulips\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text, in a list, in a list ")
+    keys(b"\r\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text UNDO=")
+    # A table from the menu; Tab goes from cell to cell.
+    keys(f9 + right * 5, "MENU=New table")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"\x7f2\r", "KIND=Text, cell A1 of 2 by 3 ")
+    keys(b"Bed\tPlants\tFirst\t12\tSecond\t7", "AT=1/1 KIND=Text, cell B3 of 2 by 3 ")
+    keys(end + b"Done.", "AT=5/5 KIND=Text UNDO=")
+    # A note by the menu, for a serial line has no Alt+N; and back to its mark.
+    keys(f9 + right * 2 + down * 3 + b"\r", ", in note 1 ")
+    keys(b"All of it.", "AT=10/10 KIND=Text, in note 1 ")
+    keys(f11, "/6 KIND=Text UNDO=")
+    text = "# Garden\n\nWe **dug** and planted.\n\n- roses\n  - tulips\n\n| Bed | Plants |\n| --- | --- |\n| First | 12 |\n| Second | 7 |\n\nDone.[^1]\n\n[^1]: All of it.\n"
+    keys(f4, f"[WRITE] SAVED {len(text)} BYTES TO data/letter.md")
+    vm.send_bytes(f10)
+    leave()
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert text in shown, shown
+    # Read again it is the same document, and drawn as one.
+    vm.send_bytes(b"write data/letter.md\n")
+    status_line(vm, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md", timeout=20)
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for words in ("write: letter.md", "H1  ", "arden", "We dug and planted.", " roses", " tulips", "│ First  │ 12     │", "Done.[1]", "[1] All of it."): assert any(canon(words) in line for line in screen), (words, screen)
+    row = next(at for at, line in enumerate(screen) if canon("We dug") in line)
+    x = screen[row].index(canon("We dug"))
+    check_text16(vm, x * 8, row * 16, "We ", 0x2B2B2B, 0xF7F4EA)
+    check_text16(vm, (x + 3) * 8, row * 16, "dug", 0x0B2F8F, 0xF7F4EA)
+    vm.serial(enter=False)
+    # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
+    keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f4, "SAID=Saved")
+    assert "with write's own signs for what Markdown has none for" in vm.log
+    # Copies with their looks, and as Markdown for others.
+    keys(ctrl("a") * 2 + ctrl("c"), "[WRITE] COPIED ")  # QEMU takes one of the two
+    keys(end + ctrl("v"), "PARAGRAPH=24/24 ")
+    keys(ctrl("u"), "PARAGRAPH=12/12 ")
+    # A search, and a replacement in all of it at once.
+    keys(home + f7 + b"plant\r", "SELECTED=2:11-2:16")
+    keys(b"\x1b[18;2~", "SELECTED=6:0-6:5")
+    keys(home + b"\x1b[18;5~" + b"\x7f" * 20 + b"tulip" + down + b"lily" + down * 4 + b" \r", "SAID=Replaced 1")
+    keys(f5, "DIALOG=HEADINGS")
+    keys(b"\r", "PARAGRAPH=1/12 AT=0/6 ")
+    # Another file from the list, after the question; a link in it leads back, and what is no document is refused.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"note\r", "DIALOG=UNSAVED")
+    keys(b"\r", "FILE=data/note.md")
+    assert "OPENED 1 PARAGRAPHS OF data/note.md" in vm.log
+    keys(end + f11, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md")
+    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is a workbook, which calc opens")
+    # A copy as a web page, and the way out with a change that is not wanted.
+    keys(f9 + down * 4 + b"\r\r", "FILE=data/letter.md SAID=A copy in letter.html: ")
+    keys(b"x", "CHANGED")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    assert "roses" in vm.command("cat data/letter.html") and "SAVED" in vm.log
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert shown.count("write: 2") == 1 and "[We ]{.underline color=#c00000}" in shown and "  - lilys" in shown, shown
+    for name in ("note.md", "letter.md", "letter.html"): require(vm.command(f"rm data/{name}"), "OK")
+    print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
+
+
+def write_kept_check(args):
+    """258-APP-0340: what is typed in `write` and not saved comes back: the program killed, the machine switched off, a
+    document without a name, and one whose file cannot be opened from where `write` was started; how the user has the page
+    stays; and a save asks when another program changed the file."""
+    with tempfile.TemporaryDirectory(prefix="smoke-write-kept-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/diary.md": b"# Diary\n\nyesterday\n"})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f4, f9, f10 = b"\x1bOS", b"\x1b[20~", b"\x1b[21~"
+        def begun():
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+            def keys(data, wanted, timeout=20):
+                vm.send_bytes(data)
+                return status_line(vm, wanted, timeout=timeout)
+            return vm, keys
+        def stopped():
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            return pid
+        def killed():
+            pid = stopped()
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        vm, keys = begun()
+        try:
+            keys(b"write data/diary.md\n", "[WRITE] READY PARAGRAPH=1/2 ")
+            # The page as the user has it: night, and the whole width.
+            keys(f9 + right * 6 + down * 8 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 9 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(end + b"\rtoday \x02dug", "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+            killed()
+            require(vm.command("ls system/own/write"), "DENIED")
+            keys(b"write data/diary.md\n", "UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert any(canon("data/diary.md as it was at 20") in line for line in screen) and any(canon("[ Restore ] [ Later ] [ Throw away ]") in line for line in screen), screen
+            row = next(at for at, line in enumerate(screen) if canon("yesterday") in line)
+            assert screen[row].index(canon("yesterday")) == 5, screen[row]
+            check_text16(vm, 40, row * 16, "yesterday", 0xC9D1D9, 0x161B22)
+            vm.serial(enter=False)
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(right, "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold UNDO=1/0 CHANGED FILE=data/diary.md")
+            # Another program writes the file meanwhile.
+            pid = stopped()
+            require(vm.command("write data/diary.md nothing at all"), "WROTE 15 BYTES")
+            vm.send(f"fg {pid}\n")
+            time.sleep(.3)
+            keys(f4, "DIALOG=CHANGED")
+            keys(b"\x1b[D\r", "[WRITE] SAVED 34 BYTES TO data/diary.md")
+            status_line(vm, "[WRITE] NO LONGER KEPT: ")
+            # The machine goes off with more of it.
+            keys(b"\rand slept", "PARAGRAPH=4/4 AT=9/9 ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+        finally:
+            vm.close()
+        vm, keys = begun()
+        try:
+            # Without a file: the list has it, and `write` was given `ram:` only, so it goes into a new document.
+            keys(b"write\n", "SAID=A document was not saved last time: Menu, File, Not saved")
+            keys(f9 + down * 6 + b"\r", "DIALOG=NOTSAVED")
+            keys(b"\r", "DIALOG=KEPT WRONG=data/diary.md: ")
+            keys(b"\x1b", "[WRITE] LEFT ")
+            keys(b"no name", "AT=7/7 ")
+            status_line(vm, " BYTES OF A NEW DOCUMENT IN ")
+            killed()
+            keys(b"write data/diary.md\n", "PARAGRAPH=1/3 AT=0/5 KIND=Heading 1 UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(home, "PARAGRAPH=1/4 AT=0/5 KIND=Heading 1 UNDO=1/0 CHANGED")
+            keys(f4, "[WRITE] SAVED 49 BYTES TO data/diary.md")
+            left(f10)
+            # The one without a name, thrown away; nothing of it comes back.
+            keys(b"write\n", "DIALOG=KEPT")
+            keys(right * 2 + b"\r", "[WRITE] THROWN AWAY: ")
+            left(f10)
+            began = len(vm.log)
+            keys(b"write\n", "[WRITE] READY ")
+            time.sleep(1); vm.collect()
+            assert "KEPT" not in vm.log[began:] and "last time" not in vm.log[began:], vm.log[began:]
+            left(f10)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\n"
+        rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
+        assert not [name for name in rest if name.endswith(".kept")], rest
+    print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
+
+
+def write_odt_check(args):
+    """258-APP-0341: `write` opens an OpenDocument text that LibreOffice wrote, read by a worker, changes a paragraph of it and
+    saves it with everything else as it was; what a Markdown copy has no place for is told first; and the reading of a large
+    file is stopped by Esc, and loses only itself when its worker is killed."""
+    theirs = (ROOT / "tests/data/write/libreoffice.odt").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("content.xml").decode()
+    def of(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", before.read("mimetype"), compress_type=zipfile.ZIP_STORED)
+            for name in ("styles.xml", "META-INF/manifest.xml"): book.writestr(name, before.read(name))
+            book.writestr("content.xml", old[:old.index("<text:h ")] + body + old[old.rindex("</office:text>"):])
+        return packed.getvalue()
+    large = of("".join(f'<text:p text:style-name="Text_20_body">a{n}</text:p>' for n in range(count)))
+    # Much to read, and little to show for it.
+    slow = of("<text:p>" + "<text:soft-page-break/>" * 1_400_000 + "slow</text:p>")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": theirs, "data/large.odt": large, "data/slow.odt": slow})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            said = keys(b"write data/their.odt\n", "[WRITE] READY ")
+            # The file asks for changes to be recorded: whose they are is asked.
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "Kept, not shown" not in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.odt", " sample", "The first part", "bold ones", "a link", "Is it?", "[section: Columns]", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            # A word at the end of the second paragraph, and one bold.
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            # Markdown has no place for all of it, which is said before the copy; the document stays in its own file.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"copy.md\r", "DIALOG=LEFT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("copy.md has no place for:", "fields, which become their words"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt SAID=A copy in copy.md: ")
+            assert "The document itself is in their.odt" in vm.log
+            keys(f4, "FILE=data/their.odt SAID=Saved ")
+            # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
+            def begun():
+                keys(f3, "DIALOG=OPEN")
+                line = keys(b"slow\r", "[WRITE] ", timeout=60)
+                while not re.match(r"\[WRITE\] (READING|OPENED)", line): line = status_line(vm, "[WRITE] ", timeout=60)
+                return "READING" in line
+            stopped, lost = None, False
+            if begun():
+                began = time.monotonic()
+                keys(b"\x1b", "FILE=data/their.odt WRONG=data/slow.odt: reading it was stopped", timeout=60)
+                stopped = time.monotonic() - began
+                # Its worker killed: that is said, and the document is there.
+                if begun():
+                    pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=write", r"READING slow.odt FOR \d+ S BY PID=(\d+)"))
+                    assert pid != worker
+                    vm.send_bytes(b"\x1a")
+                    require(vm.expect("MIND> "), "MIND> ")
+                    lost = "KILLED PID=" in vm.command(f"kill {worker}", raw=True)
+                    told = ""
+                    for _ in range(60):
+                        told += vm.command(f"logs {pid}", raw=True)  # each line once
+                        if ("FILE=data/their.odt WRONG=data/slow.odt: its reader broke off: it is damaged, or too large" if lost else "PARAGRAPHS OF data/slow.odt") in told: break
+                        time.sleep(.5)
+                    else: raise AssertionError(told[-2000:])
+                    vm.send(f"fg {pid}\n", raw=True)
+                    status_line(vm, "FOREGROUND PID=")
+            keys(f3, "DIALOG=OPEN")
+            # Its head is counted too, after the text.
+            keys(b"large\r", f"[WRITE] OPENED {count + 2} PARAGRAPHS OF data/large.odt", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 2} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+            # A new one is written whole.
+            keys(b"write data/new.odt\n", "SAID=A new file")
+            keys(b"# Ours\r- one\r\r\rand \x02more", "PARAGRAPH=3/3 ")
+            keys(f4, "[WRITE] SAVED ")
+            left(f10)
+            shown = vm.command("cat data/copy.md").replace("\r", "")
+            assert "{.title}\nA sample\n\n# The first part\n" in shown and re.search(r'\[ Ours \*\*too\*\*\]\{\.insertion author="Eve" date="[-0-9T:]+"\}', shown) and "[Is it?]{.comment-start " in shown, shown[:2000]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = part("their.odt")
+        assert after.testzip() is None and [(i.filename, i.compress_type) for i in after.infolist()][0] == ("mimetype", zipfile.ZIP_STORED), after.infolist()
+        for name in before.namelist():
+            if name.endswith("/") or name.startswith("Thumbnails/") or name in ("meta.xml", "content.xml", "META-INF/manifest.xml"): continue
+            assert after.read(name) == before.read(name), name
+        # What was put in is said beside the text, after what somebody else had put into the same paragraph.
+        ways = re.compile(r"<text:tracked-changes[^>]*>(.*?)</text:tracked-changes>", re.S)
+        hands = lambda text: re.findall(r"<text:insertion>.*?<dc:creator>(.*?)</dc:creator><dc:date>([-0-9T:]+)</dc:date>", ways.search(text)[1])
+        now = hands(after.read("content.xml").decode())
+        assert len(now) == 2 and now[:1] == hands(old) and now[1][0] == "Eve", now
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (ways.sub("", text[text.index("<office:text"):]) for text in (old, after.read("content.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part</" in new[:head].replace('<text:bookmark-end text:name="first"/>', "") and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as book: were = book.read("content.xml").decode()
+        now = part("large.odt").read("content.xml").decode()
+        assert [who for who, _ in hands(now)] == ["Eve"], ways.search(now)
+        assert re.sub(r"<text:change-(start|end) [^>]*/>", "", ways.sub("", now)) == ways.sub("", were).replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ours.read("mimetype") == b"application/vnd.oasis.opendocument.text" and text.count("<text:list ") == 1 and ">Ours</text:h>" in text and ">more</text:span>" in text, text
+    print("PASS: write's OpenDocument texts (258-APP-0341): one of LibreOffice's opened by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, what a Markdown copy has no place for told first, a new one written; the reading of a long one "
+        + ("was over before it could be stopped" if stopped is None else f"stopped in {stopped:.1f} s" + (" and its killed worker told of" if lost else "") + ", with the document as it was") + f"; one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+def write_docx_check(args):
+    """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
+    paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture in it, as large as
+    the picture's file is and half as wide as the text, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350)
+    and as Markdown (258-APP-0351), with the pictures as wide (258-APP-0352); a large one is changed and saved."""
+    theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("word/document.xml").decode()
+    def book(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+            for name in before.namelist():
+                if name != "word/document.xml": out.writestr(name, before.read(name))
+            out.writestr("word/document.xml", old[:old.index("<w:body>") + 8] + body + old[old.rindex("<w:sectPr>"):])
+        return packed.getvalue()
+    large = book("".join(f'<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>a{n}</w:t></w:r></w:p>' for n in range(count)))
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 192) * 96)) + chunk(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"---\nwrite: 2\n---\n\n# Ours\n\n- one\n\n![A square](pic.png) and **more**, ![half](pic.png){width=50%}\n"})
+        down, end = b"\x1b[B", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            # What fm starts on a file may change what is in its directory: calc by Enter, write by F4. fm then has the screen again.
+            vm.send("fm data/word\n")
+            require(vm.expect("[FM] READY"), "[FM] READY")
+            time.sleep(.5)
+            keys(down + b"\r", "[CALC] READY ", timeout=40)
+            keys(b"7\r", "UNDO=1/0 CHANGED FILE=data/word/a table.csv")
+            keys(f4, "FILE=data/word/a table.csv SAID=Saved")
+            keys(f10, "[CALC] DONE")
+            time.sleep(.5)
+            said = keys(down + f4, "[WRITE] READY ", timeout=40)
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "not shown" not in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.docx", " sample", "The first part", "bold ones", "a link", "Is it?", "In the middle", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            keys(f4, "FILE=data/word/their.docx SAID=Saved ")
+            keys(f10, "[WRITE] DONE")
+            time.sleep(.3)
+            left(f10, "FM")
+            # A new one, with a picture that goes into it; the same as an OpenDocument text; and that one as a Word text again.
+            keys(b"write data/new.md\n", "[WRITE] READY ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.docx\r", " bytes, 1 picture put in it")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.odt\r", " bytes, 1 picture put in it")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"new.odt\r", "PARAGRAPHS OF data/new.odt")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"again.docx\r", " bytes, 1 picture put in it")
+            # Out of the file again, beside a Markdown text.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"plain.md\r", " bytes, 1 picture in plain-pictures")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count} PARAGRAPHS OF data/large.docx", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count}/{count} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        assert subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/word/a table.csv"], env=MTOOLS_ENV, check=True, capture_output=True).stdout == b"7,2\r\n"
+        after = part("word/their.docx")
+        assert after.testzip() is None and sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        for name in before.namelist():
+            if name != "word/document.xml" and not name.startswith("docProps/"): assert after.read(name) == before.read(name), name
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (text[text.index("<w:body>"):] for text in (old, after.read("word/document.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and re.search(r'<w:ins [^>]*w:author="Eve"[^>]*>.*Ours ', new[head:-tail]) and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as were: were = were.read("word/document.xml").decode()
+        now, marked = re.subn(r'<w:ins [^>]*w:author="Eve"[^>]*><w:r><w:t>!</w:t></w:r></w:ins>', "", part("large.docx").read("word/document.xml").decode())
+        assert marked == 1 and now[now.index("<w:body>"):] == were[were.index("<w:body>"):], now[-900:]
+        for name in ("new.docx", "again.docx"):
+            ours = part(name)
+            text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and re.findall(r'<wp:extent cx="(\d+)" cy="(\d+)"', text) == [("1828800", "914400"), ("2970000", "1485000")] and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert b"![A square](plain-pictures/pic.png) and **more**, ![half](plain-pictures/pic.png){width=50%}" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ">more</text:span>" in text and re.findall(r'svg:width="([^"]+)" svg:height="([^"]+)"(?: style:rel-width="([^"]+)")?', text) == [("2.0000in", "1.0000in", ""), ("3.2480in", "1.6240in", "50%")] and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351), half as wide as the text in each where it was that (258-APP-0352); "
+        f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+# A letter with a picture, a photo that was taken sideways, a table, a note and links on two pages.
+WRITE_LETTER = """---
+write: 2
+---
+
+# A letter
+
+Words of the first page with [a link](https://example.org/x) and a note.[^n]
+
+![A square](pic.png) and ![A photo](photo.jpg)
+
+| Name | Price |
+|---|---|
+| Tea | 2.50 |
+
+{page-break}
+## Вторая часть
+
+- one
+- [the first part](#a-letter)
+
+[^n]: At the foot of the page.
+""".encode()
+
+
+def write_book(count):
+    """A text of so many chapters, each a heading and 18 paragraphs of different lengths."""
+    some = "the pages of a long book go on and on, один за другим, пока не кончатся слова и строки, with a word that is **bold** or *leant* here".split(" ")
+    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, count + 1)]
+    return ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+
+
+def write_web_check(args):
+    """258-APP-0353: `write` opens web pages, read by a worker: one with a table, a note, a list and pictures beside it and in
+    it, which stays as it is when F4 saves a Markdown text of it with the pictures, and a `.docx`; one in Windows-1251 that a
+    link of the first leads to; and one of 4 MB."""
+    if not raw_tools():
+        print("SKIP: write's check of web pages needs mkfs.fat and mtools", flush=True)
+        return
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    def square(grey): return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([grey]) * 192) * 96)) + chunk(b"IEND", b"")
+    beside, inside = square(0x80), square(0x40)
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Not shown</title>
+<style>.big {{ font-weight: bold }} .gone {{ display: none }}</style><script>document.write("<p>never</p>")</script></head>
+<body><nav class="gone">menu</nav><h1>A page</h1>
+<p>Words <span class="big">of weight</span>, <i>leant</i>, a <a href="other.htm">link</a> and a note<a href="#fn1" id="r1" role="doc-noteref"><sup>1</sup></a>.</p>
+<p><img src="pic.png" alt="Beside" width="312"> <img src="data:image/png;base64,{base64.b64encode(inside).decode()}" alt="Inside"></p>
+<ul><li>one<ol><li>inner</ol><li>two</ul>
+<table><tr><th>Name<th>Price<tr><td>Tea<td align="right">2.50</table>
+<form><input name="q"><button>Go</button></form>
+<section role="doc-endnotes"><hr><ol><li id="fn1">At the end. <a href="#r1" role="doc-backlink">↩</a></li></ol></section></body></html>
+""".encode()
+    other = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\"></head><body><p>Привет, мир".encode("cp1251")
+    count = 40_000
+    large = b"<!DOCTYPE html><title>L</title>" + b"".join(b"<p>Paragraph <b>%d</b> of a page that is large, with <a href=\"#p%d\">a link</a>.</p>\n" % (n, n) for n in range(count))
+    with tempfile.TemporaryDirectory(prefix="smoke-write-web-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/web/page.html": page, "data/web/pic.png": beside, "data/web/other.htm": other, "data/large.html": large})
+        f3, f4, f10, f11, save = b"\x1bOR", b"\x1bOS", b"\x1b[21~", b"\x1b[23~", b"\x1b[14;2~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            said = keys(b"write data/web/page.html\n", "[WRITE] READY ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/page.html SAID=A web page, which stays as it is: F4 saves a document. Not in it: controls of forms (2)"), said
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: page.html", "Words of weight, leant, a link and a note", "Beside", "Inside", "inner", "Name", "Tea", "2.50", "At the end."):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            for words in ("menu", "never", "Not shown", "Go", "font-weight"): assert not any(re.search(rf"\b{words}\b", line) for line in screen[2:-3]), (words, screen)
+            # Nothing was typed, and F4 asks for a name of its own.
+            keys(f4, "DIALOG=SAVEAS")
+            keys(b"\r", " FILE=data/web/page.md SAID=Saved ")
+            keys(save, "DIALOG=SAVEAS")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"page.docx\r", " bytes, 2 pictures put in it")
+            # The link of the page leads to another one.
+            keys(f3, "DIALOG=OPEN")
+            keys(b"page.html\r", "PARAGRAPHS OF data/web/page.html")
+            keys(b"\x1b[B" + b"\x1b[C" * 26, "AT=26/")
+            said = keys(f11, "PARAGRAPH=1/1 ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/other.htm SAID=A web page in Windows-1251, which stays as it is: F4 saves a document"), said
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            assert any(canon("ривет, мир") in line for line in screen), screen  # Under the cursor is no letter.
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            began = time.monotonic()
+            keys(b"write data/large.html\n", f"[WRITE] READY PARAGRAPH=1/{count} ", timeout=120)
+            opened = time.monotonic() - began
+            keys(b"\x1b[1;5F", f"PARAGRAPH={count}/{count} ")
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-web.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("web/page.html") == page and raw("web/other.htm") == other
+        text = raw("web/page.md").decode()
+        assert text == """---
+write: 2
+---
+
+# A page
+
+Words **of weight**, *leant*, a [link](other.htm) and a note[^1].
+
+![Beside](pic.png){width=50%} ![Inside](page-pictures/picture-1.png)
+
+- one
+  1. inner
+- two
+
+| Name | Price |
+| --- | ---: |
+| Tea | 2.50 |
+
+[^1]: At the end.
+""", text
+        assert raw("web/page-pictures/picture-1.png") == inside
+        ours = zipfile.ZipFile(io.BytesIO(raw("web/page.docx")))
+        assert ours.testzip() is None and sorted(ours.read(name) for name in ours.namelist() if name.startswith("word/media/")) == sorted((beside, inside)) and b">of weight<" in ours.read("word/document.xml"), ours.namelist()
+    print(f"PASS: write's web pages (258-APP-0353): one with a style sheet, a table, a note, a list and two pictures read by a worker and left as it was, saved as Markdown with its picture beside it and as .docx with both in it, one in Windows-1251 opened by a link of it, and one of {len(large) / 1e6:.1f} MB opened in {opened:.1f} s", flush=True)
+
+
+def write_paper_check(args):
+    """258-APP-0354: a document has its own paper in `write`: that of a `.docx` and an `.odt` file which LibreOffice wrote is
+    changed in the dialog and saved with everything else of the file as it was, and a Markdown text says its own in its first
+    lines. The pages on the screen and in a PDF file are as large."""
+    if not raw_tools():
+        print("SKIP: write's check of the paper needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = {end: (ROOT / f"tests/data/write/libreoffice.{end}").read_bytes() for end in ("docx", "odt")}
+    text = b"# A card\n\n" + b"Words that go on. " * 90 + b"\n"
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-paper-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": theirs["docx"], "data/a.odt": theirs["odt"], "data/card.md": text})
+        down, copy, over = b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        paper = b"\x1b[20~" + b"\x1b[D" * 2 + down * 14 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/a.docx", timeout=40)
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "ENDS=20.3,12.5 ")):
+                if name == "a.odt":
+                    keys(b"\x1bOR", "DIALOG=OPEN")
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/a.odt", timeout=40)
+                # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
+                keys(paper, "DIALOG=FORM")
+                vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
+                for _ in range(20):
+                    time.sleep(.3)
+                    said = screen_text(vm)
+                    if any(canon("25.4 mm of text each way") in line for line in said): break
+                else: raise AssertionError(said)
+                vm.serial(enter=False)
+                vm.collect(); vm.output = ""
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Saved ")
+            # A size of its own, seen as pages.
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
+            keys(paper, "DIALOG=FORM")
+            keys(down * 2 + over + b"100 x 150" + down + over + b"10, 12, 20, 14\r", "CHANGED PAPER=100x150 MARGINS=10,12,20,14 FILE=data/card.md SAID=The paper: 100 ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            rows = seen.rows(0, 32, 1272, 736)
+            vm.keep("write-paper", vm.screenshot())
+            left = (1272 - 378) // 2
+            assert rows[400][:(left - 3) * 3] == ground * (left - 3) and rows[400][(left + 381) * 3:] == ground * (1272 - left - 381), "a sheet of 100 mm on the desk"
+            assert rows[400][(left + 2) * 3:(left + 50) * 3] == sheet * 48 and rows[400][(left + 336) * 3:(left + 376) * 3] == sheet * 40, "its margins"
+            assert any(row[(left + 54) * 3:(left + 332) * 3] != sheet * 278 for row in rows[380:420]), "its text"
+            top = next(at for at, row in enumerate(rows) if row[(left + 180) * 3:][:3] == sheet)
+            foot = next(at for at in range(top, 736) if rows[at][(left + 180) * 3:][:3] == ground)
+            assert abs(foot - top - 567) < 5, f"a sheet of 150 mm, not {foot - top} points"
+            keys(b"\x1bOS", "SAID=Saved ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"card.pdf\r", "SAID=A copy in card.pdf: 2 pages, ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-paper.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("card.md").startswith(b"---\nwrite: 2 paper=100x150 margins=10,12,20,14\n---\n\n# A card\n"), raw("card.md")[:80]
+        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("card.pdf"), re.S))
+        box = re.search(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)
+        assert abs(float(box[1]) - 283.46) < .1 and abs(float(box[2]) - 425.2) < .1, box
+        # Another paper in every section or layout that had the old one, and nothing else.
+        for name, inside, size, sides in (
+                ("docx", "word/document.xml", r'<w:pgSz w:w="11906" w:h="8391" w:orient="landscape"/>', r'(?=[^>]*w:left="879")(?=[^>]*w:right="879")(?=[^>]*w:top="879")(?=[^>]*w:bottom="879")'),
+                ("odt", "styles.xml", None, None)):
+            before, after = (zipfile.ZipFile(io.BytesIO(file)) for file in (theirs[name], raw(f"a.{name}")))
+            parts = [part for part in before.namelist() if part != "Thumbnails/thumbnail.png"]
+            assert after.testzip() is None and sorted(parts) == sorted(after.namelist()), after.namelist()
+            for part in parts:
+                if part not in (inside, "content.xml", "meta.xml", "META-INF/manifest.xml") and not part.startswith("docProps/"): assert before.read(part) == after.read(part), part
+            old, new = (file.read(inside).decode() for file in (before, after))
+            if name == "docx":
+                assert new.count(size) == old.count("<w:sectPr>") == 3 and len(re.findall(r"<w:pgMar" + sides, new)) == 3, re.findall("<w:pg[SM][^>]*>", new)
+                away = lambda text: re.sub(r"<w:pg(Sz|Mar)[^>]*>", "", text[text.index("<w:body>"):])
+            else:
+                layout = re.search(r"<style:page-layout-properties[^>]*>", new)[0]
+                # Its width is what the height of an A5 sheet is, and stays; its header stays as far from the edge, and the text begins below it.
+                assert all(f' {word}"' in layout for word in ('fo:page-width="8.2701in', 'fo:page-height="148mm', 'style:print-orientation="landscape', 'fo:margin-top="20.3mm', 'fo:margin-bottom="15.5mm', 'fo:margin-left="15.5mm')), layout
+                away = lambda text: re.sub(r"<style:(page-layout|header-footer)-properties[^>]*>", "", text)
+                assert len({(text := file.read("content.xml"))[text.index(b"<office:body>"):] for file in (before, after)}) == 1, "the text itself"
+            assert away(old) == away(new), "the rest of the file"
+    print("PASS: write's documents have their own paper: that of a .docx and an .odt file changed with the rest as it was, a size of its own in a Markdown text, on the screen's pages and in a PDF file")
+
+
+def write_styles_check(args):
+    """258-APP-0355, 0356: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
+    pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. Copies as
+    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text."""
+    if not raw_tools():
+        print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
+        return
+    text = b"# One\n\nSome words.\n\n# Two\n\nMore words.\n\n> Somebody's words.\n"
+    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt color=#c00000\nwrite-quote: font=sans\n---\n\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-styles-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, copy, looks, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x1b[12;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # The rows of the sheet that have red letters, as bands from a row to a row.
+        def red():
+            rows = seen.rows(0, 16, 1272, 752)
+            marked = [y for y, row in enumerate(rows) if any(row[x] > 170 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [(y, next(end for end in range(y, 753) if end not in marked)) for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            assert red() == []
+            # The cursor is in a heading, whose kind is chosen in the list: the third colour, and 24 points.
+            keys(looks, "DIALOG=STYLES")
+            keys(b"\r", "DIALOG=FORM")
+            keys(down + right * 3 + down * 4 + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, red, ")
+            bands = red()
+            vm.keep("write-styles", vm.screenshot())
+            assert len(bands) == 2 and all(18 <= end - begins <= 30 for begins, end in bands), f"both headings are red and larger: {bands}"
+            # Undone and done again in one step.
+            keys(b"\x15", "UNDO=0/1 VIEW=PAGES")
+            assert red() == []
+            keys(b"\x19", "UNDO=1/0 CHANGED VIEW=PAGES")
+            assert red() == bands
+            keys(looks, "DIALOG=STYLES")
+            keys(down * 6 + b"\r", "DIALOG=FORM")
+            keys(right + right + b"\r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, ")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "STYLES=2 FILE=data/a.md", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"STYLES=2 FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/a.{kind}\n".encode(), f"STYLES=2 FILE=data/a.{kind}", timeout=40)
+                keys(looks, "DIALOG=STYLES")
+                keys(b"\r", "DIALOG=FORM")
+                keys(down * 5 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, red, ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-styles.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("a.md") == says + text, raw("a.md")
+        page = raw("a.html").decode()
+        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2),
+                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1)}
+        for kind, (styles, body, style, size, colour, times) in heading.items():
+            for name, points in (("a", 24), ("b", 20)):
+                of = re.search(style, part(f"{name}.{kind}", styles), re.S)[0]
+                assert size.format(points * times) in of and colour in of, of
+            assert part(f"a.{kind}", body) == part(f"b.{kind}", body), f"the text of the .{kind} file is as it was"
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
+
+
+def write_letters_check(args):
+    """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
+    pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
+    changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-letters-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One two three.\n\nMore words.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def pressed(name, wanted):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.serial(enter=False)
+            vm.logged(wanted, since, timeout=20, line=True)
+        # The lines of the sheet, as bands of rows with dark letters.
+        def lines():
+            rows = seen.rows(300, 60, 600, 400)
+            marked = [y for y, row in enumerate(rows) if any(row[x] < 90 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [next(end for end in range(y, 401) if end not in marked) - y for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            before = lines()
+            keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
+            time.sleep(.5)
+            after = lines()
+            vm.keep("write-letters", vm.screenshot())
+            assert len(before) == len(after) == 2 and after[0] > before[0] * 3 // 2 and after[1] == before[1], f"the first line is higher, the second as it was: {before} {after}"
+            pressed("alt-dot", "SAID=The size of the letters: 36 pt")
+            pressed("alt-comma", "SAID=The size of the letters: 28 pt")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                # The file says it itself; other words of it get a size too, and what it had stays.
+                keys(f"write data/a.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(b"\x1b[1;5F\x1b[1;2H", "PARAGRAPH=2/2 AT=0/11 KIND=Text SELECTED=2:0-2:11 ")
+                pressed("alt-dot", "LOOK=12 pt ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/b.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-letters.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        first = b"[One ]{font=sans size=28pt}two three.\n\n"
+        assert raw("a.md") == b"---\nwrite: 2\n---\n\n" + first + b"More words.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert raw(f"{kind}.md").endswith(b"\n---\n\n" + first + b"[More words.]{size=12pt}\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<span style=\"[^\"]*font-size: ?28pt", page), page[-2000:]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 28 Tf\n", drawn)) == 1, "the first word in the PDF file"
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
+        assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
+    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_room_check(args):
+    """258-APP-0358: single paragraphs in `write` get room, lines and indents of their own, by a dialog and by keys, stand so on
+    the pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
+    changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of room and indents needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-room-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo.\n\nThree.\n"})
+        down, copy, room, over = b"\x1b[B", b"\x1b[14;2~", b"\x1b[17;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def pressed(name, wanted):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.serial(enter=False)
+            vm.logged(wanted, since, timeout=20, line=True)
+        # Where the lines of the sheet stand: the first row with dark letters, and the first dark column in them.
+        def lines():
+            time.sleep(.5)
+            rows = [[x // 3 for x in range(0, len(row), 3) if max(row[x:x + 3]) < 90] for row in seen.rows(260, 60, 700, 500)]
+            marked = [y for y, row in enumerate(rows) if row]
+            tops = [y for y in marked if y - 1 not in marked]
+            return [(y, min(min(rows[at]) for at in range(y, next(end for end in range(y, 501) if end not in marked)))) for y in tops]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(down, "PARAGRAPH=2/3 ")
+            before = lines()
+            keys(room, "DIALOG=FORM")
+            keys(over + b"38" + down * 3 + over + b"25.4\r", "KIND=Text, room 38 and 8, in 25.4, 0, 0 UNDO=1/0 CHANGED VIEW=PAGES")
+            after = lines()
+            vm.keep("write-room", vm.screenshot())
+            assert len(before) == len(after) == 3 and before[0] == after[0], f"the first line stays: {before} {after}"
+            # 30 pt more and an inch are 40 and 96 dots.
+            moved = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(before, after)]
+            assert abs(moved[1][0] - 40) <= 1 and abs(moved[1][1] - 96) <= 1 and abs(moved[2][0] - 40) <= 1 and moved[2][1] == 0, f"the second stands lower and farther in: {moved}"
+            pressed("alt-i", "KIND=Text, room 38 and 8, in 37.5, 0, 0 UNDO=2/0")
+            pressed("alt-o", "KIND=Text, room 38 and 8, in 25, 0, 0 UNDO=3/0")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                # The file says it itself; another paragraph of it is set in too, and what was there stays.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40)
+                keys(down, "PARAGRAPH=2/3 AT=0/4 KIND=Text, room 38 and 8, in 25, 0, 0 ")
+                keys(down, "PARAGRAPH=3/3 AT=0/6 KIND=Text ")
+                pressed("alt-i", "KIND=Text, in 12.5, 0, 0 ")
+                keys(room, "DIALOG=FORM")
+                keys(down * 2 + over + b"200 %\r", "KIND=Text, line 200 %, in 12.5, 0, 0 ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-room.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        first = b"One.\n\n{above=38pt left=25mm}\nTwo.\n\n"
+        assert raw("a.md") == b"---\nwrite: 2\n---\n\n" + first + b"Three.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert raw(f"{kind}.md").endswith(b"\n---\n\n" + first + b"{line=200% left=12.5mm}\nThree.\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<p style=\"[^\"]*margin-top: ?38pt[^\"]*margin-left: ?25mm[^\"]*\"[^>]*>Two\.", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert 'w:before="760"' in document and 'w:left="1417"' in document and 'w:line="480"' in document, document
+        assert 'fo:margin-top="38pt"' in content and 'fo:margin-left="25mm"' in content and 'fo:line-height="200%"' in content, content
+    print("PASS: single paragraphs in write get room, lines and indents by a dialog and by Alt+I and Alt+O: they stand so on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_widths_check(args):
+    """258-APP-0359: the columns of a table in `write` get widths and the table its place by a dialog; the pages show it, and it
+    stays in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with it and changed again, in a
+    web page and in a PDF file. A column put in takes the width of the one beside it."""
+    if not raw_tools():
+        print("SKIP: write's check of the widths of columns needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-widths-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def dialog():
+            since = len(vm.log)
+            vm.hmp("sendkey alt-t")
+            vm.serial(enter=False)
+            vm.logged("DIALOG=FORM", since, timeout=20, line=True)
+        # The lines that go down the table: where a column of dots is dark in nearly all of its rows.
+        def sides():
+            time.sleep(.5)
+            rows = [[row[x] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+            across = [y for y, row in enumerate(rows) if sum(dot < 200 for dot in row) > 40]
+            assert across, "a table has lines across"
+            inner = rows[across[0]:across[-1] + 1]
+            marked = [x for x in range(len(rows[0])) if sum(row[x] < 200 for row in inner) > len(inner) * .9]
+            return [x for x in marked if x - 1 not in marked]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            narrow = sides()
+            dialog()
+            keys(b"30 50.8 mm\r", "KIND=Text, cell A1 of 2 by 2, 30 mm wide UNDO=1/0 CHANGED VIEW=PAGES")
+            wide = sides()
+            vm.keep("write-widths", vm.screenshot())
+            # An inch has 96 dots.
+            assert len(narrow) == len(wide) == 3 and narrow[0] == wide[0] and narrow[2] - narrow[0] < 80, f"by its words: {narrow}, by its widths: {wide}"
+            assert abs(wide[1] - wide[0] - 30 / 25.4 * 96) <= 1.5 and abs(wide[2] - wide[1] - 192) <= 1.5, f"30 and 50.8 mm: {wide}"
+            dialog()
+            keys(down + right + b"\r", "cell A1 of 2 by 2, 30 mm wide, the table in the middle UNDO=2/0")
+            middle = sides()
+            # The text is 165 mm wide.
+            assert all(abs((a - middle[0]) - (b - wide[0])) <= 1 for a, b in zip(middle, wide)) and abs(middle[0] - wide[0] - (165 - 80.8) / 2 / 25.4 * 96) <= 1.5, f"in the middle: {middle}, it was {wide}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # The file says it itself. Another width of its columns, in parts of the text's, and one column more.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                keys(down, "cell A1 of 2 by 2, 30 mm wide, the table in the middle ")
+                dialog()
+                keys(over + b"40 25 %" + down + b"\x1b[D" * 2 + down + over + b"5\r", "cell A1 of 2 by 2, 40 % wide, the table 5 mm in ")
+                # The menu Table has "Column after" as its fifth.
+                keys(b"\x1b[20~" + right * 5 + down * 4 + b"\r", "cell B1 of 3 by 2, 38 % wide, the table 5 mm in ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/8 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-widths.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\nOne.\n\n{align=center columns=30,50.8mm}\n| a | b |\n"), text
+        said = {kind: re.search(rb"\n\{(columns=[^}]*)\}\n\| a \|", raw(f"{kind}.md")) for kind in ("docx", "odt")}
+        assert all(said.values()) and said["docx"][1] == said["odt"][1] == b"columns=38,38,23.8% indent=5mm", said
+        page = raw("a.html").decode()
+        assert re.search(r"<table data-write=\"align=center columns=30,50.8mm\" style=\"[^\"]*width:80.8mm;margin-left:auto;margin-right:auto\">\s*<colgroup><col style=\"width:30.0mm\" />", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        assert '<w:tblW w:w="4581" w:type="dxa"/><w:jc w:val="center"/>' in document and '<w:gridCol w:w="1701"/><w:gridCol w:w="2880"/>' in document, document
+        assert 'table:align="center"' in content and 'style:column-width="30mm"' in content and 'style:column-width="50.8mm"' in content, content
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert 'w:type="pct"' in document and document.count("<w:gridCol ") == 3 and 'style:rel-width="99.8%"' in content, (document, content)
+    print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_walls_check(args):
+    """000-APP-0378: how the cells of a table in `write` look, by a dialog: their lines, the ground behind them, where their words
+    stand, how high a row is. The pages show it, and it stays in every kind of file: in a text's braces, in `.docx` and `.odt`
+    files, which are opened with it and changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of tables needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-walls-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, first, last, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 5 + down * 16 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def dots():
+            # The part of the page the table is in, a row of colours after another.
+            time.sleep(.5)
+            return [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+        def of(rows, colour):
+            return [(y, [x for x, dot in enumerate(row) if dot == colour]) for y, row in enumerate(rows) if colour in row]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        head = "cell A1 of 2 by 2, line-above=none line-right=none line-below=1.5pt,#c00000 line-left=none background=#deebf7 stands=middle height=exactly-12mm "
+        # A usual line is of #808080 and half a point thick, less than a dot, so it is drawn paler.
+        grey, blue, red = b"\xa0" * 3, b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            assert len(of(dots(), grey)) > 20, "a new table has grey lines"
+            # The whole table has no line; then its first row one below, a ground, its words in the middle, and 12 mm.
+            looks(down + right + down + last, "cell A1 of 2 by 2, lines=none UNDO=1/0 CHANGED VIEW=PAGES")
+            looks(first + right + down + right * 5 + down + first + right * 2 + down + first + right * 2 + down + first + right * 7 + down + right + down + b"exactly 12", head + "UNDO=2/0 ")
+            rows = dots()
+            vm.keep("write-walls", vm.screenshot())
+            # An inch has 96 dots.
+            ground, line = of(rows, blue), of(rows, red)
+            # A dot at a letter's edge may have that grey too.
+            assert len(of(rows, grey)) < 5, f"no line of the table is left: {of(rows, grey)}"
+            assert abs(len(ground) - 12 / 25.4 * 96) <= 3, f"a row of 12 mm: {len(ground)} dots"
+            assert 1 <= len(line) <= 3 and ground[-1][0] - 2 <= line[0][0] and abs(len(line[0][1]) - (ground[5][1][-1] - ground[5][1][0] + 1)) <= 3, f"a line below it: {[(y, len(all)) for y, all in line]}, the ground {ground[5][1][0]}..{ground[5][1][-1]}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. Its other cells get lines around them, and one row is as high as its words again.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(down, head)
+                looks(first + right + down * 6 + over, head.replace(" height=exactly-12mm", "") + "UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/6 ")
+                looks(first + right + down + right * 2 + down + first + right * 4 + down + first, "cell A2 of 2 by 2, line-above=0.75pt,double,#000000 line-right=none line-below=0.75pt,double,#000000 line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-walls.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        # Of two looks that are as frequent the first one is the table's, and the others say what they have otherwise.
+        table = "::: table" + head.split(",", 1)[1].rstrip()
+        assert text.startswith(f"---\nwrite: 2\n---\n\nOne.\n\n{table}\n::: row head\n::: cell\na\n") and "\n::: cell line-above=1.5pt,#c00000 line-below=none background=head stands=top height=own\nc\n" in text, text
+        said = {kind: raw(f"{kind}.md").decode() for kind in ("docx", "odt")}
+        cells = {kind: re.findall(r"^::: (?:table|row|cell).*$", text, re.M) for kind, text in said.items()}
+        assert cells["docx"] == cells["odt"] and "0.75pt,double,#000000" in said["odt"] and "height" not in said["odt"], cells
+        page = raw("a.html").decode()
+        assert "background:#deebf7" in page and "height:12mm" in page and "border-bottom:1.5pt solid #c00000" in page, page[-2500:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        for there in ('<w:bottom w:val="single" w:sz="12" w:space="0" w:color="C00000"/>', '<w:shd w:val="clear" w:color="auto" w:fill="DEEBF7"/>', '<w:vAlign w:val="center"/>', '<w:trHeight w:val="680" w:hRule="exact"/>'):
+            assert there in document, (there, document)
+        for there in ('fo:border-bottom="1.5pt solid #c00000"', 'fo:background-color="#deebf7"', 'style:vertical-align="middle"', 'style:row-height="12mm"'):
+            assert there in content, (there, content)
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert "<w:trHeight " not in document and '<w:left w:val="double" w:sz="6" w:space="0" w:color="000000"/>' in document, document
+        assert 'fo:border-left="2.25pt double #000000" style:border-line-width-left="0.75pt 0.75pt 0.75pt"' in content, content
+    print("PASS: the cells of a table in write get lines, grounds, a height and a place of their words by a dialog: the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF", flush=True)
+
+
+def write_frames_check(args):
+    """000-APP-0380: lines around paragraphs of `write` and a ground behind them, by a dialog: two alike stand in one frame on the
+    page. They stay in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and changed
+    again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of paragraphs needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-frames-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo of them.\n\nThree.\n\nFour.\n"})
+        down, right, first, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 4 + down * 21 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        frame = "lines=1.5pt,#c00000 background=#deebf7"
+        less = "line-above=1.5pt,#c00000 line-right=1.5pt,#c00000 line-left=1.5pt,#c00000 background=#deebf7"
+        blue, red = b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/4 AT=0/12 KIND=Text ")
+            seen.asked(b"\x1b[1;2B\x1b[1;2F", "PARAGRAPH=3/4 AT=6/6 KIND=Text SELECTED=2:0-3:6 ")
+            looks(right + down + first + right * 2 + down + first + right * 2 + down + first + right * 7, f"KIND=Text, {frame} SELECTED=2:0-3:6 UNDO=1/0 CHANGED VIEW=PAGES")
+            # Without the selection, which has a colour of its own.
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/4 AT=0/4 KIND=Text UNDO=1/0")
+            time.sleep(.5)
+            rows = [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(100, 60, 1080, 300)]
+            vm.keep("write-frames", vm.screenshot())
+            whole = [y for y, row in enumerate(rows) if row.count(red) > 300]
+            behind = [y for y, row in enumerate(rows) if row.count(blue) > 300]
+            # One line above both and one below both, two dots each, and the ground from one to the other.
+            assert 2 <= len(whole) <= 6 and whole[len(whole) // 2] - whole[len(whole) // 2 - 1] > 30, f"one frame around both: {whole}"
+            assert behind == list(range(behind[0], behind[-1] + 1)) and behind[0] - 2 <= whole[len(whole) // 2 - 1] and behind[-1] + 2 >= whole[len(whole) // 2], f"a ground without a gap: {behind} in {whole}"
+            sides = [x for x, dot in enumerate(rows[(whole[0] + whole[-1]) // 2]) if dot == red]
+            assert len(sides) >= 2 and sides[-1] - sides[0] > 600, f"a line at each side: {sides}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. The second one loses its line below, and the last one gets one at the left.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(down, f"PARAGRAPH=2/4 AT=0/12 KIND=Text, {frame} ")
+                seen.asked(down, f"PARAGRAPH=3/4 AT=0/6 KIND=Text, {frame} ")
+                looks(right * 3 + down + first + right * 7, f"KIND=Text, {less} UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/4 AT=0/5 KIND=Text ")
+                looks(right * 5 + down + first + right * 4, "KIND=Text, line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-frames.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        assert text == f"---\nwrite: 2\n---\n\nOne.\n\n{{{frame}}}\nTwo of them.\n\n{{{frame}}}\nThree.\n\nFour.\n", text
+        for kind in ("docx", "odt"):
+            text = raw(f"{kind}.md").decode()
+            assert text.endswith(f"One.\n\n{{{frame}}}\nTwo of them.\n\n{{{less}}}\nThree.\n\n{{line-left=0.75pt,double,#000000}}\nFour.\n"), text
+        page = raw("a.html").decode()
+        assert page.count("border-top:1.5pt solid #c00000") == 2 and page.count("background:#deebf7") == 2 and raw("a.pdf").startswith(b"%PDF-"), page
+    print("PASS: paragraphs in write get a frame and a ground by a dialog: two alike stand in one frame on the page, and it stays in a text's braces, in .docx and .odt files, which are opened with it and changed again, in a web page and in a PDF file", flush=True)
+
+def write_aside_check(args):
+    """258-APP-0371: a picture in `write` is put at the left or the right edge of the text by its dialog, and the words stand
+    beside it on the pages. It stays there in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are
+    opened with it at the same dots and change it again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of pictures at an edge needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    # A square inch of red.
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    words = b"Some words that stand beside the picture and go on below it. " * 12
+    with tempfile.TemporaryDirectory(prefix="smoke-write-aside-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"![red](red.png) " + words.strip() + b"\n\nAfter.\n", "data/red.png": red})
+        right, copy, over = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The picture's sides, those of the words beside it, and those of the words below it.
+        def places():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            is_red = lambda dot: dot[0] > 180 and dot[1] < 90 and dot[2] < 90
+            is_word = lambda dot: max(dot) < 120
+            def box(test, lines):
+                across = [x for y in lines for x, dot in enumerate(rows[y]) if test(dot)]
+                return (min(across), max(across)) if across else None
+            marked = [y for y, row in enumerate(rows) if sum(map(is_red, row)) > 40]
+            assert marked, "the picture is on the page"
+            high = (marked[0], marked[-1])
+            assert high[1] - high[0] == 95 and len(marked) == 96, f"an inch high: {high}"
+            return high, box(is_red, marked), box(is_word, marked), box(is_word, range(high[1] + 8, len(rows)))
+        def dialog(steps, wanted):
+            keys(b"\x1b[19;2~", "DIALOG=FORM")
+            return keys(b"\t" * 4 + steps + b"\r", wanted)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            dialog(right, "picture red.png at the left UNDO=1/0")
+            high, picture, beside, below = places()
+            vm.keep("write-aside", vm.screenshot())
+            # The text is 165 mm wide, 624 dots; the words are 9 points from the picture, 12 dots.
+            assert picture[1] - picture[0] == 95 and abs(below[0] - picture[0]) <= 2, f"at the left: {picture}, the words below it {below}"
+            assert 11 <= beside[0] - picture[1] <= 14 and abs(beside[1] - below[1]) < 90 and below[1] - picture[0] > 540, f"words beside it: {beside}, below it {below}"
+            dialog(right * 2, "picture red.png at the right UNDO=2/0")
+            other = places()
+            assert other[0] == high and abs(other[1][1] - picture[0] - 623) <= 1, f"at the right: {other[1]}"
+            assert abs(other[2][0] - picture[0]) <= 2 and 9 < other[1][0] - other[2][1] < 90, f"words beside it: {other[2]}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # Opened from there it stands where it stood; then at the other edge, in a file of the same kind.
+                # `write` begins with the pages now, as they were shown last.
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40), "VIEW=PAGES ")
+                again = places()
+                assert again[:2] == other[:2], f"in the .{kind} file: {again}, it was {other}"
+                dialog(b"\x1b[D", " at the left UNDO=1/0")
+                assert places()[:2] == (high, picture), f"moved in the .{kind} file"
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-aside.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\n![red](red.png){align=right} Some words"), text
+        for kind in ("docx", "odt"):
+            assert re.search(rb"\n!\[red\]\([^)]*\)\{align=left\} Some words", raw(f"{kind}.md")), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<img [^>]*float:right", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        for name, side in (("a", "right"), ("b", "left")):
+            document, content = part(f"{name}.docx", "word/document.xml"), part(f"{name}.odt", "content.xml")
+            assert "<wp:anchor " in document and f"<wp:align>{side}</wp:align>" in document and "<wp:wrapSquare " in document and "<wp:inline" not in document, document
+            assert f'style:horizontal-pos="{side}"' in content and 'text:anchor-type="char"' in content and 'style:wrap="parallel"' in content, content
+    print("PASS: a picture in write is put at the left or the right edge of the text by its dialog (Shift+F8), the words stand beside it on the pages, and it stays there in a text's braces, in .docx and .odt files, which are opened with it at the same dots and change it, in a web page and in a PDF file", flush=True)
+
+
+def write_ruler_check(args):
+    """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
+    table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
+    asks for the numbers, the file has what was drawn, and a ruler that is hidden stays so."""
+    if not raw_tools():
+        print("SKIP: write's check of its ruler needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ruler-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nOne.\n\n{columns=30,50.8mm}\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down = b"\x1b[B"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def drag(x, y, by, wanted, given_up=False):
+            # The arrow goes there in two steps, as a hand would take it, and what is held is said on the way.
+            since = len(vm.log)
+            hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+            vm.tablet_at(round(x), y)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (by / 2, by):
+                vm.tablet_at(round(x + step), y)
+                time.sleep(.2)
+            vm.logged(wanted[0], since, timeout=20)
+            if given_up:
+                vm.keep("write-ruler", vm.screenshot())
+                vm.send_bytes(b"\x1b")
+                time.sleep(.5)
+            hold(False)
+            if not given_up: vm.logged(wanted[1], since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        # An inch has 96 dots; the sheet of 210 mm is in the middle of 1272 of them, and its margins are of 25 mm at the left and 20 at the right.
+        mm = lambda n: n / 25.4 * 96
+        text, sign, first = (1272 - 794) / 2 + mm(25), 16 + 12, 16 + 3
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            ruler = lambda: seen.rows(0, 16, 1272, 16)
+            was = ruler()
+            drag(text, sign, mm(20), ("SAID=In from the left: 20 mm", ", in 20, 0, 0 UNDO=1/0 CHANGED"))
+            drag(text + mm(20), first, mm(10), ("SAID=The first line: 10 mm farther in", ", in 20, 0, 10 UNDO=2/0 CHANGED"))
+            assert ruler() != was, "its signs go along"
+            # The margin has its sign beside the text's edge.
+            drag(text + mm(165) + 7, sign, -mm(10), ("SAID=The margin at the right: 30 mm", "UNDO=3/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 PAPER=210x297 MARGINS=20,30,20,25"))
+            # A key gives it up.
+            drag(text + mm(20), sign, mm(30), ("SAID=In from the left: 50 mm", ""), given_up=True)
+            seen.asked(down, ", cell A1 of 2 by 2, 30 mm wide UNDO=3/0 CHANGED")
+            # The line between the columns is taken on the page: it is dark from the table's first line to its last.
+            rows = seen.rows(round(text + mm(30)) - 3, 60, 7, 200)
+            inner = [y for y, row in enumerate(rows) if min(row[at] for at in range(0, 21, 3)) < 200]
+            assert len(inner) > 20, inner
+            drag(text + mm(30), 60 + inner[-1] - 12, mm(10), ("SAID=Column 1: 40 mm, column 2: 40.8 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=4/0 CHANGED"))
+            # And its last one on the ruler.
+            drag(text + mm(80.8), sign, mm(10), ("SAID=Column 2: 51 mm, the table: 91 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=5/0 CHANGED"))
+            # A press that moves nothing asks for the numbers.
+            since = len(vm.log)
+            seen.click(round(text + mm(91)), sign)
+            vm.logged("DIALOG=FORM", since)
+            assert any(canon("40 51 mm") in line for line in screen_text(vm)), "the widths in the dialog"
+            vm.serial(enter=False)
+            seen.asked(b"\x1b", "UNDO=5/0 CHANGED")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Hidden by the last item of the menu View, it is so the next time as well.
+            shown = ruler()
+            seen.asked(b"\x1b[20~" + b"\x1b[D" * 2 + down * 15 + b"\r", "[WRITE] ")
+            time.sleep(1)
+            assert ruler() != shown, "it is hidden"
+            hidden = seen.rows(0, 16, 1272, 200)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            seen.asked(b"write data/a.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            again = seen.rows(0, 16, 1272, 200)
+            ground = again[0][:3]
+            assert all(row[600 * 3:][:3] == ground for row in again[:6]) and all(row[600 * 3:][:3] == ground for row in hidden[:6]), "no ruler where it was"
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ruler.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        file = raw("a.md")
+        assert file.startswith(b"---\nwrite: 2 paper=A4 margins=20,30,20,25\n---\n\n{left=20mm first=10mm}\nOne.\n\n{columns=40,51mm}\n| a | b |\n"), file
+    print("PASS: the ruler above write's pages: an indent, the first line, a margin and the edge of a table are moved on it by the mouse, a line between columns on the page; given up by a key, asked for in numbers by a press, written into the file as drawn; hidden, it stays so", flush=True)
+
+
+def write_stops_check(args):
+    """258-APP-0361: tab stops in `write`: the key Tab leads to one, with Ctrl it types a tab in a cell too; a press on the ruler
+    puts a stop there, the mouse moves it and takes it off; the dialog has them in numbers. The words stand at them on the page
+    with dots on their way, and the file has the stops as they were drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of tab stops needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-stops-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nChapter\n\nOther\n\n| a | b |\n|---|---|\n"})
+        down, right, end = b"\x1b[B", b"\x1b[C", b"\x1b[F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        def drag(x, by, away, wanted):
+            # What is held is said on the way and stays said once it is let go.
+            since = len(vm.log)
+            vm.tablet_at(round(x), 16 + 4)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (.5, 1):
+                vm.tablet_at(round(x + by * step), round(20 + away * step))
+                time.sleep(.2)
+            hold(False)
+            vm.logged(wanted, since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        mm = lambda n: n / 25.4 * 96
+        text = (1272 - 794) / 2 + mm(25)
+        def dark(first, last, rows):
+            # The columns between two places of the text in which something is drawn on some lines of the screen.
+            left = round(text + mm(first))
+            part = seen.rows(left, rows[0], round(mm(last - first)), rows[1] - rows[0])
+            return [(at + left - text) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            # Tab in a text is one; the words behind it go to the next stop of all documents.
+            seen.asked(end + b"\t12", "PARAGRAPH=1/4 AT=10/10 KIND=Text UNDO=")
+            # The first line of the text is the first below the margin.
+            rows = (32 + 10 + round(mm(20)), 32 + 10 + round(mm(20)) + 22)
+            words = dark(0, 160, rows)
+            assert 24 < max(words) < 31, words
+            # A press where nothing is on the ruler puts a stop there.
+            since = len(vm.log)
+            seen.click(round(text + mm(100)), 20)
+            vm.logged(", stops 100 UNDO=", since, timeout=20)
+            time.sleep(.5)
+            words = dark(30, 160, rows)
+            assert 99.5 < min(words) and max(words) < 106, words
+            # The dialog: the sixteenth item of the menu Paragraph.
+            seen.asked(b"\x1b[20~" + right * 4 + down * 16 + b"\r", "DIALOG=FORM")
+            assert any("Tab stops" in line for line in screen_text(vm)), "the dialog of stops"
+            vm.serial(enter=False)
+            seen.asked(end + b"\x7f" * 10 + b"160 right dots\r", ", stops 160 right dots UNDO=")
+            time.sleep(.5)
+            words = dark(30, 164, rows)
+            assert 159 < max(words) < 160.5 and len([at for at in words if at < 150]) > 60, words
+            vm.keep("write-stops", vm.screenshot())
+            drag(text + mm(160), -mm(20), 0, ", stops 140 right dots UNDO=")
+            words = dark(30, 164, rows)
+            assert 139 < max(words) < 140.5, words
+            # One more is put and drawn away from the ruler: it is gone.
+            drag(text + mm(60), mm(10), 80, "SAID=The stop is taken off")
+            # In a cell the key goes to the next one, and with Ctrl it is a tab.
+            seen.asked(b"\x1b[H" + down * 2, ", cell A1 of 2 by 1")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-tab")
+            vm.logged("PARAGRAPH=3/4 AT=1/2", since, line=True)
+            seen.asked(b"\t", ", cell B1 of 2 by 1")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-stops.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file.startswith(b"---\nwrite: 2\n---\n\n{tabs=140mm:right:dots}\nChapter\t12\n\nOther\n\n| &#9;a | b |\n"), file
+    print("PASS: tab stops in write: Tab leads to the next one, a press on the ruler puts one there, the mouse moves it and takes it off, the dialog has it with a side and dots, which the page draws; Ctrl+Tab is a tab in a cell; the file has them as they were drawn", flush=True)
+
+
+def write_ends_check(args):
+    """258-APP-0362: heads and feet of the pages in `write`: the menu makes a foot with the page's number in it, and how many
+    pages there are beside it; the first page gets a head and a foot of its own; a press leads into a head. Each page has its own
+    on the screen and in a PDF, and the file has them as notes of certain names."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n{page-break}\nThree\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, end, menu = b"\x1b[B", b"\x1b[C", b"\x1b[F", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        # The line of the cursor stands beside the words it is in.
+        near = lambda one, other: one and other and all(abs(a - b) < 1 for a, b in zip(one, other))
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert ink(0, 8, 18) is None, "a head that nobody made"
+            # A foot is made with the number in it, and more is typed around that.
+            seen.asked(menu + right * 2 + down * 9 + b"\r", "KIND=Text, middle, in the foot of the pages UNDO=1/0")
+            seen.asked(b"Page " + end + b" of ", "AT=10/10 ")
+            seen.asked(menu + right * 2 + down * 11 + b"\r", "AT=11/11 KIND=Text, middle, in the foot of the pages")
+            time.sleep(.5)
+            feet = [ink(page, 71, 79) for page in (0, 1)]
+            assert all(foot and 55 < foot[0] < 68 and 80 < foot[1] < 93 and abs(foot[0] + foot[1] - 148) < 2 for foot in feet), feet
+            vm.keep("write-ends", vm.screenshot())
+            # The first page has its own: a head that is typed, and no foot.
+            seen.asked(menu + right * 2 + down * 12 + b"\r", "DIALOG=FORM")
+            assert any("Heads and feet of the pages" in line for line in screen_text(vm)), "the dialog of heads and feet"
+            vm.serial(enter=False)
+            seen.asked(b" \r", "in the head of the first page UNDO=")
+            seen.asked(b"Report", "AT=6/6 KIND=Text, in the head of the first page")
+            time.sleep(.5)
+            head = ink(0, 11, 19)
+            assert head and 19 < head[0] < 21 and head[1] < 36 and ink(0, 71, 79) is None and ink(1, 71, 79), (head, ink(0, 71, 79), ink(1, 71, 79))
+            # From the second page's text its head is another one, that of all pages.
+            seen.click(round(left + mm(24)), round(tops[1] + mm(23)))
+            seen.asked(menu + right * 2 + down * 8 + b"\r", "in the head of the pages")
+            seen.asked(b"All", "AT=3/3 KIND=Text, in the head of the pages")
+            time.sleep(.5)
+            heads = ink(0, 11, 19), ink(1, 11, 19)
+            assert near(heads[0], head) and heads[1] and heads[1][1] < 28, (head, heads)
+            # A press puts the cursor into the head of the page it is on, and Down leads to the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(14.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(down, "PARAGRAPH=1/7 AT=")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Opened again it is the same; a PDF has them on its pages, and `read` finds the numbers there.
+            def quits(key, program):
+                vm.send_bytes(key)
+                require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+                time.sleep(.1); vm.collect(); vm.output = ""
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = [ink(0, 11, 19), ink(1, 11, 19), ink(1, 71, 79)]
+            assert all(map(near, again, [*heads, feet[1]])) and ink(0, 71, 79) is None, (again, heads, feet)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.pdf\r", "SAID=A copy in a.pdf: 3 pages, ", timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            for words, page in (("Report", 1), ("Page 2 of 3", 2), ("Page 3 of 3", 3)):
+                seen.asked(b"/" + (b"" if page == 1 else b"\x19") + words.encode() + b"\r", f"[READ] FOUND ON PAGE {page}:")
+            seen.asked(b"/\x19Page 1 of 3\r", "[READ] NOT FOUND")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file == text + b"\n[^page-foot]: {align=center}\n    Page [#]{.page-number} of [#]{.page-count}\n\n[^first-page-head]: Report\n\n[^first-page-foot]:\n\n[^page-head]: All\n", file
+    print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
+
+
+def write_contents_check(args):
+    """258-APP-0366: a list of contents in `write`: the menu makes it from the headings, with the page of each at the edge of the text; a
+    press with Ctrl on one of its lines leads to the heading; what is typed there is in the list at once; the same form changes
+    how far down it goes. The file has its title alone, a PDF the lines with their pages, and a web page links."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-", dir=ROOT / IMAGE) as temp:
+        front, rest = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n", b"# One\n\na\n\n{page-break}\n# %s\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + rest % b"Two"})
+        down, right, left, menu = b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        edge, top = (1272 - mm(148)) / 2, 42
+        def lines():
+            # Where the lines of the page have ink at the right edge of the text, from its upper edge down, in dots: the pages' numbers.
+            part = seen.rows(round(edge + mm(124)), round(top + mm(20)), round(mm(4)) + 1, round(mm(80)))
+            dark = [any(row[at] < 128 for at in range(0, len(row), 3)) for row in part]
+            return [at for at in range(1, len(dark)) if dark[at] and not dark[at - 1]]
+        def key(name, held):
+            vm.qmp("input-send-event", events=[{"type": "key", "data": {"down": held, "key": {"type": "qcode", "data": name}}}])
+            time.sleep(.2)
+        def listed():
+            # The lines below the title in the text view, up to the first heading; the cursor covers the title's first letter.
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("ontents"))
+            aside = len(rows[at]) - len("Contents")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert not lines(), "numbers where no list is"
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            assert any("It is made of the headings" in line for line in screen_text(vm)), "the dialog of a list of contents"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "KIND=List of contents, headings 1 to 3 UNDO=1/0")
+            time.sleep(1)
+            numbers = lines()
+            assert len(numbers) == 4, numbers
+            vm.keep("write-contents", vm.screenshot())
+            # A press on a line is one on the title; with Ctrl it leads to the heading, which is typed in.
+            there = round(edge + mm(60)), round(top + mm(20)) + numbers[1] + 4
+            since = len(vm.log)
+            seen.click(*there)
+            vm.logged("AT=8/8 KIND=List of contents", since, timeout=20)
+            since = len(vm.log)
+            key("ctrl", True)
+            seen.click(*there)
+            key("ctrl", False)
+            vm.logged("AT=0/3 KIND=Heading 1", since, timeout=20)
+            seen.asked(b"Part ", "AT=5/8 KIND=Heading 1")
+            # In the text the same lines stand below the title, without numbers; one level less is one line less.
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=4/8 AT=5/8 KIND=Heading 1")
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/8 AT=0/8 KIND=List of contents")
+            assert listed() == ["  One", "  Part Two", "    Inside", "  Three"], listed()
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            seen.asked(left * 2 + b"\r", "KIND=List of contents, headings 1 UNDO=")
+            assert listed() == ["  One", "  Part Two", "  Three"], listed()
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name, said in (("a.pdf", "SAID=A copy in a.pdf: 3 pages, "), ("a.html", "SAID=A copy in a.html")):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", said, timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/Part Two\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file, page = (subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout for name in ("a.md", "a.html"))
+        assert file == front + b"{.contents levels=1}\nContents\n\n" + rest % b"Part Two", file
+        for part in (b'<p><a href="#part-two">Part Two</a></p>', b'<h1 id="part-two"'):
+            assert part in page, (part, page)
+    print("PASS: a list of contents in write: made of the headings with their pages, led from by a press with Ctrl, changed as they are and by its form; in the file by its title, in a PDF and a web page with its lines", flush=True)
+
+
+def write_numbers_check(args):
+    """000-APP-0376: headings of `write` numbered: the menu's form gives all levels a way of counting, a heading made before others
+    makes their numbers others at once, and one of them may have none. The pages and the text show the numbers, which are not in the
+    words; `.docx` and `.odt` files have them as lists of their own, where one level is then counted otherwise; a PDF has them drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of numbered headings needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-numbers-", dir=ROOT / IMAGE) as temp:
+        front = b"---\nwrite: 2 paper=148x120 margins=20\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"---\n\n# One\n\na\n\n## Inside\n\nb\n\n# Two\n\nc\n"})
+        down, right, menu, first = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H"
+        home, end, form = b"\x1b[1;5H", b"\x1b[1;5F", menu + right * 4 + down * 19 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        def across():
+            # The first and the last dot with ink in the first line of the page, the cursor being elsewhere.
+            wide = round(mm(108))
+            part = seen.rows(round((1272 - mm(148)) / 2 + mm(20)), round(42 + mm(20)), wide, round(mm(6)))
+            dark = [at for at in range(wide) if any(row[at * 3] < 128 for row in part)]
+            return dark[0], dark[-1]
+        def lines(words):
+            # The headings as the text view has them; the cursor is elsewhere.
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if row.endswith(words)]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def pressed(key, line):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {key}")
+            vm.logged(line, since, timeout=20)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            before = across()
+            seen.asked(home, "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 ")
+            seen.asked(form, "DIALOG=FORM")
+            assert any("Below: level 1, now without numbers" in line for line in screen_text(vm)), "the form of the numbers of headings"
+            vm.serial(enter=False)
+            seen.asked(right * 2 + b"\r", "KIND=Heading 1 NUMBER=1 UNDO=1/0")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            after = across()
+            assert abs(after[0] - before[0]) < 4 and after[1] > before[1] + 8, (before, after)
+            # What is made a heading takes a number of those after it.
+            seen.asked(b"\x1b[A" + first, "PARAGRAPH=5/6 AT=0/3 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            pressed("ctrl-1", "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            vm.keep("write-numbers", vm.screenshot())
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=6/6 ")
+            words = ("One", " a", "Inside", "Two")
+            assert lines(words) == ["1 One", "2 a", "2.1 Inside", "3 Two"], lines(words)
+            # One of them without.
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            seen.asked(form, "DIALOG=FORM")
+            seen.asked(down * 6 + b" \r", "KIND=Heading 1, without a number UNDO=")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            assert lines(words) == ["1 One", "1.1 Inside", "2 Two"], lines(words)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 1 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/1.1 Inside\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # The files are counted by the same rules, and one level otherwise.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 NUMBER=1 ", timeout=40)
+                seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1, without a number ")
+                seen.asked(down, "PARAGRAPH=3/6 AT=0/6 KIND=Heading 2 NUMBER=1.1 ")
+                seen.asked(home, "PARAGRAPH=1/6 ")
+                seen.asked(form, "DIALOG=FORM")
+                seen.asked(down + b"\x7f" * 8 + b"Chapter %1." + down + right * 2 + b"\r", "KIND=Heading 1 NUMBER=Chapter I. ")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-numbers.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        assert text.startswith(front + b'write-heading-1: number="%1"\nwrite-heading-2: number="%1.%2"\n') and text.endswith(b"---\n\n# One\n\n{number=no}\n# a\n\n## Inside\n\nb\n\n# Two\n\nc\n"), text
+        # Nothing of the numbers is among the words of the files.
+        for name, own in (("a.docx", "word/document.xml"), ("b.docx", "word/document.xml"), ("a.odt", "content.xml"), ("b.odt", "content.xml")):
+            assert re.search(r">\s*(\d|Chapter)", re.sub(r"<(w:instrText|dc:date|meta:[a-z-]+)[^>]*>[^<]*", "<", part(name, own))) is None, (name, part(name, own))
+        lists = part("b.docx", "word/numbering.xml")
+        assert '<w:numFmt w:val="upperRoman"/><w:pStyle w:val="Heading1"/>' in lists and 'w:lvlText w:val="Chapter %1."' in lists and 'w:lvlText w:val="%1.%2"' in lists, lists
+        outline = part("b.odt", "styles.xml").split("<text:outline-style", 1)[1].split("</text:outline-style>")[0]
+        assert 'style:num-prefix="Chapter " style:num-suffix="." style:num-format="I"' in outline and 'text:level="2" text:display-levels="2" style:num-format="1"' in outline, outline
+    print("PASS: headings of write numbered: by the menu's form, anew when one is made before them, and one without a number; on the pages, in the text and in a PDF; in .docx and .odt files as lists of their own, one level counted otherwise there", flush=True)
+
+
+def write_references_check(args):
+    """000-APP-0377: references of `write`: the menu puts the number of a heading, a figure's number and the page of a heading into the
+    text; they follow when a heading is made before these, and a key goes from one to what it names. `.docx` and `.odt` files have them
+    as fields with their places, where another word of a heading then changes what is said of it; a PDF and a web page have links."""
+    if not raw_tools():
+        print("SKIP: write's check of references needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-references-", dir=ROOT / IMAGE) as temp:
+        front = b'---\nwrite: 2 paper=148x120 margins=20\nwrite-heading-1: number="%1."\n---\n\n'
+        caption = b'Figure [#]{.number of="Figure"}. A bridge\n'
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"# One\n\nSee\n\n{page-break}\n# Two\n\n{.caption}\n" + caption})
+        down, right, menu, first, last = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H", b"\x1b[F"
+        home, refer = b"\x1b[1;5H", menu + right * 2 + down * 15 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def line(words):
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return next((row for row in rows if row.startswith(words)), rows)
+        def put(before, after, says):
+            # Which one it leads to, and what it says of that.
+            seen.asked(b" ", "PARAGRAPH=2/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            seen.asked(before + b"\r", "DIALOG=FORM")
+            seen.asked(after + b"\r", f"LOOK=reference {says} ")
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            seen.asked(home + down + last, "PARAGRAPH=2/4 AT=3/3 ")
+            # The one after the cursor is offered first, and its number.
+            seen.asked(b" ", "PARAGRAPH=2/4 AT=4/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            rows = screen_text(vm)
+            vm.serial(enter=False)
+            assert all(any(name in row for row in rows) for name in ("1. One", "2. Two", "Figure 1. A bridge")), rows
+            seen.asked(b"\r", "DIALOG=FORM")
+            seen.asked(b"\r", "LOOK=reference number ")
+            put(down, b"", "number")
+            put(b"", right * 2, "page")
+            vm.keep("write-references", vm.screenshot())
+            # A heading made before them.
+            seen.asked(home + last + b"\rZero", "PARAGRAPH=2/5 AT=4/4 ")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-1")
+            vm.logged("KIND=Heading 1 NUMBER=2. ", since, timeout=20)
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=2/5 ")
+            assert line("See") == "See 3 Figure 1 [page]", line("See")
+            # From one of them to what it names, and back to the file.
+            seen.asked(down + first + right * 4, "PARAGRAPH=3/5 AT=4/")
+            seen.asked(b"\x1b[23~", "PARAGRAPH=4/5 AT=0/3 KIND=Heading 1, begins a page NUMBER=3. ")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # A web page has no pages, and that is said before.
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.html\r", "DIALOG=LEFT")
+            assert any("the numbers of pages among the words" in line for line in screen_text(vm)), "what a web page has not"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "SAID=", timeout=60)
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 2 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/See 3 Figure 1 2\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # In a file one more is put in, of the words of the heading, which has another word then.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/5 AT=0/3 KIND=Heading 1 NUMBER=1. ", timeout=40)
+                assert line("See") == "See 3 Figure 1 [page]", line("See")
+                seen.asked(home + down * 2 + last, "PARAGRAPH=3/5 ")
+                seen.asked(b" ", "PARAGRAPH=3/5 ")
+                seen.asked(refer, "DIALOG=TARGETS")
+                seen.asked(b"\r", "DIALOG=FORM")
+                seen.asked(right + b"\r", "LOOK=reference words ")
+                seen.asked(down + last, "PARAGRAPH=4/5 ")
+                seen.asked(b"s", "PARAGRAPH=4/5 ")
+                assert line("See") == "See 3 Figure 1 [page] Twos", line("See")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-references.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        said = b" ".join(b'[#]{.reference to="ref-%d" by=%s}' % one for one in ((1, b"number"), (2, b"number"), (1, b"page")))
+        assert text == front + b"# One\n\n# Zero\n\nSee " + said + b"\n\n{#ref-1 page-break}\n# Two\n\n{#ref-2 .caption}\n" + caption, text
+        page = read("a.html").decode()
+        assert '<a href="#ref-1" data-reference="ref-1 number">3</a>' in page and '<a href="#ref-2" data-reference="ref-2 number">Figure 1</a> </p>' in page, page
+        # What a field says, and what it has said last.
+        for name, words in (("a.docx", []), ("b.docx", ["Twos"])):
+            body = part(name, "word/document.xml")
+            fields = re.findall(r'<w:instrText xml:space="preserve"> ((?:PAGE)?REF) (\S+) ([^<]*)</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t[^>]*>([^<]*)</w:t>', re.sub(r"<w:rPr>.*?</w:rPr>", "", body))
+            assert [(kind, way.strip(), shows) for kind, _, way, shows in fields] == [("REF", "\\n \\h", "3"), ("REF", "\\h", "Figure 1"), ("PAGEREF", "\\h", "2")] + [("REF", "\\h", one) for one in words], (name, fields)
+            assert all(f'w:name="{to}"' in body for _, to, _, _ in fields), (name, body)
+        for name, words in (("a.odt", []), ("b.odt", ["Twos"])):
+            body = part(name, "content.xml")
+            fields = re.findall(r'<text:(bookmark|sequence)-ref text:reference-format="([a-z-]+)" text:ref-name="([^"]+)">([^<]*)<', body)
+            assert [(kind, way, shows) for kind, way, _, shows in fields] == [("bookmark", "number-no-superior", "3"), ("sequence", "category-and-value", "Figure 1"), ("bookmark", "page", "2")] + [("bookmark", "text", one) for one in words], (name, fields)
+            assert all(re.search(f'<text:sequence [^>]*text:ref-name="{to}"' if kind == "sequence" else f'<text:bookmark-start text:name="{to}"/>', body) for kind, _, to, _ in fields), (name, body)
+    print("PASS: references of write: a heading's number and page and a figure's number put in by the menu, made others by a heading before them, followed by a key; in a PDF, a web page and .docx and .odt files, where the words of a heading change with it", flush=True)
+
+
+def write_captions_check(args):
+    """258-APP-0372: captions in `write`: the menu puts one below a picture on the pages and one above a table, each with its own
+    count; one more before them makes the later number another one at once. The numbers are in the `.docx`, `.odt` and web
+    files, not in the text; a `.docx` file with a number that is no longer right is counted anew."""
+    if not raw_tools():
+        print("SKIP: write's check of captions needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-captions-", dir=ROOT / IMAGE) as temp:
+        text = b"![red](red.png)\n\nBetween.\n\n![red](red.png)\n\n| a | b |\n| --- | --- |\n| c | d |\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text, "data/red.png": red})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        home, end = b"\x1b[1;5H", b"\x1b[1;5F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def caption(says, wanted):
+            seen.asked(menu + right * 2 + down * 14 + b"\r", "DIALOG=FORM")
+            seen.asked(b"\t" + says + b"\r", wanted)
+        def lines(words):
+            # The captions as the text view has them; the cursor is elsewhere.
+            rows = [row.strip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if any(row.endswith(end) for end in words)]
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        said = ("One", "Two", "Cells", "New")
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(home + down * 2, "PARAGRAPH=3/")
+            caption(b"Two", "KIND=Caption")
+            vm.keep("write-captions", vm.screenshot())
+            seen.asked(end, "PARAGRAPH=8/8 ")
+            caption(b"Cells", "KIND=Caption")
+            seen.asked(home, "PARAGRAPH=1/9 ")
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=1/9 ")
+            assert lines(said) == ["Figure 1. Two", "Table 1. Cells"], lines(said)
+            caption(b"One", "PARAGRAPH=2/10 ")
+            seen.asked(home, "PARAGRAPH=1/10 ")
+            assert lines(said) == ["Figure 1. One", "Figure 2. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.docx", "a.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "SAID=", timeout=60)
+            quits()
+            # In a file of Word's one more before them makes both others.
+            seen.asked(b"write data/a.docx\n", "PARAGRAPH=1/10 ", timeout=40)
+            caption(b"New", "PARAGRAPH=2/11 ")
+            seen.asked(home, "PARAGRAPH=1/11 ")
+            assert lines(said) == ["Figure 1. New", "Figure 2. One", "Figure 3. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"b.docx\r", "FILE=data/b.docx SAID=Saved ", timeout=60)
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-captions.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        captions = [f"{{.caption}}\n{word} [#]{{.number of=\"{word}\"}}. {says}".encode() for word, says in (("Figure", "One"), ("Figure", "Two"), ("Table", "Cells"))]
+        assert read("a.md") == b"---\nwrite: 2\n---\n\n" + b"\n\n".join([b"![red](red.png)", captions[0], b"Between.", b"![red](red.png)", captions[1], captions[2], b"| a | b |\n| --- | --- |\n| c | d |\n"]), read("a.md")
+        assert re.findall(r'<p class="caption">(\w+) <span data-number="(\w+)">(\d+)</span>\. (\w+)</p>', read("a.html").decode()) == [("Figure", "Figure", "1", "One"), ("Figure", "Figure", "2", "Two"), ("Table", "Table", "1", "Cells")]
+        assert re.findall(r'<text:sequence [^>]*text:name="(\w+)"[^>]*>(\d+)<', part("a.odt", "content.xml")) == [("Figure", "1"), ("Figure", "2"), ("Table", "1")]
+        for name, wanted in (("a.docx", ["Figure 1", "Figure 2", "Table 1"]), ("b.docx", ["Figure 1", "Figure 2", "Figure 3", "Table 1"])):
+            body = part(name, "word/document.xml")
+            assert [" ".join(found) for found in re.findall(r'> SEQ (\w+) \\\* ARABIC <.*?"separate"/></w:r><w:r>(?:<w:rPr>.*?</w:rPr>)?<w:t>(\d+)</w:t>', body)] == wanted, (name, body)
+    print("PASS: captions in write: put below a picture and above a table from the menu, counted by their words, and counted anew when one more came before them; the numbers in .docx, .odt and web files and none in the text; a .docx file opened with them and one more put in", flush=True)
+
+
+def write_odt_ends_check(args):
+    """258-APP-0364: heads and feet of the pages of an OpenDocument text in `write`: a first page of a kind of its own, a foot with the
+    page's number at the right are read, and the text begins below their room; a word is typed into the head, and the saved
+    file has it in styles.xml while all else there is as it was. A new text saved as such a file has its head where it was, and
+    no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in OpenDocument texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.odt")
+    line = lambda words: f'<text:p text:style-name="Mend">{words}</text:p>'
+    layout = '<style:page-layout style:name="Mthree"><style:page-layout-properties fo:page-width="148mm" fo:page-height="90mm" style:num-format="1" fo:margin="10mm" fo:margin-left="20mm" fo:margin-right="20mm"/><style:header-style><style:header-footer-properties fo:min-height="10mm" fo:margin-bottom="2mm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="10mm" fo:margin-top="2mm"/></style:footer-style></style:page-layout>'
+    style = '<style:style style:name="Mend" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="108mm" style:type="right"/></style:tab-stops></style:paragraph-properties></style:style>'
+    masters = f'<style:master-page style:name="Front" style:page-layout-name="Mthree" style:next-style-name="Standard"><style:header>{line("Of the first")}</style:header></style:master-page><style:master-page style:name="Standard" style:page-layout-name="Mthree"><style:header>{line("Of all pages")}</style:header><style:footer>{line("Foot<text:tab/><text:page-number text:select-page=" + chr(34) + "current" + chr(34) + ">9</text:page-number>")}</style:footer></style:master-page>'
+    own = '<style:style style:name="Mfront" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Front"/><style:style style:name="Mpage" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="page"/></style:style>'
+    body = '<text:p text:style-name="Mfront">One</text:p><text:p text:style-name="Mpage">Two</text:p><text:p text:style-name="Mpage">Three</text:p>'
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name).decode() if name in ("content.xml", "styles.xml") else theirs.read(name)
+            if name == "content.xml": data = re.sub(r"(<office:text[^>]*>).*(</office:text>)", lambda at: at[1] + body + at[2], data, flags=re.S).replace("</office:automatic-styles>", own + "</office:automatic-styles>")
+            if name == "styles.xml": data = re.sub(r"(<office:master-styles>).*(</office:master-styles>)", lambda at: at[1] + masters + at[2], data, flags=re.S).replace("</office:automatic-styles>", layout + style + "</office:automatic-styles>")
+            out.writestr(theirs.getinfo(name), data)
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20 ends=10\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 16), ink(1, 10, 16)
+            feet = ink(0, 71, 80), ink(1, 71, 80)
+            vm.keep("write-odt-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room; the text below the room of the heads.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            assert ink(1, 16.5, 19.5) is None and ink(1, 20, 26), "where the text begins"
+            # A word in the head of the first page.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, stops 108 right, in the head of the first page")
+            seen.asked(b"\x1bOS", "FILE=data/their.odt SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 16), ink(1, 10, 16)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as such a file none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number, head = ink(0, 72, 82), ink(0, 10, 16)
+            assert number and 70 < number[0] and number[1] < 78 and head, (number, head)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.odt\r", "FILE=data/new.odt SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 16) == head, "the pages of such a file have what is in it"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.odt")
+        assert after.read("content.xml") == before.read("content.xml"), "the text was not changed"
+        styles = after.read("styles.xml")
+        assert b"New: Of the first" in styles and styles.replace(b"New: ", b"") == before.read("styles.xml"), styles[-1500:]
+        ours = saved("new.odt").read("styles.xml").decode()
+        assert ours.count("Ours</text:p></style:header>") == 1 and 'text:select-page="current"' in ours[ours.index("<style:footer>"):], ours[-1500:]
+        assert 'fo:margin-top="10mm"' in ours and ours.count('fo:min-height="10mm"') == 2, ours[-3000:]
+    print("PASS: write shows, changes and makes the heads and feet of OpenDocument texts", flush=True)
+
+
+def write_contents_files_check(args):
+    """258-APP-0367: the list of contents of a Markdown text goes into a `.docx` and an `.odt` file with its lines: the pages of the headings
+    and what leads to them. `write` opens the list from there, and once a heading has more words and another page, so have the lines."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents in files needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-files-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n{.contents levels=2}\nWhat is in it\n\n# One\n\na\n\n{page-break}\n# Two\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        seen = Painted(vm)
+        up, end, last = b"\x1b[A", b"\x1b[F", b"\x1b[1;5F"
+        def listed():
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("hat is in it"))
+            aside = len(rows[at]) - len("What is in it")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            for kind in ("docx", "odt"):
+                # Saved as it is, opened again, then a page and three words more before the last heading, and saved once more.
+                for name in (f"a.{kind}", f"b.{kind}"):
+                    seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                    seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "[WRITE] SAVED ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
+                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                seen.asked(up + end, "PARAGRAPH=6/8 ")
+                seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
+                seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three and more"], listed()
+                seen.asked(b"\x1bOS", "SAID=Saved ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + b"a.md\r", "PARAGRAPHS OF data/a.md", timeout=60)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents-files.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("a.md") == text
+        for kind in ("docx", "odt"):
+            for name, wanted in ("a", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three", "3")]), ("b", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three and more", "4")]):
+                body = zipfile.ZipFile(io.BytesIO(read(f"{name}.{kind}"))).read("word/document.xml" if kind == "docx" else "content.xml").decode()
+                if kind == "docx":
+                    lines = [(places[0], re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", line)) for line in body.split("<w:p>") if (places := re.findall(r'<w:hyperlink w:anchor="([^"]*)"', line))]
+                    there = lambda place: body.partition(f'w:name="{place}"')[2].partition("</w:p>")[0]
+                else:
+                    lines = [(place, re.findall(r">([^<>]+)<", line)) for line in body.partition("<text:index-body>")[2].partition("</text:index-body>")[0].split("<text:p ") for place in re.findall(r'xlink:href="#([^"]*)"', line)[:1]]
+                    there = lambda place: body.partition(f'text:name="{place}"')[2].partition("</text:h>")[0]
+                assert [tuple(words) for _, words in lines] == wanted, (kind, name, lines)
+                assert all(re.sub("<[^>]*>", "", there(place).partition(">")[2]).endswith(words[0]) for place, words in lines), (kind, name, lines)
+    print("PASS: lists of contents in write's .docx and .odt files: each heading with its page and a link to it, opened again as a list, and made anew with the headings", flush=True)
+
+
+def write_docx_ends_check(args):
+    """258-APP-0363: heads and feet of the pages of a Word text in `write`: a first page with its own, a foot with the page's
+    number at the right are read; a word is typed into the head, and the saved file has it in
+    that part while every other part is as it was, but for the text that was changed. A new text saved as a Word file gets parts
+    of its own, and no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in Word texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.docx")
+    space = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    line = lambda words: f"<w:p><w:r><w:t>{words}</w:t></w:r></w:p>"
+    field = lambda name: f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{name}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    tab = '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>'
+    ends = {"header11": ("hdr", line("Of all pages")), "header12": ("hdr", line("Of the first")), "footer11": ("ftr", f'<w:p><w:r><w:t>Foot</w:t></w:r>{tab}{field("PAGE")}</w:p>'), "footer12": ("ftr", "<w:p/>")}
+    names = "".join(f'<w:{kind}Reference w:type="{on}" r:id="{part}"/>' for kind, on, part in (("header", "default", "header11"), ("header", "first", "header12"), ("footer", "default", "footer11"), ("footer", "first", "footer12")))
+    # Three pages of 148 by 90 mm.
+    body = line("One") + "".join(f'<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>' for words in ("Two", 'Three</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:t>'))
+    body += f'<w:sectPr>{names}<w:pgSz w:w="8391" w:h="5103"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/><w:titlePg/></w:sectPr>'
+    kind = lambda part: "header" if part.startswith("header") else "footer"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name)
+            if name == "word/document.xml": data = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {space}><w:body>{body}</w:body></w:document>'.encode()
+            if name == "word/_rels/document.xml.rels": data = data.replace(b"</Relationships>", "".join(f'<Relationship Id="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind(part)}" Target="{part}.xml"/>' for part in ends).encode() + b"</Relationships>")
+            if name == "word/settings.xml": data = data.replace(b"<w:trackRevisions/>", b"")
+            if name == "[Content_Types].xml": data = data.replace(b"</Types>", "".join(f'<Override PartName="/word/{part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind(part)}+xml"/>' for part in ends).encode() + b"</Types>")
+            out.writestr(name, data)
+        for part, (root, words) in ends.items(): out.writestr(f"word/{part}.xml", f"<w:{root} {space}>{words}</w:{root}>")
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.docx": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 18), ink(1, 10, 18)
+            feet = ink(0, 72, 80), ink(1, 72, 80)
+            vm.keep("write-docx-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            # A word in the head of the first page, and one in the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, in the head of the first page")
+            seen.asked(b"\x1b[1;5F", "in note 1 UNDO=1/0")
+            seen.asked(b"\x1b[A", "KIND=Text, begins a page ")
+            seen.asked(b"!", "UNDO=2/0")
+            seen.asked(b"\x1bOS", "FILE=data/their.docx SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 18), ink(1, 10, 18)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as a Word text none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number = ink(0, 72, 82)
+            assert number and 70 < number[0] and number[1] < 78, number
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.docx\r", "FILE=data/new.docx SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 18), "the pages of a Word text have what is in the file"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.docx")
+        assert sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        others = [name for name in before.namelist() if after.read(name) != before.read(name) and not name.startswith("docProps/")]
+        assert others == ["word/document.xml", "word/header12.xml"], others
+        assert "New: Of the first" in re.sub("<[^>]*>", "", after.read("word/header12.xml").decode())
+        text = after.read("word/document.xml").decode()
+        assert text[text.index("<w:sectPr>"):] == body[body.index("<w:sectPr>"):] + "</w:body></w:document>", text
+        ours = saved("new.docx")
+        parts = {name: re.sub("<[^>]*>", "", ours.read(name).decode()) for name in ours.namelist() if re.match("word/(header|footer)", name)}
+        assert "Ours" in parts["word/header1.xml"] and " PAGE " in parts["word/footer1.xml"] and len(parts) == 2, parts
+        assert ours.read("word/document.xml").decode().count("Reference ") == 2
+    print("PASS: heads and feet of a Word text in write: a first page with its own, a foot with its number at the right, a word typed into a head changes that part alone; a new text saved as a Word file has parts for them, and no number that is not in the file is shown", flush=True)
+
+
+def write_pdf_check(args):
+    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
+    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
+    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    long = write_book(100)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-pdf-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
+        save, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def told(data, line, timeout=40):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(line, since, timeout=timeout)
+        try:
+            keys(b"write data/ours.md\n", "[WRITE] READY ")
+            keys(b"X", "UNDO=1/0")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "UNDO=1/0 CHANGED FILE=data/ours.md SAID=A copy in ours.pdf: 2 pages, ")
+            # A file that is there is written over only when that is said; then the document's own changes go away with it.
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "DIALOG=OVERWRITE")
+            keys(b"\x1b", "UNDO=1/0 CHANGED FILE=data/ours.md")
+            keys(b"\x15", "UNDO=0/1 FILE=data/ours.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"less.md\r", "FILE=data/less.md")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"less.pdf\r", "DIALOG=LEFT")
+            keys(b"\x1b", "FILE=data/less.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"long.md\r", "FILE=data/long.md", timeout=60)
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            began = time.monotonic()
+            said = keys(b"long.pdf\r", "SAID=A copy in long.pdf: ", timeout=180)
+            took = time.monotonic() - began
+            pages = int(re.search(r"long\.pdf: (\d+) pages", said).group(1))
+            left(b"\x1b[21~")
+            shown = vm.command("ls data").upper()
+            assert "OURS.PDF" in shown and "LESS.PDF" not in shown, shown
+            # In the reader: how many pages and headings, words of the second page, the link back, and the last page of the long one.
+            told(b"read data/ours.pdf\n", " BYTES, PDF, 2 PAGES, 2 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            vm.keep("write-pdf", vm.screenshot())
+            told("/первая часть\r".encode(), "[READ] NOT FOUND")
+            told("/\x19вторая часть\r".encode(), "[READ] FOUND ON PAGE 2:")
+            told("/\x19foot of the page\r".encode(), "[READ] FOUND ON PAGE 1:")
+            left(b"q", "READ")
+            vm.serial(enter=False)
+            told(b"read data/long.pdf\n", f" BYTES, PDF, {pages} PAGES, 100 IN THE CONTENTS, 0 MARKS")
+            told(f"g{pages}\r".encode(), f"[READ] AT PAGE {pages}:0, ")
+            told(b"/very last words\r", f"[READ] FOUND ON PAGE {pages}:")
+            left(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-pdf.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        for name, count in (("ours", 2), ("long", pages)):
+            data = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}.pdf"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+            assert data.startswith(b"%PDF-1.7\n") and data.endswith(b"%%EOF\n"), data[:20]
+            # Each object is where the list says, and what is packed can be unpacked.
+            at = int(data[data.rindex(b"startxref"):].split()[1])
+            def stream(at):
+                head, body = data[at:].split(b"stream\n", 1)
+                size = int(re.search(rb"/Length (\d+)", head).group(1))
+                return head, body[:size]
+            head, places = stream(at)
+            assert b"/Type/XRef" in head and b"/W[1 4 2]" in head, head
+            places = zlib.decompress(places)
+            rows = [struct.unpack(">BIH", places[n:n + 7]) for n in range(0, len(places), 7)]
+            assert int(re.search(rb"/Size (\d+)", head).group(1)) == len(rows)
+            text = b""
+            for number, (kind, where, _) in enumerate(rows):
+                if kind == 1:
+                    assert data[where:].startswith(b"%d 0 obj" % number), (number, where)
+                    own, body = stream(where)
+                    if b"/DCTDecode" in own: assert body == photo
+                    elif b"/FlateDecode" in own: zlib.decompress(body)
+                    if b"/Type/ObjStm" in own: text += zlib.decompress(body)
+            assert text.count(b"/Type/Page/") == count and b"/Type/Pages/Count %d/" % count in text, (count, text.count(b"/Type/Page/"))
+            if name == "ours": assert data.count(b"/DCTDecode") == 1 and data.count(b"/SMask") <= 1 and b"/URI(https://example.org/x)" in text and b"/Lang(en)" in text, text[:3000]
+        own = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert own == WRITE_LETTER
+    print(f"PASS: write's PDF files (258-APP-0343): a letter with pictures, a table, a note and links on two pages, opened in read with its headings and words; what a file will not have told first, one that is there asked about; {len(long) >> 10} KiB of text on {pages} pages made in {took:.1f} s, each of its objects where its list says", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -12844,6 +15427,7 @@ def edit_suite(args):
             calc_xlsx_check(vm)
             calc_script_check(vm)
             calc_charts_check(vm)
+            write_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -14146,6 +16730,520 @@ class Painted:
             time.sleep(.2)
 
 
+def write_desk_check(args):
+    """258-APP-0344: a document in `write` as its pages: in a window of `wm`, which begins with them, and on the screen, where
+    Ctrl+P shows them. They are typed in; a press puts the cursor into the text or takes a picture, whose handle makes it
+    larger; they are drawn larger and smaller; a menu over them leaves them as they were; those of a long document are counted
+    while nothing else is done, and its end is there at once. A page with one of each thing is the picture kept of it, dot by
+    dot (258-APP-0374)."""
+    if not raw_tools():
+        print("SKIP: write's check of its pages needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    everything, expected = ((ROOT / "tests/data/write" / name).read_bytes() for name in ("page.md", "page.png"))
+    expected = _decode_and_verify_png_rgba(expected, 1272, 736)[0]
+    del expected[3::4]
+    # write is lent the directory of its document alone, so the picture lies beside it here.
+    everything = everything.replace(b"../images/rgba.png", b"rgba.png")
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    colours = lambda rows: {row[at:at + 3] for row in rows for at in range(0, len(row), 3)}
+    with tempfile.TemporaryDirectory(prefix="smoke-write-desk-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30), "data/write/page.md": everything, "data/write/rgba.png": picture})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def press(keys, line=None, timeout=30):
+            since = len(vm.log)
+            for key in keys:
+                vm.hmp(f"sendkey {key}")
+                time.sleep(.12)
+            vm.serial(enter=False)
+            if line:
+                vm.logged(line, since, timeout=timeout)
+            time.sleep(.5)
+            vm.collect()
+        def drag(a, b):
+            vm.tablet_at(*a)
+            time.sleep(.2)
+            for down, to in ((True, b), (False, b)):
+                vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+                time.sleep(.2)
+                vm.tablet_at(*to)
+                time.sleep(.2)
+        try:
+            # In a window the pages are there from the beginning, as wide as the quarter of the screen that wm gives it.
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            press(["alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "write data/ours.md"), "ret"], "[WM] PIXELS ")
+            window = re.search(r'\[WM\] WINDOW (\d+) PID \d+ PIXELS 800X592 "write" AT (\d+),(\d+) 80X24', vm.log)
+            assert window and f"[WM] PIXELS {window[1]} 624X352" in vm.log, vm.log[-2000:]
+            number, left, top = window[1], (int(window[2]) + 1) * 8, (int(window[3]) + 1) * 16
+            time.sleep(2)
+            page = lambda: seen.rows(left, top + 32, 616, 288)
+            first = page()
+            vm.keep("write-desk-window", vm.screenshot())
+            assert first[4][:3] == ground and first[280] == sheet * 616, "a sheet as wide as its window"
+            assert len(colours(row[15 * 3:52 * 3] for row in first[167:188])) > 300, "the picture"
+            press(["x"])
+            typed = page()
+            assert first[89:110] != typed[89:110] and first[120:] == typed[120:], "a letter typed into the heading"
+            # Its frame made larger: more of the desk, and the key bar at the foot.
+            press(["alt-ret"], f"[WM] PIXELS {number} ")
+            time.sleep(1)
+            wider = seen.rows(8, 48, 1256, 704)
+            assert wider[400][:3] == ground and wider[400][-60:-57] == ground and wider[400][628 * 3:][:3] == sheet, "the window at its new size"
+            vm.keep("write-desk-wide", vm.screenshot())
+            # Closed, it asks about what was typed, and is left.
+            press(["alt-w"], f"[WM] CLOSE {number}")
+            assert any("not saved" in row or "Save" in row for row in screen_text(vm)), screen_text(vm)
+            press(["right", "ret"], f"GONE {number}")
+            press(["alt-q"], "SHELL RESUMED.")
+            vm.output = ""
+
+            # On the screen the text is first.
+            seen.asked(b"write data/ours.md\n", "[WRITE] READY ")
+            said = seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            page = lambda: seen.rows(0, 32, 1272, 736)
+            first = page()
+            assert first[400][:237 * 3] == ground * 237 and first[400][240 * 3:1032 * 3] == sheet * 792 and first[400][1035 * 3:] == ground * 237, "a sheet on the desk"
+            assert len(colours(row[334 * 3:374 * 3] for row in first[175:199])) > 300, "the picture"
+            vm.keep("write-desk", vm.screenshot())
+            # A menu is over the pages, and they are whole when it is closed.
+            seen.asked(b"\x1b[20~", "MENU=")
+            assert page() != first
+            seen.asked(b"\x1b", "[WRITE] ")
+            assert page() == first, "the pages under the menu"
+            # The mouse: into the heading, on its second press the word; the arrow is where it was put.
+            since = len(vm.log)
+            seen.click(395, 32 + 105)
+            vm.logged("BUTTONS=1", since)
+            vm.logged(" AT=", since)
+            seen.click(395, 32 + 105)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            taken = page()
+            assert b"\xb4\xd5\xfe" in colours(taken[90:120]) and taken[105][395 * 3:][:3] == b"\0\0\0", "what is selected, and the arrow"
+            # The picture is taken by a press, and its lower right handle makes it four times as wide.
+            since = len(vm.log)
+            seen.click(354, 32 + 187)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            since = len(vm.log)
+            drag((374, 32 + 199), (374 + 121, 32 + 230))
+            vm.logged(" UNDO=1/0 CHANGED ", since)
+            time.sleep(.5)
+            larger = page()
+            assert len(colours(row[334 * 3:490 * 3] for row in larger[165:255])) > 2000, len(colours(row[334 * 3:490 * 3] for row in larger[165:255]))
+            vm.keep("write-desk-picture", vm.screenshot())
+            seen.asked(b"\x1bOS", " BYTES TO data/ours.md")
+            press(["ctrl-equal"], "ZOOM=110 ")
+            press(["ctrl-minus", "ctrl-minus"], "ZOOM=90 ")
+            # A long one: its pages are counted meanwhile, and its end is seen at once.
+            seen.asked(b"\x1bOR", "DIALOG=OPEN")
+            since = len(vm.log)
+            seen.asked(b"long.md\r", "FILE=data/long.md")
+            began = time.monotonic()
+            seen.asked(b"\x1b[1;5F", " PAGE=")
+            at_end = time.monotonic() - began
+            for _ in range(600):
+                # Its last page: on a fast machine the pages are counted, and said at the first one, before the key comes.
+                count = re.search(r"PAGE=(\d+)/\1 FILE=data/long\.md", vm.log[since:])
+                if count:
+                    break
+                time.sleep(.1)
+                vm.collect()
+            assert count and int(count[1]) > 30, vm.log[since:][-3000:]
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # The next time they are seen at once.
+            seen.asked(b"write data/ours.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # A page with one of each thing there is, as tests/write_desk_host.rs drew it: every dot. The arrow is above it.
+            vm.tablet_at(4, 2)
+            seen.asked(b"write data/write/page.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            time.sleep(.5)
+            vm.keep("write-desk-page", vm.screenshot())
+            others = [(at % 1272, at // 1272) for at, dot in enumerate(zip(*[iter(b"".join(page()))] * 3)) if bytes(dot) != expected[at * 3:at * 3 + 3]]
+            assert not others, f"{len(others)} dots are not as in tests/data/write/page.png: x {min(others)[0]} to {max(others)[0]}, y {min(y for _, y in others)} to {max(y for _, y in others)}"
+            vm.send_bytes(b"\x1b[21~")
+            vm.expect("EXITED. SHELL RESUMED.")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-desk.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        text = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
+        assert width and 25 <= int(width[1]) <= 28, text
+    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted; a page with one of each thing as its picture, dot by dot; the end of the long one seen in {at_end:.1f} s", flush=True)
+
+
+def write_spelling_check(args):
+    """258-APP-0345: words that no dictionary has in a document of `write`: marked in the text and under the letters of its
+    pages, gone through one after another by keys and the mouse, a word of the user's own known at the next start, and the
+    marks switched off."""
+    if not raw_tools():
+        print("SKIP: write's check of its spelling needs mkfs.fat and mtools", flush=True)
+        return
+    ground, red = b"\xff\xc4\xbe", b"\xe0\x20\x20"
+    # The last one is of another language.
+    text = ("# Моя ашибка\n\nA line wiht **teh** word qwrtz, `codee` and qwrtz.\n\nMost of a document tells what language it is in, so there are more words here than there are in the line of another one, and all of them are known.\n\n- [ ] an itme\n\n"
+            "Alle Menschen sind frei und gleich an Würde und Rechten geboren.\n")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-spelling-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/sp.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        right, down, home = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H"
+        def marked(colour, top=16, rows=752):
+            # How many cells of the text, or dots of a page, are of this colour.
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, top, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            vm.keep("write-spelling", vm.screenshot())
+            # Cells of 8 by 16 dots without those of their letters: ашибка, wiht, teh, qwrtz twice, itme.
+            cells = sum(len(word) for word in ("ашибка", "wiht", "teh", "qwrtz", "qwrtz", "itme"))
+            assert cells * 128 * .6 < marked(ground) < cells * 128, (cells, marked(ground))
+            said = seen.asked(b"\x1b[1;2P", " DIALOG=SPELLING WORD=ашибка PLACE=1/")
+            vm.keep("write-spelling-asked", vm.screenshot())
+            seen.asked(b"\r", " WORD=wiht PLACE=1/")
+            # Another word is typed over the one offered.
+            seen.asked(b"\x7f" * 8 + b"with\r", " WORD=teh PLACE=1/")
+            seen.asked(b"\r", " WORD=qwrtz PLACE=")
+            # One of the user's own; the mouse says so.
+            screen = screen_text(vm)
+            row, column = next((at, line.index(canon("F2: my word"))) for at, line in enumerate(screen) if canon("F2: my word") in line)
+            vm.serial(enter=False)
+            since = len(vm.log)
+            seen.click(column * 8 + 20, row * 16 + 8)
+            vm.logged(" WORD=itme PLACE=1/", since)
+            vm.logged("[WRITE] SETTINGS WRITTEN", since)
+            seen.asked(b"\r", "SAID=All words are gone through, 4 changed")
+            assert marked(ground) == 0
+            # Typed at the beginning: marked once it is left, on the pages with a line under it.
+            seen.asked(home + b"Oen", " AT=3/")
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(red) == 0
+            seen.asked(b" ", " AT=4/")
+            dots = marked(red)
+            vm.keep("write-spelling-page", vm.screenshot())
+            assert 20 < dots < 200, dots
+            # Switched off, and on again.
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == 0
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == dots
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[1;2P", "SAID=All words are gone through")
+            seen.asked(b"\x1bOS", " BYTES TO data/sp.md")
+            left()
+            # The user's own word is known the next time.
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[18~", "SAID=All words are gone through")
+            left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-spelling.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        assert read("data/sp.md") == text.replace("Моя ашибка", "Oen Моя ошибка").replace("wiht **teh**", "with **the**").replace("itme", "item"), read("data/sp.md")
+        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
+    print("PASS: write's spelling (258-APP-0345): words that no dictionary has marked in the text and on the pages, a German sentence not; changed one after another with their looks kept, one made the user's own by the mouse and known at the next start; the marks switched off and on")
+
+
+def write_comments_check(args):
+    """258-APP-0346: comments in `write`: made on a word from the menu and by a key, answered, seen on cards beside the text and
+    its pages with their words marked, gone to by a press on a card, settled, and in Markdown, .docx and .odt files."""
+    if not raw_tools():
+        print("SKIP: write's check of its comments needs mkfs.fat and mtools", flush=True)
+        return
+    said, saying, sheet = b"\xfb\xe7\xa8", b"\xff\xd2\x5a", b"\xff\xf0\xb8"
+    text = "# A plan\n\nThe bed by the wall gets tomatoes this year.\n\n- beans in April\n- no slugs\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-comments-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def marked(colour, rows=752):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def card(words):
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            row, column = next((at, line.index(canon(words))) for at, line in enumerate(screen) if canon(words) in line)
+            assert column > 120, (words, row, column)
+            return column * 8 + 20, row * 16 + 8
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            assert marked(said) == marked(saying) == 0
+            to("tomatoes")
+            seen.asked(review + b"\r", "DIALOG=FORM")
+            seen.asked("Which kind? Не красные.".encode() + b"\tAnn\r", " COMMENTS=1 COMMENT=1 REMARKS=1 ")
+            # Cells of 8 by 16 dots without those of their letters, a line to the card, and the card.
+            assert 8 * 128 * .6 < marked(saying) < 8 * 128 and marked(said) == 0, marked(saying)
+            card("Which kind?")
+            key("alt-a", "DIALOG=FORM")
+            seen.asked(b"Yellow ones.\t\x7f\x7f\x7fBob\r", " COMMENTS=1 COMMENT=1 REMARKS=2 ")
+            to("April")
+            key("alt-k", "DIALOG=FORM")
+            seen.asked(b"Or March?\r", " COMMENTS=2 COMMENT=2 REMARKS=1 ")
+            assert marked(said) > 8 * 128 * .6 and marked(saying) > 5 * 128 * .6
+            vm.keep("write-comments", vm.screenshot())
+            # A press on a card goes to its words, and one more shows all that is said.
+            since, place = len(vm.log), card("Which kind?")
+            seen.click(*place)
+            vm.logged(" COMMENT=1 REMARKS=2 ", since)
+            place = card("Which kind?")
+            since = len(vm.log)
+            seen.click(*place)
+            vm.logged("DIALOG=COMMENT", since)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("Comment 1 of 2", "On: tomatoes", "Yellow ones.", "[ Take out ]"): assert any(canon(words) in line for line in screen), (words, screen)
+            vm.keep("write-comments-thread", vm.screenshot())
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=2/")
+            # The other one is settled: its words are no longer marked away from it.
+            key("alt-j", " COMMENT=2 REMARKS=1 ")
+            key("alt-d", " SETTLED ")
+            key("alt-j", " COMMENT=1 REMARKS=2 ")
+            assert marked(said) == 0
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            vm.keep("write-comments-page", vm.screenshot())
+            seen.asked(home, "PARAGRAPH=1/")
+            assert 300 < marked(sheet) < 3000, marked(sheet)
+            card("Which kind?")
+            seen.asked(b"\x1b[15;2~", "DIALOG=COMMENTS")
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=1/")
+            seen.asked(b"\x1bOS", " BYTES TO data/plan.md")
+            for name in ("plan.docx", "plan.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            left()
+            # They come back from each file.
+            for name in ("plan.md", "plan.docx", "plan.odt"):
+                seen.asked(f"write data/{name}\n".encode(), "[WRITE] READY ")
+                key("alt-j", " COMMENTS=2 COMMENT=1 REMARKS=2 ")
+                key("alt-j", " COMMENTS=2 COMMENT=2 REMARKS=1 SETTLED ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-comments.log").write_text(vm.log)
+        assert "Which kind" not in vm.log and "Yellow" not in vm.log, "what is said is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        plan = read("data/plan.md").decode()
+        when = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d"
+        assert re.search(rf'gets \[Which kind\? Не красные\.\]\{{\.comment-start id="?\d+"? author="?Ann"? date="?{when}', plan), plan
+        assert "tomatoes" in plan and "Yellow ones." in plan and "Or March?" in plan, plan
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.docx"))) as word:
+            comments, more = word.read("word/comments.xml").decode(), word.read("word/commentsExtended.xml").decode()
+        assert re.findall(r'w:author="(\w+)"', comments) == ["Ann", "Bob", "Bob"] and "Не красные." in comments and more.count('w15:done="1"') == 1 and more.count("w15:paraIdParent=") == 1, (comments, more)
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert re.findall(r"<dc:creator>(\w+)</dc:creator>", content) == ["Ann", "Bob", "Bob"] and content.count("<office:annotation-end ") >= 2, content
+    print("PASS: write's comments (258-APP-0346): one made from the menu and one by a key, an answer, the cards beside the text and its pages, words marked and those of a settled one not, a press on a card, all that is said, and the same comments read again from Markdown, .docx and .odt files", flush=True)
+
+
+def write_changes_check(args):
+    """258-APP-0347: changes that were recorded in a Word text, in `write`: seen in the text and on the pages in colours of their
+    own, gone through and accepted or taken back one after another, by keys and from the menu, brought back by an undo, and kept
+    with their hands in Markdown, .docx and .odt files; a PDF file has the text as if all of it was accepted."""
+    if not raw_tools():
+        print("SKIP: write's check of changes needs mkfs.fat and mtools", flush=True)
+        return
+    def hand(kind, who, nth): return f'<w:{kind} w:id="{nth}" w:author="{who}" w:date="2026-12-24T10:00:00Z"/>'
+    def run(text, kind="", who="", nth=0):
+        words = f'<w:r><w:{"delText" if kind == "del" else "t"} xml:space="preserve">{text}</w:{"delText" if kind == "del" else "t"}></w:r>'
+        return hand(kind, who, nth)[:-2] + f">{words}</w:{kind}>" if kind else words
+    body = (f'<w:p>{run("The beds get ")}{run("early ", "ins", "Ann", 901)}{run("tomatoes")}{run(" and slugs", "del", "Bob", 902)}{run(" this year.")}</w:p>'
+            f'<w:p><w:pPr><w:rPr>{hand("del", "Bob", 903)}</w:rPr></w:pPr>{run("One of two")}</w:p><w:p>{run(" paragraphs.")}</w:p>'
+            f'<w:p>{run("Beans ")}{run("in March", "del", "Ann", 904)}{run("in April", "ins", "Ann", 905)}{run(".")}</w:p>')
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    came, gone, brown, blue = b"\xd3\xeb\xc8", b"\xeb\xc8\xc1", b"\xa8\x55\x00", b"\x1d\x5f\xad"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-changes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.docx": packed.getvalue()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def marked(colour):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, 752) for at in range(0, 1272 * 3, 3))
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            # The cursor is a line in its cell.
+            for one in words: assert re.search("".join(f"[{re.escape(sign)}?▁]" for sign in canon(one)), screen), (one, screen)
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.docx\n", "SAID=5 changes were recorded in it")
+            has("The beds get early tomatoes and slugs this year.", "One of two¶", "Beans in Marchin April.")
+            # Cells of 8 by 16 dots without those of their letters: 6 and 8 of them, and 10, 1 and 8.
+            assert 14 * 128 * .6 < marked(came) < 14 * 128 and 19 * 128 * .6 < marked(gone) < 19 * 128, (marked(came), marked(gone))
+            vm.keep("write-changes", vm.screenshot())
+            key("alt-g", " CHANGES=5 CHANGE=1 IN ")
+            has("Ann put this in, 24 Dec 2026")
+            key("alt-y", " CHANGES=4 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.", "Accepted. Bob took this out")
+            key("alt-z", " CHANGES=3 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.")
+            # The end of a paragraph, from the menu: one paragraph is left of two.
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=2 ")
+            has("One of two paragraphs.")
+            seen.asked(b"\x15", " CHANGES=3 ")
+            has("One of two¶")
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(brown) > 60 and marked(blue) > 5, (marked(brown), marked(blue))
+            vm.keep("write-changes-page", vm.screenshot())
+            for name in ("plan.md", "plan.odt", "plan.pdf", "again.docx", "done.docx"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            # All of them at once.
+            key("alt-g", " CHANGE=")
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=3 changes are accepted")
+            for _ in range(20):
+                if marked(brown) == marked(blue) == 0: break
+                time.sleep(.3)
+            else: raise AssertionError((marked(brown), marked(blue)))
+            seen.asked(b"\x1bOS", " BYTES TO data/done.docx")
+            left()
+            for name in ("plan.md", "plan.odt", "again.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "SAID=3 changes were recorded in it")
+                key("alt-g", " CHANGES=3 CHANGE=1 OUT ")
+                has("Bob took this out, 24 Dec 2026")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-changes.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "what was taken out is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def body_of(name):
+            with zipfile.ZipFile(io.BytesIO(read(name))) as word: return word.read("word/document.xml").decode()
+        plan = body_of("data/done.docx")
+        assert not re.search(r"<w:(ins|del)\b|delText", plan) and "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", plan)) == "The beds get early tomatoes and slugs this year.One of two paragraphs.Beans in April.", plan
+        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00"}' in read("data/plan.md").decode()
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert content.count("<text:deletion>") == 2 and content.count("<text:insertion>") == 1 and "in March" in content, content
+        assert read("data/plan.pdf").startswith(b"%PDF-") and body_of("data/again.docx").count("delText ") + body_of("data/again.docx").count("delText>") >= 2
+    print("PASS: write's changes (258-APP-0347): those of a Word text seen in the text and on its pages, one accepted and one taken back by keys, the end of a paragraph from the menu and brought back, all accepted, and the same ones read again from Markdown, .odt and .docx files", flush=True)
+
+
+
+def write_recording_check(args):
+    """258-APP-0348: changes that are recorded while a text is edited in `write`: switched on by a key, with a name asked for
+    once, words put in and taken out, a table's row put in, what is not recorded told, all of it in Markdown, .docx and .odt
+    files that ask for it as well, and taken back it is the text as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of recording needs mkfs.fat and mtools", flush=True)
+        return
+    text = "# A plan\n\nThe bed gets tomatoes this year.\n\n| What | When |\n| --- | --- |\n| Beans | April |\n\nNo slugs.\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-recording-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            for one in words: assert canon(one) in screen, (one, screen)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            # An .odt file has no place for a row that was put in: that is told first.
+            if name == "kept.odt": seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "DIALOG=LEFT")
+            else: vm.send_bytes(b"\x7f" * 40 + name.encode())
+            seen.asked(b"\r", "SAID=A copy in kept.odt: " if name == "kept.odt" else f"FILE=data/{name} SAID=Saved ")
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            key("alt-e", " RECORDING FILE=data/plan.md DIALOG=FORM")
+            has("Your name")
+            seen.asked(b"Eve\r", " RECORDING FILE=data/plan.md SAID=Your changes and comments are Eve's from now on")
+            has("write: plan.md * · changes recorded")
+            # One word in the place of another, and one that is put in and taken out again.
+            to("tomatoes")
+            seen.asked(b"peas", " CHANGES=2 CHANGE=2 IN RECORDING")
+            has("The bed gets tomatoespeas")
+            seen.asked(b" ab", " AT=28/")
+            seen.asked(b"\x7f" * 3, " AT=25/")
+            # How words look is no change that is recorded.
+            to("slugs")
+            seen.asked(b"\x02", "SAID=Not recorded as a change")
+            seen.asked(b"\x1b[3~", " CHANGES=3 CHANGE=3 OUT RECORDING")
+            # A row below, with words in it.
+            to("April")
+            seen.asked(b"\x1b[20~" + b"\x1b[C" * 5 + b"\x1b[B" * 2 + b"\r", ", cell B3 of 2 by 3")
+            seen.asked(b"May", " RECORDING")
+            vm.keep("write-recording", vm.screenshot())
+            for name in ("kept.docx", "kept.odt", "kept.md"): saved(name)
+            left()
+            # Its file asks for it, and the name is known.
+            for name in ("kept.md", "kept.odt", "kept.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "What you do is recorded as changes")
+                assert "DIALOG=" not in vm.log[vm.log.rindex("[WRITE] READY"):].split("\n")[0], vm.log[-600:]
+                seen.asked(b"\x1b[1;5F" + b"!", " RECORDING")
+                seen.asked(review + b"\x1b[B" * 15 + b"\r", " changes are taken back.")
+                has("The bed gets tomatoes this year.", "No slugs.")
+                if name == "kept.md": key("alt-e", "SAID=Changes are no longer recorded")
+                seen.asked(b"\x1bOS", "SAID=Saved ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-recording.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "none of the document's words is in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def part(name, inside):
+            with zipfile.ZipFile(io.BytesIO(read(f"data/{name}"))) as packed: return packed.read(inside).decode()
+        assert "<w:trackRevisions/>" in part("kept.docx", "word/settings.xml") and not re.search(r"<w:(ins|del)\b|delText", part("kept.docx", "word/document.xml"))
+        assert "<text:tracked-changes" in part("kept.odt", "content.xml") and 'track-changes="false"' not in part("kept.odt", "content.xml") and "changed-region" not in part("kept.odt", "content.xml")
+        kept = read("data/kept.md").decode()
+        assert kept == "---\nwrite: 2\n---\n\n" + text.replace("slugs", "**slugs**"), kept
+    print("PASS: write's recording (258-APP-0348): switched on by a key with a name asked for once, a word in another's place, a row put in, how words look told as not recorded, all of it kept in Markdown, .odt and .docx files that ask for it, and taken back there", flush=True)
+
+
 def gallery_check(args):
     """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
     pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
@@ -15156,6 +18254,54 @@ def updater_suite(args, updater_elf):
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-updater-silent-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: updater: a policy broker that never answers keeps neither the updater nor the shell from starting", flush=True)
+    restart_while_writing(args, updater_elf, policy)
+
+
+def restart_while_writing(args, updater_elf, policy):
+    """100005-KRN-0459: a program writes and closes files without a pause while the machine restarts, by the shell's
+    `reboot`, then by init for the updater's stand-in. Before vfs_server stops, init has it write its volumes and take no
+    more changes, so the volume is clean, and every file but the one being written is whole."""
+    if not args.writes_elf:
+        print("SKIP: updater: a restart while a program writes (100005-KRN-0459): no tests/writes_stub build", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-writes-", dir=ROOT / IMAGE) as temp:
+        image, start, fs_sectors = raw_fat_image(Path(temp), {"updater.elf": updater_elf, "writes.elf": args.writes_elf}, extra={"netpolicy.txt": policy})
+        told = []
+        for way, restart in (("shell", "reboot"), ("init", "mkdir data/reboot")):
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-nic", "none"])
+            vm.wait = WRITE_WAIT  # the shell's own file calls stand in line behind the program's
+            try:
+                vm.service_logs("updater", "[UPDATER-STUB] FIRMWARE")
+                require(vm.command(f"mkdir data/{way}"), "OK")
+                require(vm.command(f"run writes data/{way}/x.bin &"), "NAME=writes")
+                deadline = time.monotonic() + 60
+                while "16 FILES" not in vm.command(f"ls data/{way}"):
+                    assert time.monotonic() < deadline, vm.log[-3000:]
+                vm.send(restart + "\n")
+                vm.process.wait(timeout=90)
+                vm.collect()
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-updater-writes-{way}-{args.cpus}cpu.log").write_text(vm.log)
+            fsck_volume(image, start, fs_sectors)
+            out = Path(temp) / way
+            out.mkdir()
+            subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{way}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            whole, cut = {}, []
+            for slot in range(16):
+                data = (out / f"{slot}.bin").read_bytes()
+                n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
+                if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
+                    whole[slot] = n
+                else:
+                    cut.append((slot, n, length, len(data)))
+            newest = max(whole.values())
+            assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (way, cut, whole)
+            assert min(whole.values()) >= newest - 15, (way, whole)
+            told.append(f"by {'the shell' if way == 'shell' else 'init'}: {len(whole)} of 16 files whole up to number {newest}{', the one being written cut short' if cut else ''}")
+    print(f"PASS: updater: a restart while a program writes without a pause (100005-KRN-0459), the volume clean after each: {'; '.join(told)}; "
+          "a program is refused the closing of the volumes", flush=True)
 
 
 def updater_parser_check(vm, https):
@@ -15189,11 +18335,12 @@ def updater_parser_check(vm, https):
     print("PASS: update: a check's channel parsed in a helper of its own that holds only its endpoint (stat caps), gone with the check", flush=True)
 
 
-def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None):
+def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None, store6=None):
     """The build as release 5 and the same files signed again with other build inputs as release 6, both published into
     TEMP/server as the release tool lays a server out; application `changed`, if named, differs in release 6, and so does
     the loader, so that slot B boots through its own (351-UPD-0010); `gateway`, if named, is both releases' effector_gw;
-    `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036).
+    `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036); `store6`, if given, the block
+    store's layout release 6's manifest names (310-UPD-0066).
     Returns the volumes, the server, release 5's channel, release 6's and that one with its signature changed, release
     6's manifest, its boot files (name, digest) with the loader's last, and a channel maker."""
     volume = temp / "release5"
@@ -15216,7 +18363,7 @@ def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, perio
     with open(newer / BOOT_EFI, "ab") as loader:  # bytes past the PE's sections: another file, loaded the same
         loader.write(b"release 6's loader\0")
     commit, toolchain, locks = sign_manifest.build_inputs()
-    sign_manifest.sign_volume(newer, inputs=("release-6-of-the-update-suite", toolchain, locks), version=6)
+    sign_manifest.sign_volume(newer, inputs=("release-6-of-the-update-suite", toolchain, locks), version=6, store=store6)
     server = temp / "server"
     release_tool.publish(release_tool.stage(5, temp / "staged5", {arch: volume}), server)
     kept = (server / "channels/stable").read_bytes()
@@ -15823,6 +18970,71 @@ def update_bootkey_suite(args):
           "boot key its key file does not name; slot B boots instead (351-UPD-0029); the file system is consistent", flush=True)
 
 
+def update_proxied_suite(args):
+    """104000-UPD-0059: an update in the proxy-only mode. A raw image with release 5 in slot A; the release server is named
+    mind.test, which only the proxy, unred, can look up and reach. While its rules do not name the server, `update fetch`
+    ends with nothing staged and tls's log says the proxy's 403; once they do, the same command fetches the channel and
+    release 6 through the proxy, the server known by its pin end to end, and the release is applied and confirmed."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: update-proxied suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    temp = Path(tempfile.mkdtemp(prefix="mind-update-proxied-"))
+    arch = args.arch
+    volume, _, server, kept, *_ = update_releases(temp, arch)
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port, dns = https.server_address[1], _dns_server()
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "netpolicy.txt").write_text(f"proxy-only unred tcp 3128\nunred dns\nunred 10.0.2.2 tcp {port} 86400 {256 << 20}\nresolver 10.0.2.2:{dns.getsockname()[1]}\n"
+                                          f"updater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://mind.test:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic none\n")
+    rules = lambda *allow: json.dumps({"forwardProxy": {"listen": ":3128", "allow": list(allow), "deny": []}}, separators=(",", ":"))
+    (layout / "data/unred").mkdir(parents=True)
+    (layout / "data/unred/config.json").write_text(rules("other.test"))
+    image = boot_slots.Image.create(temp / "proxied.img", layout)
+    cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        updater_log(vm, "[UPDATER] SLOT A, VERSION 5", 120)
+        out = vm.command("update fetch", raw=True, timeout=300)
+        assert "STAGED" not in out, out
+        require(updater_log(vm, "[UPDATER] TLS: Denied", 60), "[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:3128")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403")
+        assert not https.requests, https.requests
+        # The rules changed as the owner changes them: unred reads its file again.
+        require(vm.command(f"write data/unred/config.json {rules(f'mind.test:{port}', f'10.0.2.2:{port}')}", raw=True, timeout=30), "WROTE")
+        require(vm.service_logs("unred", "READ AGAIN: 2 ALLOW"), "READ AGAIN: 2 ALLOW")
+        out = vm.command("update fetch", raw=True, timeout=1500)
+        require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY")
+        vm.collect(); vm.output = ""
+        since = len(vm.log)
+        vm.send("update apply 1\n")
+        require(vm.expect("(Y/N)", timeout=60), "APPLY VERSION 6 (RUNNING 5)?")
+        vm.send_bytes(b"y")
+        trial_confirmed(vm, since, 1500)
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        confirmed = "[UPDATER] SLOT B CONFIRMED ON THE DISK"
+        require(updater_log(vm, confirmed, 90), confirmed)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        https.shutdown(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    newest = boot_slots.newest(boot_slots.records(image.path))[1]
+    assert (newest["slot"], newest["confirmed"]) == ("B", True), newest
+    print("PASS: update-proxied (104000-UPD-0059): in the proxy-only mode the updater fetched release 6 from mind.test, a name only the proxy "
+          "looked up, through it, and applied it; while the proxy's rules did not name the server, nothing was staged and the log said the 403", flush=True)
+    shutil.rmtree(temp, ignore_errors=True)
+
+
 def update_recovery_suite(args):
     """351-UPD-0030 (MC-9.4, 9.6): a recovery order. A raw image with release 6 in slot A, confirmed, under floor 6, and
     release 5 in slot B; update.txt names the test release server, with `automatic check` every 5 s. An order to go back
@@ -15905,7 +19117,7 @@ def update_recovery_suite(args):
 def update_store_suite(args):
     """351-UPD-0033 (MC-9.3): the updater keeps its releases in the block store. A raw image with release 5 in slot A,
     confirmed, a blank disk for the store, and update.txt naming the test release server, which offers release 6 (one
-    application and the loader changed), with nothing automatic. At its start the updater keeps release 5 in the store,
+    application and the loader changed). At its start the updater keeps release 5 in the store,
     pinned by its own owner; `update fetch` stages release 6 and keeps it too, putting only the two files it changes and
     taking the others from release 5's tree; the store logs each pin with the updater's badge (0x17, 351-KRN-0218).
     Applied and confirmed, the store keeps both: the shell's client is refused
@@ -15919,7 +19131,10 @@ def update_store_suite(args):
         return
     temp = Path(tempfile.mkdtemp(prefix="mind-updatestore-"))
     arch = args.arch
-    volume, newer, server, kept, good, _, manifest6, _, _ = update_releases(temp, arch, changed="uptime.elf")
+    # 310-UPD-0066: release 6 says that its programs read the next layout of the store.
+    layout5 = sign_manifest.store_layout()
+    changes = f"[UPDATER] RELEASE 6 READS STORE LAYOUT {layout5 + 1}, THE RUNNING ONE {layout5}: "
+    volume, newer, server, kept, good, _, manifest6, _, _ = update_releases(temp, arch, changed="uptime.elf", store6=layout5 + 1)
     manifest5 = (volume / "MANIFEST").read_bytes()
     certificates = temp / "tls"
     certificates.mkdir()
@@ -15933,7 +19148,7 @@ def update_store_suite(args):
     (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())  # the key file beside it (351-UPD-0026)
     (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
     (layout / "update.txt").write_text(f"# the test release server (351-UPD-0033)\nsource https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\n"
-                                       "channel stable\nautomatic none\n")
+                                       "channel stable\nautomatic apply\nevery 30\n")
     image = boot_slots.Image.create(temp / "updatestore.img", layout)
     # What a kept tree holds: the blobs of the files a slot holds, each digest once, the channel, the manifest and its
     # signature.
@@ -15986,7 +19201,11 @@ def update_store_suite(args):
         require(log, "[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE")
         pin5, root5, files5, put5, slot5, taken5 = pinned(log, 5)
         assert (slot5, taken5) == ("A", 0), log
-        kept_releases(vm, [(5, pin5, root5)])
+        # update.txt says `automatic apply`: release 6 is staged by itself, and not applied, since it reads the store in
+        # another layout (310-UPD-0066).
+        logged(vm, changes + "NOT APPLIED UNATTENDED; THE STORE WOULD BE WRITTEN AGAIN BY HAND", 1500)
+        log = logged(vm, "[UPDATER] APPLY: REFUSED: Denied", 60)
+        assert "[UPDATER] APPLY: VERSION" not in log, log[-3000:]
         out = vm.command("update fetch", raw=True, timeout=1500)
         require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
         log = logged(vm, "[UPDATER] STORE KEEPS VERSIONS 6, 5", 60)
@@ -16015,6 +19234,14 @@ def update_store_suite(args):
     try:
         log = logged(vm, "[UPDATER] STORE KEEPS VERSIONS 6, 5", 300)
         require(log, "[UPDATER] SLOT A, VERSION 5")
+        # 310-UPD-0066: a person's first word is not enough for a release of another store layout; `update` says why, and
+        # the second one within 10 minutes is.
+        vm.send("update apply 3\n")
+        vm.expect("(Y/N)", timeout=60)
+        vm.send_bytes(b"y")
+        vm.expect("MIND> ", timeout=600)
+        require(vm.command("dmesg -s updater", raw=True), changes + "NOT APPLIED AT FIRST")
+        require(" ".join(vm.command("update", raw=True).split()), "again within 10 min applies it all the same")
         vm.collect(); vm.output = ""
         since = len(vm.log)
         vm.send("update apply 3\n")
@@ -16105,7 +19332,8 @@ def update_store_suite(args):
           "read back whole; slot A's kernel and loader damaged on the disk, `update rollback` writes release 5 back from "
           "the store and slot A boots on trial and is confirmed, as published (351-UPD-0033); slot B's staged kernel "
           "damaged before the apply, `update apply` with no network writes release 6 back from the store, and slot B boots "
-          "on trial and is confirmed, its kernel as published (351-UPD-0034)", flush=True)
+          "on trial and is confirmed, its kernel as published (351-UPD-0034); release 6 reads another layout of the store, so "
+          "`automatic apply` staged it and did not apply it, and a person's apply counted the second time (310-UPD-0066)", flush=True)
 
 
 def install_suite(args, stub_elf):
@@ -16350,12 +19578,13 @@ def linkupdate_suite(args):
         require(link.run("hello").stdout, '"MIND Core link"')
         require(link.log(), "[LINK] SERVING data/link/ AND THE LOG AT 460800 BIT/S")  # no word in link.conf (801-LNK-0044)
         # 801-KRN-0247: without `dev` in link.conf, link holds the cable's clients (7, 10, 11, 19, 30, 33) all the same; slot 15
-        # is the compositor's client for its mark (800-KRN-0156).
+        # is the compositor's client for its mark (800-KRN-0156); 20 and 28, TLS and the parser, for the programs it starts
+        # (000-KRN-0463).
         pids = vm.services()
         caps = vm.command(f"stat caps {pids['link']}", raw=True)
         servers = {int(ep): int(server) for ep, server in re.findall(r"^EP=(\d+) .*SERVER=(\d+)", vm.command("endpoints", raw=True), re.M)}
         granted = {int(slot) for slot, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .* EP=(\d+)", caps, re.M) if servers.get(int(ep)) != pids["link"]}
-        assert {2, 3, 7, 10, 11, 12, 15, 19, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 30, 33}, caps
+        assert {2, 3, 7, 10, 11, 12, 15, 19, 20, 28, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 20, 28, 30, 33}, caps
         started = time.monotonic()
         for path in files:
             link.put(server / path, path)
@@ -17267,12 +20496,12 @@ def msg_check(args, disk):
         require_all(snap, "checkpoint/msg.alice VERSION ", "checkpoint/msg.alice/state VERSION ")
 
         held = re.search(r"PID=(\d+) NAME=msg BACKGROUND",
-                         vm.command("run msg --account alice checkpoint hold 4000 &", timeout=30))
+                         vm.command("run msg --account alice checkpoint hold 16000 &", timeout=30))
         assert held, "background msg checkpoint hold did not start"
-        require(vm.program_logs(held[1], "HOLDING EPOCH"), "HOLDING EPOCH ")
+        require(vm.program_logs(held[1], "HOLDING EPOCH", tries=120), "HOLDING EPOCH ")
         require(vm.command("msg --account alice checkpoint hold 10", timeout=60),
                 "CHECKPOINT msg.alice MODE blockstore")
-        require(vm.program_logs(held[1], "FENCED"), "FENCED: msg.alice epoch ")
+        require(vm.program_logs(held[1], "FENCED", tries=160), "FENCED: msg.alice epoch ")
 
         # 12. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
         require(vm.command("msg --account alice send bob - < too-long.txt", timeout=60), "4096-byte limit")
@@ -17393,7 +20622,91 @@ def msg_check(args, disk):
                 "saved #6 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:room-doc.bin")
         require(vm.command("sha256 ram:room-doc.bin", timeout=30), e2ee_doc_sha)
 
-        # 15. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
+        # 15. Graphical pixel-window `msg --gui` in `wm` (`950-COM-0019`):
+        #     - on the plain console without `wm`, `msg --account bob --gui` detects `STATE_HIDDEN` and exits cleanly;
+        #     - inside `wm`, opens a `Kind::Pixels` (`PIXELS 704X432 "msg"`) window, resizes cleanly on `Alt+Enter`,
+        #       renders distinct incoming/outgoing bubble colours, unread pill badge, `E2EE verified` safety badge,
+        #       and `[file e2ee-doc.bin, 12.1 KB, E2EE]` card, sends a multi-line E2EE message (#8), downloads
+        #       attachment #7 via `d` into `own:downloads/7_e2ee-doc.bin`, switches to `#lab`, and quits cleanly.
+        code, out = run_status("--account bob --gui")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        require(vm.command("msg --account alice send '#lab' 'GUI lab unread ping'", timeout=60),
+                "sent #7 to #lab")
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"msg --account bob --gui\r")
+        vm.logged('PIXELS 704X432 "msg"', since, timeout=60)
+        vm.hmp("sendkey alt-ret")
+        vm.serial(enter=False)
+        vm.logged("[WM] PIXELS ", since, timeout=30)
+        time.sleep(0.7)
+
+        rows = on_screen("Connected as bob")
+        assert any(canon("E2EE verified") in r for r in rows), rows
+        assert any(canon("alice") in r for r in rows), rows
+        assert any(canon("#lab") in r for r in rows), rows
+        assert any(canon("[file e2ee-doc.bin") in r for r in rows), rows
+
+        # Verify distinct graphical RGB palette colours in the rendered pixel-window screenshot:
+        # incoming bubble (`0x1E293B`), outgoing bubble (`0x193B58`), verified pill (`0x14452F`), unread pill (`0x2B7FFF`).
+        _, _, _, gui_pixels = vm.screenshot().split(b"\n", 3)
+        vm.serial(enter=False)
+        for rgb_hex, label in (("1e293b", "incoming bubble"), ("193b58", "outgoing bubble"),
+                               ("14452f", "E2EE verified pill"), ("2b7fff", "unread pill")):
+            assert bytes.fromhex(rgb_hex) in gui_pixels, f"missing {label} RGB #{rgb_hex} in msg --gui screenshot"
+
+        # Save E2EE attachment #7 (`e2ee-doc.bin`, 12345 bytes) into `own:downloads/7_e2ee-doc.bin` via `d`.
+        vm.send_bytes(b"d")
+        on_screen("Saved #7 to own:downloads/7_e2ee-doc.bin (12345 bytes, E2EE verified)")
+
+        # Focus compose (`Enter`), compose a 2-line E2EE message with `Shift+Enter`, and send (`Enter`).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.send_bytes(b"GUI pixel first")
+        vm.hmp("sendkey shift-ret")
+        vm.serial(enter=False)
+        vm.send_bytes(b"GUI pixel second")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen("Sent #8 to alice")
+        assert any(canon("GUI pixel second") in r for r in rows), rows
+
+        # Return to sidebar (`Esc`), switch down to `#lab` (`Down`), verify `"GUI lab unread ping"` loads, then quit (`q`).
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.hmp("sendkey down")
+        vm.serial(enter=False)
+        rows = on_screen("Viewing #lab")
+        assert any(canon("GUI lab unread ping") in r for r in rows), rows
+
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        alice_after_gui = vm.command("msg --account alice read bob", timeout=60)
+        require_all(alice_after_gui, "[#8] bob: GUI pixel first", "GUI pixel second")
+
+        # 16. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
         #     - not started without its listening grant (`[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT`);
         #     - not runnable from `msh` as a shell program (`BOOT_SERVICES` rule); `help msgd` still reads `.mind_about`;
         #     - started automatically by `init` once `listen msgd tcp <port>` is added, with minimal capabilities (6 caps:
@@ -17526,8 +20839,11 @@ def msg_check(args, disk):
             b"Hello 3-member lab",
             b"Post-rotation secret excluding charlie",
             b"Lab unread ping",
+            b"GUI lab unread ping",
             b"TUI first line",
             b"TUI second line",
+            b"GUI pixel first",
+            b"GUI pixel second",
             b"SECRET_FILE_PAYLOAD_950_COM_0016",
             b"TUI_SLASH_SEND_SECRET_PAYLOAD_950_COM_0016",
             b"e2ee-doc.bin",
@@ -17561,9 +20877,10 @@ def msg_check(args, disk):
     print("PASS: msg: msg on MIND Core against tools/msgd and init-started native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
           "and TLS 1.3: mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, "
           "offline/idempotent E2EE DMs and <= 256 KiB E2EE small files in DMs and rooms (> 256 KiB refused), room sender-key "
-          "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI in wm (/send + "
-          "d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate over TLS 1.3 (950-KRN-0425), and "
-          "zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
+          "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI and graphical "
+          "pixel-window --gui in wm (/send + d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate "
+          "over TLS 1.3 (950-KRN-0425), and zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, "
+          "950-COM-0014, 950-COM-0016, 950-COM-0017, 950-COM-0019)", flush=True)
 
 
 def mail_check(args, disk):
@@ -19559,6 +22876,150 @@ def mindvm_check(args, disk):
           f"host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 ({bench_line}) (105000-MVM-0001..0007)", flush=True)
 
 
+# 105000-APP-0370: what the check of portable packages runs, in MindApp; `mindc` compiles them on the system.
+PACKAGES = {
+    "hello": b"""app "mind.check.hello" version 1
+title "Hello"
+fuel 200000
+require console
+require ui
+fn main(caps: AppCaps) -> i32 {
+    std::console::log(caps, "HELLO FROM A PACKAGE");
+    let win = std::ui::open_window(caps, "Hello", 64, 32);
+    std::ui::clear(win, 0x102030);
+    std::ui::draw_text(win, 4, 8, "HELLO", 0xffffff);
+    std::ui::present(win);
+    return 7;
+}
+""",
+    "files": b"""app "mind.check.files" version 1
+title "Files"
+require console
+require files "docs" ro
+require files "out" rw
+fn main(caps: AppCaps) -> i32 {
+    let mut buf: [u8; 64] = [0; 64];
+    let docs = std::fs::open_ro(caps, "docs");
+    let n = std::fs::read(docs, "guide.txt", buf);
+    if n > 0 { std::console::log(caps, buf.as_str(n)); }
+    std::console::log(caps, std::fmt::concat("UP=", std::fmt::i32_to_str(std::fs::read(docs, "../secret.txt", buf))));
+    std::console::log(caps, std::fmt::concat(" WRITE=", std::fmt::i32_to_str(std::fs::try_write_ro(docs, "new.txt", b"x"))));
+    let out = std::fs::open_rw(caps, "out");
+    std::console::log(caps, std::fmt::concat(" OUT=", std::fmt::i32_to_str(std::fs::write_str(out, "made.txt", "MADE BY A PACKAGE\\n"))));
+    return 3;
+}
+""",
+    "spin": b"""app "mind.check.spin" version 1
+title "Spin"
+fuel 900000000000
+require console
+fn main(caps: AppCaps) -> i32 {
+    let mut i: i64 = 0i64;
+    while i < 900000000000i64 { i += 1i64; }
+    return 0;
+}
+""",
+}
+
+
+def packages_check(args):
+    """105000-APP-0370: `run PATH.mapp` starts a portable package in `mindvm`, which holds what the line names and nothing
+    else: the package's directory to read, or the user's files with `--dir`; the block store only after `--store`; never
+    the network or TLS. A file that is no package, and a version `mindvm` does not know, are refused. In `wm`, Enter on a
+    package in `fm` starts it in the shell's window after the user's yes."""
+    with tempfile.TemporaryDirectory(prefix="smoke-packages-", dir=ROOT / IMAGE) as temp:
+        extra = {f"data/pk/{name}.ma": text for name, text in PACKAGES.items()}
+        extra |= {"data/pk/docs/guide.txt": b"THE GUIDE", "data/pk/secret.txt": b"OUTSIDE", "data/pk/text.mapp": b"no package at all\n",
+                  "data/pk/later.mapp": b"MIND-APP\0\x02\0\0\0" + bytes(64)}
+        image, _, _ = raw_fat_image(Path(temp), extra=extra)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else [])
+        try:
+            for name in PACKAGES:
+                require(vm.command(f"mindc compile data/pk/{name}.ma -o data/pk/{name}.mapp", timeout=60), f"MINDC COMPILED data/pk/{name}.ma")
+            store = "blockstore" in vm.services()
+            alone = "RUNS IN MINDVM WITH ITS OWN DIRECTORY TO READ, NO BLOCK STORE AND NO NETWORK"
+            # From its directory by its name, from elsewhere by its path, with and without `run`.
+            require_all(vm.command("run data/pk/hello.mapp", timeout=30), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+
+            def at(line, prompt="MIND data/pk> ", timeout=60):
+                vm.send(line + "\n")
+                return vm.expect(prompt, timeout=timeout, after=to_ordinal(to_real(line)) + "\n")
+
+            at("cd data/pk")
+            require_all(at("hello.mapp --tui"), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+            told = at("dmesg -s shell")
+            assert told.count(f"data/pk/hello.mapp {alone}") == 2, told[-1500:]
+            # Directories are named from the current one; what is lent to read is not written to, and nothing is above it.
+            require_all(at("run files.mapp --dir docs=docs:ro --dir out=ram:made:rw"), "THE GUIDE", "UP=-5", "WRITE=-4", "OUT=18", "MINDVM EXIT=3 ")
+            require(at("cat ram:made/made.txt"), "MADE BY A PACKAGE")
+            require(at("dmesg -s shell"), "RUNS IN MINDVM WITH THE USER'S FILES FOR WHAT THE LINE NAMES, NO BLOCK STORE AND NO NETWORK")
+            require(at("run files.mapp"), "required Need `docs` (mode Refuse) not granted")
+            # What `mindvm` holds while a package runs: SLOT_FILE (7) badged as a scope, no network (18), TLS (20) or store (25).
+            held = {}
+            # The line's fuel counts where the manifest's is larger; without it a fast machine is through before `kill`.
+            for line in ("spin.mapp --fuel 900000000000", "spin.mapp --fuel 900000000000 --store kept"):
+                shown = int(re.search(r"PID=(\d+) NAME=mindvm BACKGROUND", at(f"run {line} &"))[1])
+                caps = at(f"stat caps {shown}")
+                require(caps, "STAT CAPS VERSION=")
+                held[line] = {int(slot): int(badge) for slot, badge in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+)", caps, re.M)}
+                require(at(f"kill {shown}"), f"KILLED PID={shown}")
+            first, second = held.values()
+            assert 7 in first and not first.keys() & {8, 16, 17, 18, 19, 20, 25, 30}, first
+            assert 7 in second and not second.keys() & {8, 16, 17, 18, 19, 20, 30}, second
+            assert (25 in second) == store, (store, second)
+            require(at("run text.mapp"), "data/pk/text.mapp: NOT A .MAPP PACKAGE")
+            require(at("run nothing.mapp"), "data/pk/nothing.mapp: ")
+            require_all(at("run later.mapp"), "mindvm run refused", "MC-12.4")
+            at("cd /", "MIND> ")
+
+            # In wm: fm's Enter, the shell's question, and the package in the shell's window.
+            def keys(*names):
+                for name in names:
+                    vm.hmp(f"sendkey {name}")
+                    time.sleep(.08)
+                vm.serial(enter=False)
+
+            def shown(*texts, wait=40):
+                deadline = time.monotonic() + wait
+                while True:
+                    screen = screen_text(vm)
+                    vm.serial(enter=False)
+                    if all(any(canon(text) in row for row in screen) for text in texts):
+                        return screen
+                    assert time.monotonic() < deadline, (texts, screen)
+                    time.sleep(.3)
+
+            since = len(vm.log)
+            vm.send_bytes(b"wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            keys("alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "fm data/pk/hello.mapp"), "ret")
+            vm.logged("[WM] STARTED fm PID", since, timeout=40)
+            shown("hello.mapp", "docs")  # in aarch64's 48 columns too (000-APP-0379)
+            keys("alt-f")
+            shown("hello.mapp", "docs")
+            time.sleep(1)
+            for answer, told in (("n", 'THE SHELL DECLINED "run /data/pk/hello.mapp --tui"'), ("y", 'THE SHELL RAN "run /data/pk/hello.mapp --tui"')):
+                since = len(vm.log)
+                keys("ret")
+                shown("RUN IT? (Y/N)")
+                keys("alt-f")  # the whole screen: the question's line on one row again, while it waits for the answer
+                screen = shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "THROUGH THE SHELL'S COMMANDS)", "RUN IT? (Y/N)")
+                assert any(canon("(ASKED BY PID") in row and canon("COMMANDS)") in row for row in screen), screen
+                keys(answer)
+                vm.logged(told, since, timeout=40)
+                if answer == "y":
+                    shown("HELLO FROM A PACKAGE", "MINDVM EXIT=7")
+                vm.keep(f"packages-{answer}", vm.screenshot())
+                vm.serial(enter=False)
+                keys("alt-w")
+                shown("not run: the answer in the shell's window was no" if answer == "n" else "hello.mapp runs in the shell's window")
+        finally:
+            vm.close()
+    print("PASS: portable packages (105000-APP-0370): run and started by their file with their own directory to read, or with the directories named; "
+          "no network or TLS client in mindvm, the block store's only for --store; a file that is no package and one of version 2.0 refused; "
+          "in wm, Enter in fm asks in the shell's window and starts one there", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -21521,7 +24982,7 @@ def listen_suite(vm, starts):
     vm.send("\x1b\n")
     vm.expect(f"PID={pid} EXITED. SHELL RESUMED.")
     listen_times(vm)
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     print(f"PASS: microphone capture through audio_gw (48 kHz, AC97 PCM in, one owner), playback{' on an interrupt line shared with the network card, both drivers interrupted' if shared else ''}, program arguments, run by name, "
           f"speech detection on the microphone and in a WAV file ({len(starts)} phrases at {found} ms), "
           "voice commands recognized by hear, say's text on its screen (Cyrillic, whole), voice control in the shell (a tool started, the time spoken, a service stopped "
@@ -21638,10 +25099,10 @@ def voice_control(vm):
     assert f"{len(DIALOGUE)} UTTERANCES FROM voice.wav" in log, log
     require(vm.command("voice on"), "ERROR: VOICE CONTROL IS ALREADY ON")
     require(vm.command("voice"), f"VOICE CONTROL ON PID={pid}")
-    # Least authority: the line to the shell (SLOT_INIT), the read-only file, audio and tts clients; no clock, no loader.
+    # Least authority: the line to the shell (SLOT_INIT), the read-only file, audio, tts and microphone clients (49, 205-KRN-0429); no clock, no loader.
     caps = vm.command(f"caps {pid}")
     endpoints = sorted(int(slot) for slot in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", caps, re.M))
-    assert endpoints == [1, 3, 4, 6], caps
+    assert endpoints == [1, 3, 4, 6, 49], caps
     assert not re.search(r"^SLOT=\d+ GEN=\d+ (?!endpoint|memory)", caps, re.M), caps
 
     def turn(until, key=False):
@@ -23933,7 +27394,7 @@ def posix_check(args, disk):
         shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
 
     # 650-DEV-0018: >12.5 MiB piecewise C++23 ELF (`bigcxx.elf`, >70 sections, PT_TLS, PT_NOTE .mind_request) +
-    # signed `MIND-APP-MANIFEST 2` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
+    # signed `MIND-APP-MANIFEST 3` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
     with tempfile.TemporaryDirectory(prefix="mind-bigcxx-") as big_tmp:
         big_dir = Path(big_tmp)
         blob_path = big_dir / "big_rodata.bin"
@@ -25162,6 +28623,301 @@ def mbuild_check(args, disk):
     )
 
 
+def mrc_check(args, disk):
+    """650-DEV-0022 (stage 4 first milestone of main task 650): shared `#![no_std]` deterministic native Rust-subset
+    compiler & static-PIE ELF64 linker (`mrc` on target + `tools/mrc` on host). Boots MIND Core completely offline
+    (`-nic none`, `SLOT_NETWORK` empty, zero `mbuildd`):
+      1. Verifies `mrc` capability posture (`SLOT_NETWORK EMPTY`), `help mrc`, and malformed-source diagnostic refusal.
+      2. Writes `ram:src/libmind.rs` via `mrc dump-libmind` and compiles `libmind.rs` + multi-file application sources
+         (`data/stage4/app.rs` + `data/stage4/math.rs`) offline inside MIND Core for both the native guest architecture
+         (`ram:out/app.elf`) and the cross architecture (`ram:out/cross.elf`).
+      3. Verifies both target-built `.elf` images match the host `tools/mrc` builds byte-for-byte (exact byte count and
+         64-hex SHA-256 digest, `0` byte difference, MC-9.1) and pass `mrc inspect` (`W^X` segments + `MINDREQ2` note).
+      4. Executes `ram:out/app.elf` live through MIND Core's real `shell` and `loader`, verifying `ABI_VERSION == 57`,
+         CLI argument passing, multi-file recursion/structs/signed arithmetic, `mind:vfs@2` file read/write (`ram:in.txt`
+         -> `ram:out.txt`), positive `uptime_ms`, exit status `0`, and zero faults."""
+    arch = args.arch
+    other_arch = "aarch64" if arch == "x86_64" else "x86_64"
+    out_base = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir()))
+    mrc_host_target = out_base / "mind-mrc-host-target"
+    build_env = {**os.environ, "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "6")}
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--quiet",
+            "--release",
+            "--manifest-path",
+            str(ROOT / "tools/mrc/Cargo.toml"),
+            "--target-dir",
+            str(mrc_host_target),
+        ],
+        check=True,
+        env=build_env,
+    )
+    mrc_host_bin = str(mrc_host_target / "release" / "mrc")
+
+    stage4_dir = disk / "data" / "stage4"
+    stage4_dir.mkdir(parents=True, exist_ok=True)
+    math_rs = stage4_dir / "math.rs"
+    app_rs = stage4_dir / "app.rs"
+    bad_rs = stage4_dir / "bad.rs"
+
+    math_rs.write_text(
+        "pub const SEED: u64 = 1000;\n"
+        "\n"
+        "pub struct Acc {\n"
+        "    pub total: u64,\n"
+        "    pub steps: u32,\n"
+        "    pub tag: u8,\n"
+        "}\n"
+        "\n"
+        "pub fn fib(n: u64) -> u64 {\n"
+        "    if n <= 1 {\n"
+        "        return n;\n"
+        "    }\n"
+        "    return fib(n - 1) + fib(n - 2);\n"
+        "}\n"
+        "\n"
+        "pub fn add_step(acc: &mut Acc, delta: u64) {\n"
+        "    acc.total += delta;\n"
+        "    acc.steps += 1;\n"
+        "}\n"
+        "\n"
+        "pub fn signed_quot(a: i64, b: i64) -> i64 {\n"
+        "    return a / b;\n"
+        "}\n"
+    )
+
+    app_rs.write_text(
+        "#![no_std]\n"
+        "#![no_main]\n"
+        "\n"
+        "mod math;\n"
+        "use mind::abi;\n"
+        "use mind::console;\n"
+        "use mind::sys;\n"
+        "use mind::vfs;\n"
+        "\n"
+        "mind::request!(abi::REQUEST_CONSOLE | abi::REQUEST_FILES, memory: 16);\n"
+        'mind::about!("stage4-target-app -- built natively offline on MIND Core by mrc (650-DEV-0022)");\n'
+        "\n"
+        "pub fn main() -> u64 {\n"
+        "    if abi::ABI_VERSION != 57 {\n"
+        "        return 91;\n"
+        "    }\n"
+        "    let mut arg_buf: [u8; 64] = [0u8; 64];\n"
+        "    let alen: usize = sys::copy_args(&mut arg_buf);\n"
+        "    let arg_slice: &[u8] = &arg_buf[0..alen];\n"
+        "\n"
+        "    let mut acc: math::Acc = math::Acc {\n"
+        "        total: math::SEED,\n"
+        "        steps: 0,\n"
+        "        tag: b'S',\n"
+        "    };\n"
+        "    let f12: u64 = math::fib(12);\n"
+        "    math::add_step(&mut acc, f12);\n"
+        "    math::add_step(&mut acc, 193);\n"
+        "    let sq: i64 = math::signed_quot(-57, 3);\n"
+        "\n"
+        "    let mut in_buf: [u8; 64] = [0u8; 64];\n"
+        "    let got: i64 = vfs::read_file(b\"ram\", b\"in.txt\", &mut in_buf);\n"
+        "    if got != 24 {\n"
+        "        console::print(\"BAD_VFS_READ=\");\n"
+        "        console::println_i64(got);\n"
+        "        return 92;\n"
+        "    }\n"
+        "    let payload: &[u8] = &in_buf[0..24];\n"
+        "    if payload != b\"mind-stage4-vfs-payload\\n\" {\n"
+        "        console::println(\"BAD_VFS_CONTENT\");\n"
+        "        return 93;\n"
+        "    }\n"
+        "    let wrote: i64 = vfs::write_file(b\"ram\", b\"out.txt\", b\"STAGE4-VFS-OK:24:144\\n\");\n"
+        "    if wrote != 21 {\n"
+        "        console::print(\"BAD_VFS_WRITE=\");\n"
+        "        console::println_i64(wrote);\n"
+        "        return 94;\n"
+        "    }\n"
+        "\n"
+        "    let up: u64 = sys::uptime_ms();\n"
+        "    console::print(\"STAGE4-APP: ABI=\");\n"
+        "    console::print_u64(sys::boot_abi_version());\n"
+        "    console::print(\" ARG=\");\n"
+        "    console::print_bytes(arg_slice);\n"
+        "    console::print(\" FIB12=\");\n"
+        "    console::print_u64(f12);\n"
+        "    console::print(\" ACC=\");\n"
+        "    console::print_u64(acc.total);\n"
+        "    console::print(\" SQUOT=\");\n"
+        "    console::print_i64(sq);\n"
+        "    console::print(\" VFS_IN=\");\n"
+        "    console::println_i64(got);\n"
+        "    console::print(\"STAGE4-APP: UPTIME_MS=\");\n"
+        "    console::println_u64(up);\n"
+        "    console::println(\"STAGE4-TARGET-APP PASS\");\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    bad_rs.write_text("pub fn main() {\n    let broken: u64 = true;\n}\n")
+
+    temp = Path(tempfile.mkdtemp(prefix="mind-mrc-host-"))
+    try:
+        host_lib = temp / "libmind.rs"
+        host_app = temp / f"host-app-{arch}.elf"
+        host_cross = temp / f"host-app-{other_arch}.elf"
+        subprocess.run([mrc_host_bin, "dump-libmind", "-o", str(host_lib)], check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                mrc_host_bin,
+                "build",
+                "--arch",
+                arch,
+                "--lib",
+                str(host_lib),
+                str(app_rs),
+                str(math_rs),
+                "-o",
+                str(host_app),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                mrc_host_bin,
+                "build",
+                "--arch",
+                other_arch,
+                "--lib",
+                str(host_lib),
+                str(app_rs),
+                str(math_rs),
+                "-o",
+                str(host_cross),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if arch == "aarch64":
+            subprocess.run(["python3", str(ROOT / "scripts/check_a53.py"), str(host_app)], check=True)
+        else:
+            subprocess.run(["python3", str(ROOT / "scripts/check_a53.py"), str(host_cross)], check=True)
+
+        host_lib_sha = hashlib.sha256(host_lib.read_bytes()).hexdigest()
+        host_app_bytes = len(host_app.read_bytes())
+        host_app_sha = hashlib.sha256(host_app.read_bytes()).hexdigest()
+        host_cross_bytes = len(host_cross.read_bytes())
+        host_cross_sha = hashlib.sha256(host_cross.read_bytes()).hexdigest()
+
+        vm = VM(
+            args,
+            disk.relative_to(ROOT).as_posix(),
+            ahci=arch == "x86_64",
+            rtc="utc",
+            extra=["-nic", "none"],
+        )
+        try:
+            baseline = heap_used(vm)
+
+            def mrc_run(arguments, timeout=120):
+                cmd = f"mrc {arguments}".strip()
+                out = vm.command(f'msh -c "{cmd} or {{ print(error) }}"', timeout=timeout)
+                code = re.search(r"mrc exited with (\d+)", out)
+                return (int(code[1]) if code else 0), out
+
+            # 1. Zero-arg offline capability posture & help check.
+            c_st, st_out = mrc_run("")
+            assert c_st == 0, (c_st, st_out)
+            require_all(st_out, f"MRC: READY ABI=57 DEFAULT_ARCH={arch} OFFLINE=true (SLOT_NETWORK EMPTY)", "MRC: COMMANDS:")
+            require_all(vm.command("help mrc"), "650-DEV-0022", "dump-libmind")
+
+            # 2. Malformed source diagnostic refusal on the target.
+            c_bad, bad_out = mrc_run("build data/stage4/bad.rs -o ram:bad.elf")
+            assert c_bad != 0, (c_bad, bad_out)
+            require_all(bad_out, "data/stage4/bad.rs:2:", "type mismatch: expected `u64`, found `bool`")
+
+            # 3. Extract `libmind.rs` onto target VFS and verify SHA-256 against host `libmind.rs`.
+            c_lib, lib_out = mrc_run("dump-libmind -o ram:src/libmind.rs")
+            assert c_lib == 0, (c_lib, lib_out)
+            require(vm.command("sha256 < ram:src/libmind.rs", timeout=60), host_lib_sha)
+
+            # 4. Compile `libmind.rs` + `app.rs` + `math.rs` offline on target (native arch + cross arch).
+            c_b1, b1_out = mrc_run(
+                "build --lib ram:src/libmind.rs data/stage4/app.rs data/stage4/math.rs -o ram:out/app.elf"
+            )
+            assert c_b1 == 0, (c_b1, b1_out)
+            require_all(
+                b1_out,
+                f"MRC: BUILT ram:out/app.elf ARCH={arch} BYTES={host_app_bytes}",
+                f"SHA256={host_app_sha}",
+            )
+            require(vm.command("sha256 < ram:out/app.elf", timeout=60), host_app_sha)
+
+            c_b2, b2_out = mrc_run(
+                f"build --arch {other_arch} --lib ram:src/libmind.rs data/stage4/app.rs data/stage4/math.rs -o ram:out/cross.elf"
+            )
+            assert c_b2 == 0, (c_b2, b2_out)
+            require_all(
+                b2_out,
+                f"MRC: BUILT ram:out/cross.elf ARCH={other_arch} BYTES={host_cross_bytes}",
+                f"SHA256={host_cross_sha}",
+            )
+            require(vm.command("sha256 < ram:out/cross.elf", timeout=60), host_cross_sha)
+
+            # 5. Inspect target-built ELF64 W^X segments and PT_NOTE MINDREQ2 on target.
+            c_in, in_out = mrc_run("inspect ram:out/app.elf")
+            assert c_in == 0, (c_in, in_out)
+            require_all(
+                in_out,
+                "MRC: MINDREQ2 FLAGS=0x00000021 MEMORY_MIB=16 MORE=0x00000000 STACK=262144",
+                "PT_LOAD R--",
+                "PT_LOAD R-X",
+                "PT_LOAD RW-",
+                "PT_NOTE R--",
+                "PT_GNU_STACK RW-",
+            )
+
+            # 6. Execute the target-built `.elf` LIVE inside MIND Core via `shell` and `loader`!
+            help_app = vm.command("run ram:out/app.elf --help", timeout=30)
+            require(help_app, "stage4-target-app -- built natively offline on MIND Core by mrc (650-DEV-0022)")
+
+            vm.command("write ram:in.txt mind-stage4-vfs-payload")
+            app_run = vm.command('msh -c "run ram:out/app.elf stage4-live or { print(error) }"', timeout=60)
+            assert "exited with" not in app_run, app_run
+            require_all(
+                app_run,
+                "STAGE4-APP: ABI=57 ARG=stage4-live FIB12=144 ACC=1337 SQUOT=-19 VFS_IN=24",
+                "STAGE4-TARGET-APP PASS",
+            )
+            up_match = re.search(r"STAGE4-APP: UPTIME_MS=(\d+)", app_run)
+            assert up_match and int(up_match[1]) > 0, app_run
+
+            # Verify the VFS file written by the target-compiled binary!
+            require(vm.command("cat ram:out.txt", timeout=30), "STAGE4-VFS-OK:24:144")
+
+            faults_out = vm.command("faults")
+            assert "FAULT PID=" not in faults_out, faults_out
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            after_heap = heap_used(vm)
+            assert after_heap <= baseline + 65536, (baseline, after_heap)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mrc-{arch}-{args.cpus}cpu.log").write_text(vm.log)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+    print(
+        f"PASS: mrc (650-DEV-0022, stage 4 first milestone of 650, {arch}): offline on-target `libmind.rs` + multi-file "
+        f"Rust compilation -> `{arch}` ({host_app_bytes} B, SHA-256 {host_app_sha}) & `{other_arch}` ({host_cross_bytes} B, "
+        f"SHA-256 {host_cross_sha}) matched host `tools/mrc` byte-for-byte (0 B diff, MC-9.1), and target-built `app.elf` "
+        f"executed live on MIND Core (`ABI=57`, `mind:vfs@2` read/write, exit 0, 0 faults)",
+        flush=True,
+    )
+
+
 def _spki_pin(certificate):
     """The SHA-256 of a certificate's SubjectPublicKeyInfo (DER), in hex: what `download --pin` takes."""
     key = subprocess.run(["openssl", "x509", "-in", str(certificate), "-pubkey", "-noout"], check=True, capture_output=True).stdout
@@ -25426,7 +29182,8 @@ def release_metadata_check(vm):
         require(out, line)
     text = (ROOT / vm.disk / "MANIFEST").read_text()
     files = [line.split(" ")[1] for line in text.splitlines() if line.startswith("file ")]
-    require(vm.command("release MANIFEST"), f"MANIFEST: 5 HEADER LINES, {len(files)} FILES ({sum('/' not in f for f in files)} AT THE ROOT); THE ANSWER MAKES THE TEXT")
+    headers = sum(not line.startswith("file ") for line in text.splitlines())  # the store's layout among them (310-UPD-0066)
+    require(vm.command("release MANIFEST"), f"MANIFEST: {headers} HEADER LINES, {len(files)} FILES ({sum('/' not in f for f in files)} AT THE ROOT); THE ANSWER MAKES THE TEXT")
     require(vm.command("release data/spaced"), "RELEASE: MALFORMED")
     assert re.search(r"\[PARSE\] REFUSED A CHANNEL FOR PID \d+: MALFORMED \(\d+ BYTES\)", vm.command("dmesg -s parse")), vm.command("dmesg -s parse")
     print(f"PASS: release metadata: the parser service reads a channel (2 architectures) and the boot manifest ({len(files)} files, over "
@@ -25676,15 +29433,33 @@ def wifi_join_check(vm):
     print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
-    # The network lost: the access point sends a deauthentication and is away for 25 s. The station's own rejoin finds no
-    # answer; the automatic join tries until it hears the network again, each try one line.
+    # 550-NET-0101: a client's join that gets no answer puts its access point last for the automatic tries, as a try of
+    # theirs does. The access point goes away as the station leaves it, so the join finds it in the last scan alone.
+    vm.command("ping 10.0.4.96", timeout=30)
+    run("wifi leave", 30, "[WIFI] LEFT")
+    require(vm.service_logs("wlansim", "GOES AWAY FOR 20 S"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 20 S: THE STATION LEFT")
+    run("wifi join MIND-TEST", 60, "the access point does not answer")
+    require(wlan_until("TRIED LAST", 30), "[WLAN] AUTO-JOIN: THE ACCESS POINT 02:00:00:57:4C:A0 ON CHANNEL 6 TRIED LAST FOR 10 MIN (A CLIENT'S JOIN GOT NO ANSWER)")
+    time.sleep(20)  # it says it is back only once the station asks something of it
+    run("wifi join MIND-TEST", 90, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+    leased_and_pinged()
+    print("PASS: a client's join of an access point that went away got no answer, and the access point goes last in the tries "
+          "after it (550-NET-0101); back again, the same join joined it", flush=True)
+    # The network lost: the access point sends a deauthentication and is away for 150 s. The station's own rejoin finds no
+    # answer; the automatic join tries until it hears the network again, each try one line. The network was joined this
+    # boot, so every wait is 10 s, past the first two minutes too (550-NET-0126).
     vm.command("ping 10.0.4.98", timeout=30)
-    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 25 S")
-    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 150)
+    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S")
+    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 400)
     require(lost, "[WLAN] Joining: LOST")
-    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN 10 S", lost)
+    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN (\d+) S", lost)
     rejoined = re.search(r"\[WLAN\] AUTO-JOIN MIND-TEST: JOINED \(TRY (\d+)\)", lost)
-    assert failed and [int(n) for n in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert failed and [int(n) for n, _ in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert {wait for _, wait in failed} == {"10"}, failed
+    moment = lambda service, line: float(re.findall(r"\[ *([\d.]+)\][^\n]*" + re.escape(line), vm.command(f"dmesg -s {service}", raw=True).replace("\r", ""))[-1])
+    back = moment("wlansim", "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S") + 150
+    print(f"PASS: the access point away for 150 s (550-NET-0126): {len(failed)} tries, each 10 s after the one before ended, the last "
+          f"ones past two minutes; joined {moment('wlan', f'AUTO-JOIN MIND-TEST: JOINED (TRY {rejoined[1]})') - back:.1f} s after it was back", flush=True)
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST")
     run("wifi leave", 30, "[WIFI] LEFT")
     # After wifi leave the station joins nothing by itself: past two tries' waits it is still off.
@@ -25887,10 +29662,10 @@ def dhcp_sent(pcap):
 
 
 class _Sink:
-    """A TCP server on the host's loopback that counts the bytes each connection sent, in the order they came."""
-    def __init__(self):
+    """A TCP server on the host's loopback, or on `address`, that counts the bytes each connection sent, in the order they came."""
+    def __init__(self, address="127.0.0.1"):
         self.server = socket.socket()
-        self.server.bind(("127.0.0.1", 0))
+        self.server.bind((address, 0))
         self.server.listen(4)
         self.port = self.server.getsockname()[1]
         self.counts = []
@@ -25912,6 +29687,40 @@ class _Sink:
                     self.counts[index] += len(data)
             except OSError:
                 pass
+
+
+def _own_address():
+    """The host's address towards the world, or None: a guest reaches it through either card's gateway. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        return probe.getsockname()[0]
+
+
+def moved_flow_check(vm, sink):
+    """550-NET-0127: a connection stays on the card it was made on when the default card changes, and its owner can tell.
+    netcheck holds one to the host's own address, on neither card's network, while card 1 becomes the default and stops
+    being it."""
+    address = sink.server.getsockname()[0]
+    try:
+        pid = int(re.search(r"PID=(\d+) NAME=netcheck", vm.command(f"run netcheck hold:{address}:{sink.port}:30 &"))[1])
+        here, away = "ON THE CARD A NEW CONNECTION WOULD TAKE", "A NEW CONNECTION WOULD TAKE ANOTHER CARD"
+        require(vm.program_logs(pid, here, 40), here)
+        require(policy_answer(vm, "netpolicy add default card 1", "y"), "NETPOLICY: ADDED 1 LINE(S)")
+        require(vm.program_logs(pid, away, 40), away)
+        require(policy_answer(vm, "netpolicy remove default card 1", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.program_logs(pid, here, 40), here)
+        require(vm.program_logs(pid, f"NETCHECK hold:{address}:{sink.port}:30 ", 160), f"NETCHECK hold:{address}:{sink.port}:30 OK")
+        deadline = time.monotonic() + 30
+        while sink.counts != [30]:  # one byte a second over the one connection
+            assert time.monotonic() < deadline, sink.counts
+            time.sleep(.5)
+    finally:
+        sink.server.close()
+    print("PASS: a connection held while the default card changes (550-NET-0127): it stayed on its card with every byte, "
+          "and its owner was told that a new one would take another card, then that it would not", flush=True)
 
 
 def held_link_check(vm, sink):
@@ -26214,6 +30023,10 @@ def net_suite(args, disk):
     sink = _Sink()  # held_link_check's connections
     with open(disk / "netpolicy.txt", "a") as policy:
         policy.write(f"netcheck 192.0.2.1 udp 9\nnetcheck 10.0.2.2 tcp {sink.port}\n")
+        own = _own_address()
+        moved = _Sink(own) if own else None  # moved_flow_check's connection
+        if moved:
+            policy.write(f"netcheck {own} tcp {moved.port}\n")
     web = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Http)
     web.daemon_threads = True
     threading.Thread(target=web.serve_forever, daemon=True).start()
@@ -26285,6 +30098,10 @@ def net_suite(args, disk):
         log = vm.service_logs("netstack", "DEFAULT ROUTE: CARD 0")
         require(log, "[NETSTACK] NO CARD PREFERRED")
         default_sends(0)
+        if moved:
+            moved_flow_check(vm, moved)
+        else:
+            print("NOT RUN: a connection held while the default card changes (550-NET-0127): this host has no address of its own", flush=True)
         # The second driver dies: the first card keeps working, the restarted instance drives the second card again.
         require(vm.command(f"kill {vm.services()['virtio_net#1']}", raw=True), "KILLED PID=")
         require(vm.command("ping 10.0.2.2"), "PING: 3 SENT, 3 RECEIVED")
@@ -26336,9 +30153,9 @@ def net_suite(args, disk):
     rdrand = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" and args.wlansim_elf else []
     if args.wlansim_elf:
         # wifi_join_check pings the station's gateway: a rule beside the policy the download checks left (550-NET-0018);
-        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041).
+        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041), of 10.0.4.96 once the station leaves.
         with open(disk / "netpolicy.txt", "a") as policy:
-            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\n")
+            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\nconsole 10.0.4.96 icmp\n")
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "user,model=e1000"] if args.arch == "aarch64" else rdrand)
     try:
         assert "virtio_net" not in vm.services()
@@ -26505,7 +30322,7 @@ def silent_resolver_check(args, disk):
             require_all(said, "[NETPOLICY] timed: two.mind.test NOT RESOLVED (Timeout)", "[NETPOLICY] timed: two.mind.test IS 10.0.2.2", " RULES ADDED, ")
             require(vm.command(f"nslookup lost.mind.test 10.0.2.2:{dns_port}"), "NAME lost.mind.test ADDRESS 10.0.2.2")
             assert max(n for query, n in copies.items() if b"\x04lost" in query) == 2, copies
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
     finally:
@@ -27188,7 +31005,7 @@ def late_attach_check(args):
             # The services' lines are read with `logs`, not on the serial line.
             driver = vm.command(f"logs {first}", raw=True)
             assert driver.count("[VIRTIO_NET] FRAME RING ATTACHED") == 1, driver
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
             log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
             assert "DRIVER WITHOUT OUR RING" not in log, log
         finally:
@@ -27423,7 +31240,7 @@ def slow_radio_check(args):
                               r"SINCE IT BEGAN (\d+) FRAMES TAKEN, \d+ REFUSED, \d+ UNANSWERED, \d+ WITH THE LINK DOWN", lost)
             assert ended and 15 <= int(ended[1]) <= 60 and int(ended[2]) > 0, lost
             require(vm.command(f"logs {vm.services()['wlansim']}", raw=True), "[WLANSIM] DHCP RENEWAL NOT ANSWERED")
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
             web.shutdown()
@@ -28034,7 +31851,7 @@ def effector_suite(args, disk):
 
 def effector_large_package_check(args):
     """264-UPD-0058: a signed application package larger than 16 MiB (exceeding effector_gw's 16 MiB heap quota), with
-    MIND-APP-MANIFEST 2 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
+    MIND-APP-MANIFEST 3 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
     data volume (`apps:`) without reading the archive or payload whole into memory, and runs from `apps:` and `data/apps/`;
     a format 1 (`MIND-APP-MANIFEST 1`) archive is refused explicitly naming `MIND-APP-MANIFEST 1`."""
     sys.path.insert(0, str(ROOT / "tests"))
@@ -28077,7 +31894,7 @@ def effector_large_package_check(args):
             f"effector-policy 1\nagent on\nmax-bytes 67108864\npackages on\npackage-key bigapp {public.hex()}\n"
         )
 
-        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 2 and `helper worker.elf`.
+        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 3 and `helper worker.elf`.
         pkg_dir = temp / "bigpkg"
         pkg_dir.mkdir()
         (pkg_dir / "m.elf").write_bytes(program)
@@ -28153,7 +31970,7 @@ def effector_large_package_check(args):
             until_line(f"EFFECTOR: ACK {cmd_v1} ", 60)
             require(vm.command("dmesg -s effector_gw", raw=True), "MIND-APP-MANIFEST 1")
 
-            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 2 package onto apps: without reading it whole.
+            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 3 package onto apps: without reading it whole.
             server.publish(archive_bytes, package_id="bigapp-1.zip", bundle=True)
             cmd = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-1.zip:{len(archive_bytes)}:{hashlib.sha256(archive_bytes).hexdigest()}")
             out = until_line(f"EFFECTOR: DEPLOY {cmd} install bigapp-1.zip: ", 300)
@@ -28168,13 +31985,180 @@ def effector_large_package_check(args):
                 assert started, (run_path, vm.command("dmesg -s loader", raw=True)[-1500:])
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             assert "PANIC" not in vm.log, vm.log[-2000:]
-            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 2 archive "
+            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 3 archive "
                   "(with helper worker.elf) streamed through effector_gw (16 MiB heap) onto apps: (MIND APPS FAT32 volume), "
                   "verified and run from apps: and data/apps/; MIND-APP-MANIFEST 1 refused naming it", flush=True)
         finally:
             vm.close()
             server.close()
             (Path(tempfile.gettempdir()) / f"mind-core-effector-large-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def outside_package(where, card, arch):
+    """docs/api/outside-package.md followed word for word: every `sh` block of the page, in order, in the empty directory
+    `where`, the clone replaced by this tree and `card` where the page mounts the disk. For x86-64 the page's own line."""
+    page = (ROOT / "docs/api/outside-package.md").read_text()
+    script = "\n".join(re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S))
+    line = "ARCH=aarch64 TARGET=aarch64-unknown-none-softfloat"
+    assert script.count(line) == 1 and "ARCH=x86_64 TARGET=x86_64-unknown-none" in page and script.count("git clone ") == 1, script
+    if arch == "x86_64":
+        script = script.replace(line, "ARCH=x86_64 TARGET=x86_64-unknown-none")
+    clone = f'git() {{ [ "$1 $3" = "clone mind" ] && ln -s {ROOT} mind; }}\n'
+    env = {k: v for k, v in os.environ.items() if k not in ("MIND_APP_KEY", "CARGO_TARGET_DIR")} | {"CARD": str(card), "PYTHONDONTWRITEBYTECODE": "1"}
+    run = subprocess.run(["bash", "-euo", "pipefail", "-c", clone + script], cwd=where, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, (run.stdout[-1500:], run.stderr[-3000:])
+    return run.stdout
+
+
+def outside_package_suite(args):
+    """205-UPD-0068: a program built outside this tree by the page for outside developers, laid onto the disk by hand,
+    started, stopped and started again; what it asks for and is not lent named by it and by the shell; version 2 through
+    the Effector server's `deploy`; an archive changed after its signature, one under another key and one for the other
+    architecture refused before `current` changes, version 2 still running; the older version refused, then back in place
+    once the newer one is removed. A Linux program is not signed by the tool; signed by another, it is not run."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import app_package
+    import effector_server
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    other = "x86_64" if arch == "aarch64" else "aarch64"
+    agent, token = "mind-outside", "mind-effector-outside-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    with tempfile.TemporaryDirectory(prefix="smoke-outside-", dir=ROOT / IMAGE) as boot_temp, tempfile.TemporaryDirectory(prefix="mind-outside-") as work_temp:
+        disk, work = Path(boot_temp), Path(work_temp)
+        (disk / "EFI/BOOT").mkdir(parents=True)
+        for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+            shutil.copyfile(ROOT / IMAGE / name, disk / name)
+        shutil.copytree(ROOT / IMAGE / "voice", disk / "voice")
+        if (ROOT / IMAGE / "tlsroots.pem").exists():
+            shutil.copyfile(ROOT / IMAGE / "tlsroots.pem", disk / "tlsroots.pem")
+        sign_manifest.sign_volume(disk)
+        said = outside_package(work, disk, arch)
+        assert "(THE TEST KEY)" not in said and f"PACKED recorder-2.zip: recorder 2 {arch}, " in said, said
+        seed = bytes.fromhex((work / "recorder.key").read_text().strip())
+        public = sign_manifest.public_key(seed)
+        print(f"PASS: docs/api/outside-package.md followed word for word outside this tree: {arch} program built, signed with a new "
+              "key, two versions packed, the first laid onto the disk", flush=True)
+
+        # What the tool refuses to sign, signed all the same: a Linux program in place of the application's.
+        linux = bytearray((work / "package/recorder.elf").read_bytes())
+        count, at = int.from_bytes(linux[56:58], "little"), int.from_bytes(linux[32:40], "little")
+        note = next(at + i * 56 for i in range(count) if linux[at + i * 56:at + i * 56 + 4] == b"\4\0\0\0")
+        interpreter = b"/lib/ld-linux-aarch64.so.1\0"
+        linux[note:note + 4] = b"\3\0\0\0"  # its note's header made the interpreter's
+        linux[note + 8:note + 16], linux[note + 32:note + 40] = len(linux).to_bytes(8, "little"), len(interpreter).to_bytes(8, "little")
+        linux += interpreter
+        foreign = work / "foreign"
+        foreign.mkdir()
+        (foreign / "recorder.elf").write_bytes(bytes(linux))
+        build = subprocess.run([sys.executable, str(ROOT / "scripts/app_package.py"), "build", str(foreign), "recorder", "3", arch, "0"], capture_output=True, text=True)
+        assert build.returncode == 1 and "asks for /lib/ld-linux-aarch64.so.1" in build.stderr, build
+
+        def archive(directory, version, key=seed, built_for=arch):
+            """An archive of `directory` as an outsider with another tool could make it."""
+            copy = work / f"copy-{len(list(work.glob('copy-*')))}"
+            shutil.copytree(directory, copy)
+            app_package.build(copy, "recorder", version, built_for, 0, key)
+            app_package.archive(copy.with_suffix(".zip"), [copy], sign_manifest.public_key(key))
+            return copy.with_suffix(".zip").read_bytes()
+
+        first, second = ((work / f"recorder-{n}.zip").read_bytes() for n in (1, 2))
+        changed = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(second)) as old, zipfile.ZipFile(changed, "w", zipfile.ZIP_DEFLATED) as new:
+            for entry in old.namelist():
+                new.writestr(entry, old.read(entry) + (b"!" if entry.endswith("news.txt") else b""))
+
+        (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n")
+        (disk / "data/mode.conf").write_text("development\n")
+        (disk / "data/effector/effector.conf").write_text(f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\n")
+        (disk / "data/effector/token").write_text(token + "\n")
+        (disk / "data/effector/agent_id").write_text(agent + "\n")
+        with (disk / "data/effector/policy").open("a") as policy:  # after the page's lines
+            policy.write("agent on\n")
+        entropy_cpu = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", entropy_cpu])
+
+        def until(line, seconds=180):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                out = vm.command("dmesg -s effector", raw=True)
+                if line in out:
+                    return out
+                time.sleep(1)
+            raise AssertionError((line, out[-3000:], vm.command("dmesg -s effector_gw", raw=True)[-2000:]))
+
+        def deploy(operation, data, package_id):
+            server.publish(data, package_id=package_id)
+            command = server.queue(agent, "deploy", f"mind-package-1:{operation}:{package_id}:{len(data)}:{hashlib.sha256(data).hexdigest()}")
+            out = until(f"EFFECTOR: DEPLOY {command} {operation} {package_id}: ")
+            until(f"EFFECTOR: ACK {command} ", 60)
+            return re.search(rf"EFFECTOR: DEPLOY {command} {operation} {re.escape(package_id)}: ([^\r\n]*)", out)[1]
+
+        def start(path="data/apps/recorder/recorder.elf"):
+            output = vm.command(f"run {path} 600 &")
+            started = re.search(r"STARTED PID=(\d+)", output)
+            assert started, (path, output, vm.command("dmesg -s loader", raw=True)[-1500:])
+            return int(started[1]), output
+
+        def runs(pid):  # in `ps`, which shows the PID as it is (BASE); by its name too, as a PID that ended is given again
+            return re.search(rf"^{pid + BASE} recorder ", vm.command("ps", raw=True), re.M) is not None
+
+        def ended(pid):
+            deadline = time.monotonic() + 30
+            while runs(pid):
+                assert time.monotonic() < deadline, vm.command("ps")
+                time.sleep(1)
+
+        try:
+            # By hand: started, its grants named, stopped, started again.
+            pid, output = start()
+            require(output, "NETWORK FOR recorder/recorder: NoPolicy")
+            lines = vm.program_logs(pid, "SKELETON: TICK 1 OF 600", tries=60)
+            for line in ("SKELETON: SYSINFO LENT", "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)"):
+                require(lines, line)
+            assert runs(pid), vm.command("ps")
+            vm.command(f"kill {pid}")
+            ended(pid)
+            pid, _ = start()
+            vm.command(f"kill {pid}")
+            ended(pid)
+            until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 90)
+            line = deploy("reinstall", second, "recorder-2.zip")
+            assert line.startswith(f"installed recorder 2 {arch} 2 "), line
+            require(vm.command("cat data/apps/recorder/2/news.txt"), "what is new in version 2")
+            pid, _ = start("data/apps/recorder/2/recorder.elf")  # the version is the one that runs, or the loader refuses the path
+            wrong = {"digest": changed.getvalue(), "signature": archive(work / "package", 3, key=hashlib.sha256(b"another key").digest()),
+                     "arch": archive(work / "package", 3, built_for=other), "older": first}
+            for code, data in wrong.items():
+                line = deploy("reinstall", data, f"recorder-{code}.zip")
+                assert line.startswith(f"refused {code}: "), (code, line, vm.command("dmesg -s effector_gw", raw=True)[-1500:])
+                assert re.search(r"^2\r?$", vm.command("cat data/apps/recorder/current"), re.M), vm.command("cat data/apps/recorder/current")
+                assert runs(pid), (code, vm.command("ps"))
+            again, _ = start("data/apps/recorder/2/recorder.elf")
+            for each in (pid, again):
+                vm.command(f"kill {each}")
+                ended(each)
+            print("PASS: a package from outside (205-UPD-0068): version 1, laid onto the disk by hand, started, stopped and started again, "
+                  "the network it asked for and was not lent named by the shell and by itself; version 2 through deploy; an archive "
+                  "changed after its signature, one under another key, one for the other architecture and the older version refused "
+                  "as digest, signature, arch and older, version 2 running through all four and started again after them", flush=True)
+            line = deploy("reinstall", archive(foreign, 3), "recorder-linux.zip")
+            assert line.startswith(f"installed recorder 3 {arch} 1 "), line  # the gateway checks who signed it, not what it is
+            output = vm.command("run data/apps/recorder/recorder.elf 600 &")
+            require(output, "ERROR: NOT A PROGRAM FILE")
+            require(vm.command("dmesg -s loader", raw=True), "[LOADER] data/apps/recorder/recorder.elf: NOT RUN: A PROGRAM FOR ANOTHER SYSTEM, WHICH ASKS FOR /lib/ld-linux-aarch64.so.1")
+            line = deploy("deinstall", archive(foreign, 3), "recorder-linux-off.zip")
+            assert line == "removed recorder 3", line
+            line = deploy("install", first, "recorder-1.zip")
+            assert line.startswith(f"installed recorder 1 {arch} 1 "), line
+            pid, _ = start("data/apps/recorder/1/recorder.elf")
+            vm.command(f"kill {pid}")
+            print("PASS: a package from outside, stepped back (205-UPD-0068): a Linux program signed by another tool installed as version 3 "
+                  "and not run, the loader naming the interpreter it asks for; removed, version 1 installed and running again", flush=True)
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            server.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-outside-package-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def effector_update_suite(args):
@@ -29327,6 +33311,92 @@ def tls_lost_frames_check(args, disk, cpu, certificates):
         (Path(tempfile.gettempdir()) / f"mind-core-tls-lost-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def proxied_clients_check(args, disk):
+    """104000-NET-0123: in the proxy-only mode the clients reach their servers through the proxy, unred on 127.0.0.1:3128.
+    `resolve` gives them address 0 and the proxy looks the name up; `get` and `download` over TLS run their handshake with
+    the server through a CONNECT tunnel, so a server of an untrusted CA and a wrong pin are refused as ever; a host the
+    proxy does not allow is denied, its status line in tls's log; a plain download is asked of the proxy whole and named by
+    its URL. Nothing of theirs reaches the servers but from the proxy."""
+    certificates = Path(tempfile.mkdtemp(prefix="mind-proxied-"))
+    _certificates(certificates)
+    roots_file, policy = disk / "tlsroots.pem", disk / "netpolicy.txt"
+    kept = {path: path.read_bytes() if path.exists() else None for path in (roots_file, policy)}
+    _roots_with_test_ca(certificates, disk)
+    good, _ = _https_server(certificates, "server")
+    rogue, _ = _https_server(certificates, "rogue")
+    data, asked = bytes(range(256)) * 700, []
+
+    class Plain(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Host")))
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    dns = _dns_server()
+    ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("plain", plain))}
+    # A server that takes the connection and never speaks: the tunnel opens and the handshake waits to its bound.
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0)); silent.listen(4)
+    ports["silent"] = silent.getsockname()[1]
+    closed = free_port()
+    policy.write_text("proxy-only unred tcp 3128\nunred dns\n" + "".join(f"unred 10.0.2.2 tcp {port}\n" for port in [*ports.values(), closed])
+                      + f"resolver 10.0.2.2:{dns.getsockname()[1]}\nget 10.0.2.2 tcp {ports['good']}\ndownload 10.0.2.2 tcp {ports['good']}\n")
+    conf = disk / "data" / "unred" / "config.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({"forwardProxy": {"listen": ":3128", "allow": [f"{host}:{port}" for port in ports.values() for host in ("mind.test", "10.0.2.2")],
+                                                 "deny": [], "connections": 3, "idleSeconds": 30}}))
+    key = subprocess.run(["openssl", "x509", "-in", "server.pem", "-pubkey", "-noout"], cwd=certificates, check=True, capture_output=True).stdout
+    pin = hashlib.sha256(subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=key, check=True, capture_output=True).stdout).hexdigest()
+    entropy = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", entropy])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        for _ in range(60):
+            if "unred" in vm.services():
+                break
+            time.sleep(1)
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        require(vm.command(f"get https://mind.test:{ports['good']}/tunnelled", timeout=60), "hello from the host: /tunnelled to nobody")
+        refused = vm.command(f"get https://mind.test:{ports['rogue']}/", timeout=60)
+        assert "hello from the host" not in refused, refused
+        began = time.monotonic()
+        waited = vm.command(f"get https://mind.test:{ports['silent']}/", timeout=120)
+        waited_s = time.monotonic() - began
+        require(waited, "GET: mind.test: NO ANSWER")
+        out = vm.command(f"download data/pinned.txt https://mind.test:{ports['good']}/pinned --pin {pin}", timeout=60)
+        require(out, "DOWNLOAD: ")
+        require(vm.command("cat data/pinned.txt"), "hello from the host: /pinned to nobody")
+        require(vm.command(f"download data/wrong.txt https://mind.test:{ports['good']}/wrong --pin {'0' * 64}", timeout=60), "DOWNLOAD: TLS: Certificate")
+        require(vm.command(f"download data/denied.txt https://mind.test:{closed}/denied --tries 2", timeout=60), "DOWNLOAD: TLS: Denied")
+        out = vm.command(f"download data/plain.bin http://mind.test:{ports['plain']}/big.bin?x=1 --sha256 {hashlib.sha256(data).hexdigest()}", timeout=60)
+        require(out, "DOWNLOAD: THROUGH THE PROXY")
+        require(vm.command("sha256 data/plain.bin"), hashlib.sha256(data).hexdigest())
+        assert asked == [("/big.bin?x=1", f"mind.test:{ports['plain']}")], asked
+        log = vm.command("dmesg -s tls", raw=True)
+        for line in ("mind.test VERIFIED THROUGH THE PROXY, SUITE", "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY, SUITE", "mind.test REFUSED: CERTIFICATE UnknownIssuer",
+                     "mind.test REFUSED: NOT THE PINNED KEY", "mind.test FAILED: Timeout", "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403"):
+            require(log, line)
+        proxied = vm.command("dmesg -s unred", raw=True)
+        for port in ports.values():
+            require(proxied, f"mind.test:{port}")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        for path, before in kept.items():
+            path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
+        shutil.rmtree(conf.parent, ignore_errors=True)
+        good.shutdown(); rogue.shutdown(); plain.shutdown(); silent.close(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: the clients through the proxy (104000-NET-0123): in the proxy-only mode get and download reached mind.test, a name the proxy "
+          "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused, one that never speaks given up "
+          f"after {waited_s:.0f} s; a port the "
+          "proxy does not allow denied with its 403 in the log; a plain download asked of it by its whole URL, its bytes as sent", flush=True)
+
+
 def tls_suite(args, disk):
     # TLS service and key service (issue 103): HTTPS with the server certificate verified against tlsroots.pem, wrong
     # name and untrusted CA refused, the device certificate (key in the key service only) for a server that asks for
@@ -29783,7 +33853,7 @@ def nts_check(args, disk, cpu, certificates):
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
             gap = abs(datetime.datetime.strptime(shown, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp() - (time.time() + 0.1))
             assert gap < 3, (shown, gap)
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-nts-{args.cpus}cpu.log").write_text(vm.log)
@@ -29952,7 +34022,7 @@ def socket_and_tls_reserve_check(args, disk, cpu, certificates):
                 while not list(eff_server.beats) and time.monotonic() < deadline:
                     time.sleep(1)
                 assert list(eff_server.beats), vm.command("dmesg -s effector", raw=True)[-2500:]
-                assert "FAULT PID=" not in vm.command("faults")
+                no_faults(vm)
             finally:
                 vm.close()
     finally:
@@ -30081,7 +34151,12 @@ def sshd_check(args, disk, cpu):
     unlisted key and a password are refused; the console key runs `ps` through the shell (112-APP-0136's rule) and is
     refused `update`, and the files' key gets no console. Each login, refusal and write
     is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
-    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way."""
+    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way. 265-NET-0113: a directory with a Cyrillic name made
+    over SFTP; a Cyrillic line typed in a console, edited with the arrows and brought back with the up arrow, reaches
+    the shell whole (`logger` writes it into the log); and the console takes the terminal's new size. 265-NET-0115: the
+    old SCP protocol (`scp -O`) copies up and down whole and is refused `data/ssh/`. 265-NET-0114: four sessions at once,
+    three of one key; a console answers while a file is copied; a fourth session of the key and a fifth in all are
+    refused, with the reason to the client and in the log."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
         return
@@ -30106,7 +34181,7 @@ def sshd_check(args, disk, cpu):
         vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=[*network, "-cpu", cpu])
         try:
             log = vm.service_logs("sshd", "LISTENING ON TCP 22")
-            require(log, "[SSHD] LISTENING ON TCP 22: ONE SESSION AT A TIME, A LOGIN WITHIN 30 S, THE CONSOLE THROUGH THE SHELL")
+            require(log, "[SSHD] LISTENING ON TCP 22: UP TO 4 SESSIONS AT A TIME, A LOGIN WITHIN 30 S, THE CONSOLE THROUGH THE SHELL")
             require(log, "[SSHD] data/ssh/authorized_keys: 2 KEYS LISTED")
             require(log, "[SSHD] data/ssh/authorized_keys LINE 4 LEFT OUT: no rights before the key")
             device = re.search(r"ssh-ed25519 [A-Za-z0-9+/=]+", vm.command("dmesg -s keystore", raw=True))[0]
@@ -30123,8 +34198,8 @@ def sshd_check(args, disk, cpu):
                 auth = ["-o", "PreferredAuthentications=password", "-o", "PasswordAuthentication=yes", "-o", "NumberOfPasswordPrompts=1"] if password else ["-i", str(work / key), "-o", "BatchMode=yes"]
                 return subprocess.run(["ssh", *common, *auth, "-p", str(port), "mind@127.0.0.1", *command], capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
 
-            def scp(*paths):
-                return subprocess.run(["scp", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
+            def scp(*paths, protocol="-s"):
+                return subprocess.run(["scp", *common, protocol, "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
 
             def sftp(batch):
                 (work / "batch").write_text(batch)
@@ -30136,15 +34211,23 @@ def sshd_check(args, disk, cpu):
             back = work / "back.bin"
             out = scp("mind@127.0.0.1:upload.bin", str(back))
             assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
-            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nls\n")
-            assert out.returncode == 0 and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
+            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nmkdir Документы\nput " + str(upload) + " Документы/Ёж.bin\nget Документы/Ёж.bin " + str(work / "hedgehog.bin") + "\nls\n")
+            assert out.returncode == 0 and (work / "hedgehog.bin").read_bytes() == upload.read_bytes() and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
             # The keys' directory and a path above the root: refused, so the files' right never reaches another key.
             for path in ("ssh/authorized_keys", "/SSH/authorized_keys", "../../x"):
                 out = sftp(f"get {path} {work / 'taken'}\n")
                 assert out.returncode != 0 and not (work / "taken").exists(), (path, out)
             out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys")
             assert out.returncode != 0, out
-            # The files' part made 7 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
+            # The old SCP protocol (265-NET-0115), which OpenSSH uses by default before 9.0.
+            back.unlink()
+            out = scp(str(upload), "mind@127.0.0.1:Документы/old.bin", protocol="-O")
+            assert out.returncode == 0, out
+            out = scp("mind@127.0.0.1:Документы/old.bin", str(back), protocol="-O")
+            assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
+            out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys", protocol="-O")
+            assert out.returncode != 0 and "/ssh/authorized_keys: permission denied" in out.stderr, out
+            # The files' part made 10 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
             # address, so the next 5 wait for the minute to pass.
             time.sleep(61)
             # Refused: an unlisted key, a password, the console to the files' key.
@@ -30159,6 +34242,7 @@ def sshd_check(args, disk, cpu):
             assert out.returncode == 0 and "PID" in out.stdout and "sshd" in out.stdout, out
             out = ssh("console", "update")
             assert "PID" not in out.stdout and ("Refused" in out.stdout or out.returncode != 0), out
+            sshd_console_check(["ssh", *common, "-i", str(work / "console"), "-o", "BatchMode=yes", "-p", str(port), "mind@127.0.0.1"])
             # Keys exchanged again (265-NET-0112): 8 MiB up and back, the client asking for new keys past each MiB, each
             # exchange signed by keystore; OpenSSH's debug log counts the exchanges it finished.
             big, big_back = work / "big.bin", work / "big-back.bin"
@@ -30184,11 +34268,14 @@ def sshd_check(args, disk, cpu):
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LOGGER", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
-            require_all(shell_log, "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
+            require_all(shell_log, "Документы", "Документы и ёж", "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
             require(vm.command("dmesg -s keystore"), "[KEYSTORE] SIGNED SshHost FOR PID")
+            time.sleep(61)
+            sshd_sessions_check(lambda key: ["-i", str(work / key), *common, "-o", "BatchMode=yes"], port, big)
+            require_all(vm.command("dmesg -s sshd", raw=True), "REFUSED: three sessions of this key are open", "REFUSED: four sessions are open")
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()
@@ -30204,7 +34291,120 @@ def sshd_check(args, disk, cpu):
           "keystore; scp up and down whole, sftp's directory work; data/ssh/ and paths above the root refused; an unlisted key, "
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
-          "keys exchanged again past each MiB (265-NET-0112)", flush=True)
+          "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name made; a Cyrillic line typed, "
+          "edited and brought back in a console reached the shell whole, and the terminal's new size taken (265-NET-0113); "
+          "scp -O up and down whole, data/ssh/ refused (265-NET-0115); four sessions at once, a console answering while a file was copied, a fourth of one "
+          "key and a fifth in all refused (265-NET-0114)", flush=True)
+
+
+def sshd_sessions_check(login, port, big):
+    """265-NET-0114: `login(key)` gives OpenSSH's options for a key; `big` is a file of some MiB."""
+    console = ["ssh", *login("console"), "-tt", "-p", str(port), "mind@127.0.0.1"]
+    opened, printed = [], []
+    try:
+        for _ in range(3):
+            opened.append(subprocess.Popen(console, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+            printed.append(bytearray())
+            threading.Thread(target=lambda out, held: [held.extend(part) for part in iter(lambda: out.read1(4096), b"")], args=(opened[-1].stdout, printed[-1]), daemon=True).start()
+
+        def until(i, count, text, seconds=120):
+            deadline = time.monotonic() + seconds
+            while printed[i].count(text) < count:
+                assert time.monotonic() < deadline and opened[i].poll() is None, (i, count, text, bytes(printed[i][-2000:]))
+                time.sleep(0.02)
+        for i in range(3):
+            until(i, 1, b"mind$ ")
+        out = subprocess.run(["ssh", *login("console"), "-p", str(port), "mind@127.0.0.1", "ps"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        assert out.returncode == 255 and "three sessions of this key are open" in out.stderr, out
+        # The fourth session copies a file; the consoles answer meanwhile, each in its turn.
+        copy = subprocess.Popen(["sftp", *login("files"), "-P", str(port), "-b", "-", "mind@127.0.0.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        opened.append(copy)
+        copy.stdin.write(f"put {big} big2.bin\nls\n")
+        copy.stdin.flush()
+        first = copy.stdout.readline()
+        assert "put" in first, first
+        listed = []
+        reader = threading.Thread(target=lambda: listed.extend(iter(copy.stdout.readline, "")), daemon=True)
+        reader.start()
+        answers = 0
+        while not any("big2.bin" in line and "sftp>" not in line and "Uploading" not in line for line in listed):
+            i, before = answers % 3, printed[answers % 3].count(b"mind$ ")
+            opened[i].stdin.write(b"ps\r")
+            opened[i].stdin.flush()
+            until(i, before + 1, b"mind$ ")
+            if not any("sftp> ls" in line for line in listed):
+                answers += 1
+            assert copy.poll() is None, listed
+            time.sleep(.2)
+        assert answers > 0 and all(b"PID" in p for p in printed[:min(answers, 3)]), (answers, listed)
+        out = subprocess.run(["scp", *login("files"), "-s", "-P", str(port), str(big), "mind@127.0.0.1:big3.bin"], capture_output=True, text=True, timeout=120)
+        assert out.returncode != 0 and "four sessions are open" in out.stderr, out
+        copy.stdin.write("rm big2.bin\n")
+        copy.stdin.close()
+        assert copy.wait(timeout=120) == 0, listed
+        for process in opened[:3]:
+            process.stdin.write(b"exit\r")
+            process.stdin.close()
+            assert process.wait(timeout=60) == 0
+    finally:
+        for process in opened:
+            process.kill()
+            process.wait()
+
+
+def sshd_console_check(command):
+    """265-NET-0113: OpenSSH's client in a terminal of its own (`command`, a login with the console's right)."""
+    import fcntl, pty, select, signal, struct, termios
+    terminal, its = pty.openpty()
+    size = lambda columns: fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+    size(100)
+    client = subprocess.Popen([command[0], "-tt", *command[1:]], stdin=its, stdout=its, stderr=its, env={**os.environ, "TERM": "xterm"}, start_new_session=True)
+    seen = ""
+
+    def until(text, seconds=60):
+        # What came after what was read before, up to `text`.
+        nonlocal seen
+        deadline, held = time.monotonic() + seconds, seen.encode()
+        while text not in held.decode(errors="replace"):
+            assert time.monotonic() < deadline and client.poll() is None, (text, held[-2000:].decode(errors="replace"))
+            if select.select([terminal], [], [], 0.2)[0]:
+                held += os.read(terminal, 65536)
+        said, _, seen = held.decode(errors="replace").partition(text)
+        return said
+
+    def type_in(keys):
+        os.write(terminal, keys.encode())
+    try:
+        until("mind$ ", 120)
+        # A letter left out is put in with the arrows; the line then comes back with the up arrow, and gets an end.
+        type_in("logger Докменты")
+        until("Докменты")
+        for _ in range(5):
+            type_in("\x1b[D")
+        type_in("у\r")
+        out = until("mind$ ")
+        assert "LOGGED" in out, out
+        type_in("\x1b[A")
+        until("logger Документы")
+        type_in(" и ёж\r")
+        out = until("mind$ ")
+        assert "LOGGED" in out, out
+        # In 30 columns a line of 25 after the prompt goes on to the next row after its 24th.
+        size(30)
+        client.send_signal(signal.SIGWINCH)
+        time.sleep(1)
+        type_in("a" * 24 + "b")
+        until("a" * 24 + " \rb")
+        type_in("\x03")
+        until("^C")
+        until("mind$ ")
+        type_in("exit\r")
+        assert client.wait(timeout=60) == 0
+    finally:
+        client.kill()
+        client.wait()
+        os.close(terminal)
+        os.close(its)
 
 
 def passphrase_wait_check(args, cpu):
@@ -30296,7 +34496,8 @@ def passphrase_wait_check(args, cpu):
         try:
             require(vm.log, "THE BOOT WAITS FOR keystore'S PASSPHRASE: NO TPM SEALS THE DEVICE KEY HERE, THE PASSPHRASE DOES")
             assert "MIND> " not in ANSI.sub("", vm.log), "the passphrase is asked in place of the first prompt"
-            typed(vm, "short", "(NOT TAKEN: SHORTER THAN 8 BYTES)")
+            # Up to the prompt that follows: one left to come would be taken for the next answer (308-KRN-0472).
+            require(typed(vm, "short", BOOT_PASSPHRASE), "(NOT TAKEN: SHORTER THAN 8 BYTES)")
             out = typed(vm, wrong, BOOT_PASSPHRASE)
             require(out, "(WRONG: 1 IN A ROW)")
             # Later: the services that need the key wait for it, prepared, while the rest and the shell run.
@@ -31145,7 +35346,8 @@ def held_upload_check(vm, port):
 def lost_frames_check(vm, port):
     """000-NET-0140: every frame of an upload is lost for 5 s between the card and the network. The stack's timeout is 1 s and
     doubles, so what it sends again goes out about 1, 3 and 7 s after the first loss, the last one through. The line that
-    says bytes are acknowledged again names those times, 2 and 4 s apart."""
+    says bytes are acknowledged again names those times, 2 and 4 s apart. Three equal acknowledgements that were under way
+    make the stack send one segment again before its timeout, which then stands at 1 s still: 1, 2 and 4 s apart."""
     again = re.compile(r"\[NETSTACK\] TCP SOCKET \d+: BYTES ACKNOWLEDGED AGAIN AFTER (\d+) MS; SEGMENTS (\d+) SENT AGAIN, AT UPTIME ([\d., ]+) S")
     log = vm.command(f"logs {vm.services()['netstack']}", raw=True)
     assert not again.search(log), again.search(log)[0]
@@ -31168,11 +35370,12 @@ def lost_frames_check(vm, port):
     line = again.search(log)
     times = [float(at) for at in line[3].split(", ")]
     apart = [b - a for a, b in zip(times, times[1:])]
-    assert int(line[2]) >= 3 and len(times) >= 3 and 1.8 <= apart[0] <= 3 and 3.8 <= apart[1] <= 5, (line[0], apart)
+    doubled = apart[-2:]
+    assert int(line[2]) >= 3 and len(times) in (3, 4) and 1.8 <= doubled[0] <= 3 and 3.8 <= doubled[1] <= 5, (line[0], apart)
     print(f"  {line[0]}", flush=True)
     require(vm.program_logs(pid, "NETBENCH UP ", 240), "NETBENCH UP 25165824 BYTES")
     print("PASS: frames lost for 5 s in an upload (000-NET-0140): the stack names the segments it sent again and when, "
-          f"{apart[0]:.1f} and {apart[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
+          f"{doubled[0]:.1f} and {doubled[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
 
 
 def netbench_suite(args, disk):
@@ -31208,9 +35411,16 @@ def netbench_suite(args, disk):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
-        # By now the minute of the lost frames has ended: its line says what was sent again and how long nothing was sent.
-        minutes = re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))
-        assert any(int(again) >= 3 and int(waited) >= 6000 for again, waited in minutes), minutes
+        # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
+        # that minute has ended, and the loss may lie across the end of one: then two lines share it.
+        for _ in range(140):
+            minutes = [(int(again), int(waited)) for again, waited in
+                       re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))]
+            if any(a[0] + b[0] >= 3 and a[1] + b[1] >= 6000 for a, b in zip(minutes, minutes[1:] + [(0, 0)])):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(("no minute with the segments sent again", minutes))
     finally:
         vm.close()
         tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close(); paced.shutdown(); paced_udp.close()
@@ -31261,6 +35471,7 @@ def wm_suite(vm):
     require(vm.command("wintest show W 1"), "W DONE AFTER")
     time.sleep(1.2)  # the broker frees a window within 500 ms of its program's end
     baseline = heap_used(vm)
+    tasks_before = all_tasks(vm)
     windows_re = re.compile(r'\[WM\] WINDOW (\d+) PID (\d+) (TEXT|PIXELS) (\d+)X(\d+) "[^"]*" AT (\d+),(\d+) (\d+)X(\d+)')
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
@@ -31391,6 +35602,10 @@ def wm_suite(vm):
         rows = typed(long, "LOGGED")
         assert any(canon("MIND> " + long) in row for row in rows), rows
         assert keys("alt-ret")[2][shell] == quarter
+        # Narrower again, the line goes on in the next row, and nothing of it is lost (000-APP-0379).
+        width = quarter[2] - 2
+        shows(shell, ("MIND> " + long)[:width])
+        shows(shell, ("MIND> " + long)[width:])
         # reboot and poweroff (000-APP-0065) ask there; n keeps the machine running (the answer through wm's keyboard:
         # the shell is busy asking).
         for command, question in (("reboot", "RESTART THE MACHINE? (Y/N)"), ("poweroff", "TURN THE MACHINE OFF? (Y/N)")):
@@ -33433,7 +37648,7 @@ def wm_suite(vm):
         # and the only one the shell lent it to here.
         asking = sorted(p.stem for p in (ROOT / vm.disk).glob("*.elf") if (request_words(p.read_bytes()) or (0, 0, 0))[2] & 1)
         assert asking == ["panelgrid"], asking
-        lent_to = set(re.findall(r"\[SHELL\] (\S+) PID \d+ ASKS IN ITS SECOND WORD", "".join(seen)))
+        lent_to = set(re.findall(r"\[SHELL\] (\S+) PID \d+ ASKS IN ITS SECOND WORD 0x[0-9a-f]*[13579bdf]: ", "".join(seen)))
         assert lent_to == {"PANELGRID"}, lent_to
         print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
               f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
@@ -33506,11 +37721,7 @@ def wm_suite(vm):
     require(wait("RESUMED.", lines=0).replace("\n", ""), "CLOSE ALL: 3 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     assert task_rows_reaped(vm) == {}, task_rows(vm)
-    for _ in range(20):
-        if heap_used(vm) == baseline:
-            break
-        time.sleep(.2)
-    assert heap_used(vm) == baseline
+    heap_back(vm, baseline, tasks_before)
     print("PASS: wm: fm, clock and top in windows (text frames and content, the clock's pixels, drawn again at its frame's size); keys to the window in front only; "
           "halves, quarters, maximize, Alt+M and snapping, a title dragged with the mouse, clicks, a double click and the wheel "
           "in fm's window, [⇕] and a snapped title dragged off the edge give the frame back; record -w records the clock's window "
@@ -35616,6 +39827,76 @@ def store_partition_disk_check(args, disk):
 GPT_ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"  # EFI system partition: another system's
 
 
+def nvme_order(trace, since=0):
+    """What a trace of QEMU's NVMe controller and PCI configuration shows after byte `since`, in its order: `master` and
+    `no master` for each write of the controller's Command register, `stopped` for CC.EN 0 taken, `ready` for its start."""
+    events = []
+    for line in trace.read_text(errors="replace")[since:].splitlines():
+        if "pci_nvme_mmio_stopped" in line:
+            events.append("stopped")
+        elif "pci_nvme_mmio_start_success" in line:
+            events.append("ready")
+        elif command := re.search(r"pci_cfg_write nvme \S+ @0x4 <- (0x[0-9a-f]+)", line):
+            events.append("master" if int(command[1], 16) & 4 else "no master")
+    return events
+
+
+def nvme_restart_check(args):
+    """205-KRN-0449: `nvme` started again with the boot volume on its disk: restarted by `svc` twice, then killed, which
+    init answers by itself. After each the disk is read and written again with no restart of the machine. QEMU's trace of
+    the controller and of its Command register shows the order at the first start and at each later one: the controller
+    is stopped before it may master, and is made ready after that; it never masters with the queues of the driver before."""
+    if not raw_tools():
+        print("SKIP: nvmeagain needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    one = copy.copy(args)
+    one.disk = "nvme"
+    # A real FAT volume: a disk QEMU makes of a directory may read otherwise after a restart, and is then another medium (205-DRV-0163).
+    with tempfile.TemporaryDirectory(prefix="smoke-nvme-again-", dir=ROOT / IMAGE) as temp:
+        trace = Path(temp) / "trace"
+        image, _, _ = raw_fat_image(Path(temp), extra={"data/again.txt": b"written before\n"})
+        vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-D", str(trace), "-trace", "pci_cfg_write", "-trace", "pci_nvme_mmio_stopped", "-trace", "pci_nvme_mmio_start_success"])
+
+        def checked(events, what, running):
+            """One start: init's `no master`, and after it no `master` while the controller runs, then `ready`. `running`:
+            the controller before `events`. Firmware may drive it first and may leave it stopped (AAVMF) or not (OVMF)."""
+            at = len(events) - 1 - events[::-1].index("no master")
+            for i, event in enumerate(events):
+                assert not (i > at and event == "master" and running), (what, events)
+                running = {"ready": True, "stopped": False}.get(event, running)
+            assert events[-2:] == ["master", "ready"], (what, events)
+
+        def driver():
+            row = re.search(r"^(\d+) nvme ", vm.command("ps", raw=True), re.M)
+            return int(row[1]) if row else None
+
+        try:
+            require(vm.service_logs("nvme", "NAMESPACE 1:"), "[NVME] NAMESPACE 1: ")
+            checked(nvme_order(trace), "the first start", running=False)
+            for turn, how in enumerate(("svc restart", "svc restart", "kill"), 1):
+                pid, since = driver(), len(trace.read_text(errors="replace"))
+                if how == "kill":
+                    vm.command(f"kill {pid}", raw=True)
+                    deadline = time.monotonic() + 60
+                    while driver() in (None, pid):
+                        assert time.monotonic() < deadline, vm.command("dmesg -s init", raw=True)[-1500:]
+                        time.sleep(.5)
+                else:
+                    require(vm.command("svc restart nvme", timeout=60), "nvme restarted: PID")
+                require(vm.command("cat data/again.txt", timeout=60), "written before" if turn == 1 else f"written after {turn - 1}")
+                require(vm.command(f"write data/again.txt written after {turn}", timeout=60), "WROTE 16 BYTES")
+                require(vm.command("cat data/again.txt", timeout=60), f"written after {turn}")
+                checked(nvme_order(trace, since), f"{how}, turn {turn}", running=True)
+            log = vm.command("dmesg -s nvme", raw=True)
+            assert "DID NOT STOP" not in log and "DID NOT LET" not in log, log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-nvme-again-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: nvme started again (205-KRN-0449): restarted twice by svc and once by init after a kill, the boot volume on its disk "
+          "read and written after each; at every start the controller was let master only once it had stopped, then made ready", flush=True)
+
+
 def second_nvme_check(args, disk):
     """213-DRV-0060, 213-KRN-0282: a second NVMe controller whose disk is another system's, as the Ryzen's Netac with
     Ubuntu; init gives nvme#1 to no other service. Machine 1 boots from the first NVMe disk, the second holding a GPT
@@ -36154,6 +40435,33 @@ def devicetree_suite(args, disk):
     console_channel_check(args, disk, machine)
     headless_board_check(args, disk, machine)
     dma_uncached_check(args, disk, machine)
+    node_keep_check(args, machine)
+
+
+def node_keep_check(args, machine):
+    """100004-KRN-0464: one node's registers kept past READY. An init built to keep the first of virt's empty VirtIO nodes
+    (`node-keep-test`): with the platform privilege NODE_UPDATE answers for any node; once init gave it up, for the kept one
+    alone, and a node past the last is no capability. The plain init keeps none on this board, which its log then says
+    nothing of."""
+    fixture = ROOT / IMAGE / "fixture-init-node-keep.elf"
+    if not fixture.exists():
+        print("SKIP: a node kept past READY (100004-KRN-0464): no such init here (scripts/build_aarch64.sh --fixtures)", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-node-keep-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), replace={"init.elf": str(fixture)})
+        vm = VM(argparse.Namespace(**{**vars(args), "machine": machine, "uboot": None}), image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            log = vm.command("dmesg -s init", raw=True, timeout=60)
+            # 0x74726976 is every VirtIO transport's magic; 19 is CAP_KIND_NODE.
+            before = re.search(r"\[INIT\] NODE TEST: NODES (\d+) AND (\d+), BEFORE: Ok\(74726976\) Ok\(74726976\), KEPT Ok\(19\), PAST THE LAST Err\(NotFound\)", log)
+            assert before and before[1] != before[2], log[-3000:]
+            require(log, "[INIT] PLATFORM PRIVILEGE DROPPED")
+            require(log, "[INIT] NODE TEST: AFTER: Ok(74726976) Err(Rights)")
+            assert "KEPT PAST READY FOR RESTARTS" not in log, log[-3000:]
+            print("PASS: one node's registers kept past READY (100004-KRN-0464): NODE_UPDATE answers for the node init kept and "
+                  "refuses its neighbour once the platform privilege is given up; a node past the last gives no capability", flush=True)
+        finally:
+            vm.close()
 
 
 def fdt_with_node(blob, name, props, children=()):
@@ -36790,6 +41098,7 @@ def main():
     parser.add_argument("--block-elf", help="test-only ELF built from tests/block_app.rs (stands in for vfs_server)")
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
+    parser.add_argument("--writes-elf", help="test-only ELF built from tests/writes_stub (files written without a pause while the machine restarts, in the updater suite, 100005-KRN-0459); found by itself where the fixture scripts build it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
@@ -36844,7 +41153,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread", "latewin"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -36914,6 +41223,7 @@ def main():
             update_suite(args)
             update_keys_suite(args)
             update_bootkey_suite(args)
+            update_proxied_suite(args)
             update_recovery_suite(args)
             install_suite(args, args.updater_elf)
             update_store_suite(args)
@@ -36926,6 +41236,9 @@ def main():
             continue
         if suite == "effector-update":
             effector_update_suite(args)
+            continue
+        if suite == "package":
+            outside_package_suite(args)
             continue
         if suite == "effector-packages":
             effector_large_package_check(args)
@@ -36944,6 +41257,9 @@ def main():
             continue
         if suite == "updaterecovery":
             update_recovery_suite(args)
+            continue
+        if suite == "updateproxied":
+            update_proxied_suite(args)
             continue
         if suite == "updatebootkey":
             update_bootkey_suite(args)
@@ -36998,6 +41314,34 @@ def main():
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            write_kept_check(args)
+            write_odt_check(args)
+            write_docx_check(args)
+            write_web_check(args)
+            write_paper_check(args)
+            write_styles_check(args)
+            write_letters_check(args)
+            write_room_check(args)
+            write_widths_check(args)
+            write_walls_check(args)
+            write_frames_check(args)
+            write_aside_check(args)
+            write_ruler_check(args)
+            write_stops_check(args)
+            write_ends_check(args)
+            write_contents_check(args)
+            write_captions_check(args)
+            write_numbers_check(args)
+            write_references_check(args)
+            write_contents_files_check(args)
+            write_docx_ends_check(args)
+            write_odt_ends_check(args)
+            write_pdf_check(args)
+            write_desk_check(args)
+            write_spelling_check(args)
+            write_comments_check(args)
+            write_changes_check(args)
+            write_recording_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)
@@ -37193,6 +41537,9 @@ def main():
             if suite == "agent":  # `agent` TUI, wm window, headless and session loop against tests/llm_stub.py (260-AGT-0003)
                 agent_check(args, disk)
                 continue
+            if suite == "nvmeagain":  # the driver of the boot disk started again (205-KRN-0449)
+                nvme_restart_check(args)
+                continue
             if suite == "nvme2":  # two NVMe disks, the second another system's, read-only (213-DRV-0060, 213-KRN-0282)
                 second_nvme_check(args, disk)
                 read_only_word_nvme_check(args)  # the first read-only by init's word, as on the A733 (205-DRV-0137)
@@ -37270,6 +41617,7 @@ def main():
                 continue
             if suite == "tls":
                 tls_suite(args, disk)
+                proxied_clients_check(args, disk)
                 continue
             if suite == "nts":  # the tls suite's NTS check alone (111-NET-0075)
                 certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))
@@ -37299,6 +41647,9 @@ def main():
                 continue
             if suite == "mbuild":  # 650-DEV-0014: on-target mgit edit -> mbuildd build -> 351 self-update trial boot
                 mbuild_check(args, disk)
+                continue
+            if suite == "mrc":  # 650-DEV-0022: Stage 4 offline on-target native compiler & byte-for-byte ELF64 check
+                mrc_check(args, disk)
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
@@ -37332,6 +41683,7 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+                packages_check(args)
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)

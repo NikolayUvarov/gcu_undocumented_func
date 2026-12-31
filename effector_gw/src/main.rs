@@ -300,7 +300,7 @@ struct Keys<'a> { policy: &'a Policy, system: u64 }
 
 fn format_refusal(e: apppkg::Error) -> Refused {
     match e {
-        apppkg::Error::Version1 => Refused { code: Code::Format, what: format!("MANIFEST: {}", e) },
+        apppkg::Error::Replaced(_) => Refused { code: Code::Format, what: format!("MANIFEST: {}", e) },
         other => Refused { code: Code::Format, what: format!("MANIFEST: {:?} ({})", other, other) },
     }
 }

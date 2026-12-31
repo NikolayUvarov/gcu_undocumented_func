@@ -1,6 +1,6 @@
 # 100005-MOB-0072 — POCO C40 stays off after shutdown
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md), [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md), handset recovery chord, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -70,3 +70,12 @@ Release 26 reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB in
 - A tap lit the gauge again. On unplug and reconnect the logo was followed by 69 percent and blanking. The desktop and wired agent stayed down. See the dated frames in the board note. The production init call in 100005-KRN-0401 is a separate build.
 - A fresh two to three second press and release started B 27 from the blank gauge. The wired agent returned a new log. Holding Power until blanking on USB showed a logo and 70 percent, then blanked with no desktop. On battery, both a long hold and the menu left the screen dark for over 110 seconds each. The operator confirmed a deliberate battery start and menu shutdown on the first attempt. These results cover the installed paired loader with B 27 only. Recovery, forced shell commands, PMIC review and production integration remain open.
 - Round 243 and the phone branches were brought together in fast-test at af1ab95c9. Use e38413cec or later for transfers. Two new tests cover Live volume flags and card installer isolation. See the board note for the initial failure and the retest on be51378a7 and 6744b8d42.
+
+## DRV review, 2026-12-30
+
+DRV accepted review of 4074913d4 in fa7ce12d4. This follow-up addresses
+all four requests in the service and its host model. The cable mask is
+preserved, a held key defers arming, a lost reply to init triggers
+restoration, and timer and failed-prepare registers are logged. See
+[the bench notes](../docs/boards/poco-c40-external-power.md).
+Recovery with both keys and repeat handset checks remain open.

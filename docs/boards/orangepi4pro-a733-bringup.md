@@ -20,11 +20,12 @@ on NVMe p2 is the default and runs the maintainer's recorder demo.
 
 | Device | State | Evidence | Blocked by |
 | --- | --- | --- | --- |
-| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0400](../../issues-done/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away twice on 2026-12-20; from `main` on 2026-12-30, [below](#the-round-of-2026-12-30-main-on-the-board) | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
+| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0400](../../issues-done/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away twice on 2026-12-20; from `main` on 2026-12-30, [below](#the-round-of-2026-12-30-main-on-the-board) | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
 | Bluetooth, the same chip on UART1 | not started in MIND; its patches load with the Wi-Fi firmware (the BT patch, ADID and 2880 table writes in each load) | board loads of 2026-12-16; Linux log: UART1, 1.5 Mbaud | 205-KRN-0390 (UART1 as the second channel) and 100004-BLT-0016 (H4 transport) |
 | Native display ([205-DRV-0142](../../issues/205-DRV-0142-the-a733s-native-display.md), [hwdocs](../../hwdocs/a733-hdmi.md)) | sunxi_display reads the sink's EDID and sets the mode it names where it has rows (1080p60, 720p60), else 1080p60; re-times the firmware's output itself; a smaller mode filled by VCH0's scaler; no hot-plug | EDID and display boots of 2026-12-16 (EDID "HDMI TO USB" 1920x1080; 1280x720 set in 52 ms; the stick's frames at both); host test a733_hdmi | init's part and a 1280x720 BootInfo for a laid-out 720p (KRN request); rows for other modes; hot-plug; the maintainer's monitor |
 | Audio, ES8389 at I2C7 0x10 with I2S4 ([205-DRV-0156](../../issues/205-DRV-0156-the-a733s-es8389-audio-over-i2s4.md), [es8389](../../hwdocs/es8389.md), [a733-audio](../../hwdocs/a733-audio.md)) | codec, I2S4 and tone models host-tested; not played from MIND | Linux's live words (the codec differs from the model in 21 registers; I2S4 CLKDIV 0x182, its BCLK code open); a ≤5 s tone under Ubuntu | KRN: TWI7 and I2S4/DMA grants (KRN/2026-12-16T1230Z…); the CLKDIV coding; the maintainer's ears |
-| USB cameras (UVC) ([205-DRV-0157](../../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [stick](../../hwdocs/ms2109-hdmi-capture.md)) | 0BDA:3035 on DWC3 good; the 534D:2109 capture stick on EHCI works with the 64-frame ring, but loses frames when reads come slowly | 80/80 good (RDSC); the stick 98/100 in one boot, 78–97 good with drops in others | per-read timing in `video_gw`; unplug and recovery; the recorder's concurrency items |
+| USB cameras (UVC) ([205-DRV-0157](../../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [stick](../../hwdocs/ms2109-hdmi-capture.md)) | four cameras at 640x480 at once on DWC3 and both EHCI, and the capture stick's sound beside them, on bench images of 2026-12-30; the changes wait for landing | the round of 2026-12-30 below: images Y, Z, AB | unplug and recovery (the maintainer's hands); a microphone that hears something |
+| NPU, VIP9000NANODI ([178-DRV-0154](../../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-DRV-0155](../../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done), [hwdocs](../../hwdocs/vip9000nanodi.md)) | with link.conf's `npu-job` the service runs its own check: 13 shapes and seven jobs of 64 × 64 exact against the CPU, behind page tables of its own; a test program in `nnd`'s place had jobs of up to four layers of its own run exact (178-DRV-0172); on bench images of 2026-12-30, the changes wait for landing | the round of 2026-12-30 below: images U, V, AC to AH | `nnd` itself uses it for nothing yet ([178-KRN-0470](../../issues/178-KRN-0470-nnd-is-the-npus-client.md) gives it the client) |
 | USB hosts ([205-DRV-0138](../../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md), [hwdocs](../../hwdocs/a733-usb.md)) | DWC3, EHCI 0 with its OHCI and EHCI 1 with a hub enumerate on every boot; isochronous streams on DWC3 and EHCI; the link's CH340 on OHCI 0 at full speed | every boot of 2026-12-16 | a key report from the Logitech receiver (the maintainer's hands); unplug and recovery |
 
 **The Wi-Fi join from files kept on the board, 2026-12-19 evening.** At the maintainer's word, the join files live
@@ -1147,7 +1148,7 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
 
 ### The round of 2026-12-30: `main` on the board
 
-Eleven Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. Ten left a log; W's boot ended before its log was read, so it is evidence of nothing, and W2 is the same build with a pause at the end. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
+Twelve Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. Eleven left a log; W's boot ended before its log was read, so it is evidence of nothing, and W2 is the same build with a pause at the end. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
 
 | Image | Bench tree | What it adds to `main` 87ea347ca | Went (UTC) | Ring's SHA-256 |
 |---|---|---|---|---|
@@ -1161,6 +1162,13 @@ Eleven Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one
 | Y | `55e9ad0c2` | 205-DRV-0167 and 0168 at 8ff933956; bench only: the speed of loads from DMA memory | 13:47 | `dd66dfec14d08db30ff39f965400fe16bb7d85c8c871bb47a665527316f859c3` |
 | Z | `60e6e1046` | 205-DRV-0167 and 0168 as requested for landing, 205-DRV-0169 at e838dbe21 | 14:02 | `733b77ffe6be159de1b9f2ef598edfb0996792b2ae1d8ddfda845def9b41c596` |
 | AA | `034176655` | Z, 205-KRN-0345's kernel behind a watchdog armed before the switch | 14:16 | `3be52fbd2aeb9a8f82d7b2e1ab267f7c42bf9d1c578efd903181b5ef89333a75` |
+| AB | `9a8627fdd` | AA, 205-DRV-0170 at 70394c8f2; bench only: `init` starts `audio_gw` where there is no codec | 14:38 | `6a3b3d9a0a3ec0e930ed4f0977db75ecd4d41f3fb86c5adeb620dccc06493aa5` |
+| AC | `fc7b06fc9` | AB, 178-DRV-0154's page tables for the NPU | 15:10 | `7eead57d333f4451483059cc6d8dc7f6877440b358be89901aca5999e63f4d7e` |
+| AD | `58dd9aabb` | AC, the tables on multiples of 16 KiB, 178-DRV-0155's layers of 64 × 64; bench only: `init`'s pool for them, 0x10d000 bytes | 15:52 | `3ba9371093819e79183dc9c0898351688d5ce79cc00d45cfff14db3fdcc6ecf8` |
+| AE | `51885ad47` | AD, 000-KRN-0469's `memcpy`; bench only: its speed out of the NPU's pool | 16:02 | `22f5dbcc4797eed333b8e9be2f534423ef133f36813420ccdd11e623025cc5d1` |
+| AF | `0768fdfd9` | AE without its measuring, `npu.wit` 2.0 (178-DRV-0172) and `init`'s client for `nnd` (178-KRN-0470); the test program `npu_stub` as `nnd.elf` | 16:33 | `768438597f8dea94174914a071e2c0fd300036bfa2236a533d3bf277b673a063` |
+| AG | `4037abef6` | AF, two faults of the test program mended | 16:41 | `f3b7a64bb7d41de013188d5dab0da5541efe83044a666cf7024ad6ad57b9da82` |
+| AH | `6337a09f6` | AG, the NPU's output read by wide loads (178-DRV-0173) | 16:50 | `b6605f3f74e67987361f2161907781202b4fbe3aa88db3562106876f2683732a` |
 
 **What was seen:**
 - **The trial and its return.** Each trial was confirmed by the server's acceptance of the agent: 3 s after READY on M and S, 17 s on T, whose clock had first to come from NTP before TLS could start. And each script's own `reboot` brought Ubuntu back. After each boot p3, its tail, the partition table and the EFI files were as recorded.
@@ -1187,7 +1195,28 @@ Eleven Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one
 
   - Before those changes 26E0:6203 gave no frame at 640x480 (V), and the two bulk cameras' frames were nearly all broken (W2, X).
   - A second program followed the first one's stream on 26E0:6203 and on the capture stick (Y, 205-DRV-0166).
-- **No microphone in MIND.** The board's only USB microphone is the capture stick's, on EHCI 1, where `usb_host` keeps one isochronous stream at a time and `audio_gw` is not started (`NOT STARTED: NO DEVICE`). So a video with sound (`camera -t 10 -a`, V) ended at once with 0 frames.
+- **The capture stick's sound (V, AB).** The board's only USB microphone is the capture stick's, on EHCI 1. On V a video with sound (`camera -t 10 -a`) ended at once with 0 frames: `usb_host` kept one isochronous stream a controller, and `audio_gw` is not started on a board without a codec.
+  - With 205-DRV-0170 (AB) the sound ran at 48000 frames a second with no error and nothing dropped: alone, beside the stick's own video whichever started first, and beside the camera V's stream too (10003 to 10005 packets in 10 s).
+  - The board's HDMI carried no sound, so what was captured is silence: the stream is shown, not what it holds. The descriptor's format is wrong; what the stick sends goes into `hwdocs/ms2109-hdmi-capture.md` with that change.
+- **The NPU behind page tables of the service's own (AC, AD, AE).** At each of nine starts of the service the whole check passed with them on. Three jobs aimed past the pages the NPU is given were each stopped by its MMU, with nothing written: an output in the tables, an output over a page it may only read, an input in the tables.
+- **Layers of 64 × 64 on the NPU (AD, AE).** Seven jobs, each output equal to the CPU's integer simulation at all five starts, nothing written past them. The fastest of five runs of each, from the submit to the event:
+
+  | Job (uint8, 64 × 64 points) | Time, µs | Multiplications |
+  |---|---|---|
+  | 3×3 "same", 32 to 64 channels, ReLU | 480 | 75.5 M (157 a nanosecond) |
+  | 5×5 "same", 16 to 32 | 344 | 52.4 M |
+  | 1×1, 64 to 64 | 290 | 16.8 M |
+  | 3×3 at stride 2, 16 to 64 | 145 | 9.4 M |
+  | 3×3 without padding, 3 to 64 | 271 | 6.6 M |
+  | depthwise 3×3, 64 | 377 | 2.4 M |
+  | depthwise 3×3, then 1×1, 64 to 64 | 647 | 19.1 M |
+
+  The input was in the pool before the submit: the copies into the pool and out of it are not in these times.
+- **Another program's jobs on the NPU (AF, AG, AH).** `init` gave `nnd`, or the test program in its place, the one client of `a733_npu`. Its weights, inputs and outputs went through memory it lent for each call.
+  - AF: the calls answered `Peer` until the service ran, 0.8 s later, and memory lent to be written was refused, as the program had not given its copy the right to grant. Both were the test program's faults.
+  - AG and AH: three jobs of one to four layers, 262144, 262144 and 1568 bytes of output, each equal to the CPU's simulation. All 12 checks of what the service must refuse passed, and a run nobody waited for held nothing up. After `svc restart a733_npu` the first job was exact again.
+  - The 3×3 layer of 32 to 64 channels took 6.2 ms from the call to the answer on AG, 5.4 of them the copy of 256 KiB out of the pool. On AH that copy took 1.9 ms and the whole 2.9. The core itself takes 0.49.
+- **Copies out of uncached memory (AE).** 64 KiB out of the pool from odd offsets take 1.32 to 1.83 ms with 000-KRN-0469's `memcpy`, 10.0 to 14.1 ms with the one before. From an aligned offset both take 1.3 to 1.8 ms.
 - **The kernel's switch of the memory attributes (AA).** The firmware enters at EL1 with MAIR `0xffbb4400`, TCR `0x280803518`, SCTLR `0x30d0180d`. With translation off while MAIR and TCR change (205-KRN-0345) the board started as before: 45 tasks over 8 CPUs, whole frames from three cameras. One start.
 - **A kernel whose start may hang needs a way back armed first.** The kernel arms the board's watchdog only after its own page tables. For AA the bench kernel armed it before them, after asking the firmware's tables for its page with `AT S1E1W`: a write to an unmapped address would have hung in the firmware's handler.
 - **Temperatures.** 31 to 33 °C idle by the five sensors (M, S, T).

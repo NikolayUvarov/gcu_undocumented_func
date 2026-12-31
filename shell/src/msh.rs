@@ -254,7 +254,7 @@ pub(super) fn ask(shell: &mut Shell, question: &str) -> bool {
         match byte.map(|c| c.to_ascii_lowercase()) {
             Some('y') => { let _ = writeln!(shell.term, "Y"); return true; }
             Some('n') => { let _ = writeln!(shell.term, "N"); return false; }
-            _ => { mind::time::sleep(20); }
+            _ => { shell.term.render(None); mind::time::sleep(20); } // its window may get another size
         }
     }
     let _ = writeln!(shell.term, "(NO ANSWER)");

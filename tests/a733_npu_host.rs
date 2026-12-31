@@ -4,6 +4,7 @@
 #[path = "../common/fdt.rs"] mod fdt;
 #[path = "../common/nodes.rs"] mod nodes;
 #[path = "../common/a733_mmc.rs"] mod a733_mmc;
+#[path = "../common/dwc3_platform.rs"] mod dwc3_platform;
 #[path = "../common/a733_npu.rs"] mod npu;
 use npu::{Block, Fault, Write};
 use std::collections::HashMap;
@@ -218,4 +219,67 @@ fn the_pck_and_the_r_ccu_are_init_s_alone() {
     let b = find(&Tree::default()).unwrap().unwrap();
     assert_eq!(npu::kept_by_init(&b), [b.pck, b.r_ccu]);
     assert!(!npu::kept_by_init(&b).contains(&b.npu) && !npu::kept_by_init(&b).contains(&b.ccu));
+}
+
+// The NPU's own page: a job runs and the core works until a clean isolated reset; `stuck` never comes back, `clean` counts
+// the resets needed before the core is idle.
+struct Core { regs: HashMap<usize, u32>, log: Vec<(usize, u32)>, busy: bool, clean: usize, resets: usize, waits: usize, refuse: Option<usize> }
+impl Core {
+    fn new() -> Core { Core { regs: [(0x20, 0x9000), (0x24, 0x9202), (0x00, 0x0007_0900), (0x14, !0), (0x10, 1 << 4)].into_iter().collect(), log: vec![], busy: true, clean: 1, resets: 0, waits: 0, refuse: None } }
+}
+impl dwc3_platform::Registers for Core {
+    fn read(&mut self, offset: usize) -> Option<u32> {
+        Some(match offset {
+            0x004 => if self.busy { 0x7fff_fffe } else { 0x7fff_ffff },
+            0x010 => self.regs.insert(0x10, 0).unwrap_or(0),
+            0x000 => self.regs[&0] | if self.busy { 0 } else { 0x3_0000 },
+            _ => self.regs.get(&offset).copied().unwrap_or(0),
+        })
+    }
+    fn write(&mut self, offset: usize, value: u32) -> bool {
+        if self.refuse == Some(self.log.len()) { return false; }
+        self.log.push((offset, value));
+        if offset == 0x3a8 && value == 1 && self.regs[&0] & 0x8_0000 != 0 { self.resets += 1; self.busy = self.resets < self.clean; }
+        self.regs.insert(offset, value);
+        true
+    }
+    fn wait(&mut self) { self.waits += 1; }
+}
+
+#[test]
+fn a_running_core_is_stopped_through_its_page_alone() {
+    let mut core = Core::new();
+    assert!(npu::halt(&mut core));
+    assert!(!core.busy);
+    assert_eq!(core.resets, 2, "two clean passes");
+    assert_eq!(core.regs[&0x14], 0, "no interrupt left on");
+    assert_eq!(core.regs[&0x10], 0, "the ended instance's event is taken");
+    assert_eq!(core.regs[&0x3a8], 0, "the reset is released");
+    assert_eq!(core.regs[&0], 0x0007_0900, "not left isolated");
+    // A core that needs more tries, within the ten.
+    let mut core = Core { clean: 9, ..Core::new() };
+    assert!(npu::halt(&mut core));
+    assert_eq!(core.resets, 10);
+}
+
+#[test]
+fn a_core_that_does_not_stop_or_is_not_this_npu_is_refused() {
+    let mut core = Core { clean: usize::MAX, ..Core::new() };
+    assert!(!npu::halt(&mut core));
+    assert_eq!(core.resets, 10);
+    let mut core = Core { clean: 10, ..Core::new() }; // one clean pass only
+    assert!(!npu::halt(&mut core));
+    for (offset, value) in [(0x20, 0), (0x24, 0x9003)] {
+        let mut core = Core::new();
+        core.regs.insert(offset, value);
+        assert!(!npu::halt(&mut core));
+        assert!(core.log.is_empty(), "nothing is written to another device");
+    }
+    let mut core = Core::new();
+    core.regs.insert(0x388, 1); // the MMU still on: the reset did not take
+    assert!(!npu::halt(&mut core));
+    for at in 0..21 {
+        let mut core = Core { refuse: Some(at), ..Core::new() };
+        assert!(!npu::halt(&mut core), "a write refused at {at}");
+    }
 }

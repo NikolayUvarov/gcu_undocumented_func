@@ -2,7 +2,7 @@
 
 **Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
 
-**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a text editor in two variants, a text one and a WYSIWYG one ([258](../issues/258-wysiwyg-document-editor.md)). This is the text one.
+**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a text editor in two variants, a text one and a WYSIWYG one ([258](258-wysiwyg-document-editor.done)). This is the text one.
 
 ## Problem
 
@@ -89,4 +89,4 @@ All that Problem lists is there, in `edit` and in `fm`'s editor, in eighteen tas
 
 ## Related
 
-[067](067-editor.done) (the editor), [000-APP-0030](000-APP-0030-syntax-colours-in-edit.done) (syntax colours), [258](../issues/258-wysiwyg-document-editor.md) (the WYSIWYG editor).
+[067](067-editor.done) (the editor), [000-APP-0030](000-APP-0030-syntax-colours-in-edit.done) (syntax colours), [258](258-wysiwyg-document-editor.done) (the WYSIWYG editor).

@@ -19,6 +19,7 @@ checked for accidental change, not for an attacker. A release key is a file outs
 """
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -155,9 +156,16 @@ def shipped(volume):
 
 
 def requests(data):
-    """What a program's ELF64 PT_NOTE `.mind_request` asks for (flags, MiB); 0, 0 for anything else (262-KRN-0356, 100005-KRN-0416)."""
+    """The first word and the MiB of `request_words`: what a boot manifest's line carries."""
+    flags, _, memory = request_words(data)
+    return flags, memory
+
+
+def request_words(data):
+    """What a program's ELF64 PT_NOTE `.mind_request` asks for (its two words, MiB); zeros for anything else (262-KRN-0356, 100005-KRN-0416)."""
+    word = lambda note, at: int.from_bytes(note[at:at + 4], "little")
     if data[:7] != b"\x7fELF\x02\x01\x01" or len(data) < 64:
-        return 0, 0
+        return 0, 0, 0
     phoff = int.from_bytes(data[0x20:0x28], "little")
     phentsize = int.from_bytes(data[0x36:0x38], "little")
     phnum = int.from_bytes(data[0x38:0x3A], "little")
@@ -183,11 +191,11 @@ def requests(data):
                 owner = data[noff + cur + 12:noff + cur + 12 + namesz]
                 if owner == b"MIND\0":
                     if ntype != 1 or descsz != 20:
-                        return 0, 0
+                        return 0, 0, 0
                     desc = data[noff + cur + 12 + npad:noff + cur + 12 + npad + 20]
                     if desc[:8] != REQUEST_MAGIC:
-                        return 0, 0
-                    return int.from_bytes(desc[8:12], "little"), int.from_bytes(desc[12:16], "little")
+                        return 0, 0, 0
+                    return word(desc, 8), word(desc, 16), word(desc, 12)
                 cur += step
     if len(data) <= 8 * 1024 * 1024:
         shoff = int.from_bytes(data[0x28:0x30], "little")
@@ -206,11 +214,11 @@ def requests(data):
                 soff, ssz = int.from_bytes(s[0x18:0x20], "little"), int.from_bytes(s[0x20:0x28], "little")
                 sec = data[soff:soff + ssz]
                 if len(sec) == 40 and sec[:17] == b"\x05\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00MIND\0" and sec[20:28] == REQUEST_MAGIC:
-                    return int.from_bytes(sec[28:32], "little"), int.from_bytes(sec[32:36], "little")
+                    return word(sec, 28), word(sec, 36), word(sec, 32)
                 if len(sec) == 20 and sec[:8] == REQUEST_MAGIC:
-                    return int.from_bytes(sec[8:12], "little"), int.from_bytes(sec[12:16], "little")
-                return 0, 0
-    return 0, 0
+                    return word(sec, 8), word(sec, 16), word(sec, 12)
+                return 0, 0, 0
+    return 0, 0, 0
 
 
 def build_inputs():
@@ -226,7 +234,12 @@ def build_inputs():
     return commit, toolchain, locks.hexdigest()
 
 
-def manifest(volume, public, inputs=None, version=None):
+def store_layout():
+    """The block store's layout this tree's programs read (blockstore/src/store.rs `LAYOUT`)."""
+    return int(re.search(r"^pub const LAYOUT: u16 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text(), re.M)[1])
+
+
+def manifest(volume, public, inputs=None, version=None, store=None):
     commit, toolchain, locks = inputs or build_inputs()
     lines = [f"MIND-MANIFEST {FORMAT}", f"key {hashlib.sha256(public).hexdigest()[:16]}", f"commit {commit}", f"toolchain {toolchain}", f"inputs {locks}"]
     # The release's version under the boot key, for the bootloader's version floor (351-UPD-0024); none is version 0.
@@ -234,6 +247,8 @@ def manifest(volume, public, inputs=None, version=None):
         if not 1 <= version < 2**64:
             raise ValueError("a version is 1 to 2^64-1")
         lines.append(f"version {version}")
+    # The store's layout, for the updater: a release that reads another one is not applied unattended (310-UPD-0066).
+    lines.append(f"store {store_layout() if store is None else store}")
     for name in shipped(volume):
         data = (volume / name).read_bytes()
         flags, memory = requests(data)
@@ -264,11 +279,11 @@ def boot_keys(keys_file):
     return k["roles"]["boot"][0]
 
 
-def sign_volume(volume, seed=None, inputs=None, version=None):
+def sign_volume(volume, seed=None, inputs=None, version=None, store=None):
     """Writes the volume's manifest, its signature and its key files; returns the manifest."""
     volume = Path(volume)
     seed = seed or signing_seed()
-    text = manifest(volume, public_key(seed), inputs, version)
+    text = manifest(volume, public_key(seed), inputs, version, store)
     (volume / "MANIFEST").write_bytes(text)
     (volume / "MANIFEST.SIG").write_bytes(sign(seed, text))
     write_keys(volume)

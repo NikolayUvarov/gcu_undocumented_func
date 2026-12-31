@@ -222,6 +222,8 @@ impl Policy {
     }
     /// Where a live grant's proxy listens (socket.wit 2.15).
     pub fn proxy(&self, badge: u16, now: u64) -> Result<Proxy, Error> { self.live(badge, now).map(|g| g.proxy) }
+    /// Whether a live grant reaches its servers through a proxy, which then looks up their names (socket.wit 2.18).
+    pub fn has_proxy(&self, badge: u16, now: u64) -> bool { self.proxy(badge, now).is_ok_and(|p| p.port != 0) }
     /// A live grant's host names (socket.wit 2.12).
     pub fn names(&self, badge: u16, now: u64) -> Result<&[Named], Error> { self.live(badge, now).map(|g| g.names.as_slice()) }
     /// Any request of a live grant (sockets it already holds).

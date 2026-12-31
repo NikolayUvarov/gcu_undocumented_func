@@ -1,0 +1,70 @@
+# 258-APP-0357 — Words in `write` have letters and a size of their own — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has fonts and sizes of characters. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) and [258-APP-0356](258-APP-0356-styles-of-office-files.done) gave them to whole kinds of paragraphs.
+
+## Problem
+
+A word could be bold or red, but not larger than its neighbours or in other letters. A `.docx` file whose title is a plain paragraph with a run of 28 points was shown at 11: many programs say looks so and leave the styles alone. In a survey of 2266 real files 487 had such words.
+
+## Plan
+
+- Two more looks of words: letters (serif or sans; those of one width are the mark of code) and a size.
+- The same in all that a document goes through: the dialog of looks and keys, Markdown, `.docx`, `.odt`, web pages, the worker's answer, copies, tracked changes, the pages on the screen and in a PDF.
+- A copy of an office file as Markdown stays readable: what most words of a kind say becomes the kind's.
+
+What paragraphs say of their room, lines and indents is the next part, [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done).
+
+## Acceptance criteria
+
+- Any letters and sizes written into any of the formats are read back the same, or it is told what is not kept.
+- The same for the files of other programs that are at hand; words that nobody touched keep their bytes, and the parts stay valid by the schema.
+- Lines of a page are as high as their largest words need, and nothing stands outside of its page.
+- QEMU: words made larger by the dialog and by keys, saved as Markdown, `.docx` and `.odt`, and opened again.
+
+## Resolution
+
+**For the user:** F2 has the fields "Letters" and "Their size, in points"; Alt+. and Alt+, go to the next usual size. The line above the text says what is at the cursor. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `Look` has a font and a size, in 20ths of a point (`write/src/doc.rs`). In Markdown they are `font=sans` and `size=14pt` in the braces of words ([docs/write/format.md](../docs/write/format.md), section 2).
+- `write/src/usual.rs` (new) takes off what a word's kind has anyway, and lifts what more than half of a kind's words say into the kind, when a document goes into another format.
+- In `.docx` and `.odt` files runs and spans are read with their styles of characters, and written with the file's own fonts where it has such ([docs/write/docx.md](../docs/write/docx.md), section 2).
+- On pages the sign of a list's item looks as its first words do. Spaces alone make a line no higher.
+- The form in which documents not saved are kept has another number (9): records of the form before are not read.
+
+**Mended on the way:**
+
+- A page break that ended a paragraph of a `.docx` file lost the look of its run when the paragraph was written anew.
+- What stood behind words larger than their line of exact height was drawn over the line above.
+- Arial, Calibri, Tahoma and other common fonts are known by their names before the file's table of fonts is asked. In files by LibreOffice it often says they have serifs ([knowledge/59](../knowledge/59-docx-files-changed-in-place.md)).
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_letters.rs`** (new, 10 tests in `write_screen_host`): the braces, kinds that look as most of their words, `.docx`, `.odt` and web pages, documents of dice through all of them, the pages, the signs of items, the dialog and the keys.
+- **Host tests** as CI compiles them: `write_screen_host` 105, `write_docx_host` 18, `write_odt_host` 16, `write_host` 20, `write_web_host` 11, `write_changes_host` 17, `write_comments_host` 7, `write_desk_host` 9, `write_pdf_host` 6; and those of `read`, `calc`, `edit`, `fm` and the spelling, which share modules with them. None fails.
+- **Files of other programs:** stretches of words got other letters and sizes in 1969 `.docx` files (5718 stretches) and 362 `.odt` files (2680). Read again, all say what was asked for. The parts of the `.docx` files are valid by ECMA-376's schema where the originals are. Two more `.docx` files have a damaged part and are not saved.
+- **Markdown from office files:** of 2266 files, 20 have more than half of their words in braces for letters or a size; it was 307 before the kinds took over what most of their words say.
+- **Real files as PDF:** 2008 Markdown texts, 1973 `.docx` and 362 `.odt` files. The words of each page are where the program put them (MuPDF), and nothing stands outside of its page. 199 Markdown texts give byte for byte the PDF files of the program before.
+- **Beside LibreOffice 24.2.7:** as many pages for 329 of 430 real files; it was 330. Three files came nearer, five went farther, for reasons under "Known limits".
+- **14 000 random documents** as PDF.
+- **QEMU** (TCG, 4 CPUs): `write_letters_check` (new, in the `edit` suite), `write_check` and the other twelve checks of `write`. All pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and "host tests"; AArch64 in QEMU; a real machine. The files were not opened in Word.
+
+**Known limits:**
+
+- What a paragraph says of its room, lines and indents is not shown yet, nor what a style of paragraphs has that is not the one of its kind, its letters included (258-APP-0358).
+- Columns of a table are as wide as their words need, whatever the file says, and only rows higher than a third of a page go over its end. With larger words in cells this makes some files longer than in LibreOffice.
+- Three fonts of our own stand for all others.
+- In `.docx` files a size is of half a point; a finer one is rounded, which is told before a save.
+- Letters and sizes in web pages of other programs are not read.
+- The text view does not show them.
+
+## Related
+
+- [258](258-wysiwyg-document-editor.done), [258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)
+- [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md)
