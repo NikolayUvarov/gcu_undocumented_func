@@ -207,6 +207,7 @@ def test_a_pool_takes_the_longest_first():
     assert "pcu" in land.KEPT_OFF["x86: an update from the previous release"]  # it builds that release too: an hour there
     assert "pcu" in land.KEPT_OFF["x86: reproducible build"]  # two builds from nothing: more than two hours there (round 258)
     assert "pcu" in land.KEPT_OFF["x86: Secure Boot with our keys"]  # no python3-virt-firmware there (round 260)
+    assert "pcu" in land.KEPT_OFF["x86: services, storage, audio"]  # too slow for play's large cover (2026-12-31)
     gate = (ROOT / "scripts/ci_local.sh").read_text(encoding="utf-8")
     assert not [name for name in land.KEPT_OFF if f'"{name}|' not in gate]  # a group renamed there is kept off nothing
     results = [{"lane": "x32", "seconds": 600}, {"lane": "x32", "seconds": 300}, {"lane": "pcu", "seconds": 120}, {"lane": "-", "seconds": 0}]
