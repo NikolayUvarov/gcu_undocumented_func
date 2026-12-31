@@ -18,9 +18,13 @@ mod sdhci;
 use card::{Failure, Step};
 use host::{Fault, Stage, What};
 use sdhci::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+
+// The test's clock, which the card's own times follow too (each test runs in a thread of its own).
+thread_local!(static NOW: Cell<u64> = const { Cell::new(0) });
+fn now() -> u64 { NOW.with(Cell::get) }
 
 const RCA: u16 = 0x5A5A;
 // The phone's capabilities and versions, as U-Boot read them (100005-MOB-0027, run 2).
@@ -48,6 +52,8 @@ struct Faults {
     never_ready: bool,
     // A data CRC error on this block.
     crc_at: Option<u64>,
+    hold_dat_until_stop: bool,
+    hold_command: bool,
     busy_forever: bool,
     reset_stuck: bool,
     clock_unstable: bool,
@@ -62,12 +68,16 @@ struct Faults {
     // CMD13s after a write that find the card still programming; `never`: all of them.
     programming: u32,
     never_done: bool,
+    // The card holds DAT0 low once in a write, after this many of its blocks, for this many ns (100005-DRV-0176): the
+    // controller has taken the later blocks into its buffer and sends them once DAT0 is free.
+    stall: Option<(u16, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Seen { index: u8, arg: u32, hz: u64, four: bool, high: bool, flags: u16, mode: u16, blocks: u16, size: u16 }
 
-struct SdCard { kind: Kind, state: State, app: bool, tries: u32, ready_after: u32, hs: bool, four: bool, storage: Storage, csd: u128 }
+// `busy_until`: DAT0 is low until then; `written`: blocks of the last write in the card (ACMD22).
+struct SdCard { kind: Kind, state: State, app: bool, tries: u32, ready_after: u32, hs: bool, four: bool, storage: Storage, csd: u128, busy_until: u64, written: u32 }
 
 // The card's sectors, zero until written.
 #[derive(Default)]
@@ -89,12 +99,13 @@ impl jlq::Crg for CrgModel {
     }
 }
 
-enum Transfer { None, Read { blocks: VecDeque<Vec<u8>>, current: VecDeque<u32>, auto: bool, lba: u64 }, Write { left: u16, size: usize, words: Vec<u32>, lba: u64, auto: bool } }
+enum Transfer { None, Read { blocks: VecDeque<Vec<u8>>, current: VecDeque<u32>, auto: bool, lba: u64 }, Write { left: u16, size: usize, words: Vec<u32>, lba: u64, auto: bool, held: Vec<(u64, Vec<u8>)> } }
 
 struct Model {
     regs: Vec<u8>,
     int: u32,
     present_busy: u32,
+    awaiting_stop: bool,
     resetting: u8, reset_reads: u32,
     stable_reads: u32,
     command_reads: u32, pending_complete: u32,
@@ -125,8 +136,8 @@ impl Model {
         put(POWER_CONTROL, POWER_330 as u32, 1);
         put(CLOCK_CONTROL, (INTERNAL_ENABLE | INTERNAL_STABLE | CARD_ENABLE) as u32, 2);
         let csd = if kind == Kind::Sdhc { CSD_SDHC } else { CSD_SDSC };
-        let card = SdCard { kind, state: State::Tran, app: false, tries: 0, ready_after: 3, hs: true, four: true, storage: Storage::default(), csd };
-        Model { regs, int: 0, present_busy: 0, resetting: 0, reset_reads: 0, stable_reads: 0, command_reads: 0, pending_complete: 0, crg, base: 25_000_000, card, faults, seen: vec![],
+        let card = SdCard { kind, state: State::Tran, app: false, tries: 0, ready_after: 3, hs: true, four: true, storage: Storage::default(), csd, busy_until: 0, written: 0 };
+        Model { regs, int: 0, present_busy: 0, awaiting_stop: false, resetting: 0, reset_reads: 0, stable_reads: 0, command_reads: 0, pending_complete: 0, crg, base: 25_000_000, card, faults, seen: vec![],
                 transfer: Transfer::None, busy_reads: 0, done_after_busy: false, writes: vec![] }
     }
     fn get(&self, at: usize, n: usize) -> u32 { (0..n).fold(0, |v, k| v | (self.regs[at + k] as u32) << (8 * k)) }
@@ -149,6 +160,26 @@ impl Model {
     fn r1(&self) -> u32 { (self.card.state as u32) << 9 | 1 << 8 | if self.card.app { 1 << 5 } else { 0 } }
 
     fn error(&mut self, bits: u32) { self.int |= bits; }
+
+    fn stalled(&self) -> bool { now() < self.card.busy_until }
+
+    // A block the controller sends the card, whose count goes down.
+    fn sent(&mut self, lba: u64, bytes: &[u8]) {
+        self.card.storage.put(lba, bytes);
+        self.card.written += 1;
+        let left = self.get(BLOCK_COUNT, 2).saturating_sub(1);
+        self.set(BLOCK_COUNT, left, 2);
+    }
+
+    // Once DAT0 is free: the blocks held go to the card, and a write whose blocks were all handed over ends.
+    fn tick(&mut self) {
+        if self.stalled() { return; }
+        if self.card.state == State::Prg && self.busy_reads == 0 { self.card.state = State::Tran; }
+        let Transfer::Write { left, held, .. } = &mut self.transfer else { return };
+        let (left, held) = (*left, std::mem::take(held));
+        for (lba, bytes) in held { self.sent(lba, &bytes); }
+        if left == 0 { self.transfer = Transfer::None; self.card.state = State::Prg; self.busy_reads = 4; self.done_after_busy = true; }
+    }
 
     // A command as the card answers it.
     fn command(&mut self, flags: u16) {
@@ -173,6 +204,11 @@ impl Model {
         // A long response as the controller keeps it: bits 127:8 in RESPONSE, shifted down by the CRC's byte.
         let long = |m: &mut Model, r: u128| { let v = r >> 8; respond(m, [v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32]); };
         let card_rca = (arg >> 16) as u16;
+        // A card that still takes a write or programs answers no transfer's command.
+        if matches!(index, 17 | 18 | 24 | 25) && matches!(self.card.state, State::Rcv | State::Prg) { self.pending_complete = COMMAND_TIMEOUT; return; }
+        // A host line reset after a CRC fault does not send a stop to the card.
+        if self.faults.hold_dat_until_stop && matches!(index, 18 | 25) { self.awaiting_stop = true; }
+        if index == 12 { self.awaiting_stop = false; }
         match (index, app) {
             (8, _) if self.card.kind == Kind::SdscV1 => self.pending_complete = COMMAND_TIMEOUT,
             (8, _) => short(self, arg & 0xFFF),
@@ -191,6 +227,11 @@ impl Model {
             (7, _) if card_rca == RCA => { let r = self.r1(); self.card.state = State::Tran; short(self, r); self.busy_reads = 3; self.done_after_busy = true; }
             (6, true) => { self.card.four = arg == 2; let r = self.r1(); short(self, r); }
             (16, _) => { let r = self.r1(); short(self, r); }
+            (22, true) => {
+                let r = self.r1(); short(self, r);
+                let written = self.card.written.to_be_bytes().to_vec();
+                self.start_read(vec![written], false, 0);
+            }
             (6, false) => {
                 let mut status = vec![0u8; 64];
                 if !self.faults.no_switch {
@@ -211,15 +252,16 @@ impl Model {
                 let r = self.r1(); short(self, r);
                 let lba = if self.card.kind == Kind::Sdhc { arg as u64 } else { arg as u64 / 512 };
                 self.card.state = State::Rcv;
-                self.transfer = Transfer::Write { left: blocks, size: size as usize, words: vec![], lba, auto: mode & 1 << 2 != 0 };
+                self.card.written = 0;
+                self.transfer = Transfer::Write { left: blocks, size: size as usize, words: vec![], lba, auto: mode & 1 << 2 != 0, held: vec![] };
                 self.int |= WRITE_READY;
                 self.present_busy |= WRITE_ENABLE;
             }
-            (12, _) => { self.card.state = State::Tran; let r = self.r1() | std::mem::take(&mut self.faults.stop_status); short(self, r); self.busy_reads = 2; self.done_after_busy = true; self.transfer = Transfer::None; }
+            (12, _) => { self.card.state = if self.stalled() { State::Prg } else { State::Tran }; let r = self.r1() | std::mem::take(&mut self.faults.stop_status); short(self, r); self.busy_reads = 2; self.done_after_busy = true; self.transfer = Transfer::None; }
             (13, _) if card_rca == RCA => {
                 let programming = self.faults.never_done || self.faults.programming > 0;
                 self.faults.programming = self.faults.programming.saturating_sub(1);
-                let r = if programming { (State::Prg as u32) << 9 } else { self.r1() } | std::mem::take(&mut self.faults.after_status);
+                let r = if programming || self.stalled() { (if programming { State::Prg } else { self.card.state } as u32) << 9 } else { self.r1() } | std::mem::take(&mut self.faults.after_status);
                 short(self, r);
             }
             _ => self.pending_complete = COMMAND_TIMEOUT,
@@ -257,19 +299,27 @@ impl Model {
     }
 
     fn present(&mut self) -> u32 {
+        self.tick();
+        self.settle();
         let mut p = self.present_busy & (READ_ENABLE | WRITE_ENABLE);
-        if self.command_reads > 0 { p |= COMMAND_INHIBIT; }
-        if !matches!(self.transfer, Transfer::None) || self.busy_reads > 0 { p |= DATA_INHIBIT; }
-        if self.busy_reads == 0 { p |= DAT0; }
+        if self.faults.hold_command || self.command_reads > 0 { p |= COMMAND_INHIBIT; }
+        if self.awaiting_stop || !matches!(self.transfer, Transfer::None) || self.busy_reads > 0 { p |= DATA_INHIBIT; }
+        if self.busy_reads == 0 && !self.stalled() { p |= DAT0; }
         p | 1 << 16 | 0xE << 20
     }
 
-    fn int_read(&mut self) -> u32 {
-        if self.command_reads > 0 { self.command_reads -= 1; if self.command_reads == 0 { self.int |= self.pending_complete; self.pending_complete = 0; } }
-        if self.busy_reads > 0 && !self.faults.busy_forever {
+    // The card's busy goes on with each look at the controller.
+    fn settle(&mut self) {
+        if self.busy_reads > 0 && !self.faults.busy_forever && !self.stalled() {
             self.busy_reads -= 1;
             if self.busy_reads == 0 && self.done_after_busy { self.int |= TRANSFER_COMPLETE; self.done_after_busy = false; if self.card.state == State::Prg { self.card.state = State::Tran; } }
         }
+    }
+
+    fn int_read(&mut self) -> u32 {
+        self.tick();
+        if self.command_reads > 0 { self.command_reads -= 1; if self.command_reads == 0 { self.int |= self.pending_complete; self.pending_complete = 0; } }
+        self.settle();
         let enabled = self.get(INT_ENABLE, 4);
         let shown = self.int & enabled;
         shown | if shown & ERRORS != 0 { 1 << 15 } else { 0 }
@@ -343,17 +393,20 @@ impl Bus for Model {
         match at {
             INT_STATUS => self.int &= !v,
             BUFFER => {
-                let Transfer::Write { left, size, words, lba, auto } = &mut self.transfer else { panic!("a buffer write with no write") };
+                let stalled = now() < self.card.busy_until;
+                let Transfer::Write { left, size, words, lba, auto, held } = &mut self.transfer else { panic!("a buffer write with no write") };
                 words.push(v);
                 if words.len() * 4 == *size {
                     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-                    self.card.storage.put(*lba, &bytes);
+                    let (at, more, auto) = (*lba, *left > 1, *auto);
                     words.clear(); *lba += 1; *left -= 1;
-                    if *left > 0 { self.int |= WRITE_READY; } else {
-                        let auto = *auto;
-                        self.transfer = Transfer::None; self.present_busy &= !WRITE_ENABLE;
+                    let kept = stalled || !held.is_empty();
+                    if kept { held.push((at, bytes)); } else { self.sent(at, &bytes); }
+                    if let Some((after, ns)) = self.faults.stall { if self.card.written == after as u32 { self.faults.stall = None; self.card.busy_until = now() + ns; } }
+                    if more { self.int |= WRITE_READY; } else {
+                        self.present_busy &= !WRITE_ENABLE;
                         if auto { self.auto_stop(); }
-                        self.card.state = State::Prg; self.busy_reads = 4; self.done_after_busy = true;
+                        self.tick();
                     }
                 } else if words.len() * 4 > *size { panic!("past the block") }
             }
@@ -365,8 +418,8 @@ impl Bus for Model {
 #[derive(Default)]
 struct TestClock { ns: u64, sleeps: u64 }
 impl host::Clock for TestClock {
-    fn now_ns(&mut self) -> u64 { self.ns += 1_000; self.ns }
-    fn sleep(&mut self) { self.sleeps += 1; self.ns += 1_000_000; }
+    fn now_ns(&mut self) -> u64 { self.ns += 1_000; NOW.with(|now| now.set(self.ns)); self.ns }
+    fn sleep(&mut self) { self.sleeps += 1; self.ns += 1_000_000; NOW.with(|now| now.set(self.ns)); }
 }
 
 type JlqHost = Sdhci<Model, TestClock, jlq::Jlq<CrgModel>>;
@@ -532,7 +585,92 @@ fn a_card_that_programs_on_is_asked_until_it_is_done_and_its_errors_are_kept() {
     let (start, sleeps) = (host.clock.ns, host.clock.sleeps);
     assert!(matches!(card::write(&mut host, &card, 9, 1, &data), Err(card::Error::Fault(f)) if f.what == What::Deadline(Stage::Busy) && f.index == 13));
     let took = host.clock.ns - start;
-    assert!(took >= host::BUSY_NS && took < host::BUSY_NS + 100_000_000 && host.clock.sleeps > sleeps + 100, "{took} ns");
+    assert!(took >= host::WRITE_NS && took < host::WRITE_NS + 100_000_000 && host.clock.sleeps > sleeps + 100, "{took} ns");
+}
+
+fn pattern(sectors: usize, seed: usize) -> Vec<u8> { (0..sectors * 512).map(|k| (k * 7 + k / 512 + seed) as u8).collect() }
+fn stored(host: &JlqHost, from: u64, count: u64) -> Vec<u8> { (from..from + count).flat_map(|lba| host.bus.card.storage.get(lba)).collect() }
+
+// 100005-DRV-0176: 32 sectors, the card's DAT0 low after the first 16 while the controller holds the rest, as a POCO
+// C40's card was seen (100005-MOB-0091's run 206).
+#[test]
+fn a_card_busy_for_seconds_inside_a_write_finishes_it() {
+    for seconds in [1, 3, 9] {
+        for after in [1, 16, 32] {
+            let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((after, seconds * 1_000_000_000)), ..Faults::default() });
+            let (from, start, data) = (host.bus.seen.len(), host.clock.ns, pattern(32, 1));
+            card::write(&mut host, &card, 210_328, 32, &data).unwrap_or_else(|e| panic!("{seconds} s after {after} blocks: {e:?}"));
+            assert!(host.clock.ns - start >= seconds * 1_000_000_000);
+            assert!(stored(&host, 210_328, 32) == data);
+            assert_eq!(indices(&host.bus.seen[from..]), [25, 12, 13]);
+        }
+        // One sector: the card programs it that long.
+        let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((1, seconds * 1_000_000_000)), ..Faults::default() });
+        card::write(&mut host, &card, 5, 1, &pattern(1, 2)).unwrap();
+        assert!(stored(&host, 5, 1) == pattern(1, 2));
+    }
+}
+
+fn write_fault(host: &mut JlqHost, card: &card::Card, lba: u64, count: usize, data: &[u8]) -> Fault {
+    match card::write(host, card, lba, count, data) { Err(card::Error::Fault(f)) => f, other => panic!("{other:?}") }
+}
+
+// Past the write's deadline: the failure says how far the blocks came, and the next request finds the card ready.
+#[test]
+fn a_write_past_its_deadline_says_how_far_it_came_and_leaves_the_card_ready() {
+    let limit = host::WRITE_NS + 32 * host::BLOCK_NS;
+    let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((16, limit + 1_000_000_000)), ..Faults::default() });
+    let (from, start, data) = (host.bus.seen.len(), host.clock.ns, pattern(32, 3));
+    let fault = write_fault(&mut host, &card, 210_328, 32, &data);
+    assert_eq!((fault.what, fault.index, fault.raw, fault.limit_ns), (What::Deadline(Stage::Done), 25, 0, limit));
+    assert_eq!(fault.moved, host::Moved { asked: 32, handed: 32, left: Some(16), stop: Some(Ok(0x0E00 | 1 << 8)) }, "all in the controller, half of them on the card, which programs on");
+    assert_eq!(fault.status & (DATA_INHIBIT | DAT0), DATA_INHIBIT, "DAT0 is the card's");
+    assert_eq!(card::after_failed_write(&mut host, &card), card::After::Ready(Some(16)));
+    assert!(host.clock.ns - start < limit + 2 * host::BUSY_NS);
+    assert_eq!(indices(&host.bus.seen[from..]), [25, 12, 13, 55, 22]);
+    assert!(stored(&host, 210_328, 16) == data[..16 * 512] && stored(&host, 210_344, 16).iter().all(|&b| b == 0));
+    card::write(&mut host, &card, 210_328, 32, &data).expect("the next write");
+    assert!(stored(&host, 210_328, 32) == data);
+}
+
+// A card that never comes back costs the client its write's deadline and two short waits, no more.
+#[test]
+fn a_card_that_stays_busy_is_told_within_fifteen_seconds() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((4, 60_000_000_000)), ..Faults::default() });
+    let (start, data) = (host.clock.ns, pattern(32, 4));
+    let fault = write_fault(&mut host, &card, 100, 32, &data);
+    assert_eq!((fault.what, fault.moved.stop), (What::Deadline(Stage::Done), Some(Err(()))), "CMD12 finds the card busy too, and the first failure stays");
+    assert!(matches!(card::after_failed_write(&mut host, &card), card::After::Busy(status) if status >> 9 & 15 == State::Prg as u32));
+    assert!(host.clock.ns - start < 15_000_000_000, "{} ns", host.clock.ns - start);
+    // A request while the card programs fails soon; one after it is served.
+    let (start, mut out) = (host.clock.ns, vec![0u8; 512]);
+    assert!(card::read(&mut host, &card, 100, 1, &mut out).is_err());
+    assert!(host.clock.ns - start < 3_000_000_000);
+    host.clock.ns += 60_000_000_000;
+    host::Clock::sleep(&mut host.clock);
+    card::read(&mut host, &card, 100, 1, &mut out).expect("the card is done");
+    assert!(out == data[..512]);
+}
+
+// The card still takes blocks (a lost CMD12, or one sector): CMD12 ends it before the next request.
+#[test]
+fn a_card_left_in_a_transfer_is_stopped() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+    host.bus.card.state = State::Rcv;
+    let from = host.bus.seen.len();
+    assert!(matches!(card::after_failed_write(&mut host, &card), card::After::Ready(_)));
+    assert_eq!(indices(&host.bus.seen[from..])[..3], [13, 12, 13]);
+    // No card: said at once.
+    host.bus.faults.no_card = true;
+    let start = host.clock.ns;
+    assert_eq!(card::after_failed_write(&mut host, &card), card::After::Silent);
+    assert!(host.clock.ns - start < 10_000_000);
+}
+
+#[test]
+fn a_slow_write_is_said_at_a_second_and_at_twice_the_last() {
+    let mut slow = card::Slow::default();
+    assert_eq!([999, 1000, 1999, 2000, 3999, 9000, 9000].map(|ms| slow.first(ms)), [false, true, false, true, false, true, false]);
 }
 
 #[test]
@@ -586,12 +724,66 @@ fn a_data_crc_error_is_answered_and_the_next_read_works() {
 }
 
 #[test]
+fn cmd12_stops_multi_block_writes_and_reads_while_dat_is_inhibited() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { hold_dat_until_stop: true, ..Faults::default() });
+    let start = host.bus.seen.len();
+    let data = [0x35; 1024];
+    let mut out = [0; 1024];
+    card::write(&mut host, &card, 120, 2, &data).unwrap();
+    card::read(&mut host, &card, 120, 2, &mut out).unwrap();
+    assert_eq!(out, data);
+    assert_eq!(indices(&host.bus.seen[start..]), [25, 12, 13, 18, 12], "CMD13 after the write (100005-DRV-0162)");
+    assert_eq!(host.bus.present() & DATA_INHIBIT, 0);
+}
+
+#[test]
+fn cmd12_after_crc_releases_dat_and_preserves_the_first_fault() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { hold_dat_until_stop: true, ..Faults::default() });
+    let start = host.bus.seen.len();
+    host.bus.faults.crc_at = Some(121);
+    let mut out = [0; 1024];
+    let Err(card::Error::Fault(fault)) = card::read(&mut host, &card, 120, 2, &mut out) else { panic!("expected data CRC"); };
+    assert_eq!((fault.index, fault.what, fault.rint), (18, What::Errors, host::DATA_CRC));
+    assert_eq!(indices(&host.bus.seen[start..]), [18, 12]);
+    host.bus.faults.crc_at = None;
+    card::read(&mut host, &card, 120, 2, &mut out).unwrap();
+    assert_eq!(indices(&host.bus.seen[start..]), [18, 12, 18, 12]);
+}
+
+#[test]
+fn cmd12_respects_command_inhibit_and_select_still_requires_free_dat() {
+    for (index, inhibit) in [(12, COMMAND_INHIBIT), (7, DATA_INHIBIT)] {
+        let (mut host, _) = ready(Kind::Sdhc, Faults::default());
+        let start = host.bus.seen.len();
+        host.bus.faults.hold_command = inhibit == COMMAND_INHIBIT;
+        host.bus.awaiting_stop = inhibit == DATA_INHIBIT;
+        let command = host::Command::new(index, 0, host::Response::Busy);
+        let fault = host.send(&command, host::Data::None).unwrap_err();
+        assert_eq!((fault.index, fault.what), (index, What::Deadline(Stage::Command)));
+        assert_ne!(fault.status & inhibit, 0);
+        assert_eq!(host.bus.seen.len(), start);
+    }
+}
+
+#[test]
+fn cmd12_still_times_out_if_the_card_never_finishes_the_stop() {
+    let (mut host, _) = ready(Kind::Sdhc, Faults::default());
+    let start = host.bus.seen.len();
+    host.bus.awaiting_stop = true;
+    host.bus.faults.busy_forever = true;
+    let command = host::Command::new(12, 0, host::Response::Busy);
+    let fault = host.send(&command, host::Data::None).unwrap_err();
+    assert_eq!((fault.index, fault.what), (12, What::Deadline(Stage::Busy)));
+    assert_eq!(indices(&host.bus.seen[start..]), [12]);
+}
+
+#[test]
 fn a_card_busy_forever_is_a_deadline() {
     let (mut host, card) = ready(Kind::Sdhc, Faults::default());
     host.bus.faults.busy_forever = true;
     let data = vec![1u8; 512];
     match card::write(&mut host, &card, 5, 1, &data) {
-        Err(card::Error::Fault(fault)) => assert_eq!((fault.what, fault.index), (What::Deadline(Stage::Done), 24)),
+        Err(card::Error::Fault(fault)) => assert_eq!((fault.what, fault.index, fault.limit_ns), (What::Deadline(Stage::Done), 24, host::WRITE_NS + host::BLOCK_NS)),
         other => panic!("{:?}", other),
     }
     assert!(host.clock.sleeps > 0, "the wait slept past its spin");
