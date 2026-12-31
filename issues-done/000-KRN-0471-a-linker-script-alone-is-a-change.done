@@ -1,6 +1,6 @@
-# 000-KRN-0471 — A linker script alone is a change for the build
+# 000-KRN-0471 — A linker script alone is a change for the build — done
 
-**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
+**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -18,6 +18,10 @@ The test programs that `scripts/build_aarch64.sh --fixtures` and `scripts/ci_loc
 - [x] `tests/build_jobs_test.py` holds the case (4 of 4, 2026-12-30).
 - [x] Both images build with it, and the tree is clean afterwards ("build (x86)", "build (x86 test programs)" and "build (aarch64)" on four machines, which check that; 2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0468, 0469 and 0471).
 
+## Resolution
+
+Landed in round 264 (`main` c6c937dd4091, 2026-12-31). The build looks at the linker scripts' times itself; every group of its gate passed.
+
 ## Related
 
-[000-KRN-0466](../issues-done/000-KRN-0466-programs-without-symbols-in-the-images.done), 262-KRN-0164 (a program's stack by its linker script).
+[000-KRN-0466](000-KRN-0466-programs-without-symbols-in-the-images.done), 262-KRN-0164 (a program's stack by its linker script).

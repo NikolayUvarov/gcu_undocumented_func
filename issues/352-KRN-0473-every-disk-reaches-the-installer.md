@@ -28,7 +28,7 @@ No ABI change and no change of an interface: the arguments are between `init` an
 
 - [x] In QEMU, on a live boot from the ISO with blank disks on IDE, AHCI, NVMe, USB and VirtIO at once, `install` lists all five (on aarch64's `virt` two VirtIO disks, AHCI, NVMe and USB).
 - [x] The first row of the table: `install` lists the NVMe disk.
-- [ ] A disk without a partition table outside a live boot is still seen, and the suites with partitioned disks pass.
+- [x] A disk without a partition table outside a live boot is still seen, and the suites with partitioned disks pass. The landing gate of round 264.
 - [ ] DRV's `drive_models_check` takes its four disks at once.
 
 ## Progress — 2026-12-31
@@ -41,6 +41,8 @@ On `claude/352-KRN-0473-every-disk-reaches-the-installer`:
 - **Passed,** the whole `iso` suite in QEMU 8.2.2 (TCG, 4 CPUs, this session's container): x86-64 at 636fc07fde, aarch64 at fdba2b5afe, a tree with KRN's and UPD's other branches.
 
 No real PC was tried.
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: DRV's `drive_models_check` still takes its disks two at a time.
 
 ## Related
 

@@ -1,6 +1,6 @@
-# 000-KRN-0469 — A copy whose source is off a word's boundary reads whole words
+# 000-KRN-0469 — A copy whose source is off a word's boundary reads whole words — done
 
-**Type:** performance · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-12.1
+**Type:** performance · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -16,6 +16,10 @@ On aarch64, where the source is off its boundary: its words are read on their ow
 - [x] The loop aarch64 gets loads each word of the source once and stores one word: `ldr`, `lsl`, `orr`, `lsr`, `str` (read in the disassembly, `aarch64-unknown-none-softfloat`, `-C opt-level=2`; the section is 2,552 bytes, within its one page).
 - [x] The aarch64 suites pass with it: every aarch64 group of the gate but "aarch64: tools", whose failure is APP's windows on a narrow screen (000-APP-0379), and "aarch64: an update from the previous release" (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0468, 0469 and 0471).
 - [x] Measured on a board from uncached memory: the table below (DRV, the A733).
+
+## Resolution
+
+Landed in round 264 (`main` c6c937dd4091, 2026-12-31). The kernel's and the programs' `memcpy` on aarch64 joins two words where the source is off a word's boundary; every group of its gate passed. `memmove` downwards and `memcmp` still go by bytes there.
 
 ## Related
 

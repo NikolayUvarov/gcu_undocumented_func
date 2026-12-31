@@ -33,3 +33,7 @@
 ## Related
 
 [261](261-mail-client.md), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done) (a program's secrets), [docs/profile/threat-model.md](../docs/profile/threat-model.md).
+
+## Progress
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: `mail` (COM).
