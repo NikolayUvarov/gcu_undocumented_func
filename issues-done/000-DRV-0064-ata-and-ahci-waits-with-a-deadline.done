@@ -1,6 +1,6 @@
-# 000-DRV-0064 — `ata` and `ahci`: waits with a deadline, and checks that do not lean on the caller
+# 000-DRV-0064 — `ata` and `ahci`: waits with a deadline, and checks that do not lean on the caller — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-11-10) · **Blocked by:** — · **Main task:** — (the critique of 2026-10-14) · **Constitution:** MC-1.5, MC-2.4, MC-5.6, MC-6.1, MC-6.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** — (the critique of 2026-10-14) · **Constitution:** MC-1.5, MC-2.4, MC-5.6, MC-6.1, MC-6.3
 
 Numbered from the kernel track's request of 2026-10-14 in `requests-DRV.md`, from the critique [issues-critica-done/02](../issues-critica-done/02_code_and_comliance_analysis.md), §2.1–2.2. Checked again on `claude/ASR-DRV` d252e168: the waits below are as the request found them.
 
@@ -14,7 +14,7 @@ Numbered from the kernel track's request of 2026-10-14 in `requests-DRV.md`, fro
 **`ahci/src/main.rs`:**
 - **The BIOS/OS handoff** ignores what `wait` returns, and does not wait for BOHC.BB (BIOS busy) to clear as the AHCI specification asks (MC-1.5, MC-6.3).
 - **The DMA region:** `read` and `write` slice it at `DATA` plus `count × 512` with no check. That holds only because `BLOCK_MAX_SECTORS` and `init`'s `AHCI_DMA_BYTES` fit together (MC-2.4).
-- **`wait`** sleeps in 10 ms steps. On x86 the tick is 1 ms since [000-KRN-0083](../issues-done/000-KRN-0083-a-1-ms-tick-for-sleeps-and-deadlines.done).
+- **`wait`** sleeps in 10 ms steps. On x86 the tick is 1 ms since [000-KRN-0083](000-KRN-0083-a-1-ms-tick-for-sleeps-and-deadlines.done).
 
 **`usb_host/src/xhci.rs`:** its comment still says "a sleep is a 10 ms tick".
 
@@ -95,7 +95,7 @@ No real machine is needed.
 
 `ERR_IO` needs the protocol to tell a driver's timeout from a lost driver. That is libmind's core, KRN's.
 
-**The failure's code, answered (2026-11-10)** by [000-KRN-0228](../issues-done/000-KRN-0228-a-block-drivers-failure-reaches-the-client-as-io.done) and DRV's port of the six block drivers to its `Outcome`, in one landing request:
+**The failure's code, answered (2026-11-10)** by [000-KRN-0228](000-KRN-0228-a-block-drivers-failure-reaches-the-client-as-io.done) and DRV's port of the six block drivers to its `Outcome`, in one landing request:
 - `ata`'s `Busy`, `NoData` and `Error` and `ahci`'s failed command (timed out or a task-file error) answer `DriverError::Io`, which reaches the client as `io` (`ERR_IO`) after one call, never as `peer`;
 - a request the driver's own checks refuse answers `Range`, which is `invalid`.
 
@@ -103,4 +103,13 @@ What shows it: `tests/ata_ahci_waits_host.rs` (the 10 s `Busy`) and `tests/block
 
 ## Related
 
-[issues-critica-done/02](../issues-critica-done/02_code_and_comliance_analysis.md), [000-DRV-0065](../issues-done/000-DRV-0065-virtio-blk-waits-a-whole-tick.done).
+[issues-critica-done/02](../issues-critica-done/02_code_and_comliance_analysis.md), [000-DRV-0065](000-DRV-0065-virtio-blk-waits-a-whole-tick.done).
+
+## Resolution
+
+Closed 2026-12-31. The last point, the failure's code, is in `main` since 6b69118178 with [000-KRN-0228](000-KRN-0228-a-block-drivers-failure-reaches-the-client-as-io.done): a drive that does not answer in time gives its client `io` (`ERR_IO`) after one call.
+
+**The criteria:**
+- `vfs`, `disk` and `block` passed on IDE and AHCI (Progress, 2026-11-10).
+- The 10 s of a drive stuck busy is shown by `tests/ata_ahci_waits_host.rs`, and `io` at the client by `tests/block_host.rs`. No QEMU suite makes a drive fail.
+- Both drivers check every request against the drive, the buffer and the data area first.

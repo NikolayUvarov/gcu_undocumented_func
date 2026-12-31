@@ -1,8 +1,8 @@
-# 211-DRV-0021 — A request to a USB device that has gone fails at once
+# 211-DRV-0021 — A request to a USB device that has gone fails at once — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (written and tested on the models and in QEMU; the full run left) · **Blocked by:** — · **Main task:** [211](211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-6.1, MC-6.6
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [211](../issues/211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-6.1, MC-6.6
 
-Numbered from the kernel track's request in `requests-DRV.md` ("A transfer to a device that has gone ends at once", for [211-KRN-0050](211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md)).
+Numbered from the kernel track's request in `requests-DRV.md` ("A transfer to a device that has gone ends at once", for [211-KRN-0050](../issues/211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md)).
 
 ## Problem
 
@@ -48,4 +48,17 @@ With the boot disk unplugged (`device_del` in `tests/usb_image_smoke.py`), `usb_
 
 ## Related
 
-[211-KRN-0050](211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md), [211-DRV-0019](../issues-done/211-DRV-0019-usb-storage-refusals-and-resets.done), `usb_storage/src/main.rs`, `usb_host/src/xhci.rs`, `usb_host/src/ehci.rs`.
+[211-KRN-0050](../issues/211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md), [211-DRV-0019](211-DRV-0019-usb-storage-refusals-and-resets.done), `usb_storage/src/main.rs`, `usb_host/src/xhci.rs`, `usb_host/src/ehci.rs`.
+
+## Resolution
+
+**2026-12-31.** A request to a USB device that has gone ends with its device. On EHCI and OHCI `usb_host` asks the port right after a failed transfer and during a long wait, removes the device, and serves the others meanwhile.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2 under TCG, 4 CPUs, 2026-12-31, branch `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command`, which holds this change:
+- x86_64: `boot`, `normal`, `services`, `ahci`, `iso`; `usb`, `keys`, `ehci`, `ohci`, `usbload`, `usbpolls`, `cameras`, `link`; `usbaudio`, `audio`, `hda`, `listen`; `vfs`, `disk`, `block`, `storefaults`; the USB image's suite;
+- aarch64: the boot suite, `normal`, `usb`, `ehci`, `ohci`, `iso`; the USB image's suite;
+- every host test of `scripts/host_tests.sh`. One of `tests/fat_host.rs` failed in that run and in two of five repeats: its tests, run at once, shared a temporary file (mended on 000-ASR-0018's branch, twelve runs without a failure).
+
+**Not as the criterion had it:** a read fails within 1.9 s, but a program started from the gone stick is refused after 7.5 to 11.6 s on EHCI, for four to six reads already stood in `usb_storage`'s queue (it was 40 to 45 s).
+
+**Not shown:** a stick pulled out of a real EHCI or OHCI controller.

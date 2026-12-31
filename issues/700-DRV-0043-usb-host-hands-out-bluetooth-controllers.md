@@ -28,7 +28,7 @@ The DEXP's Bluetooth controller is the RTL8821CE's second half, `0BDA:C821`, at 
   - the `usb_hub`, `hid` and `serial` host tests pass;
   - `libmind/src/idl/usb.rs` is regenerated.
 
-  EHCI's path is unchanged: the MacBook's controller, behind EHCI, got its own task, [700-DRV-0178](700-DRV-0178-the-macbooks-bluetooth-controller-reaches-bt-hci.md).
+  EHCI's path is unchanged: the MacBook's controller, behind EHCI, got its own task, [700-DRV-0178](../issues-done/700-DRV-0178-the-macbooks-bluetooth-controller-reaches-bt-hci.done).
 - **2026-11-28, on the Ryzen, not the DEXP** (MC-12.1: this is evidence for the Ryzen alone, so the DEXP's criterion
   stays open). Release 202611280609, boot 122. The RTL8852BU (`0BDA:B85B`) sits behind the AMD xHCI 1022:1639:
   - `CONTROLLER 0BDA:B85B, INTERFACE 0, EVENTS ON 81`: the HCI interface was handed to `bt_hci`;

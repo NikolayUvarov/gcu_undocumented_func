@@ -7,7 +7,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 **What the requests became:**
 - **Earlier:**
   - the EC25's command interface on the H5 (MOB's, 2026-12-29): [100001-DRV-0184](100001-DRV-0184-a-modems-command-interface-for-one-client.md);
-  - transfers to a gone device: [211-DRV-0021](211-DRV-0021-a-gone-device-fails-at-once.md) (2026-10-09);
+  - transfers to a gone device: [211-DRV-0021](../issues-done/211-DRV-0021-a-gone-device-fails-at-once.done) (2026-10-09);
   - OFDM named in `idl/wlanhw.wit` 1.1: plan item 2 of [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (2026-10-14);
   - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md) (2026-10-20).
 - **2026-11-09:**
@@ -25,7 +25,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the Ryzen's USB keyboard: [213-DRV-0061](../issues-done/213-DRV-0061-the-ryzens-usb-keyboard.done), done 2026-11-26;
   - the boot stick on an Intel xHCI's USB 2 port: [214-DRV-0062](214-DRV-0062-the-boot-stick-on-an-intel-xhci-usb-2-port.md);
   - the Intel i5 PC's sound and Ethernet: [214-DRV-0063](214-DRV-0063-the-intel-i5-pcs-sound-and-ethernet.md);
-  - `ata` and `ahci` waits with a deadline: [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md);
+  - `ata` and `ahci` waits with a deadline: [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done);
   - BCM4331 applying the country: done in [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), and the log says so at each `set-country`;
   - `virtio_blk` waiting a whole tick: [000-DRV-0065](../issues-done/000-DRV-0065-virtio-blk-waits-a-whole-tick.done);
   - the AC97 capture ring's overflow: [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done).
@@ -182,7 +182,7 @@ the inherited in-memory clock is not persistence evidence.
 
 ## CH340 on EHCI: pipes and polled bulk IN are missing (MOB, 2026-12-12)
 
-**Made** as part of [700-DRV-0178](700-DRV-0178-the-macbooks-bluetooth-controller-reaches-bt-hci.md) (2026-12-30): `usb_host` makes a converter's pipes on EHCI and polls its bulk IN. The code path is the Bluetooth controller's, tested on the host model; no converter has run behind EHCI on a real machine yet. Open: MOB's native reconnect runs on the A733's EHCI ports.
+**Made** as part of [700-DRV-0178](../issues-done/700-DRV-0178-the-macbooks-bluetooth-controller-reaches-bt-hci.done) (2026-12-30): `usb_host` makes a converter's pipes on EHCI and polls its bulk IN. The code path is the Bluetooth controller's, tested on the host model; no converter has run behind EHCI on a real machine yet. Open: MOB's native reconnect runs on the A733's EHCI ports.
 
 **For:** 205-MOB-0023 / 205-DRV-0138 · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
 

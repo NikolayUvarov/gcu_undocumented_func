@@ -1,8 +1,8 @@
-# 000-DRV-0181 — a real stick left in the middle of a command is found again by the next driver
+# 000-DRV-0181 — a real stick left in the middle of a command is found again by the next driver — done
 
-**Type:** driver, defect · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-6.4, MC-6.6, MC-12.1
+**Type:** driver, defect · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-6.4, MC-6.6, MC-12.1
 
-The part of [000-DRV-0180](../issues-done/000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done) that QEMU's device could not show.
+The part of [000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done) that QEMU's device could not show.
 
 ## Problem
 
@@ -55,9 +55,22 @@ Linux's `usb-storage` does not rely on the class's reset either: after an error 
 ## Acceptance criteria
 
 - [x] **Host tests:** OHCI and DWC2 in their models: after an odd number of packets each way, both endpoints cleared without a stall, the next command reaches the device and its answer the host; EHCI, OHCI and DWC2: a device set up anew is reset once on its port, its handles ended, a neighbour behind the same hub not touched (`tests/usb_ehci_host.rs`, `tests/usb_ohci_host.rs`, `tests/usb_dwc2_host.rs`). The claim's byte, said once; the three requests and their order (`tests/usb_storage_host.rs`). xHCI has no model: it is shown in QEMU and on the MacBook.
-- [ ] **QEMU, x86 and aarch64:** the USB image's suite and the groups that use `usb_host`.
+- [x] **QEMU, x86 and aarch64:** the USB image's suite and the groups that use `usb_host` (below).
 - [x] **A real stick:** on the MacBook Pro, `usb_storage` killed at least twice while files are written. Each time the disk comes back with its three windows and without a restart of the machine, and the files written after it read back as written. Bench release 202612310219, 2026-12-31: ten kills in five runs, the stick back within 0.25 s, its three windows set again 2.0 s after the kill, every write tried again went through within 4.7 s, and none of the 30 files read back had a wrong byte. The logs' SHA-256 begin 9893be60, a73b9807, 8e284735, f4b145fd and d2b30ea6. The table with the two ways that failed is in [hwdocs](../hwdocs/usb-stick-ffff-5678.md).
 
 ## Related
 
-[000-DRV-0180](../issues-done/000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done), 000-DRV-0175 (the toggles on EHCI and OHCI), [211-DRV-0053](211-DRV-0053-a-usb-disk-that-missed-a-transfer-comes-back.md).
+[000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done), 000-DRV-0175 (the toggles on EHCI and OHCI), [211-DRV-0053](../issues/211-DRV-0053-a-usb-disk-that-missed-a-transfer-comes-back.md).
+
+## Resolution
+
+**2026-12-31.** A USB stick whose driver ended in the middle of a command gets a reset of its port before its next owner's first command. The class's own reset is the fallback. `usb.wit` 1.8 says that the last owner left the interface held, and has `reset` for it.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2 under TCG, 4 CPUs, 2026-12-31, branch `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command`, which holds this change:
+- x86_64: `boot`, `normal`, `services`, `ahci`, `iso`; `usb`, `keys`, `ehci`, `ohci`, `usbload`, `usbpolls`, `cameras`, `link`; `usbaudio`, `audio`, `hda`, `listen`; `vfs`, `disk`, `block`, `storefaults`; the USB image's suite;
+- aarch64: the boot suite, `normal`, `usb`, `ehci`, `ohci`, `iso`; the USB image's suite;
+- every host test of `scripts/host_tests.sh`. One of `tests/fat_host.rs` failed in that run and in two of five repeats: its tests, run at once, shared a temporary file (mended on 000-ASR-0018's branch, twelve runs without a failure).
+
+**On the MacBook Pro:** ten kills of `usb_storage` in ten while files were written, the stick back within 0.25 s, no wrong byte in 30 files (the criterion above).
+
+**Not shown:** a stick other than that one, and a real stick on EHCI, OHCI or DWC2.
