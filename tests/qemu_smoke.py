@@ -23960,7 +23960,8 @@ def rec_opus_check(args):
 
 def play_files(disk):
     """268-APP-0255: what play's check plays. music/: a.flac, 1.5 s at 44.1 kHz with tags, 440 Hz on the left at half
-    scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
+    scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); aa.wav, 3.5 s of the same tones going on
+    where it ends, during which the 1.4 MB of the next file are read (268-APP-0388); b.wav, 0.8 s of 24-bit 96 kHz in six
     channels, 1000 Hz front left, 1500 Hz front right and 50 Hz in the LFE, the rest silent; c.wav, text; d.wav, 0.6 s of
     700 Hz at half scale, 8-bit mono at 8 kHz; e.mp3, a.flac's tones through LAME at 128 kbit/s (268-APP-0256,
     tests/data/mp3/play_tone.mp3); c.ogg, the same tones through libvorbis at quality 4 (268-APP-0257,
@@ -23973,7 +23974,8 @@ def play_files(disk):
     in two files where no buffer or cycle ends. levels/ (268-APP-0262): a.flac again with a ReplayGain of -6.02 dB among its
     comments, and e.mp3 as b.mp3 with one of -12.04 dB in an ID3v2 user text frame. covers/ (268-APP-0264): a.flac with
     tests/data/images/halves.jpg (64 by 40, C08040 on the left and 4080C0 on the right) as its front cover, e.mp3 with a PNG
-    of 1500 by 1500 whose quarters are of four colours in an ID3v2 picture frame, and d.wav, which has none."""
+    of 1500 by 1500 whose quarters are of four colours in an ID3v2 picture frame, and d.wav, which has none. slow/2.mp3: that
+    picture in a file whose frames come six times (9 s), so that it plays longer than a busy machine reads the picture."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
         data = b"".join(frames)
@@ -23983,6 +23985,7 @@ def play_files(disk):
     music = disk / "music"
     music.mkdir()
     shutil.copyfile(ROOT / "tests/data/flac/play_tone.flac", music / "a.flac")
+    wav(music / "aa.wav", 44100, 2, 16, [struct.pack("<hh", round(16384 * math.sin(2 * math.pi * 440 * i / 44100)), round(8192 * math.sin(2 * math.pi * 660 * i / 44100))) for i in range(44100 * 7 // 2)])
     shutil.copyfile(ROOT / "tests/data/mp3/play_tone.mp3", music / "e.mp3")
     shutil.copyfile(ROOT / "tests/data/vorbis/play_tone.ogg", music / "c.ogg")
     shutil.copyfile(ROOT / "tests/data/opus/play_tone.opus", music / "f.opus")
@@ -24033,7 +24036,16 @@ def play_files(disk):
     seven = lambda n: bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
     body = b"\0image/png\0\x03\0" + image
     frame = b"APIC" + seven(len(body)) + b"\0\0" + body
-    (disk / "covers/2.mp3").write_bytes(b"ID3\x04\0\0" + seven(len(frame)) + frame + (music / "e.mp3").read_bytes())
+    tag, sound = b"ID3\x04\0\0" + seven(len(frame)) + frame, (music / "e.mp3").read_bytes()
+    (disk / "covers/2.mp3").write_bytes(tag + sound)
+    # The frames alone: without the tags at both ends and LAME's first frame, which says how many there are.
+    if sound[:3] == b"ID3":
+        sound = sound[10 + sum(byte << 7 * (3 - i) for i, byte in enumerate(sound[6:10])):]
+    sound = sound[:-128] if sound[-128:-125] == b"TAG" else sound
+    assert sound[:2] == b"\xff\xfb" and sound[2] & 0xFC == 0x90, sound[:4]  # 128 kbit/s at 44.1 kHz
+    first = 417 + (sound[2] >> 1 & 1)
+    (disk / "slow").mkdir()
+    (disk / "slow/2.mp3").write_bytes(tag + sound[first if b"Info" in sound[:first] or b"Xing" in sound[:first] else 0:] * 6)
     shutil.copyfile(music / "d.wav", disk / "covers/3.wav")
     (disk / "covers/4.ogg").write_bytes((music / "c.ogg").read_bytes() * 2)  # two streams, one after another (268-APP-0266)
     text = b"\x03REPLAYGAIN_TRACK_GAIN\0-12.04 dB"
@@ -24073,16 +24085,17 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
 def play_covers_check(vm):
     """268-APP-0264: a JPEG and a large PNG cover are read while their files play, with no underrun; each shows on play's
     screen of 160 by 50 cells in its place, its colours where they are in the picture, and a file without one shows none. 268-APP-0266: the last file, two Ogg streams one
-    after another, plays both with no underrun."""
+    after another, plays both with no underrun. The large one is looked at in a longer file: the files go on while it is read
+    (268-APP-0388), and one that ends meanwhile takes its cover from the screen."""
     log = vm.command("play covers", timeout=60)
     require_all(log, "[PLAY] covers/1.flac: A JPEG COVER OF 64x40 PIXELS, READ IN ", "[PLAY] covers/1.flac ENDED AT 0:01, 0 UNDERRUNS",
                 "[PLAY] covers/2.mp3: A PNG COVER OF 1500x1500 PIXELS, READ IN ", "[PLAY] covers/2.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] covers/3.wav ENDED AT 0:00, 0 UNDERRUNS",
                 "[PLAY] covers/4.ogg: 2 STREAMS ONE AFTER ANOTHER, 0 LEFT OUT", "[PLAY] STREAM 1/2: ", "[PLAY] STREAM 2/2: ", "[PLAY] covers/4.ogg ENDED AT 0:03, 0 UNDERRUNS, 0 DAMAGED")
     took = re.search(r"1500x1500 PIXELS, READ IN (\d+) MS", log)[1]
     since = len(vm.log)
-    vm.send("play covers\n")
+    vm.send("play covers/1.flac slow/2.mp3 covers/3.wav covers/4.ogg\n")
     # The cells of each cover, and its colours: 24 rows, its own shape, at the right of the frame.
-    for name, (x, y, w, h), quarters, seen in (("1", (81, 1, 77, 24), ("c08040", "4080c0") * 2, "covers/1.flac: A JPEG COVER"), ("2", (110, 1, 48, 24), PLAY_COVER, "covers/2.mp3: A PNG COVER"),
+    for name, (x, y, w, h), quarters, seen in (("1", (81, 1, 77, 24), ("c08040", "4080c0") * 2, "covers/1.flac: A JPEG COVER"), ("2", (110, 1, 48, 24), PLAY_COVER, "slow/2.mp3: A PNG COVER"),
                                                ("3", (81, 1, 77, 24), None, "covers/3.wav: WAV")):
         vm.logged(seen, since, timeout=30)
         vm.send_bytes(b" ")
@@ -24160,8 +24173,8 @@ def play_halves_heard(left, rate, start):
 
 
 def play_check(args, disk):
-    """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
-    in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
+    """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz and a WAV that goes
+    on with its tones, a 96 kHz WAV in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
     at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258), an Apple Lossless at 44.1 kHz (268-APP-0267); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
@@ -24182,8 +24195,9 @@ def play_check(args, disk):
             time.sleep(1)
             vm.send("play music\n")
             log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
-            for line in ("[PLAY] 1/8 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+            for line in ("[PLAY] 1/9 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
                          "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/aa.wav: WAV 44100 HZ, 2 CHANNELS, 16 BITS, 0:03", "[PLAY] music/aa.wav ENDED AT 0:03, 0 UNDERRUNS",
                          "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/c.ogg: OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01",
                          "[PLAY] music/c.ogg ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
@@ -24225,9 +24239,10 @@ def play_check(args, disk):
         # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
         def power(samples, at, hz):
             return tone_power(samples, rate, at, hz, seconds=0.2)
-        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5, 1.5, 1.5), (660, 1500, 660, 700, 660, 660, 660)):
+        for (hz, first, last), seconds, other in zip(runs, (5.0, 0.8, 1.5, 0.6, 1.5, 1.5, 1.5), (660, 1500, 660, 700, 660, 660, 660)):
             assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
-            middle = (first + last) // 2 - int(rate * 0.1)
+            # The first run is the FLAC's 1.5 s and the WAV's 3.5 s: the FLAC's own middle is measured.
+            middle = (first + last) // 2 - int(rate * 0.1) if levels else first + int(rate * 0.65)
             assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
             zeros, run = 0, 0
             for sample in left[first + int(rate * 0.04):last]:
@@ -24254,7 +24269,7 @@ def play_check(args, disk):
         assert abs(levels[5] / levels[0] - 1.0) < 0.03, levels
         # Apple Lossless gives the FLAC's own samples.
         assert abs(levels[6] / levels[0] - 1.0) < 0.003, levels
-        # Between files that follow with no gap (268-APP-0261) no silence either: the 440 Hz to the 1000 Hz and to the Vorbis,
+        # Between files that follow with no gap (268-APP-0261) no silence either: the 440 Hz to the 1000 Hz and that to the Vorbis,
         # the 700 Hz to the MP3, to the Opus and to the Apple Lossless. A text to refuse is between the Vorbis and the 700 Hz.
         silences = []
         for index in (0, 1, 3, 4, 5):
