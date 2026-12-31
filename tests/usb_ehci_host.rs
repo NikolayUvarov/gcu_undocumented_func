@@ -79,6 +79,7 @@ pub mod time {
 // usb_host's waits (xhci.rs): 20 ms of polling, then a look every 10 ms.
 mod xhci {
     pub fn wait(done: impl FnMut() -> bool) -> bool { wait_for(4_000, done) }
+    pub fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
     pub fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool {
         for _ in 0..20 { if done() { return true; } crate::run(1); }
         for _ in 0..attempts.saturating_sub(1_000) { if done() { return true; } crate::run(10); }
@@ -862,6 +863,24 @@ fn a_stick() -> (ehci::Bus, usize, usize) {
     let index = index_of(&bus, 1);
     let pipes = (bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap());
     (bus, pipes.0, pipes.1)
+}
+
+#[test]
+fn a_hid_interfaces_request_is_waited_for_a_second() {
+    // 211-DRV-0008: usb_host serves nobody else meanwhile. Any other request has USB 2.0 9.2.6.1's 5 s.
+    let (mut bus, ..) = a_stick();
+    let index = index_of(&bus, 1);
+    on_port(2, |d| d.deaf = true);
+    for (brief, ms) in [(true, 1_000..1_100), (false, 5_000..5_100)] {
+        bus.hc.brief = brief;
+        let from = with(|m| m.now);
+        assert_eq!(bus.control(index, 0x81, 6, 0x2200, 0, 52), Err(0));
+        let took = with(|m| m.now) - from;
+        assert!(ms.contains(&took), "{took} ms, brief {brief}");
+    }
+    on_port(2, |d| d.deaf = false);
+    assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
+    nothing_wrong();
 }
 
 #[test]

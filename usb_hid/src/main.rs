@@ -72,7 +72,11 @@ fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: 
         pad.configure(settings);
         return Ok(Device { switch: Some((control, now + SWITCH_AFTER_MS)), ..device(Kind::Trackpad(pad), [0; 4]) });
     }
-    let _ = host.control(handle, 0x21, 0x0A, 0, number, 0); // SET_IDLE 0: reports only on change
+    // SET_IDLE 0: reports only on change. Refused by many; one that gives no answer to this nor to the next request has none
+    // to the rest either, and each is waited for by every device of usb_host (211-DRV-0008).
+    let mute = |error: &Error| matches!(error, Error::Other(abi::ERR_TIMEOUT));
+    let idle = host.control(handle, 0x21, 0x0A, 0, number, 0);
+    let silent = idle.is_err_and(|e| mute(&e));
     if info.subclass == 1 && info.protocol == 1 {
         host.control(handle, 0x21, 0x0B, 0, number, 0).map_err(Some)?; // SET_PROTOCOL boot
         mind::println!("[USB_HID] {:04X}:{:04X} KEYBOARD", name.0, name.1);
@@ -84,6 +88,7 @@ fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: 
     let asked = named.unwrap_or(1024);
     let mut length = host.control(handle, 0x81, 6, 0x2200, number, asked);
     if named.is_none() && matches!(length, Ok(0)) { length = host.control(handle, 0x81, 6, 0x2200, number, 255); }
+    if let Err(error) = length { if silent && mute(&error) { return Err(Some(error)); } }
     // Logged once, for a pointer whose layout is read wrong (211-DRV-0008: a mouse that moved only sideways).
     if first { if let Ok(n) = length { dump(name, if named.is_some() { "REPORT DESCRIPTOR" } else { "REPORT DESCRIPTOR (ITS LENGTH NOT IN THE CONFIGURATION)" }, &host.buffer()[..n]); } }
     if length.is_ok_and(|n| touch::Touch::matches(name.0, name.1, info.number, &host.buffer()[..n])) {
@@ -177,6 +182,7 @@ fn main(_info: &'static BootInfo) {
     let mut soon = 0u8; // failures soon after a setup, in a row
     // A trackpad's last packet of fingers, by vendor and product: its device's mouse interface is ignored meanwhile.
     let mut pads = [(0u16, 0u16, 0u64); PADS];
+    let again = || mind::time::uptime_ms() as u64 + RETRY_MS; // after a try's end: its requests may have taken seconds
     let deliver = |decoder: &mut Ps2, byte: u8| { if let Some(event) = decoder.feed(byte) { mind::keyboard::deliver("USB_HID", decoder, event); } };
     // The trackpad's settings: a change of the file applies to every trackpad at once.
     let mut settings = mind::trackpad_conf::Reader::new("[USB_HID]");
@@ -192,7 +198,7 @@ fn main(_info: &'static BootInfo) {
             let keyboard = held(&devices, &retry.info);
             match setup(&mut host, retry.handle, &retry.info, false, keyboard, now, settings.settings()) {
                 Ok(device) => { devices[free] = Some(device); *entry = None; }
-                Err(Some(error)) if retry.tries < RETRIES && !matches!(error, Error::NotFound | Error::Peer) => { retry.tries += 1; retry.at = now + RETRY_MS; }
+                Err(Some(error)) if retry.tries < RETRIES && !matches!(error, Error::NotFound | Error::Peer) => { retry.tries += 1; retry.at = again(); }
                 Err(error) => {
                     mind::println!("[USB_HID] {:04X}:{:04X} INTERFACE {} GIVEN UP: {:?}", retry.info.vendor, retry.info.product, retry.info.number, error);
                     // Kept claimed like one not ours, so that it is not set up again at the next look.
@@ -212,7 +218,7 @@ fn main(_info: &'static BootInfo) {
                     Err(Some(error)) if !matches!(error, Error::NotFound | Error::Peer) => {
                         mind::println!("[USB_HID] {:04X}:{:04X} INTERFACE {} NOT SET UP: {:?}, TRIED AGAIN IN {} S", info.vendor, info.product, info.number, error, RETRY_MS / 1000);
                         match failed.iter_mut().find(|f| f.is_none()) {
-                            Some(slot) => *slot = Some(Failed { handle, info, at: now + RETRY_MS, tries: 1 }),
+                            Some(slot) => *slot = Some(Failed { handle, info, at: again(), tries: 1 }),
                             None => { let _ = host.release(handle); break } // given back, and not claimed again before the next look
                         }
                     }

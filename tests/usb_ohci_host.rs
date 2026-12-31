@@ -74,6 +74,7 @@ pub mod time {
 
 // usb_host's waits (xhci.rs): 20 ms of polling, then a look every 10 ms.
 mod xhci {
+    pub fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
     pub fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool {
         for _ in 0..20 { if done() { return true; } crate::run(1); }
         for _ in 0..attempts.saturating_sub(1_000) { if done() { return true; } crate::run(10); }
@@ -947,6 +948,18 @@ fn a_gone_device_fails_and_a_control_request_without_an_answer_ends() {
     on_port(1, |d| d.nak_control = false);
     assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
     assert_eq!(bus.hc.small(2), &[18, 1]);
+    nothing_wrong();
+    // A HID interface's request is waited for a second, not five (211-DRV-0008).
+    on_port(1, |d| d.nak_control = true);
+    for (brief, ms) in [(true, 1_000..1_100), (false, 5_000..5_100)] {
+        bus.hc.brief = brief;
+        let from = with(|m| m.now);
+        assert_eq!(bus.control(index, 0x81, 6, 0x2200, 0, 52), Err(0));
+        let took = with(|m| m.now) - from;
+        assert!(ms.contains(&took), "{took} ms, brief {brief}");
+    }
+    on_port(1, |d| d.nak_control = false);
+    assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
     nothing_wrong();
     // A device gone while asked: no answer three times, and its control request fails the same way.
     let device = unplug(1).unwrap();

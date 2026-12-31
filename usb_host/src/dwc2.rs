@@ -84,7 +84,7 @@ const QUEUE: usize = 8; const LONG: usize = 512;
 pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5; const MAX_HC_PIPES: usize = 64;
 const SCAN_TRIES: u8 = 3;
 const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between, only those its status endpoint names
-const CONTROL_US: u64 = 5_000_000; const BULK_US: u64 = 5_000_000;
+const CONTROL_US: u64 = 5_000_000; const BRIEF_US: u64 = 1_000_000; /* xhci.rs's `control_attempts` */ const BULK_US: u64 = 5_000_000;
 const POLL_US: u64 = 20_000; // an interrupt poll's time, a NAK ending it in its (micro)frame
 const BULK_POLL_US: u64 = 2_000; // a polled bulk IN, which the core NAKs on by itself, is halted after this
 
@@ -131,7 +131,7 @@ pub struct Dwc2 {
     mmio: Mmio, dma: Dma, pub channels: usize, xfer_max: usize, packets_max: usize, high_phy: bool,
     id: u32, hw2: u32, hw3: u32, hw4: u32, pub full_only: bool,
     pipes: [Option<Pipe>; MAX_HC_PIPES], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
-    pub last: u32, pub last_int: u32, pub stuck: bool, said_ahb: bool, recoveries: u32, recovered: bool,
+    pub last: u32, pub brief: bool, pub last_int: u32, pub stuck: bool, said_ahb: bool, recoveries: u32, recovered: bool,
 }
 
 impl Dwc2 {
@@ -155,7 +155,7 @@ impl Dwc2 {
         let high_phy = (hw2 >> 6) & 3 != 0 && usbcfg & PHYSEL == 0;
         dma.zero(0, DATA);
         let hc = Self { mmio, dma, channels, xfer_max, packets_max, high_phy, id, hw2, hw3, hw4, full_only: hw2 & SINGLE_POINT != 0,
-            pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS], last: 0, last_int: 0, stuck: false, said_ahb: false, recoveries: 0, recovered: false };
+            pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, last_int: 0, stuck: false, said_ahb: false, recoveries: 0, recovered: false };
         hc.setup()?;
         Ok(hc)
     }
@@ -431,7 +431,7 @@ impl Dwc2 {
         if length as usize > CONTROL_MAX { return Err(2); }
         let setup = [request_type, request, value as u8, (value >> 8) as u8, index as u8, (index >> 8) as u8, length as u8, (length >> 8) as u8];
         self.dma.bytes(SETUP, 8).copy_from_slice(&setup);
-        let until = now_us() + CONTROL_US;
+        let until = now_us() + if self.brief { BRIEF_US } else { CONTROL_US };
         let toggle = |hc: &mut Self, pid: u32| if let Some(q) = hc.pipes[p].as_mut() { q.toggle = pid; };
         toggle(self, PID_SETUP);
         let left = |until: u64| until.saturating_sub(now_us()).max(1);

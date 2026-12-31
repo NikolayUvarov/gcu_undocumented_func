@@ -15,7 +15,7 @@ use crate::iso_ring::{Descriptors, Ring};
 use crate::revive;
 use crate::spill::Spill;
 use crate::words;
-use crate::xhci::{wait, wait_for};
+use crate::xhci::{control_attempts, wait, wait_for};
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, BULK_STREAM_BYTES, CONTROL_MAX, MAX_ENDPOINTS};
@@ -210,7 +210,7 @@ pub struct Ehci {
     mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32, pub companions: u8, pub per_companion: u8,
     qhs: u64, tds: [u64; MAX_TDS / 64], head: usize, chain: usize,
     // `root`: the root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, root: usize, iso: [Option<Iso>; STREAMS], iso_end: usize,
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub brief: bool, root: usize, iso: [Option<Iso>; STREAMS], iso_end: usize,
     polled: [Option<Polled>; MAX_POLLED],
 }
 
@@ -243,7 +243,7 @@ impl Ehci {
         dma.zero(0, LONG_AREA + LONG_SLOTS * RING * LONG);
         let (companions, per_companion) = ((hcs >> 12 & 0xF) as u8, (hcs >> 8 & 0xF) as u8);
         let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, companions, per_companion, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
-            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, root: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
+            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, root: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
         // The asynchronous list's head (H, halted, linked to itself) and the periodic chain's head every frame names.
         ehci.head = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?; ehci.chain = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?;
         let (head, chain) = (qh_at(ehci.head), qh_at(ehci.chain));
@@ -441,7 +441,7 @@ impl Ehci {
         self.dma.write32(qh_at(list), me);
     }
 
-    /// A control transfer on pipe `qh` with up to CONTROL_MAX bytes of data in SMALL; the bytes moved. At most 5 s.
+    /// A control transfer on pipe `qh` with up to CONTROL_MAX bytes of data in SMALL; the bytes moved. At most `control_attempts`.
     pub fn control(&mut self, qh: usize, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Result<usize, u32> {
         if length as usize > CONTROL_MAX { return Err(2); }
         let setup = [request_type, request, value as u8, (value >> 8) as u8, index as u8, (index >> 8) as u8, length as u8, (length >> 8) as u8];
@@ -456,7 +456,7 @@ impl Ehci {
         let tds: &[usize] = match data { Some(data) => &[first, data, status], None => &[first, status] };
         let tds: [usize; 3] = [tds[0], tds[1], *tds.get(2).unwrap_or(&tds[1])];
         let count = if data.is_some() { 3 } else { 2 };
-        let residue = self.run(qh, &tds[..count], data.as_slice(), 1_500)?;
+        let residue = self.run(qh, &tds[..count], data.as_slice(), control_attempts(self.brief))?;
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 

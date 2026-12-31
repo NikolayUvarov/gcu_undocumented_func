@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 use crate::classes::{barrier, GONE};
 use crate::revive;
-use crate::xhci::wait_for;
+use crate::xhci::{control_attempts, wait_for};
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
@@ -87,7 +87,7 @@ pub struct Ohci {
     mmio: Mmio, at: usize, dma: Dma, from: usize, pub ports: usize, pub revision: u32,
     eds: u64, kinds: [Kind; MAX_EDS], tails: [usize; MAX_EDS], tds: [u64; MAX_TDS / 64], freed: [u16; MAX_TDS],
     control: usize, bulk: usize, chain: usize,
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub stopped: bool,
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub brief: bool, pub stopped: bool,
     // The root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
     root: usize,
 }
@@ -101,7 +101,7 @@ impl Ohci {
         if dma.physical(from + DMA_BYTES - 1) >> 32 != 0 { return Err("DMA AREA ABOVE 4 GIB"); }
         let revision = mmio.read32(at + REVISION);
         let mut hc = Self { mmio, at, dma, from, ports: 0, revision, eds: 0, kinds: [Kind::Control; MAX_EDS], tails: [0; MAX_EDS], tds: [0; MAX_TDS / 64],
-            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, stopped: false, root: 0 };
+            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, stopped: false, root: 0 };
         if revision & 0xFF != 0x10 { return Err("NO OHCI 1.0 THERE (ITS REVISION REGISTER)"); }
         // An SMM driver gives the controller up when asked (5.1.1.3.3); a firmware driver's state goes with the reset.
         if hc.reg(CONTROL) & IR != 0 {
@@ -322,8 +322,8 @@ impl Ohci {
         let setup = (PID_SETUP | DATA0, SETUP, 8);
         let residue = if length > 0 {
             let data = (if input { PID_IN | ROUNDING } else { PID_OUT } | DATA1, SMALL, length as usize);
-            self.run(ed, &[setup, data, (status | DATA1, 0, 0)], &[false, true, false], CLF, 1_500)?
-        } else { self.run(ed, &[setup, (status | DATA1, 0, 0)], &[false, false], CLF, 1_500)? };
+            self.run(ed, &[setup, data, (status | DATA1, 0, 0)], &[false, true, false], CLF, control_attempts(self.brief))?
+        } else { self.run(ed, &[setup, (status | DATA1, 0, 0)], &[false, false], CLF, control_attempts(self.brief))? };
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 

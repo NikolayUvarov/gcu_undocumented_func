@@ -91,6 +91,7 @@ const MAX_PENDING: usize = 8;
 const BULK_SPIN_NS: u64 = if cfg!(feature = "defer-every-bulk") { 0 } else { 2_000_000 };
 // A transfer with no completion for this long is stopped and answered as timed out, as `transfer` waits.
 const BULK_TIMEOUT_MS: u64 = 30_000;
+const HID: u8 = 3; // the interface class whose control requests are `brief`: USB 2.0 9.2.6.4 gives them 50 ms, with data 500 ms
 
 // What a client is answered for a transfer's completion code: no answer in time, its device gone (211-DRV-0021), an error.
 fn refused(code: u32) -> Error { match code { 0 => Error::Other(ERR_TIMEOUT), GONE => Error::NotFound, _ => Error::Invalid } }
@@ -820,7 +821,11 @@ impl Host {
         if length as usize > CONTROL_MAX { return Err(Error::Invalid); }
         let input = request_type & 0x80 != 0;
         if !input { let data: [u8; CONTROL_MAX] = { let mut d = [0; CONTROL_MAX]; d[..length as usize].copy_from_slice(&self.buffer(badge)?[..length as usize]); d }; self.root(c)?.small(length as usize).copy_from_slice(&data[..length as usize]); }
-        let got = self.root(c)?.control(device, request_type, request, value, index, length).map_err(refused)?;
+        let root = self.root(c)?;
+        root.xhci.brief = info.class == HID;
+        let got = root.control(device, request_type, request, value, index, length);
+        root.xhci.brief = false;
+        let got = got.map_err(refused)?;
         if input { let mut data = [0u8; CONTROL_MAX]; data[..got].copy_from_slice(self.root(c)?.small(got)); self.buffer(badge)?[..got].copy_from_slice(&data[..got]); }
         let queued = self.pending.iter().flatten().any(|p| p.c == c && p.slot == found.slot && p.target == dci(index as u8));
         if (request_type, request, value) == (0x02, 1, 0) && !queued { self.root(c)?.rewind(device, index as u8); }
@@ -1045,7 +1050,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1185,7 +1193,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1264,7 +1275,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }

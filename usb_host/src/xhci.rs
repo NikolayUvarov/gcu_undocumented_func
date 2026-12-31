@@ -156,6 +156,7 @@ pub struct Xhci {
     command: Ring, event: Ring, free: u64, completion: Option<(u32, u32)>, done: [Option<Done>; MAX_DONE], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
     streams: [Option<Stream>; MAX_STREAMS],
     pub last: u32, // completion code of the last command or transfer (0: no answer), for reports
+    pub brief: bool, // the control requests are a HID interface's: `control_attempts`
     /// A command had no answer: the controller is set up again, and no command waits on it until then (000-DRV-0075).
     pub stuck: bool,
     pub number: u8, // which of usb_host's xHCI controllers, for the log (213-DRV-0048)
@@ -200,6 +201,9 @@ pub(crate) fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool 
     done()
 }
 const SPIN_NS: u64 = 20_000_000;
+/// `wait_for`'s attempts for a control request: 5 s, USB 2.0 9.2.6.1's limit for any; about 1 s for a `brief` one. usb_host
+/// serves nobody else meanwhile, and a device that answers nothing held every keyboard and disk for minutes (211-DRV-0008).
+pub(crate) fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
 
 impl Xhci {
     pub fn init(mmio: Mmio, mut dma: Dma, number: u8, dwc3: bool) -> Option<Self> {
@@ -246,7 +250,7 @@ impl Xhci {
         mmio.write64(op + 0x30, dma.physical(DCBAA));
         let mut xhci = Self { mmio, dma, op, runtime, doorbells, context, ports: (hcs1 >> 24) as usize, slots,
             command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: RING_TRBS, index: 0, cycle: 1 },
-            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
+            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, brief: false, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
         xhci.link(xhci.command);
         xhci.mmio.write64(op + 0x18, xhci.dma.physical(COMMAND_RING) | 1);
         let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, RING_TRBS as u32);
@@ -429,17 +433,18 @@ impl Xhci {
         let data = self.dma.physical(SMALL);
         let setup_trb = (setup, 8, TYPE_SETUP << 10 | IDT | transfer_type << 16);
         let status_trb = (0, 0, TYPE_STATUS << 10 | IOC | ((!input || length == 0) as u32) << 16);
-        // At most 5 s (USB 2.0 9.2.6.4). A device that stalls a request (SET_IDLE, often) halts endpoint 0 on the
+        // At most `control_attempts` a stage. A device that stalls a request (SET_IDLE, often) halts endpoint 0 on the
         // controller, and one that does not answer leaves it running: either way it is reset to after this transfer, or
         // every later request would wait in vain (211-DRV-0003).
         let trbs = [setup_trb, (data, length as u32, TYPE_DATA << 10 | (input as u32) << 16 | if input { ISP } else { 0 }), status_trb];
-        let result = if length == 0 { self.transfer_for(1_500, slot, 1, ring, &[setup_trb, status_trb]) } else { self.transfer_for(1_500, slot, 1, ring, &trbs) };
+        let attempts = control_attempts(self.brief);
+        let result = if length == 0 { self.transfer_for(attempts, slot, 1, ring, &[setup_trb, status_trb]) } else { self.transfer_for(attempts, slot, 1, ring, &trbs) };
         // The transfer's own completion code stays for the report: the commands that put the endpoint right have theirs.
         let residue = result.inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?;
         // A short IN data stage reports its residue on the data TRB (ISP), and the status stage completes after it. The
         // length is what came, not what was asked: a report descriptor read with room to spare came with the bytes of
         // earlier transfers after it, and a mouse's layout was lost (211-DRV-0008).
-        if self.last == SHORT_PACKET { self.completion_for(1_500, slot, 1).inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?; }
+        if self.last == SHORT_PACKET { self.completion_for(attempts, slot, 1).inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?; }
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 

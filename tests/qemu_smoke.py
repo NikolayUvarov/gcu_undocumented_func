@@ -33965,6 +33965,72 @@ def trackpad_settings(vm):
     print("PASS: usb_hid: data/input/trackpad.conf read through its read-only scope, changes applied with no restart, its write refused", flush=True)
 
 
+def refused_interface_check(args, disk):
+    """211-DRV-0008: a keyboard and mouse in one device (tests/usbredir_stub.py, over QEMU's usb-redir) whose mouse interface
+    refuses every request of its setup, and one that never answers them. On an xHCI the interface is tried again five times
+    and given up, with two lines in the log and none after; on an EHCI and an OHCI its first try alone is seen. A key of the
+    hub's keyboard, on another controller there, comes within 4 s all the while: a request without an answer is given up
+    after a second, and a try after two of them. The device's own keyboard types."""
+    import usbredir_stub
+    said = []
+    for name, silent, speed in (("xHCI", False, "LOW"), ("xHCI", True, "LOW"), ("EHCI", True, "HIGH"), ("OHCI", True, "LOW")):
+        with tempfile.TemporaryDirectory(prefix="mind-half-") as short:
+            path, whole = Path(short) / "usb.sock", name == "xHCI"
+            half = usbredir_stub.HalfKeyboard(path, silent, getattr(usbredir_stub, speed))
+            half.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=half,path={path}", *([] if whole else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                hid, waits = "", []
+
+                def types(press, expected):
+                    # A key pressed while the interface fails reaches the program in front.
+                    vm.send("run keys\n")
+                    vm.expect("[KEYS] READY")
+                    time.sleep(.2)
+                    start, pressed = len(vm.log), time.monotonic()
+                    press()
+                    require(logged(vm, start, expected), expected)
+                    waits.append(time.monotonic() - pressed)
+                    vm.send_bytes(b"\x1b")
+                    vm.expect("EXITED. SHELL RESUMED.")
+                    time.sleep(.1); vm.collect(); vm.output = ""
+
+                vm.qmp("device_add", driver="usb-redir", chardev="half", id="half", **({"bus": "xhci.0", "port": "3"} if whole else {"bus": "other.0"}))
+                began = time.monotonic()
+                while half.asked == 0 and time.monotonic() < began + 20:
+                    time.sleep(.05)
+                assert half.asked, (half.error, vm.command("dmesg -s usb_host", raw=True)[-2500:])
+                types(lambda: vm.hmp("sendkey b"), "code=Char mods=- char=b")
+                hid += vm.service_logs("usb_hid", "INTERFACE 1 NOT SET UP")
+                refusal = re.search(r"\[USB_HID\] 1A81:1006 INTERFACE 1 NOT SET UP: ([^\r\n]*), TRIED AGAIN IN 5 S", hid)
+                assert refusal, hid
+                require(hid, "[USB_HID] 1A81:1006 KEYBOARD")
+                types(lambda: half.press(0x04), "code=Char mods=- char=a")
+                if whole:
+                    while "INTERFACE 1 GIVEN UP" not in hid and time.monotonic() < began + 90:
+                        types(lambda: vm.hmp("sendkey d"), "code=Char mods=- char=d")
+                        hid += vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    given_up = time.monotonic() - began
+                    require(hid, "[USB_HID] 1A81:1006 INTERFACE 1 GIVEN UP")
+                    # Five tries of three refused requests, or of two without an answer. After them: not asked again, not a line more.
+                    asked = half.asked
+                    assert asked == (10 if silent else 15), asked
+                    time.sleep(12)
+                    after = vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    assert half.asked == asked and "1A81:1006" not in after, (half.asked, asked, after)
+                    lines = [line for line in hid.splitlines() if "1A81:1006 INTERFACE 1" in line]
+                    assert len(lines) == 3, lines  # claimed, not set up, given up
+                    types(lambda: half.press(0x06), "code=Char mods=- char=c")
+                assert max(waits) < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}, {'no answer' if silent else 'a stall'}: " + (f"{half.asked} requests, given up after {given_up:.0f} s, " if whole else "") + f"{len(waits)} keys, the slowest after {max(waits):.1f} s")
+            finally:
+                vm.close()
+                half.close()
+    print("PASS: an interface that cannot be set up (211-DRV-0008): " + "; ".join(said), flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -37653,6 +37719,8 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+            if suite == "usb":  # two machines of its own first (211-DRV-0008)
+                refused_interface_check(args, disk)
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
