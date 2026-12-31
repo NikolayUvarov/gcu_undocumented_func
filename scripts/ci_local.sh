@@ -86,6 +86,8 @@ X86_GROUPS=(
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
+    # A clone, an edit built on the host, a compiler of its own, MindVM's and Marain's programs (000-ASR-0018): in no group before.
+    "x86: git, builds and portable programs|$X86 --suites mgit,mbuild,mrc,mindvm,mrnpilot"
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages,package"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
@@ -129,6 +131,7 @@ A64_GROUPS=(
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
     "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
+    "aarch64: git, builds and portable programs|$A64 --suites mgit,mbuild,mrc,mindvm,mrnpilot"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"
     "aarch64: a release that loses the server, rolled back|$A64 --suites rollback"
     "aarch64: the updater and the modes|$A64 --suites updater,modes,bootkeys"

@@ -1,0 +1,34 @@
+# 000-ASR-0018 — Suites no group of the gate runs
+
+**Type:** tests (`tests/gate_suites_test.py`, `scripts/ci_local.sh`) · **Owner:** `ASR` · **Priority:** P2 · **Status:** in progress (2026-12-31): written, the group's runs to come · **Blocked by:** — · **Roadmap:** assurance · **Constitution:** MC-12.1, MC-12.2, MC-12.9
+
+## Problem
+
+`tests/qemu_smoke.py` has 106 named suites, and the gate's groups name them in `scripts/ci_local.sh`. Nothing compares the two lists. A suite its author ran once and put in no group is never run again, while the closed issue that cites it goes on citing it.
+
+Read from the sources of `main` 4e4c40a7b1, following which checks each suite calls (`sshd` runs within `tls`, `phone` within `tablet`), eleven suites are reached by no group:
+
+| Suites | |
+|---|---|
+| `mgit`, `mbuild`, `mrc` (650-DEV-0001, 0014, 0022), `mindvm` (105000-MVM-0001 to 0006), `mrnpilot` (404-MRN-0011, 0012) | nothing prevents a group: together a few minutes |
+| `effector-direct` (750-EFF-0046) | 18 minutes under TCG, 11 of them one file of 100 MiB |
+| `effector-live`, `ttsneural` | need a real server; a model that is not in the repository |
+| `latency`, `reef` | measurements, compared by a person |
+| `serialload` | loads the machine on purpose |
+
+## Plan
+
+1. `tests/gate_suites_test.py`, a host test: every suite is reached by a group, or stands in its list `BY_HAND` with the reason. A suite a group names that does not exist, and an entry of the list no longer true, fail as well.
+2. A group for the first five on each architecture, "git, builds and portable programs".
+
+`effector-direct` stays by hand here. A smaller file would bring it into a group: that is EFF's to choose.
+
+## Acceptance criteria
+
+- [x] The host test fails for a suite in no group, for a group's name with no suite and for a stale entry of the list (its own test), and passes on the tree.
+- [ ] The new group passes on x86 and on aarch64.
+- [ ] It runs in a round of the gate.
+
+## Related
+
+[500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.md)
