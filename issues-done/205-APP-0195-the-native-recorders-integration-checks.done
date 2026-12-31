@@ -1,6 +1,6 @@
-# 205-APP-0195 — The native recorder's integration checks: a minimal program's grants and lent memory, one camera for two clients, and a console and a window over the same state
+# 205-APP-0195 — The native recorder's integration checks: a minimal program's grants and lent memory, one camera for two clients, and a console and a window over the same state — done
 
-**Type:** tools (`libmind/`, checks and examples) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-31) · **Blocked by:** — (the board is reserved for the Linux demonstration; hardware checks through MOB in an agreed window) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, first two points; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`, checks and examples) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — (the board is reserved for the Linux demonstration; hardware checks through MOB in an agreed window) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, first two points; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,18 +18,18 @@ The external team's recorder port targets Linux today. It has a register-only tr
 2. **Lent memory, end to end.** An example pair of programs where one mints pages, lends them read-only to the other, the other reads, the owner takes them back, and when the owner dies the borrower's mapping goes and it says so. A QEMU check runs it.
 3. **One camera, two readers.** `video_gw` serves streams to its clients today. The check answers whether a second client gets the same camera's frames without opening the device again, and at what bound. If it cannot, that is a gap for DRV (`video_gw`) and KRN, recorded with the check that shows it.
 4. **Grants per worker.** For each of network, window, system information and camera: what the shell lends, to whom, and what a worker started by the recorder gets. The result is a table in the guide, checked in QEMU where the grant exists.
-5. **One state, two faces.** A console client and a window client of one small state service (`mind::tui` and a pixel window), and the supported way to choose the view at launch: a `data/` setting or an argument, as `wm.conf` does for the desktop ([000-APP-0178](../issues-done/000-APP-0178-wm-starts-by-itself-after-a-restart.done)). The grant and start-up persistence limits that turn up go to UPD.
+5. **One state, two faces.** A console client and a window client of one small state service (`mind::tui` and a pixel window), and the supported way to choose the view at launch: a `data/` setting or an argument, as `wm.conf` does for the desktop ([000-APP-0178](000-APP-0178-wm-starts-by-itself-after-a-restart.done)). The grant and start-up persistence limits that turn up go to UPD.
 6. **The system's counters and the storage choice** mapped to the interfaces a program can use (`sysinfo.wit`, the store). Missing ones are named.
 
 ## Acceptance criteria
 
-- The examples build for x86-64 and aarch64, each with a QEMU check:
+- [x] The examples build for x86-64 and aarch64, each with a QEMU check:
   - the minimal program and its refused grant;
   - the lent memory, the owner's death included;
   - the two faces of one state.
-- The camera-for-two answer: a QEMU check with the synthetic source, then MOB's on the board with a real camera. A gap becomes a request to the owning track.
-- A guide page (`docs/api`) for the port: what works, what is a gap and whose it is. Host, QEMU and board results are labelled apart (MC-12.1). Nothing planned is written as present (MC-12.3).
-- UPD told of the grant and persistence limits found.
+- [x] The camera-for-two answer: a QEMU check with the synthetic source, then MOB's on the board with a real camera. A gap becomes a request to the owning track.
+- [x] A guide page (`docs/api`) for the port: what works, what is a gap and whose it is. Host, QEMU and board results are labelled apart (MC-12.1). Nothing planned is written as present (MC-12.3).
+- [x] UPD told of the grant and persistence limits found.
 
 ## Progress
 
@@ -50,7 +50,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - lent again, the owner is killed.
 
   `tests/lend_host.rs` passes 4 of 4.
-- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
+- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.done) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
 - **QEMU (TCG, no KVM) in this session's container, x86-64, 4 CPUs.** The shell suite passed whole, with `skeleton_check` and `lend_check`:
   - `skeleton 2` from the user: both clocks, the system information answering, the network refused by the policy broker (`NoPolicy`), the camera lent, two ticks and its end;
   - `data/skeleton.msh`: nothing lent;
@@ -77,8 +77,8 @@ The external team's recorder port targets Linux today. It has a register-only tr
 **2026-12-16, step 3 (one camera, two readers): answered from the code and a check that exists. No new check yet.**
 
 - **Across programs, a second reader is refused today.** `video_gw` admits one owner per camera. `admit` in `video_gw/src/choices.rs` returns `Busy` while another task holds the camera, and `mind:video@1.2.0`'s `open` says the same. The `cameras` suite already shows it with the synthetic cameras on x86 QEMU (`cameras_suite` in `tests/qemu_smoke.py`): beside a running `videostub 0 15`, a second `videostub 0 1` gets "Busy". The gate runs that suite in its "keys, shell, tools" group. So the bound is one reader per camera; no second program gets the frames without the owner's help.
-- **Within one program it is covered.** The pixel window ([205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
-- **The gap is DRV's.** It is taken as [205-DRV-0166](../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
+- **Within one program it is covered.** The pixel window ([205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
+- **The gap is DRV's.** It is taken as [205-DRV-0166](205-DRV-0166-a-second-reader-of-one-camera.done), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
 - **Still to do for step 3:** the check of two readers once DRV gives a form, first in QEMU with the synthetic source, then MOB's check on the board.
 
 **2026-12-16, steps 4 and 5 (grants passed on, and one state with two faces): written, and checked on x86 QEMU in part.**
@@ -137,7 +137,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
 
 **2026-12-31, step 3 (one camera, two readers): `camera` and `pixwin` follow a camera that another program holds.**
 
-- DRV's `video.wit` 1.3 `follow` ([205-DRV-0166](../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)) is in `main` since round 263.
+- DRV's `video.wit` 1.3 `follow` ([205-DRV-0166](205-DRV-0166-a-second-reader-of-one-camera.done)) is in `main` since round 263.
 - **`pixwin -c n`**, the view: `open` answers `busy`, so it follows, at the owner's size and rate, and ends with the stream.
 - **`camera`**, the application and the command line: the same, and it goes on after the owner. A video or a recording taken beside it ends whole when the owner's stream ends. The application then looks for the owner's next stream for 2 s, so that it does not take the camera from a recorder that closes it to change its size, and only then opens the camera itself.
 - **The check:** `cameras_beside_check` in the `cameras` suite, with the synthetic cameras:
@@ -147,10 +147,31 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - beside another recording, `pixwin`'s window in `wm` shows the pattern;
   - both recordings keep their rate.
 - **QEMU** (TCG, x86-64, 4 CPUs, this session's container, 2026-12-31): the suite `cameras` passed whole, this check with it. Beside 250 frames recorded came a still of the same stream (frame 19) and a recording of its 206 frames. AArch64 not run.
-- **Still to do for step 3:** a real camera with these two programs on a board, MOB's. DRV's run of 2026-12-30 on the A733 had two readers of a real camera, both its test program.
+
+**2026-12-31, step 3 on a board: the same two programs with real cameras, by DRV.**
+
+- **What ran:** d9bb19db6f of this branch merged into DRV's `claude/205-DRV-0186-the-a733s-video-engine-decodes-jpeg`, on the A733 (Orange Pi 4 Pro), 13:16 to 13:25 UTC. Camera 1 is a bulk one, camera 2 an isochronous one.
+- **The recording keeps its rate:** `camera -c 1 -z 640x480 -r 15 -t 8` made 120 pictures alone and 121 with a window beside it. The longest wait between two reads was 86 ms alone and 78 ms beside. No picture was broken.
+- **The second program follows:** beside a running `camera -t`, a still that asked for 320x240 came at the owner's 640x480, and `camera -t 40` recorded and ended with the owner, on both cameras. `pixwin` in `wm` followed camera 1 at 15 pictures a second; it was not tried on camera 2.
+- **With a still and a second recording beside it** the owner got what it asked for: 60 pictures in 12 s at 5 a second on camera 1, 24 in 12 s at 2 on camera 2.
+- These are the log's lines and counts. No person looked at the window's picture. The account is DRV's message `APP/2026-12-31T1326Z-DRV-a-shared-camera-on-the-a733.md` on `internal-dev-messages`.
+
+## Resolution
+
+**For a port:** [docs/api/native-port.md](../docs/api/native-port.md) says what a native program can rely on, what is a gap and whose it is. `skeleton`, `lend` and `faces` are its examples. `camera` and `pixwin` show how to read a camera that another program holds.
+
+**Tested,** each on its own configuration, with the details above:
+
+- the shell suite with `skeleton_check`, `lend_check` and `faces_check`: QEMU, x86-64 and aarch64, on the maintainer's i9 at aac98df42; x86-64 again in this session's container on 2026-12-31;
+- `cameras_beside_check` with the synthetic cameras: QEMU, x86-64 only;
+- the same two programs with two real cameras: the A733, by DRV.
+
+**Not run:** the check of a followed camera on aarch64 in QEMU; the network passed on to a second program where the policy grants it; a worker thread that holds a grant; `faces`' window face shown by `wm`.
+
+**Known limits:** every stop of a program is a kill without notice. Counters and storage that are missing are listed in the guide with their owners.
 
 ## Related
 
-- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done): the same request's other parts.
-- MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
-- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0196](205-APP-0196-the-recorders-media-path.done): the same request's other parts.
+- MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](../issues/requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
+- [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md).

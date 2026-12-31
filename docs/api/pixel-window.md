@@ -76,5 +76,5 @@ These are QEMU and host results, on the configurations those runs name (MC-12.1)
 
 ## What it does not do yet
 
-- **The camera path is checked in QEMU beside a recorder only:** the `cameras` suite's `cameras_beside_check` ([205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)) runs `pixwin -c 0` in `wm` while `camera` records the same synthetic camera. pixwin then follows that stream (`video.wit` 1.3 `follow`, [205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)) at the recorder's size and rate, and ends with it. A camera that pixwin opens itself is not checked.
+- **The camera path is checked in QEMU beside a recorder only:** the `cameras` suite's `cameras_beside_check` ([205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done)) runs `pixwin -c 0` in `wm` while `camera` records the same synthetic camera. pixwin then follows that stream (`video.wit` 1.3 `follow`, [205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)) at the recorder's size and rate, and ends with it. A camera that pixwin opens itself is not checked.
 - **No damage rectangles.** Every refresh redraws the whole view and says so (`Surface::changed(None)`). A port that moves only a small part of the picture can name the rectangle instead.
