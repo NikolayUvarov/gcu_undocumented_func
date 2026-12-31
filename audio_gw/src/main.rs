@@ -282,6 +282,8 @@ impl sunxi_codec::Front for Fifos {
 const SLOT_CODEC_BUS: usize = SLOT_PRIV; // init's a733_audio::BUS_SLOT
 const CODEC_CALL_MS: u32 = 100;
 struct CodecBus;
+// Its fields are only printed.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 enum BusFault { Service(Error), Transfer(mind::idl::i2c::Error), Short }
 impl CodecBus {
