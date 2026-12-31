@@ -20,7 +20,7 @@
 
 ## Acceptance criteria
 
-- [ ] `svc start` of a service that runs still says so, and `run rtc &` too (`services`, x86-64 and aarch64). x86-64: "x86: services, storage, audio" passed on acc-1, 2026-12-31, at 26615a7a48, a trial tree of `main` with that day's landing requests and this change at 9b7a21c516. aarch64's comes with the gate.
+- [ ] `svc start` of a service that runs still says so, and `run rtc &` too (`services`, x86-64 and aarch64). x86-64: "x86: services, storage, audio" passed on acc-1, 2026-12-31, at 26615a7a48, a trial tree of `main` with that day's landing requests and this change at 9b7a21c516. No aarch64 group of the gate has `services`, so that run is still to be made.
 - [x] The second count in `monitors_check`: the first count was made wrong by hand, and the check went on after its second one (QEMU, x86-64, this session's container, 2026-12-31).
 - [ ] A device that does not stop: seen on a board, or in a test that can make one. QEMU's devices all stop.
 - [ ] The script's new QEMU on the machines with Ubuntu 22.04 (acc-1, acc-2, x32-128), which the maintainer runs as root.
