@@ -8,7 +8,8 @@ use mind::ipc::{self, Endpoint};
 use mind::mem::Pages;
 use super::trust::Trust;
 
-pub struct Engine { client: Endpoint, data: Pages, limits: picture::Limits }
+/// `held`: what it takes, and as many bytes to lend it a frame in, asked for with the first frame: init starts it when it will.
+pub struct Engine { client: Endpoint, held: Option<(picture::Limits, Pages)> }
 
 // Lends `pages` for one call, to be read only or written too, and takes them back.
 fn lend<T>(pages: &Pages, writable: bool, call: impl FnOnce(usize) -> mind::Result<T>) -> mind::Result<T> {
@@ -20,21 +21,25 @@ fn lend<T>(pages: &Pages, writable: bool, call: impl FnOnce(usize) -> mind::Resu
 }
 
 impl Engine {
-    /// The decoder behind `client`, when it answers.
-    pub fn new(client: Endpoint) -> Option<Engine> {
-        let limits = match picture::limits(client) { Ok(Ok(l)) => l, other => { mind::println!("[VIDEO] THE VIDEO ENGINE IS NOT USED: {:?}", other); return None } };
-        let data = Pages::new(limits.bytes as usize)?;
-        mind::println!("[VIDEO] MJPEG DECODED BY THE VIDEO ENGINE, UP TO {}X{}", limits.width, limits.height);
-        Some(Engine { client, data, limits })
+    pub fn new(client: Endpoint) -> Engine { Engine { client, held: None } }
+
+    fn ready(&mut self) -> Option<&mut (picture::Limits, Pages)> {
+        if self.held.is_none() {
+            let Ok(Ok(limits)) = picture::limits(self.client) else { return None };
+            self.held = Some((limits, Pages::new(limits.bytes as usize)?));
+            mind::println!("[VIDEO] MJPEG GOES TO THE VIDEO ENGINE, UP TO {}X{}", limits.width, limits.height);
+        }
+        self.held.as_mut()
     }
 
     /// Starts on `jpeg`, a frame of `size`; whether it did.
     pub fn start(&mut self, jpeg: &[u8], size: (usize, usize), trust: &mut Trust) -> bool {
         if !trust.asks() { return false; }
-        if jpeg.len() > self.limits.bytes as usize || size.0 > self.limits.width as usize || size.1 > self.limits.height as usize { trust.never("PAST ITS LIMITS"); return false; }
-        self.data.as_mut_slice()[..jpeg.len()].copy_from_slice(jpeg);
-        let (client, bytes) = (self.client, jpeg.len() as u32);
-        match lend(&self.data, false, |slot| picture::start(client, bytes, slot)) {
+        let client = self.client;
+        let Some((limits, data)) = self.ready() else { trust.failed(); return false };
+        if jpeg.len() > limits.bytes as usize || size.0 > limits.width as usize || size.1 > limits.height as usize { trust.never("PAST ITS LIMITS"); return false; }
+        data.as_mut_slice()[..jpeg.len()].copy_from_slice(jpeg);
+        match lend(data, false, |slot| picture::start(client, jpeg.len() as u32, slot)) {
             Ok(Ok(_)) => true,
             Ok(Err(Error::Unsupported)) => { trust.never("NOT A PICTURE IT DECODES"); false }
             _ => { trust.failed(); false }

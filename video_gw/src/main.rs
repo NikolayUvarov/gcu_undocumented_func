@@ -842,7 +842,7 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let patterns = synthetic();
     let host = if mind::dev::cap_info(SLOT_DEV1).0 == CAP_KIND_ENDPOINT { Host::with_buffer(USB, USB_BUFFER).ok() } else { None };
-    let engine = if mind::dev::cap_info(mind::nodes::SLOT_PICTURE).0 == CAP_KIND_ENDPOINT { engine::Engine::new(PICTURE) } else { None };
+    let engine = if mind::dev::cap_info(mind::nodes::SLOT_PICTURE).0 == CAP_KIND_ENDPOINT { Some(engine::Engine::new(PICTURE)) } else { None };
     let mut usb = Usb { host, cameras: Vec::new(), looked: 0, engine };
     usb.look();
     if patterns > 0 { mind::println!("[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk{}", if patterns > 1 { ", TWO PATTERNS" } else { "" }); }
