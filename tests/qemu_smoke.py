@@ -35969,6 +35969,76 @@ def store_partition_disk_check(args, disk):
 GPT_ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"  # EFI system partition: another system's
 
 
+def nvme_order(trace, since=0):
+    """What a trace of QEMU's NVMe controller and PCI configuration shows after byte `since`, in its order: `master` and
+    `no master` for each write of the controller's Command register, `stopped` for CC.EN 0 taken, `ready` for its start."""
+    events = []
+    for line in trace.read_text(errors="replace")[since:].splitlines():
+        if "pci_nvme_mmio_stopped" in line:
+            events.append("stopped")
+        elif "pci_nvme_mmio_start_success" in line:
+            events.append("ready")
+        elif command := re.search(r"pci_cfg_write nvme \S+ @0x4 <- (0x[0-9a-f]+)", line):
+            events.append("master" if int(command[1], 16) & 4 else "no master")
+    return events
+
+
+def nvme_restart_check(args):
+    """205-KRN-0449: `nvme` started again with the boot volume on its disk: restarted by `svc` twice, then killed, which
+    init answers by itself. After each the disk is read and written again with no restart of the machine. QEMU's trace of
+    the controller and of its Command register shows the order at the first start and at each later one: the controller
+    is stopped before it may master, and is made ready after that; it never masters with the queues of the driver before."""
+    if not raw_tools():
+        print("SKIP: nvmeagain needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    one = copy.copy(args)
+    one.disk = "nvme"
+    # A real FAT volume: a disk QEMU makes of a directory may read otherwise after a restart, and is then another medium (205-DRV-0163).
+    with tempfile.TemporaryDirectory(prefix="smoke-nvme-again-", dir=ROOT / IMAGE) as temp:
+        trace = Path(temp) / "trace"
+        image, _, _ = raw_fat_image(Path(temp), extra={"data/again.txt": b"written before\n"})
+        vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-D", str(trace), "-trace", "pci_cfg_write", "-trace", "pci_nvme_mmio_stopped", "-trace", "pci_nvme_mmio_start_success"])
+
+        def checked(events, what, running):
+            """One start: init's `no master`, and after it no `master` while the controller runs, then `ready`. `running`:
+            the controller before `events`. Firmware may drive it first and may leave it stopped (AAVMF) or not (OVMF)."""
+            at = len(events) - 1 - events[::-1].index("no master")
+            for i, event in enumerate(events):
+                assert not (i > at and event == "master" and running), (what, events)
+                running = {"ready": True, "stopped": False}.get(event, running)
+            assert events[-2:] == ["master", "ready"], (what, events)
+
+        def driver():
+            row = re.search(r"^(\d+) nvme ", vm.command("ps", raw=True), re.M)
+            return int(row[1]) if row else None
+
+        try:
+            require(vm.service_logs("nvme", "NAMESPACE 1:"), "[NVME] NAMESPACE 1: ")
+            checked(nvme_order(trace), "the first start", running=False)
+            for turn, how in enumerate(("svc restart", "svc restart", "kill"), 1):
+                pid, since = driver(), len(trace.read_text(errors="replace"))
+                if how == "kill":
+                    vm.command(f"kill {pid}", raw=True)
+                    deadline = time.monotonic() + 60
+                    while driver() in (None, pid):
+                        assert time.monotonic() < deadline, vm.command("dmesg -s init", raw=True)[-1500:]
+                        time.sleep(.5)
+                else:
+                    require(vm.command("svc restart nvme", timeout=60), "nvme restarted: PID")
+                require(vm.command("cat data/again.txt", timeout=60), "written before" if turn == 1 else f"written after {turn - 1}")
+                require(vm.command(f"write data/again.txt written after {turn}", timeout=60), "WROTE 16 BYTES")
+                require(vm.command("cat data/again.txt", timeout=60), f"written after {turn}")
+                checked(nvme_order(trace, since), f"{how}, turn {turn}", running=True)
+            log = vm.command("dmesg -s nvme", raw=True)
+            assert "DID NOT STOP" not in log and "DID NOT LET" not in log, log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-nvme-again-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: nvme started again (205-KRN-0449): restarted twice by svc and once by init after a kill, the boot volume on its disk "
+          "read and written after each; at every start the controller was let master only once it had stopped, then made ready", flush=True)
+
+
 def second_nvme_check(args, disk):
     """213-DRV-0060, 213-KRN-0282: a second NVMe controller whose disk is another system's, as the Ryzen's Netac with
     Ubuntu; init gives nvme#1 to no other service. Machine 1 boots from the first NVMe disk, the second holding a GPT
@@ -37546,6 +37616,9 @@ def main():
                 continue
             if suite == "agent":  # `agent` TUI, wm window, headless and session loop against tests/llm_stub.py (260-AGT-0003)
                 agent_check(args, disk)
+                continue
+            if suite == "nvmeagain":  # the driver of the boot disk started again (205-KRN-0449)
+                nvme_restart_check(args)
                 continue
             if suite == "nvme2":  # two NVMe disks, the second another system's, read-only (213-DRV-0060, 213-KRN-0282)
                 second_nvme_check(args, disk)
