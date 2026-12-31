@@ -23,6 +23,10 @@
 // NO SECRETS CLIENT when the loader gave it none (a run by a path). On the same client (keystore.wit 1.6, 308-NET-0055):
 // key-state prints whether keystore holds the device key; unlock and passphrase-set try the passphrase's calls with a
 // fixed word of their own, never one from the command line, which a client without the passphrase's badge is refused.
+// Its own keys there (keystore.wit 1.10, 261-NET-0143), KIND being ed25519 or x25519 and bytes given in hex:
+// own-key-create:NAME:KIND, own-key-import:NAME:KIND:SECRET (a test's published key: a command line is no place for
+// another), own-keys, own-key-delete:NAME, own-key-sign:NAME:DIGEST, own-key-agree:NAME:EPHEMERAL[:PARAMETERS], and
+// own-key-spend:NAME:N, which asks for N signatures and says how many were made before the first refusal.
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_NET, SLOT_NETWORK, SLOT_SECRETS, SLOT_WIFI};
 use mind::idl::{keystore, net, socket, wifi};
 use mind::ipc::Endpoint;
@@ -348,6 +352,72 @@ fn listen(port: u16, seconds: u32) -> mind::sys::Result<Result<(), socket::Error
     Ok(result)
 }
 
+// The bytes of `text`, two hex digits each: their number, None for more than `out` holds or for other text.
+fn bytes(text: &str, out: &mut [u8]) -> Option<usize> {
+    if text.len() % 2 != 0 || text.len() / 2 > out.len() || !text.is_ascii() { return None; }
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) { *byte = u8::from_str_radix(core::str::from_utf8(pair).ok()?, 16).ok()?; }
+    Some(text.len() / 2)
+}
+
+fn hex(bytes: &[u8]) -> FixedBuf<160> {
+    let mut text = FixedBuf::new();
+    let _ = text.write_str(" ");
+    for byte in bytes { let _ = write!(text, "{:02x}", byte); }
+    text
+}
+
+// One check of the program's own keys: true when `word` is one.
+fn own_key(word: &str) -> bool {
+    let (call, rest) = word.split_once(':').unwrap_or((word, ""));
+    if !matches!(call, "own-key-create" | "own-key-import" | "own-keys" | "own-key-delete" | "own-key-sign" | "own-key-agree" | "own-key-spend") { return false; }
+    if mind::dev::cap_info(SLOT_SECRETS).0 != CAP_KIND_ENDPOINT { mind::println!("NETCHECK {} NO SECRETS CLIENT", word); return true; }
+    let (keys, mut parts) = (Endpoint(SLOT_SECRETS), rest.split(':'));
+    let (name, second, third) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let shown = |result: mind::sys::Result<Result<FixedBuf<160>, keystore::Error>>| match result {
+        Ok(Ok(text)) => mind::println!("NETCHECK {} OK{}", word, text.as_str()),
+        Ok(Err(error)) => mind::println!("NETCHECK {} {:?}", word, error),
+        Err(error) => mind::println!("NETCHECK {} {:?}", word, error),
+    };
+    let kind = match second { "ed25519" => Some(keystore::OwnKeyKind::Ed25519), "x25519" => Some(keystore::OwnKeyKind::X25519), _ => None };
+    let (mut a, mut b) = ([0u8; 80], [0u8; 80]);
+    match (call, kind) {
+        ("own-key-create", Some(kind)) => shown(keystore::own_key_create(keys, name, kind).map(|r| r.map(|public| hex(public.as_slice())))),
+        ("own-key-import", Some(kind)) => {
+            let Some(n) = bytes(third, &mut a[..32]) else { mind::println!("NETCHECK {} NOT HEX", word); return true };
+            shown(keystore::own_key_import(keys, name, kind, &a[..n]).map(|r| r.map(|public| hex(public.as_slice()))));
+        }
+        ("own-key-delete", _) => shown(keystore::own_key_delete(keys, name).map(|r| r.map(|gone| { let mut t = FixedBuf::new(); let _ = write!(t, " {}", gone); t }))),
+        ("own-key-sign", _) => {
+            let Some(n) = bytes(second, &mut a) else { mind::println!("NETCHECK {} NOT HEX", word); return true };
+            let result = keystore::own_key_sign(keys, name, keystore::SignedData::OpenpgpDigest, &a[..n], &mut b);
+            shown(result.map(|r| r.map(|n| hex(&b[..n]))));
+        }
+        ("own-key-agree", _) => {
+            let (Some(n), Some(m)) = (bytes(second, &mut a[..32]), bytes(third, &mut b)) else { mind::println!("NETCHECK {} NOT HEX", word); return true };
+            let form = if m == 0 { keystore::Agreement::OpenpgpX25519 } else { keystore::Agreement::OpenpgpEcdh };
+            shown(keystore::own_key_agree(keys, name, form, &a[..n], &b[..m]).map(|r| r.map(|key| hex(key.as_slice()))));
+        }
+        ("own-key-spend", _) => {
+            let mut made = 0u32;
+            let refused = loop {
+                if made >= second.parse().unwrap_or(0) { break None; }
+                match keystore::own_key_sign(keys, name, keystore::SignedData::OpenpgpDigest, &[7; 32], &mut b) { Ok(Ok(_)) => made += 1, Ok(Err(error)) => break Some(error), Err(_) => break Some(keystore::Error::Denied) }
+            };
+            mind::println!("NETCHECK {} MADE {} THEN {:?}", word, made, refused);
+        }
+        ("own-keys", _) => match keystore::own_key_list(keys) {
+            Ok(Ok(list)) => {
+                for key in list.as_slice() { mind::println!("NETCHECK OWN KEY {} {:?}{}", key.name.as_str(), key.kind, hex(key.public.as_slice()).as_str()); }
+                mind::println!("NETCHECK {} OK {}", word, list.len());
+            }
+            Ok(Err(error)) => mind::println!("NETCHECK {} {:?}", word, error),
+            Err(error) => mind::println!("NETCHECK {} {:?}", word, error),
+        },
+        _ => mind::println!("NETCHECK {} NO KIND", word),
+    }
+    true
+}
+
 // One check of the program's own secrets: true when `word` is one.
 fn secret(word: &str) -> bool {
     let (kind, rest) = word.split_once(':').unwrap_or((word, ""));
@@ -400,5 +470,5 @@ fn wipe(bytes: &mut [u8]) { for byte in bytes.iter_mut() { unsafe { core::ptr::w
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("netcheck — tries network access with the grant the policy broker gave it, one line per check.\nUsage: netcheck <check>...   tcp:A.B.C.D:PORT  udp:A.B.C.D:PORT  ping:A.B.C.D  dns:NAME  hold:A.B.C.D:PORT:SECONDS  open:A.B.C.D:PORT  sockets  cards  card  sessions  echo:A.B.C.D:SIZE:HEX  ask:HOST:PORT:SECONDS  listen:PORT:SECONDS  wifi\nIts own secrets in keystore: secret-put:NAME:FILE  secret-get:NAME (length and SHA-256 only)  secret-delete:NAME  secrets\nThe device key's state and the passphrase's calls, with a fixed word: key-state  unlock  passphrase-set");
-    for word in mind::process::args_str().split_whitespace() { if !secret(word) { report(word, check(word)); } }
+    for word in mind::process::args_str().split_whitespace() { if !own_key(word) && !secret(word) { report(word, check(word)); } }
 }

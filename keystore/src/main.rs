@@ -10,7 +10,7 @@
 // service) for TLS, a client's and (1.7) a server's, to the SSH service's badge for SSH logins (1.2) and to the SSH
 // server's for its key exchanges (1.8), only for data
 // of the form the purpose names, and within each one's budget (per boot; a TLS server's, a minute); the Wi-Fi station's remembered networks (1.1, wifi.rs), a PMK for a FullMAC radio's join (1.9) and its country (1.3) only to the station's badge;
-// each program's secrets (1.4, secrets.rs) only to the client the loader got for that program, and the block store's own
+// each program's secrets (1.4, secrets.rs) and its own keys (1.10, own_keys.rs) only to the client the loader got for that program, and the block store's own
 // (1.5) only to the client init badged for it; `key-state` to anyone, `unlock` and `passphrase-set` only to the
 // passphrase's badge (1.6). Holds: an RTC client (slot 2) for the certificate's start
 // date, a VFS client with its own badge (slot 3) for `system/keystore`, the TPM service's client with the seal badge
@@ -22,6 +22,7 @@ extern crate alloc;
 mod certificate;
 mod form;
 mod lock;
+mod own_keys;
 mod secret_file;
 mod secrets;
 mod stored;
@@ -45,7 +46,7 @@ const HOST_BUDGET: u32 = 60; // SSH host signatures a minute (1.8): one each key
 const MINUTE_MS: usize = 60_000;
 
 struct Keys {
-    key: Option<SigningKey>, certificate: Vec<u8>, usage: Usage, ssh_logins: u32, wifi: Option<wifi::Wifi>, secrets: secrets::Clients,
+    key: Option<SigningKey>, certificate: Vec<u8>, usage: Usage, ssh_logins: u32, wifi: Option<wifi::Wifi>, secrets: secrets::Clients, own: own_keys::Used,
     // The TLS server and SSH host signatures of the minute that started at `minute` (1.7, 1.8).
     served: u32, hosted: u32, minute: usize,
     // The device key sealed under a passphrase (1.6); whether a TPM seals it instead; the certificate's serial.
@@ -74,7 +75,7 @@ impl Keys {
     fn new(trial: bool, release: &[u8; 32]) -> Self {
         if trial { mind::println!("[KEYSTORE] THE BOOT IS ON TRIAL: NOTHING IN {} THE SLOT BEFORE READS IS WRITTEN, MOVED OR REMOVED UNTIL A BOOT NOT ON TRIAL", stored::DIR); }
         let mut keys = Self { key: None, certificate: Vec::new(), usage: Usage { signatures: 0, budget: BUDGET, refused: 0 }, ssh_logins: 0, wifi: None, served: 0, hosted: 0, minute: mind::time::uptime_ms(),
-                              secrets: secrets::Clients::new(), lock: lock::Lock::new(), tpm: tpm(), serial: [0; 16], trial, kept: false, release: *release, awaiting: false, next_try: 0 };
+                              secrets: secrets::Clients::new(), own: own_keys::Used::default(), lock: lock::Lock::new(), tpm: tpm(), serial: [0; 16], trial, kept: false, release: *release, awaiting: false, next_try: 0 };
         // Without the random source no key is made or used: the service fails closed, as the TLS service does.
         if !random(&mut keys.serial) { return keys; }
         let mut seed = [0u8; 32];
@@ -152,6 +153,17 @@ impl Keys {
         let mut seed = self.key.as_ref().map(SigningKey::to_bytes).ok_or(Error::NoKey)?;
         let result = f(&seed, &owner);
         stored::wipe(&mut seed);
+        result
+    }
+
+    // The caller's own keys (1.10), as `secret` its secrets: a program's secrets client alone, and what it used this minute.
+    fn own<T>(&mut self, badge: u16, pid: u64, f: impl FnOnce(&[u8; 32], &mut own_keys::Used, &secrets::Owner) -> Result<T, Error>) -> Result<T, Error> {
+        let mut used = core::mem::take(&mut self.own);
+        let result = self.secret(badge, pid, |seed, owner| match owner.own_keys() {
+            Some(owner) => f(seed, &mut used, &owner),
+            None => { mind::println!("[KEYSTORE] REFUSED OWN KEYS FOR PID {}: {} HAS NONE", pid, owner); Err(Error::Denied) }
+        });
+        self.own = used;
         result
     }
 
@@ -483,6 +495,36 @@ fn main(info: &'static BootInfo) {
                 let mut list = List::default();
                 let result = keys.secret(request.badge, request.sender, |seed, owner| secrets::list(seed, owner, &mut list));
                 keystore::reply_secret_list(call, result.map(|_| list.as_slice()))
+            }
+            // A program's own keys (1.10), on its secrets client: a private part comes in once and never leaves.
+            Ok((keystore::Request::OwnKeyCreate { name, kind }, call)) => {
+                let public = keys.own(request.badge, request.sender, |seed, _, owner| own_keys::create(seed, owner, request.sender, name.as_str(), kind));
+                keystore::reply_own_key_create(call, public.as_ref().map(|p| &p[..]).map_err(|e| *e))
+            }
+            Ok((keystore::Request::OwnKeyImport { name, kind, ref mut secret }, call)) => {
+                carried = true;
+                let public = keys.own(request.badge, request.sender, |seed, _, owner| own_keys::import(seed, owner, request.sender, name.as_str(), kind, secret.as_slice()));
+                stored::wipe_list(secret);
+                keystore::reply_own_key_import(call, public.as_ref().map(|p| &p[..]).map_err(|e| *e))
+            }
+            Ok((keystore::Request::OwnKeyList, call)) => {
+                let mut list = List::default();
+                let result = keys.own(request.badge, request.sender, |seed, _, owner| own_keys::list(seed, owner, &mut list));
+                keystore::reply_own_key_list(call, result.map(|_| list.as_slice()))
+            }
+            Ok((keystore::Request::OwnKeyDelete { name }, call)) => {
+                let result = keys.own(request.badge, request.sender, |seed, _, owner| own_keys::delete(seed, owner, request.sender, name.as_str()));
+                keystore::reply_own_key_delete(call, result)
+            }
+            Ok((keystore::Request::OwnKeySign { name, data, digest }, call)) => {
+                let signature = keys.own(request.badge, request.sender, |seed, used, owner| own_keys::sign(seed, used, owner, request.sender, name.as_str(), data, digest));
+                keystore::reply_own_key_sign(call, signature.as_ref().map(|s| &s[..]).map_err(|e| *e))
+            }
+            Ok((keystore::Request::OwnKeyAgree { name, form, ephemeral, parameters }, call)) => {
+                let mut result = keys.own(request.badge, request.sender, |seed, used, owner| own_keys::agree(seed, used, owner, request.sender, name.as_str(), form, ephemeral.as_slice(), parameters));
+                let reply = keystore::reply_own_key_agree(call, result.as_ref().map(|k| &k[..]).map_err(|e| *e));
+                if let Ok(key) = result.as_mut() { stored::wipe(key); }
+                reply
             }
             // The device key's state, to anyone, at once (1.6).
             Ok((keystore::Request::KeyState, call)) => keystore::reply_key_state(call, Ok(keys.state())),
