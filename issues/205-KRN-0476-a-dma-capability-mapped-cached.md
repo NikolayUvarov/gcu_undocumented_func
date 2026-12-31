@@ -1,6 +1,6 @@
 # 205-KRN-0476 — A DMA region mapped cached, and a call that keeps the CPU and the device in step
 
-**Type:** kernel, ABI · **Owner:** `KRN`; written by `DRV` at KRN's word (2026-12-31), KRN reviews · **Priority:** P2 · **Status:** in progress (2026-12-31): written; the board's part is left · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-3.3, MC-12.4, MC-12.7
+**Type:** kernel, ABI · **Owner:** `KRN`; written by `DRV` at KRN's word (2026-12-31), KRN reviews · **Priority:** P2 · **Status:** in progress (2026-12-31): written and shown on the A733; the whole suites are left · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-3.3, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -29,10 +29,29 @@ DRV asked for it on 2026-12-31 for [205-DRV-0186](205-DRV-0186-the-a733s-video-e
 - [x] On the host: only a mapping made with the flag is found, only within its bounds, and not after its capability was revoked (`tests/runtime.rs`).
 - [ ] In QEMU on x86 and aarch64: the flag refused for registers, memory, an empty slot and beside other flags; the call refused for the plain mapping, memory of the caller's own, its image, registers, a range that leaves the mapping, no bytes, more than 256 KiB, another direction, and once the mapping is gone.
   The first run (aarch64, f5df67e8e7, 2026-12-31) had each of these as it should be and failed all the same: `tests/dma_stub` answered none of `usb_host`'s callers, `usb_storage` waited for its claim, `vfs_server` for `usb_storage`, and the machine never reached its prompt. The stub now answers as a host with nothing plugged in.
-- [ ] On the A733: the engine's pictures as `mind::jpegdec`'s through the cached pool, and as the control the same with the drops left out, which must differ. QEMU's processors have no caches, so its suites say nothing of this (MC-12.1).
-- [ ] The time of a picture on the A733 before and after.
+- [x] On the A733: the engine's pictures as `mind::jpegdec`'s through the cached pool, and as the control the same with the drops left out, which must differ. QEMU's processors have no caches, so its suites say nothing of this (MC-12.1). Images AR, AT, AS and AU, [below](#on-the-a733-2026-12-31).
+- [x] The time of a picture on the A733 before and after: 1280×720 as pixels in about 12 ms with the cached pool, 22 to 24 ms without it (image AP).
 - [ ] The whole suites on both architectures.
 - [x] `docs/api` and `docs/profile` name the flag, the call and who may use them.
+
+## On the A733, 2026-12-31
+
+Bench builds of this branch on the Orange Pi 4 Pro (six Cortex-A55, two Cortex-A76), the clocks as `init` leaves them; the rows AR, AT, AS and AU of [the board's page](../docs/boards/orangepi4pro-a733-bringup.md).
+
+**The pictures.** Pictures of four USB cameras, every second to every fifteenth, were decoded in software too. 3108 pictures were compared. 3107 of them part from the software's by at most 3 of 255 in any colour. One, of image AT (camera 0, 1280 by 720, 213 752 bytes), parts by at most 36 on 325 869 of its 921 600 dots, and the software decoder found no fault in its data. Image AU then took the same camera alone for five times a minute and compared every second picture, 1331 in all, with its tables changing from picture to picture; none parted by more than 3, so the engine's second try on a picture that parts, which the image was made to log, was never needed. The cause of the one is not known: neither the engine nor the picture's data is cleared.
+
+**The control.** Every 16th picture was started without its drop and read once before the drop after it. Of 28 800 cache lines of a picture, some then read otherwise than after the drop in 129 of 154 such pictures, at most 297 lines in one. So the CPU does hold old lines of the pool, and `from_device` takes them away. An earlier control (AR) saw none and could not have: `start` had dropped the region as well.
+
+**How long one call holds the scheduler's lock** (KRN's question of 2026-12-31): 256 KiB, the most there is, 200 calls by each of eight threads, one after another. Microseconds; the median is of all threads on that kind of core.
+
+| Range | Cortex-A55: least, median, 95% | Cortex-A76: least, median, 95% |
+|---|---|---|
+| to the device, every line dirty | 34, 35 to 39, 36 to 99 | 40, 42, 43 to 58 |
+| from the device, every line dirty | 34, 35 to 38, 37 to 262 | 33, 34, 34 to 61 |
+| to the device, no line dirty | 24, 26 to 29, 29 to 66 | 14, 15, 19 to 39 |
+| from the device, no line dirty | 18, 18 to 21, 20 to 58 | 9, 9, 11 to 36 |
+
+The longest single calls were 0.1 to 10.5 ms. They hold what else happened between two readings of the clock, the wait for the lock and other programs' turns, so they are no measure of the call itself.
 
 ## Related
 

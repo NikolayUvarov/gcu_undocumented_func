@@ -71,8 +71,9 @@ its line SPI 49 and a 5 MiB pool below 4 GiB; `video_gw` is its one client. The
 engine reaches any physical address its registers name, so the service is in the
 TCB for memory and no isolation from it is claimed ([tcb.md](tcb.md)). A picture
 in work is never cut short: a reset under one hung the whole board under Linux
-(2026-12-31). The start by `init` and the stop under a stream have model tests
-only so far; on the board the engine ran from a bench build (image AP).
+(2026-12-31). On the board (images AR and AS, bench builds, 2026-12-31) `init`
+started the service, and 1076 kills under four cameras' streams, 153 of them with
+a picture in work and two with one taken for stuck, hung nothing.
 
 The A733's Wi-Fi (205-KRN-0400, 205-DRV-0141): `init` starts `aic8800` only on the
 Orange Pi 4 Pro's exact SDC1 tuple and with the radio's two rails read on at

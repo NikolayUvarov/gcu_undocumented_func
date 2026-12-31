@@ -1,6 +1,6 @@
 # 205-KRN-0477 — The A733's video engine from `init`
 
-**Type:** init (aarch64), handoff · **Owner:** `KRN`; written by `DRV` at KRN's word (2026-12-31), KRN reviews · **Priority:** P2 · **Status:** in progress (2026-12-31): written; the board's part is left · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-3.1, MC-3.3, MC-3.12, MC-12.3, MC-12.4
+**Type:** init (aarch64), handoff · **Owner:** `KRN`; written by `DRV` at KRN's word (2026-12-31), KRN reviews · **Priority:** P2 · **Status:** in progress (2026-12-31): written and shown on the A733; the whole suites are left · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-3.1, MC-3.3, MC-3.12, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -36,9 +36,25 @@ The engine reads and writes the physical addresses its registers name, as the fi
 
 - [x] On the host: another tuple is refused; the steps in the vendor's order; a failed step undoes what came before it; the stop on a model engine that fails if it is reset under a picture (`tests/a733_ve_host.rs`); the boot order and the handoff (`tests/boot_abi_host.rs`, `tests/services_host.rs`).
 - [x] In QEMU, which has no such engine: `sunxi_ve` not started, `NO DEVICE`; `video/synthetic` served beside a USB controller (`cameras`), which fails with the client back in slot 3. Run on x32 on 2026-12-31 at 29c686e7f8 (x86_64, QEMU under TCG): `normal` and `cameras` pass; with `SLOT_VIDEO` set back to 3 and nothing else changed, `cameras` fails: `[VIDEO] NO CAMERA ON USB NOW` where the synthetic source should be named.
-- [ ] On the A733: the engine started by `init` from its own boot image; restarted and killed while a camera streams, with the pictures going on; four cameras at 1280×720 at once.
+- [x] On the A733: the engine started by `init` from its own boot image; restarted and killed while a camera streams, with the pictures going on; four cameras at 1280×720 at once. Images AR and AS, [below](#on-the-a733-2026-12-31).
 - [ ] The whole suites on both architectures.
 - [x] `docs/api` and `docs/profile` name the handoff, the grants and the trust.
+
+## On the A733, 2026-12-31
+
+- **Started by `init`** from its own boot image, with the line and the pool; the first picture at once (images AR, AT, AS).
+- **Stopped under a stream** (AR): `svc restart sunxi_ve` found a picture in work, which ended after 2 ms, and the stream went on. With the service stopped the camera's pictures were decoded by the CPU, 78 ms each, and by the engine again once it was started.
+- **Killed 1076 times** under the streams of four cameras, about 154 times in the 50 s of each of seven rounds (AS, KRN's request):
+
+| What the stop found | Kills |
+|---|---|
+| no picture in work | 921 |
+| a picture in work, which ended by itself in 1 to 8 ms | 153 |
+| a picture still in work after 100 ms, taken for stuck and reset | 2 |
+
+  - No kill hung the board, none left the engine running, and the service was back each time. The next picture decoded as usual after the two resets as well. What those two pictures were is not known; a damaged one may never end ([hwdocs/a733-ve.md](../hwdocs/a733-ve.md)).
+  - The streams went on through all of it: 7520 pictures decoded, 7130 by the engine and 390 by the CPU where the engine failed.
+  - The bench build let the service restart without the limit of three in a minute, which stays in the real one: a service that ends that often is quarantined and started again after a cool-down, and the CPU decodes meanwhile.
 
 ## Related
 

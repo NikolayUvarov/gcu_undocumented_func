@@ -35,8 +35,8 @@ KRN agreed on 2026-12-31 and gave both to this branch: [205-KRN-0476](205-KRN-04
 
 - [x] The engine's JPEG path known from this board, with the pictures compared: 4:2:0 and 4:2:2, restart intervals, sizes that are not a multiple of 16, damaged and cut ones.
 - [x] Host tests: the headers of any bytes read without a panic, the registers and tables on a model engine that decodes from them, the pixels as `mind::jpegdec`'s to within the inverse DCT's rounding, a picture that never ends, one that ends late, the engine's reset (the model fails if it comes under a picture), a client that goes away.
-- [ ] `video_gw` with the service and without it: the same pictures; a refused one decoded by the CPU.
-- [ ] On the A733 under MIND Core: a camera's stream through the engine, with the time and the CPU's use of both ways side by side. Image AP: four cameras, 74 pictures compared and at most 3 apart, 23 ms against 74 to 90. Left: the service restarted and killed under a stream, which AP's `init` refused, and cached memory.
+- [x] `video_gw` with the service and without it: the same pictures; a refused one decoded by the CPU. Images AR, AT and AS on the board, and for the refused ones `tests/sunxi_ve_host.rs` and `tests/video_gw_host.rs`.
+- [x] On the A733 under MIND Core: a camera's stream through the engine, with the time of both ways side by side; the service restarted, killed and stopped under a stream; the pool cached. The numbers are in [hwdocs/a733-ve.md](../hwdocs/a733-ve.md#the-pool-cached): 1280×720 in about 12 ms where the CPU takes 76 to 86.
 - [ ] The whole suites on both architectures.
 
 ## Related
