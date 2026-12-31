@@ -162,14 +162,28 @@ pub struct DwI2c<B: RegBus> {
 
 impl<B: RegBus> DwI2c<B> {
     /// Checks controller identity, disables it, and loads SCL timings for `bus_hz`.
-    pub fn start(mut bus: B, input_hz: u32, bus_hz: u32) -> Result<Self, Fault> {
+    pub fn start(bus: B, input_hz: u32, bus_hz: u32) -> Result<Self, Fault> {
         let timing = compute_timing(input_hz, bus_hz).ok_or(Fault::BadRate(input_hz, bus_hz))?;
+        Self::configure(bus, timing, false)
+    }
+
+    // I2C6 uses the counts from the frost loader and retains its SDA hold setting.
+    pub fn start_gauge(bus: B) -> Result<Self, Fault> {
+        let timing = Timing { speed: Speed::Standard100k, hcnt: 0x60, lcnt: 0x70, sda_hold: 0 };
+        Self::configure(bus, timing, true)
+    }
+
+    fn configure(mut bus: B, mut timing: Timing, gauge: bool) -> Result<Self, Fault> {
         let comp_type = bus.read(IC_COMP_TYPE);
         if comp_type == 0 {
             return Err(Fault::Unclocked);
         }
         if comp_type != DW_COMP_TYPE {
             return Err(Fault::BadCompType(comp_type));
+        }
+        if gauge {
+            if bus.read(IC_STATUS) & 1 != 0 { return Err(Fault::Timeout); }
+            timing.sda_hold = bus.read(IC_SDA_HOLD) as u16;
         }
         let comp_version = bus.read(IC_COMP_VERSION);
         let mut dev = DwI2c { bus, comp_version, timing };
@@ -190,7 +204,7 @@ impl<B: RegBus> DwI2c<B> {
                 dev.bus.write(IC_FS_SCL_LCNT, timing.lcnt as u32);
             }
         }
-        dev.bus.write(IC_SDA_HOLD, timing.sda_hold as u32);
+        if !gauge { dev.bus.write(IC_SDA_HOLD, timing.sda_hold as u32); }
         dev.bus.write(IC_RX_TL, 0);
         dev.bus.write(IC_TX_TL, 0);
         dev.bus.write(IC_INTR_MASK, 0);

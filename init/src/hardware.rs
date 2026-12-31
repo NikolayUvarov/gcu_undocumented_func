@@ -230,6 +230,7 @@ pub struct Nodes {
     /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
     pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
+    pub jr510_meter: Option<usize>,
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
@@ -353,7 +354,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             match crate::jr510_gauge::discover(&t, table.1.as_slice()) {
-                Ok(Some(n)) => mind::println!("[INIT] JR510 I2C6 NODE {}: GAUGE BUS FOUND, NO CLOCK GRANT", n),
+                Ok(Some(n)) => found.jr510_meter = Some(n),
                 Ok(None) => (),
                 Err(reason) => mind::println!("[INIT] JR510 GAUGE REFUSED: {}", reason),
             }

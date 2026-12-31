@@ -133,7 +133,7 @@ and physical power checks are still pending.
 The owner reported finding the POCO C40 out of charge. The final cause
 was not logged. This observation does not establish a PMIC cutoff or a
 clean shutdown. B151 lacks a live battery device as documented above.
-The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+The installed A152 package (SD56 source `23bb5bca5`) changes steering.
 Neither version includes the low-charge decision below.
 
 On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
