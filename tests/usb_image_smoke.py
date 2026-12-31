@@ -21,7 +21,7 @@ import qemu_smoke
 sys.path.insert(0, str(ROOT / "scripts"))
 import release as release_tool  # noqa: E402
 import sign_manifest  # noqa: E402
-from qemu_smoke import MTOOLS_ENV, VM, canon, files_check, fsck_volume, heap_used, require, screen_text, status_line, task_rows
+from qemu_smoke import MTOOLS_ENV, VM, canon, files_check, fsck_volume, heap_used, other_disk, require, screen_text, status_line, task_rows
 
 
 def main():
@@ -47,6 +47,7 @@ def main():
     shutil.copyfile(args.image, booted)
     try:
         run(args, booted)
+        other_stick_check(args, work)
         store_partition_check(args, work)
         gpt_log_check(args, work)
         slots_check(args, work)
@@ -76,6 +77,61 @@ def store_lines(vm):
             return ready, vm.command("dmesg -s init", raw=True)
         time.sleep(1)
     raise AssertionError(f"the block store never got ready: {ready[-1500:]}")
+
+
+def other_stick_check(args, work):
+    """000-DRV-0179: a second stick of the same layout on the port before the boot stick's. usb_storage serves the one the
+    system was started from, before and after restarts of the driver, one of them idle and two in the middle of a command
+    (000-DRV-0180), and says so; the other is never written. Started from another bus, with that other stick alone on xHCI, it serves the stick and says that it is the first."""
+    stick = work / "stick-beside-another.img"
+    shutil.copyfile(args.image, stick)
+    other = other_disk(stick, work / "another-stick.img")
+    before = hashlib.sha256(other.read_bytes()).hexdigest()
+    vm = VM(args, qemu_path(stick, args.qemu), usb=True, snapshot=False, other=qemu_path(other, args.qemu))
+    try:
+        def chosen():
+            log = vm.service_logs("usb_storage", "[USB] MASS STORAGE: ").replace("\r", "")
+            assert re.search(r"\[USB\] STORAGE: \w{4}:\w{4}, \d+ SECTORS, IS NOT THE DISK THE SYSTEM WAS STARTED FROM; THE NEXT DEVICE\n"
+                             r"(?:.*\n)*\[USB\] MASS STORAGE: .*, THE DISK THE SYSTEM WAS STARTED FROM\n", log), log
+        chosen()
+        vfs = vm.command("dmesg -s vfs_server", raw=True)
+        require(vfs, "[VFS] MOUNTED FAT16 FROM USB")
+        assert "ON NO BLOCK DEVICE" not in vfs, vfs[-2000:]
+        require(vm.command("write log:beside.txt SECOND-STICK-CHECK"), "WROTE")
+        require(vm.command("sync"), "OK")
+        # Killed with nothing asked of the stick, then twice while it is in the middle of a command: the disk is slowed to 3
+        # requests a second as the log's lines are saved, and the next instance has to reset the stick (000-DRV-0180).
+        for rate in (0, 3, 3):
+            if rate:
+                vm.qmp("block_set_io_throttle", device="usbdisk", bps=0, bps_rd=0, bps_wr=0, iops=rate, iops_rd=0, iops_wr=0)
+                require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                time.sleep(2.5)  # the log is saved every 2 s
+            require(vm.command(f"kill {vm.services()['usb_storage']}", raw=True), "KILLED PID=")
+            time.sleep(1)
+            vm.qmp("block_set_io_throttle", device="usbdisk", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+            require(vm.service_logs("init", "usb_storage RESTARTED"), "usb_storage RESTARTED")
+            chosen()
+            # vfs_server compares the medium first, and asks a drive that did not answer in time again after 10 s.
+            for _ in range(20):
+                if "SECOND-STICK-CHECK" in (read := vm.command("cat log:beside.txt", raw=True, timeout=30)):
+                    break
+                time.sleep(1)
+            require(read, "SECOND-STICK-CHECK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-usb-beside{'' if args.arch == 'x86_64' else '-' + args.arch}.log").write_text(vm.log)
+    assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "the other stick was written"
+    vm = VM(args, qemu_path(stick, args.qemu), raw=True, extra=(
+        "-drive", f"format=raw,file={qemu_path(other, args.qemu)},if=none,id=other", "-device", "qemu-xhci", "-device", "usb-storage,drive=other"))
+    try:
+        log = vm.service_logs("usb_storage", "[USB] MASS STORAGE: ").replace("\r", "")
+        assert re.search(r"\[USB\] MASS STORAGE: .*, THE FIRST: NO USB DISK IS THE ONE THE SYSTEM WAS STARTED FROM\n", log), log
+        vfs = vm.command("dmesg -s vfs_server", raw=True)
+        assert "[VFS] THE BOOT VOLUME: MBR DISK" in vfs and "MOUNTED FAT16 FROM USB" not in vfs, vfs[-2000:]
+    finally:
+        vm.close()
+    print(f"PASS ({args.arch}): a second stick of the same layout on an earlier port (000-DRV-0179): the stick the system was started from "
+          "served, before and after usb_storage was killed, idle and in the middle of a command (000-DRV-0180); the other named in the log and never written; with the system on another bus the only stick served as the first", flush=True)
 
 
 def store_partition_check(args, work):
