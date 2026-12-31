@@ -3,7 +3,7 @@
 //! CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, ACMD6, CMD16, CMD6), then read and written in 512-byte sectors (CMD17/18,
 //! CMD24/25, with a CMD12 after several; a write is done once CMD13 says so, 100005-DRV-0162). Its registers are decoded
 //! here: the OCR, the CID, the CSD and the capacity. No `mind`, as host.rs.
-use crate::host::{Bus, Clock, Command, Data, Fault, Host, Response, Stage, What, BUSY_NS, SPIN_NS};
+use crate::host::{Bus, Clock, Command, Data, Fault, Host, Response, Stage, What, BUSY_NS, SPIN_NS, WRITE_NS};
 
 /// The card clock's speeds the set-up asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +78,8 @@ pub const R1_LOCKED: u32 = 1 << 25;
 /// CURRENT_STATE (bits 12:9) and READY_FOR_DATA (bit 8), and both of a card that waits for its next transfer (`tran`).
 pub const R1_WAITING: u32 = 0xF << 9 | 1 << 8;
 pub const R1_TRAN: u32 = 4 << 9 | 1 << 8;
+/// CURRENT_STATE of a card that sends (`data`) or takes (`rcv`) a transfer's blocks: CMD12 ends it.
+pub const fn moving(status: u32) -> bool { matches!(status >> 9 & 0xF, 5 | 6) }
 pub const R1_APP_CMD: u32 = 1 << 5;
 /// OCR: initialisation done; high capacity (block addressing).
 pub const OCR_READY: u32 = 1 << 31;
@@ -238,14 +240,14 @@ pub fn init<S: Slot>(host: &mut S) -> Result<Card, Failure> {
 // CMD55: the next command is an application command, which the card's status confirms (ACMD6 is not CMD6).
 fn app<S: Slot>(host: &mut S, address: u32) -> Result<u32, Fault> {
     let [status, ..] = host.command(&Command::new(55, address, Response::Short), Data::None)?;
-    if status & R1_APP_CMD == 0 { return Err(Fault { what: What::Status, index: 55, arg: address, rint: 0, status: 0, response: status, raw: 0 }); }
+    if status & R1_APP_CMD == 0 { return Err(Fault::told(What::Status, 55, address, status)); }
     Ok(status)
 }
 
 // A response whose R1 has none of the error bits `errors`.
 pub fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
     let [status, ..] = result?;
-    if status & errors != 0 { return Err(Fault { what: What::Status, index: 0, arg: 0, rint: 0, status: 0, response: status, raw: 0 }); }
+    if status & errors != 0 { return Err(Fault::told(What::Status, 0, 0, status)); }
     Ok(status)
 }
 
@@ -281,10 +283,12 @@ fn transferred(words: [u32; 4], command: &Command) -> Result<(), Fault> {
     status_in(Ok([words[1], 0, 0, 0]), R1_DATA_ERRORS).map(drop).map_err(|f| stated(f, &stop))
 }
 
+fn send_status(card: &Card) -> Command { Command::new(13, (card.rca as u32) << 16, Response::Short) }
+
 // After a write: CMD13 until the card waits for its next transfer. An error it met while programming shows only here;
 // a status clears the bits it reports, so those of every one are kept.
 fn programmed<S: Slot>(host: &mut S, card: &Card) -> Result<(), Fault> {
-    let command = Command::new(13, (card.rca as u32) << 16, Response::Short);
+    let command = send_status(card);
     let start = host.now_ns();
     let mut seen = 0;
     loop {
@@ -292,9 +296,9 @@ fn programmed<S: Slot>(host: &mut S, card: &Card) -> Result<(), Fault> {
         let [status, ..] = host.command(&command, Data::None)?;
         seen |= status & R1_DATA_ERRORS;
         let waiting = status & R1_WAITING == R1_TRAN;
-        if seen != 0 && (waiting || waited >= BUSY_NS) { return status_in(Ok([seen | status, 0, 0, 0]), R1_DATA_ERRORS).map(drop).map_err(|f| stated(f, &command)); }
+        if seen != 0 && (waiting || waited >= WRITE_NS) { return status_in(Ok([seen | status, 0, 0, 0]), R1_DATA_ERRORS).map(drop).map_err(|f| stated(f, &command)); }
         if waiting { return Ok(()); }
-        if waited >= BUSY_NS { return Err(Fault { what: What::Deadline(Stage::Busy), index: 13, arg: command.arg, rint: 0, status: 0, response: status, raw: 0 }); }
+        if waited >= WRITE_NS { return Err(Fault { limit_ns: WRITE_NS, ..Fault::told(What::Deadline(Stage::Busy), 13, command.arg, status) }); }
         if waited >= SPIN_NS { host.pause(1_000_000); }
     }
 }
@@ -304,7 +308,7 @@ pub fn read<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, out: &mu
     let arg = address(card, lba, count)?;
     if out.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;
-    let command = Command { index: if several { 18 } else { 17 }, arg, response: Response::Short, auto_stop: several };
+    let command = Command { auto_stop: several, ..Command::new(if several { 18 } else { 17 }, arg, Response::Short) };
     let words = host.command(&command, Data::Read { block: 512, out: &mut out[..count * 512] }).map_err(Error::Fault)?;
     transferred(words, &command).map_err(Error::Fault)
 }
@@ -315,11 +319,60 @@ pub fn write<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, data: &
     let arg = address(card, lba, count)?;
     if data.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;
-    let command = Command { index: if several { 25 } else { 24 }, arg, response: Response::Short, auto_stop: several };
+    let command = Command { auto_stop: several, wait_ns: WRITE_NS, ..Command::new(if several { 25 } else { 24 }, arg, Response::Short) };
     let words = host.command(&command, Data::Write { block: 512, data: &data[..count * 512] }).map_err(Error::Fault)?;
     // CMD13 even after an error, so that what it reports is not taken for the next command's.
     let after = programmed(host, card);
     transferred(words, &command).and(after).map_err(Error::Fault)
+}
+
+/// The longest write said in the log, in ms: from SLOW_MS on, each that took twice as long as the last one said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slow(u64);
+pub const SLOW_MS: u64 = 1000;
+
+impl Slow {
+    pub fn first(&mut self, ms: u64) -> bool {
+        let new = ms >= SLOW_MS && ms >= 2 * self.0;
+        if new { self.0 = ms; }
+        new
+    }
+}
+
+/// What the card says after a write that failed in its transfer (100005-DRV-0176).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// It waits for its next transfer; ACMD22's count of the failed write's blocks it holds, where it gave one.
+    Ready(Option<u32>),
+    /// Not within BUSY_NS: its last status.
+    Busy(u32),
+    /// It answered no CMD13.
+    Silent,
+}
+
+/// After a write whose transfer failed (the host has reset its lines and, after several blocks, sent CMD12): the card
+/// asked with CMD13 until it waits for its next transfer, a CMD12 sent where it still takes blocks, so that the next
+/// request does not meet a card that programs; then how many blocks it holds, for the log. The write stays failed.
+pub fn after_failed_write<S: Slot>(host: &mut S, card: &Card) -> After {
+    let command = send_status(card);
+    let start = host.now_ns();
+    let mut stopped = false;
+    loop {
+        let waited = host.now_ns().saturating_sub(start);
+        let Ok([status, ..]) = host.command(&command, Data::None) else { return After::Silent };
+        if status & R1_WAITING == R1_TRAN { return After::Ready(blocks_written(host, card)); }
+        if waited >= BUSY_NS { return After::Busy(status); }
+        if moving(status) && !stopped { stopped = true; let _ = host.command(&Command::new(12, 0, Response::Busy), Data::None); }
+        if waited >= SPIN_NS { host.pause(1_000_000); }
+    }
+}
+
+// ACMD22 (SEND_NUM_WR_BLOCKS): the blocks of the last write the card holds without an error, four bytes, the highest first.
+fn blocks_written<S: Slot>(host: &mut S, card: &Card) -> Option<u32> {
+    app(host, (card.rca as u32) << 16).ok()?;
+    let mut count = [0u8; 4];
+    status_ok(host.command(&Command::new(22, 0, Response::Short), Data::Read { block: 4, out: &mut count })).ok()?;
+    Some(u32::from_be_bytes(count))
 }
 
 // A status fault names its command.
