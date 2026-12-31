@@ -8,6 +8,7 @@ extern crate self as mind;
 mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
 #[path = "../libmind/src/exif.rs"]
