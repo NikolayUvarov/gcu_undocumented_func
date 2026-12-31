@@ -34,6 +34,7 @@ A part of what [267](../issues/267-camera-and-gallery.md) has left of the galler
 **Tested here** (2026-12-31, x86-64):
 - `gallery_host`: 19 tests pass, `turns_given_by_hand_are_kept` is new: read again, moved, gone, damaged lines, a file written anew, too many.
 - In QEMU (TCG, 4 CPUs), all pass: `gallery_check` (a turn goes with a new name, is in the thumbnail and there at the next start; turned round, nothing is kept; the same picture opened from `fm`), `gallery_marks_check` (into a folder, into the trash, back and out of the folder; one removed for good is forgotten), `gallery_film_check` (a video, in the grid and played again), `gallery_moving_check`, `gallery_reading_check` and `gallery_webp_check`.
+- Mended after the first commit: the thumbnail of a picture larger than its tile was higher than the tile once turned, and was not drawn. `gallery_check` has such a picture now; it failed with the program before and passes with this one, as `gallery_film_check` and `gallery_marks_check` do. The other three were not run again.
 - `gallery` builds for x86-64 and AArch64 without warnings.
 
 **Not run:** AArch64 in QEMU; a real machine.

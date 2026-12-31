@@ -44,7 +44,8 @@ impl View {
     /// It is read from now on, and there if that takes no time; `by_hand` are the quarters the user turned it by before.
     pub fn open(file: &File, area: (usize, usize), by_hand: u8) -> Self {
         let mut view = Self { file: file.clone(), data: None, picture: None, why: String::new(), turn: Turn::default().on(by_hand), by_hand, look: Look::new((1, 1), area), film: None, moving: None, work: None, all: false };
-        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: area, upright: true })) };
+        let most = view.turn.size(area);
+        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most, upright: true })) };
         view.begin(work, false);
         view
     }
