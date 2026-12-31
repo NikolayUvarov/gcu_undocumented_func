@@ -25,6 +25,10 @@
 - [ ] A device that does not stop: seen on a board, or in a test that can make one. QEMU's devices all stop.
 - [ ] The script's new QEMU on the machines with Ubuntu 22.04 (acc-1, acc-2, x32-128), which the maintainer runs as root.
 
+## Progress — 2026-12-31
+
+- **The log's check, tried whole.** On `un-i7-930` the block store's line of the minute came after the forged one, not between, and `dmesg_check` failed: only the first half of its condition was in its three tries. All of it is now. With a stand-in for the machine two such answers are passed over and a third fails; the `services` suite passes (x86-64, 1 CPU, this session's container).
+
 ## Related
 
 [000-KRN-0439](000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md) (the gate's machines), 205-KRN-0477 (where it was seen).
