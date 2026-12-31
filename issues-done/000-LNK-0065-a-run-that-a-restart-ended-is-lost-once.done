@@ -52,4 +52,4 @@ Both ended as `lost`. A program started right after the second one ran to its en
 
 ## Related
 
-[100004-LNK-0052](100004-LNK-0052-effector485-notices-a-boards-reboot-and-keeps-out-of-its-firmware.done) (how a restart is noticed), [800-LNK-0011](../issues/800-LNK-0011-effector485.md), [requests-LNK.md](../issues/requests-LNK.md). A normal restart uses the `reboot` operation, not a shell line.
+[100004-LNK-0052](100004-LNK-0052-effector485-notices-a-boards-reboot-and-keeps-out-of-its-firmware.done) (how a restart is noticed), [800-LNK-0011](800-LNK-0011-effector485.done), [requests-LNK.md](../issues/requests-LNK.md). A normal restart uses the `reboot` operation, not a shell line.

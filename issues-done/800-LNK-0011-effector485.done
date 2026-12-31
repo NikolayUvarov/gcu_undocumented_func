@@ -1,6 +1,6 @@
-# 800-LNK-0011 — `effector485`: a small Effector over the link, for local use
+# 800-LNK-0011 — `effector485`: a small Effector over the link, for local use — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
+**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -32,7 +32,7 @@ The maintainer asked on 2026-10-20: "link has to be like a small Effector … le
   - an operation submitted again with the same idempotency key, done once;
   - a cancel that stops a running program;
   - a restarted daemon that keeps its results and keys.
-- [ ] **The same batch against MIND Core in QEMU,** through the `link` suite. It needs 800-LNK-0009's endpoint from `KRN`.
+- [x] **The same batch against MIND Core in QEMU,** through the `link` suite (2026-12-31, `effector485_batch` in `tests/qemu_smoke.py`).
 - [x] **Against the MacBook Pro over the RS-485 cable**, from Windows (2026-10-21, below).
 - [x] **`cancel` stops a program on MIND Core:** on the MacBook Pro, 2026-10-21 (below).
 
@@ -55,4 +55,10 @@ Evidence for the configurations named only (MC-12.1). The tool claims nothing of
 
 ## Related
 
-[800-LNK-0009](../issues-done/800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0010](../issues-done/800-LNK-0010-directories-in-data-link.done), [800-KRN-0132](../issues-done/800-KRN-0132-link-starts-programs-for-the-master.done), [750-EFF-0001](750-EFF-0001-protocol-contract.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
+[800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0010](800-LNK-0010-directories-in-data-link.done), [800-KRN-0132](800-KRN-0132-link-starts-programs-for-the-master.done), [750-EFF-0001](../issues/750-EFF-0001-protocol-contract.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
+
+## Resolution
+
+**2026-12-31.** The last criterion is met: the `link` suite starts `effector485` on QEMU's emulated converter and makes the host test's batch against MIND Core itself: hello, a file put, a directory made, the file moved and listed, the program run to its output and exit code 0, the log read. The same key again answers the same operation, and the system's log shows one start for it; the key with another kind is refused. A second run is cancelled while it holds its memory. The daemon killed and started again keeps the first run's result under its key.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2 under TCG, x86_64, 4 CPUs, branch `claude/351-LNK-0013-a-tree-put-in-one-command`: `--suites link`, exit 0. The host test is in `tools/mindlink/tests/effector485.rs`; the MacBook Pro's runs are above. On aarch64 the batch was not run.

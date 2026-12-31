@@ -2,7 +2,7 @@
 
 Russian: [effector485_RU.md](effector485_RU.md).
 
-`effector485` lets an agent hand a machine on the link's cable a batch of work and come back to it, as it does with the maintainer's Effector machines ([docs/effector.md](../effector.md), section 3). Task: [800-LNK-0011](../../issues/800-LNK-0011-effector485.md).
+`effector485` lets an agent hand a machine on the link's cable a batch of work and come back to it, as it does with the maintainer's Effector machines ([docs/effector.md](../effector.md), section 3). Task: [800-LNK-0011](../../issues-done/800-LNK-0011-effector485.done).
 
 - **The daemon** holds the cable as its one master ([protocol](protocol.md)) and keeps a queue of operations.
 - **The command line** submits operations and reads them.
@@ -295,4 +295,4 @@ Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same ma
 
   Unit tests in `console.rs` pace the typed bytes, share the input's numbers, tell when the line last printed outside frames, and tell a console's text from a damaged frame and noise.
 
-`scripts/host_tests.sh` runs it. It says nothing about a real cable or a MIND Core machine (MC-12.1); [800-LNK-0011](../../issues/800-LNK-0011-effector485.md) records what has run on them.
+`scripts/host_tests.sh` runs it. It says nothing about a real cable or a MIND Core machine (MC-12.1); [800-LNK-0011](../../issues-done/800-LNK-0011-effector485.done) records what has run on them.

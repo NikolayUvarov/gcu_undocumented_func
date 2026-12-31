@@ -94,4 +94,4 @@ Evidence for the configurations named only (MC-12.1). The mode widens what the c
 
 ## Related
 
-[800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0011](../issues/800-LNK-0011-effector485.md), [550-DRV-0038](550-DRV-0038-retries-at-a-lower-rate.done), [docs/link/protocol.md](../docs/link/protocol.md).
+[800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0011](800-LNK-0011-effector485.done), [550-DRV-0038](550-DRV-0038-retries-at-a-lower-rate.done), [docs/link/protocol.md](../docs/link/protocol.md).

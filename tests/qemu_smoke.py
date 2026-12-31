@@ -8699,7 +8699,7 @@ def link_suite(args):
     the system log read, a name outside data/link/ refused. 800-LNK-0010: a tree made, filled, moved and removed, `ls`
     showing each step, names that climb out refused. 800-LNK-0009: a program put into a directory of data/link/ started
     with arguments, its output, its end and its exit code read (800-KRN-0138), one stopped, a path the loader cannot take
-    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
+    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0011: effector485's batch over the same line. 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
     grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
@@ -8897,6 +8897,9 @@ def link_suite(args):
             assert re.search(r"\[LINK\] RUN \d+: ARGUMENTS --help", logged), "the arguments are logged"
             require(logged, f"[LINK] RUN {held} STOPPED: data/link/t/mt.elf")
             assert re.search(r"\[LINK\] RUN \d+ ENDED: data/link/t/ck.elf \(PID \d+, EXIT 3,", logged), logged[-2000:]
+            effector485_batch(mindlink, port, program, Path(temp))
+            logged = vm.command("dmesg -s link", raw=True)
+            assert len(re.findall(r"\[LINK\] RUN \d+: STARTED data/link/batch/apps/mt.elf", logged)) == 2, logged[-3000:]
 
             # 800-LNK-0012, the developer mode: built-in programs by name, and what init grants link with `dev` lent on;
             # link itself asks no word (801-LNK-0044) and says what it holds.
@@ -16435,14 +16438,67 @@ def linkupdate_suite(args):
           "shows each step", flush=True)
 
 
+def effector485_daemon(program, port, temp):
+    """effector485 on the pseudo-terminal `port`, its state and its log in `temp`; the process and its address."""
+    daemon = subprocess.Popen([str(program), "daemon", port, "--listen", "127.0.0.1:0", "--state", str(temp / "e485"), "--tries", "10",
+                               "--timeout", "2000", "--payload", "256"], stdout=subprocess.PIPE, stderr=(temp / "e485.log").open("w"), text=True)
+    return daemon, daemon.stdout.readline().split()[3].rstrip(",")
+
+
+def effector485_batch(mindlink, port, program, temp):
+    """800-LNK-0011: the host test's batch (tools/mindlink/tests/effector485.rs) against MIND Core: a file put, moved and
+    listed, a program run to its output and exit code, the same key again, a run cancelled, a restarted daemon that keeps
+    its results. `program` is memtest's file."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+
+    def call(*command, want=0):
+        r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+        assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        return r.stdout + r.stderr
+
+    def submit(kind, key, *fields, wait=True, want=0):
+        return call("submit", kind, *fields, "--key", key, "--reason", f"the link suite: {key}", *(["--wait"] if wait else []), want=want)
+
+    try:
+        require(submit("hello", "hello"), "MIND Core link")
+        submit("put", "put", f"file={program}", "name=batch/mt.elf")
+        submit("mkdir", "mkdir", "name=batch/apps")
+        submit("move", "move", "from=batch/mt.elf", "to=batch/apps/mt.elf")
+        require(submit("list", "list", "name=batch/apps"), "mt.elf")
+        ran = submit("run", "run", "name=batch/apps/mt.elf", "args=--help")
+        require(ran, "memtest — test program of task memory")
+        require(ran, "exit code 0")
+        first = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert first["status"] == "completed", first  # the operation of that key, not a second run
+        require(submit("mkdir", "run", "name=batch/apps", want=1), "was used for a run")
+        require(submit("log", "log"), "[LINK] RECEIVED batch/mt.elf")
+        held = json.loads(submit("run", "hold", "name=batch/apps/mt.elf", "args=hold 1", wait=False))["id"]
+        for _ in range(60):
+            if "HELD 16 MiB" in call("output", held):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(call("output", held))
+        call("cancel", held, "--key", "cancel", "--reason", "the link suite: cancel")
+        require(call("wait", held, want=1), ": cancelled")
+        daemon.kill()
+        daemon.wait()
+        daemon, at = effector485_daemon(tool, port, temp)
+        again = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert again["id"] == first["id"] and again["status"] == "completed", (first, again)
+        submit("rmdir", "rmdir", "name=batch", "recursive=true")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
 def staged_by_effector485(mindlink, port, tree, temp):
     """351-LNK-0013: the release's tree at `tree` put and followed to its end by one operation of effector485, `stage`.
     Returns the updater's line that ended it."""
     program = Path(mindlink).with_name("effector485")
-    daemon = subprocess.Popen([str(program), "daemon", port, "--listen", "127.0.0.1:0", "--state", str(temp / "e485"), "--tries", "10",
-                               "--timeout", "2000", "--payload", "256"], stdout=subprocess.PIPE, stderr=(temp / "e485.log").open("w"), text=True)
+    daemon, at = effector485_daemon(program, port, temp)
     try:
-        at = daemon.stdout.readline().split()[3].rstrip(",")
         r = subprocess.run([str(program), "--at", at, "submit", "stage", f"dir={tree}", "timeout_seconds=1500", "--key", "stage-7", "--reason",
                             "the cable suite: release 7", "--wait"], capture_output=True, text=True, timeout=1600)
         assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
