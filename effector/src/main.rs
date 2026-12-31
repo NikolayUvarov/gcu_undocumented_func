@@ -336,7 +336,9 @@ fn failure(e: gateway::Error) -> session::Failure {
     }
 }
 
-/// vfs_server's PID as init lists it; 0 when init does not say.
+/// vfs_server's PID as init lists it; 0 when init does not say. Not inlined: the list takes 7 KiB of the stack, twice, and
+/// `main`'s frame lies under everything the agent does.
+#[inline(never)]
 fn vfs_pid() -> u64 {
     match init::list(Endpoint(SLOT_LIFECYCLE)) {
         Ok(Ok(list)) => list.as_slice().iter().find(|s| s.name.as_str() == "vfs_server" && s.running).map_or(0, |s| s.pid),

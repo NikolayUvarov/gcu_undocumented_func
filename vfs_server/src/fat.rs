@@ -159,10 +159,12 @@ fn short_text(raw: &[u8]) -> String {
 pub struct Volume<S: Sectors> {
     pub disk: S,
     start: u32, bits: u8, spc: u32, fats: u32, fat_size: u32, fat_start: u32, root_start: u32, root_sectors: u32, data_start: u32,
-    root_cluster: u32, clusters: u32, fsinfo: u32, label: [u8; 11],
+    root_cluster: u32, clusters: u32, fsinfo: u32, media: u8, label: [u8; 11],
     changed: bool, dirtied: bool, next_free: u32, free: Option<u32>,
     /// Writes refused: a check at the mount found damage a write could spread (000-KRN-0215).
     held: bool,
+    /// Why this driver held the volume itself, until `take_doubt`: a sector and what it read there (100005-KRN-0465).
+    doubt: Option<(u32, &'static str)>,
     /// Where the last read ended in a chain: its first cluster, a cluster's index in it and that cluster.
     cursor: Option<(u32, usize, u32)>,
     /// The chain written last: its first cluster, its length and its last cluster (000-KRN-0078).
@@ -193,7 +195,7 @@ impl<S: Sectors> Volume<S> {
         if boot[if bits == 32 { 66 } else { 38 }] == 0x29 { label.copy_from_slice(&boot[label_at..label_at + 11]); }
         let mut volume = Self { disk, start, bits, spc, fats, fat_size, fat_start: start + reserved, root_start: start + reserved + fats * fat_size, root_sectors,
                                 data_start: start + data, root_cluster: if bits == 32 { u32_at(&boot, 44) } else { 0 }, clusters,
-                                fsinfo: if bits == 32 { start + u16_at(&boot, 48) } else { 0 }, label, changed: false, dirtied: false, next_free: 2, free: None, held: false, cursor: None, tail: None };
+                                fsinfo: if bits == 32 { start + u16_at(&boot, 48) } else { 0 }, media: boot[21], label, changed: false, dirtied: false, next_free: 2, free: None, held: false, doubt: None, cursor: None, tail: None };
         // The label entry in the root directory wins over the boot sector's copy.
         let root = volume.root();
         if let Ok(sectors) = volume.dir_sectors(&root) {
@@ -217,8 +219,8 @@ impl<S: Sectors> Volume<S> {
         format(&mut self.disk, label, stamp)?;
         if !self.disk.flush() { return Err(Error::Io); }
         let Ok(fresh) = Volume::mount(&mut self.disk) else { return Err(Error::Io) };
-        let Volume { disk: _, start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors, data_start, root_cluster, clusters, fsinfo, label, changed, dirtied, next_free, free, held, cursor: _, tail: _ } = fresh;
-        (self.cursor, self.tail, self.held) = (None, None, held);
+        let Volume { disk: _, start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors, data_start, root_cluster, clusters, fsinfo, media, label, changed, dirtied, next_free, free, held, doubt: _, cursor: _, tail: _ } = fresh;
+        (self.cursor, self.tail, self.held, self.doubt, self.media) = (None, None, held, None, media);
         (self.start, self.bits, self.spc, self.fats, self.fat_size, self.fat_start, self.root_start, self.root_sectors) = (start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors);
         (self.data_start, self.root_cluster, self.clusters, self.fsinfo, self.label, self.changed, self.dirtied, self.next_free, self.free) = (data_start, root_cluster, clusters, fsinfo, label, changed, dirtied, next_free, free);
         Ok(())
@@ -230,8 +232,10 @@ impl<S: Sectors> Volume<S> {
     pub fn total_bytes(&self) -> u64 { self.clusters as u64 * self.cluster_bytes() as u64 }
     /// Whether changes are taken: the device is writable and no check held the volume (000-KRN-0215).
     pub fn writable(&self) -> bool { self.disk.writable() && !self.held }
-    /// Whether a check at the mount found damage and refused every write since.
+    /// Whether a check at the mount found damage, or a change a FAT read wrong, and every write is refused since.
     pub fn held(&self) -> bool { self.held }
+    /// The sector whose bytes held the volume and what they were, told once.
+    pub fn take_doubt(&mut self) -> Option<(u32, &'static str)> { self.doubt.take() }
     /// Everything written as `flush` does, then no more changes taken, whether that worked or not (100005-KRN-0459).
     pub fn settle(&mut self) -> Result<()> { let done = self.flush(); self.held = true; done }
     /// Whether a change waits for the next flush.
@@ -267,20 +271,50 @@ impl<S: Sectors> Volume<S> {
         }
         Ok(())
     }
+    // What shows that FAT sector `index`, just read, is no FAT's: written back with one entry changed, it would take
+    // the medium's own with it (100005-KRN-0465). The first holds the media byte with every other bit of entry 0 set; no
+    // entry of any names a cluster past the last. FAT12's entries span sectors: only its first is looked at.
+    fn no_fat(&self, index: u32, data: &[u8; SECTOR]) -> Option<&'static str> {
+        let value = |at: usize| if self.bits == 32 { u32_at(data, at) & self.eoc() } else { u16_at(data, at) & self.eoc() };
+        if index == 0 && value(0) != self.eoc() & !0xFF | self.media as u32 { return Some("ENTRY 0 IS NOT THE MEDIA BYTE"); }
+        if self.bits == 12 { return None; }
+        let width = self.bits as usize / 8;
+        let first = index * (SECTOR / width) as u32;
+        let entries = (self.clusters + 2).saturating_sub(first).min((SECTOR / width) as u32) as usize;
+        let (end, special) = (self.clusters + 2, self.eoc() - 15);
+        let skip = if index == 0 { 2 } else { 0 }; // the media byte and the marks
+        let past = |bad: bool, value: u32| bad | (value >= end && value < special);
+        let entries = data.chunks_exact(width).take(entries).skip(skip);
+        let bad = if width == 2 { entries.fold(false, |bad, b| past(bad, u16_at(b, 0))) } else { entries.fold(false, |bad, b| past(bad, u32_at(b, 0) & 0x0FFF_FFFF)) };
+        bad.then_some("AN ENTRY NAMES A CLUSTER PAST THE LAST")
+    }
+
+    // Every change refused from here on, for what sector `lba` read as; a later flush does not mark the volume clean, so
+    // the next mount checks one that had changes.
+    fn hold(&mut self, lba: u32, what: &'static str) -> Error {
+        (self.held, self.changed, self.dirtied, self.doubt) = (true, false, false, Some((lba, what)));
+        Error::Io
+    }
+
     // The same bytes in every FAT copy. The volume is marked dirty before any sector is read: that mark rewrites FAT
-    // sector 0, and a copy read before it would overwrite it (175-KRN-0049).
+    // sector 0, and a copy read before it would overwrite it (175-KRN-0049). Each copy's sector is read and looked at
+    // before any of them is written.
     fn set_fat_bytes(&mut self, offset: u32, bytes: &[u8]) -> Result<()> {
         self.changing()?;
-        for copy in 0..self.fats {
-            let base = self.fat_start + copy * self.fat_size;
-            let mut i = 0;
-            while i < bytes.len() {
-                let at = offset + i as u32;
-                let lba = base + at / 512;
+        let mut i = 0;
+        while i < bytes.len() {
+            let (index, from) = ((offset + i as u32) / 512, (offset as usize + i) % SECTOR);
+            let take = (SECTOR - from).min(bytes.len() - i);
+            let mut copies = Vec::with_capacity(self.fats as usize);
+            for copy in 0..self.fats {
+                let lba = self.fat_start + copy * self.fat_size + index;
                 let mut data = self.read_sector(lba)?;
-                while i < bytes.len() && (offset + i as u32) / 512 == at / 512 { data[((offset + i as u32) % 512) as usize] = bytes[i]; i += 1; }
-                self.write_sector(lba, &data)?;
+                if let Some(what) = self.no_fat(index, &data) { return Err(self.hold(lba, what)); }
+                data[from..from + take].copy_from_slice(&bytes[i..i + take]);
+                copies.push((lba, data));
             }
+            for (lba, data) in &copies { self.write_sector(*lba, data)?; }
+            i += take;
         }
         Ok(())
     }
@@ -338,11 +372,56 @@ impl<S: Sectors> Volume<S> {
 
     /// Checks a volume left dirty before anything is written to it. Damage a write could spread (a cross-link, a chain
     /// into a free or invalid cluster, an invalid entry), or a check that could not finish, holds it: every write is
-    /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing.
+    /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing. One thing
+    /// is put right here: a rename cut short, one file or directory under two names, loses one of them (000-KRN-0457).
     pub fn check_at_mount(&mut self) -> Result<Report> {
-        let report = self.check();
+        let mut report = self.check();
+        if let Some(first) = report.as_ref().ok().and_then(Report::twin) {
+            if let Ok(Some(names)) = self.drop_twin(first) {
+                report = self.check().map(|r| Report { renamed: Some(names), ..r });
+            }
+        }
         self.held = report.as_ref().map_or(true, |r| r.spreads());
+        if self.held { (self.changed, self.dirtied) = (false, false); } // a later flush does not mark it clean
         report
+    }
+
+    // The two entries whose chain starts at `first`, when they are one file or directory under two names: one name is
+    // taken off the medium. Returns the name kept and the one gone. A directory's `..` says which parent is right; else a
+    // name that has lost its long part, as an entry half removed has, goes; else the later found.
+    fn drop_twin(&mut self, first: u32) -> Result<Option<(String, String)>> {
+        let mut found: Vec<(Node, String, Entry)> = Vec::new();
+        let mut stack: Vec<(Node, String, usize)> = vec![(self.root(), String::new(), 0)];
+        while let Some((dir, path, depth)) = stack.pop() {
+            for entry in self.list(&dir)? {
+                let full = if path.is_empty() { entry.name.clone() } else { alloc::format!("{}/{}", path, entry.name) };
+                if entry.node.cluster == first { found.push((dir, full, entry)); } else if entry.node.is_dir() && entry.node.cluster >= 2 && depth < 64 { stack.push((entry.node, full, depth + 1)); }
+            }
+        }
+        let [a, b] = &found[..] else { return Ok(None) };
+        let same = |n: &Node| (n.size, n.attributes, n.modified);
+        if same(&a.2.node) != same(&b.2.node) { return Ok(None); }
+        let parent = if a.2.node.is_dir() { Some(self.parent_of(&a.2.node)?) } else { None };
+        let right = |f: &(Node, String, Entry)| (parent.is_none_or(|p| p == Self::as_parent(&f.0)), f.2.slots.len() > 1 || !f.2.short.contains(&b'~'));
+        let (kept, gone) = if right(b) > right(a) { (b, a) } else { (a, b) };
+        self.unlink(&gone.2)?;
+        self.barrier()?;
+        Ok(Some((kept.1.clone(), gone.1.clone())))
+    }
+
+    // What `..` of a directory in `dir` names: 0 for the root.
+    fn as_parent(dir: &Node) -> u32 { if dir.entry.is_none() { 0 } else { dir.cluster } }
+
+    fn parent_of(&mut self, dir: &Node) -> Result<u32> {
+        let data = self.read_sector(self.sector_of(dir.cluster))?;
+        Ok(u16_at(&data, 32 + 26) | if self.bits == 32 { u16_at(&data, 32 + 20) << 16 } else { 0 })
+    }
+
+    fn set_parent(&mut self, dir: &Node, parent: u32) -> Result<()> {
+        let lba = self.sector_of(dir.cluster);
+        let mut data = self.read_sector(lba)?;
+        put16(&mut data, 32 + 26, parent & 0xFFFF); if self.bits == 32 { put16(&mut data, 32 + 20, parent >> 16); }
+        self.write_sector(lba, &data)
     }
 
     // The clean bit in FAT[1]: FAT16 bit 15, FAT32 bit 27 (FAT12 has none).
@@ -408,7 +487,11 @@ impl<S: Sectors> Volume<S> {
             let cluster = 2 + (self.next_free.saturating_sub(2) + i) % total;
             if self.fat(cluster)? == 0 { found.push(cluster); }
         }
-        if found.len() < count { return Err(Error::NoSpace); }
+        if found.len() < count {
+            // More are known to be free than are found: the FAT read wrong now, or when it was counted.
+            if self.free.is_some_and(|free| free as usize >= count) { return Err(self.hold(self.fat_start, "FEWER FREE CLUSTERS THAN COUNTED BEFORE")); }
+            return Err(Error::NoSpace);
+        }
         Ok(found)
     }
 
@@ -619,14 +702,17 @@ impl<S: Sectors> Volume<S> {
     fn store(&mut self, node: &Node) -> Result<()> {
         let Some(at) = node.entry else { return Ok(()) };
         let mut data = self.read_sector(at.lba)?;
-        let raw = &mut data[at.offset as usize..at.offset as usize + 32];
+        self.fill_entry(&mut data[at.offset as usize..at.offset as usize + 32], node);
+        self.write_sector(at.lba, &data)
+    }
+
+    fn fill_entry(&self, raw: &mut [u8], node: &Node) {
         raw[11] = node.attributes;
         put16(raw, 26, node.cluster & 0xFFFF);
         if self.bits == 32 { put16(raw, 20, node.cluster >> 16); }
         put32(raw, 28, if node.is_dir() { 0 } else { node.size });
         put16(raw, 22, node.modified & 0xFFFF); put16(raw, 24, node.modified >> 16);
         put16(raw, 18, node.modified >> 16); // access date
-        self.write_sector(at.lba, &data)
     }
 
     // Writes bytes of a file without changing its size; the chain grows to cover them.
@@ -812,12 +898,11 @@ impl<S: Sectors> Volume<S> {
                 if raw[0] == 0xE5 { raw[0] = 0x05; }
                 raw[12] = case;
                 put16(raw, 14, node.modified & 0xFFFF); put16(raw, 16, node.modified >> 16); // created
+                self.fill_entry(raw, node); // in the same write: the name never appears without its clusters (000-KRN-0457)
             }
             if let Err(error) = self.write_sector(at.lba, &data) { let _ = self.unlink_slots(&slots[..k]); return Err(error); }
         }
-        let before = node.entry;
         node.entry = slots.last().copied();
-        if let Err(error) = self.store(node) { node.entry = before; let _ = self.unlink_slots(&slots); return Err(error); }
         Ok(slots)
     }
 
@@ -906,8 +991,7 @@ impl<S: Sectors> Volume<S> {
             let mut steps = 0;
             while cluster >= 2 && !(self.bits == 32 && cluster == self.root_cluster) {
                 if cluster == entry.node.cluster || steps > 4096 { return Err(Error::Invalid); }
-                let data = self.read_sector(self.sector_of(cluster))?;
-                cluster = u16_at(&data, 32 + 26) | if self.bits == 32 { u16_at(&data, 32 + 20) << 16 } else { 0 };
+                cluster = self.parent_of(&Node { cluster, ..entry.node })?;
                 steps += 1;
             }
         }
@@ -915,14 +999,17 @@ impl<S: Sectors> Volume<S> {
         // of case keeps the short alias.
         let mut node = entry.node;
         let slots = self.link(target, new_name, &mut node, if case_change { Some(entry.short) } else { None })?;
-        if let Err(error) = self.unlink(&entry) { let _ = self.unlink_slots(&slots); return Err(error); }
-        if case_change { return Ok(node); }
-        if node.is_dir() && !same_place {
-            let lba = self.sector_of(node.cluster);
-            let mut data = self.read_sector(lba)?;
-            let parent = if target.entry.is_none() { 0 } else { target.cluster };
-            put16(&mut data, 32 + 26, parent & 0xFFFF); if self.bits == 32 { put16(&mut data, 32 + 20, parent >> 16); }
-            self.write_sector(lba, &data)?;
+        let moved = node.is_dir() && !same_place;
+        // And it is on the medium before the old one goes, a directory's `..` in between: a power loss leaves the old
+        // name, both, of which a mount drops one, or the new one, never neither (000-KRN-0457). One sector needs no flush.
+        let apart = moved || slots.iter().chain(&entry.slots).any(|at| at.lba != slots[0].lba);
+        let done = (if apart { self.barrier() } else { Ok(()) })
+            .and_then(|_| if moved { self.set_parent(&node, Self::as_parent(target)).and_then(|_| self.barrier()) } else { Ok(()) })
+            .and_then(|_| self.unlink(&entry));
+        if let Err(error) = done {
+            if moved { let _ = self.set_parent(&node, Self::as_parent(dir)); }
+            let _ = self.unlink_slots(&slots);
+            return Err(error);
         }
         Ok(node)
     }
@@ -949,6 +1036,10 @@ pub struct Report {
     pub bad_entries: u32,
     /// The volume is marked dirty (not flushed since a change).
     pub dirty: bool,
+    /// The first cluster of the last chain that two entries start at (0: none): one file under two names, perhaps.
+    pub twin: u32,
+    /// A rename cut short that the mount put right: the name kept and the one dropped.
+    pub renamed: Option<(String, String)>,
     /// The first problem, with its path.
     pub first: String,
 }
@@ -958,6 +1049,8 @@ impl Report {
     pub fn clean(&self) -> bool { self.lost + self.cross_linked + self.bad_chains + self.sizes + self.bad_entries == 0 }
     /// Damage a write could spread: a new chain given a cluster a damaged one still holds, or a change in such a chain.
     pub fn spreads(&self) -> bool { self.cross_linked + self.bad_chains + self.bad_entries != 0 }
+    // The chain that two entries start at, when that is all the damage there is.
+    fn twin(&self) -> Option<u32> { (self.twin != 0 && self.cross_linked == 1 && self.bad_chains + self.bad_entries == 0).then_some(self.twin) }
     fn problem(&mut self, path: &str, what: &str) { if self.first.is_empty() { self.first = alloc::format!("{}: {}", if path.is_empty() { "/" } else { path }, what); } }
 }
 
@@ -995,7 +1088,12 @@ impl<S: Sectors> Volume<S> {
         let mut length = 0;
         loop {
             let (byte, bit) = (cluster as usize / 8, 1u8 << (cluster % 8));
-            if owned[byte] & bit != 0 { report.cross_linked += 1; report.problem(path, "cross-linked with another chain"); return Ok(length); }
+            if owned[byte] & bit != 0 {
+                report.cross_linked += 1;
+                if length == 0 { report.twin = first; }
+                report.problem(path, "cross-linked with another chain");
+                return Ok(length);
+            }
             owned[byte] |= bit;
             report.used += 1;
             length += 1;

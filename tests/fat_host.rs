@@ -477,13 +477,14 @@ fn reads_a_model_disk_made_by_fat32_py() {
 
 // A medium behind a write-back cache like vfs_server's disk.rs: writes wait for a flush, which applies them in LBA
 // order. `medium` is what survives a power loss after `budget` sectors; `fail_write` and `fail_flush` (counted from 1)
-// fail once.
-struct Medium { view: Vec<u8>, medium: Vec<u8>, pending: BTreeMap<u32, [u8; SECTOR]>, budget: usize, applied: usize, writes: usize, fail_write: usize, flushes: usize, fail_flush: usize }
+// fail once; a sector in `wrong` reads as those bytes.
+struct Medium { view: Vec<u8>, medium: Vec<u8>, pending: BTreeMap<u32, [u8; SECTOR]>, budget: usize, applied: usize, writes: usize, fail_write: usize, flushes: usize, fail_flush: usize, wrong: BTreeMap<u32, [u8; SECTOR]> }
 impl Medium {
-    fn new(data: Vec<u8>) -> Self { Self { medium: data.clone(), view: data, pending: BTreeMap::new(), budget: usize::MAX, applied: 0, writes: 0, fail_write: 0, flushes: 0, fail_flush: 0 } }
+    fn new(data: Vec<u8>) -> Self { Self { medium: data.clone(), view: data, pending: BTreeMap::new(), budget: usize::MAX, applied: 0, writes: 0, fail_write: 0, flushes: 0, fail_flush: 0, wrong: BTreeMap::new() } }
 }
 impl Sectors for Medium {
     fn read(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        if let Some(s) = self.wrong.get(&lba) { out.copy_from_slice(s); return true; } // other bytes, called done
         if let Some(s) = self.pending.get(&lba) { out.copy_from_slice(s); return true; }
         let at = lba as usize * SECTOR;
         match self.view.get(at..at + SECTOR) { Some(s) => { out.copy_from_slice(s); true } None => false }
@@ -1098,5 +1099,254 @@ fn a_settled_volume_is_clean_and_takes_no_change() {
         let node = left.lookup(&left.root(), name).unwrap();
         let mut back = vec![0u8; node.size as usize];
         assert!(left.read(&node, 0, &mut back) == Ok(size) && back == content(seed, size));
+    }
+}
+
+// 000-KRN-0457: the power lost after each sector of a move or a rename. After the mount check the file or directory is
+// there whole under one of its names, the volume is not held, and nothing is lost or linked twice.
+fn dotdot(medium: &[u8], bits: u32, cluster: u32) -> u32 {
+    let u16_at = |at: usize| u16::from_le_bytes([medium[at], medium[at + 1]]) as u32;
+    let fat_size = if bits == 32 { u32::from_le_bytes(medium[36..40].try_into().unwrap()) } else { u16_at(22) };
+    let data = u16_at(14) + medium[16] as u32 * fat_size + (u16_at(17) * 32).div_ceil(512);
+    let at = (data + (cluster - 2) * medium[13] as u32) as usize * SECTOR + 32;
+    assert_eq!(&medium[at..at + 11], b"..         ");
+    u16_at(at + 26) | if bits == 32 { u16_at(at + 20) << 16 } else { 0 }
+}
+
+// The renames of one kind: (directory and name before, directory and name after); a name ending in `/` is a directory.
+fn renames(kind: &str) -> Vec<(String, String)> {
+    (0..3).map(|i| match kind {
+        "into a directory" => (format!("old{}.dat", i), format!("dir/a file moved in {}.dat", i)),
+        "out of a directory" => (format!("dir/old{}.dat", i), format!("a file moved out {}.dat", i)),
+        "to a short name" => (format!("dir/a file with a long name {}.dat", i), format!("dir/short{}.dat", i)),
+        "to a long name" => (format!("dir/old{}.dat", i), format!("dir/a file that has a longer name now {}.dat", i)),
+        "of the case" => (format!("dir/old{}.dat", i), format!("dir/OLD{}.dat", i)),
+        "of a directory into another" => (format!("sub{}/", i), format!("dir/a directory moved in {}/", i)),
+        _ => (format!("dir/sub{}/", i), format!("a directory moved out {}/", i)),
+    }).collect()
+}
+
+fn split(path: &str) -> (&str, &str) { path.trim_end_matches('/').rsplit_once('/').unwrap_or(("", path.trim_end_matches('/'))) }
+
+// Which of the two names the medium has; both as the change was cut (one more than a mount check leaves) is an error.
+fn one_name(v: &mut Volume<Recorded>, from: &str, to: &str, content: &[u8], bits: u32, what: &str) -> bool {
+    let root = v.root();
+    let mut names = Vec::new();
+    for path in [from, to] {
+        let (dir, name) = split(path);
+        let dir = v.lookup(&root, dir).unwrap();
+        if let Some(entry) = v.list(&dir).unwrap().into_iter().find(|e| e.name == name) { names.push((dir, entry.node)); }
+    }
+    assert_eq!(names.len(), 1, "{}: {} or {}", what, from, to);
+    let (dir, node) = names[0];
+    let file = if from.ends_with('/') {
+        assert_eq!(dotdot(&v.disk.medium, bits, node.cluster), if dir.entry.is_none() { 0 } else { dir.cluster }, "{}: `..` of {} or {}", what, from, to);
+        v.lookup(&node, "in it.dat").unwrap()
+    } else { node };
+    let mut back = vec![0u8; file.size as usize];
+    assert!(v.read(&file, 0, &mut back) == Ok(content.len()) && back == content, "{}: {} or {}", what, from, to);
+    v.lookup(&root, split(to).0).unwrap() == dir && v.list(&dir).unwrap().iter().any(|e| e.name == split(to).1)
+}
+
+fn rename_cuts(empty: Vec<u8>, lines: usize, bits: u32) {
+    let content = content(7, 9 << 10);
+    let base = {
+        let mut v = Volume::mount(Recorded::new(empty, lines)).ok().unwrap();
+        let root = v.root();
+        let dir = v.create(&root, "dir", true, STAMP).unwrap();
+        for at in [root, dir] {
+            for name in ["old", "sub", "a file with a long name "] {
+                for i in 0..3 {
+                    // Entries enough between them to lie in different sectors.
+                    for k in 0..3 { v.create(&at, &format!("one of the names between the others {} {} {}", name, i, k), false, STAMP).unwrap(); }
+                    let mut n = if name == "sub" { let d = v.create(&at, &format!("sub{}", i), true, STAMP).unwrap(); v.create(&d, "in it.dat", false, STAMP).unwrap() } else { v.create(&at, &format!("{}{}.dat", name, i), false, STAMP).unwrap() };
+                    v.write(&mut n, 0, &content, STAMP).unwrap();
+                }
+            }
+            // Free slots before the names, for an entry that moves up.
+            for i in 0..3 { v.remove(&at, &format!("one of the names between the others old {} 0", i)).unwrap(); }
+        }
+        v.flush().unwrap();
+        assert!(v.check().unwrap().clean());
+        v.disk.medium
+    };
+    for kind in ["into a directory", "out of a directory", "to a short name", "to a long name", "of the case", "of a directory into another", "of a directory out of another"] {
+        let (mut twins, mut cuts, mut after) = (0, 0, 0);
+        let mut v = Volume::mount(Recorded::new(base.clone(), lines)).ok().unwrap();
+        for (from, to) in renames(kind) {
+            let before = v.disk.medium.clone();
+            v.disk.log.clear();
+            let root = v.root();
+            let (a, b) = (v.lookup(&root, split(&from).0).unwrap(), v.lookup(&root, split(&to).0).unwrap());
+            v.rename(&a, split(&from).1, &b, split(&to).1).unwrap();
+            v.flush().unwrap();
+            let mut medium = before;
+            for (cut, (lba, sector)) in v.disk.log.clone().iter().enumerate() {
+                medium[*lba as usize * SECTOR..(*lba as usize + 1) * SECTOR].copy_from_slice(sector);
+                let what = format!("FAT{}, {} lines, a rename {}, power lost after sector {}", bits, lines, kind, cut + 1);
+                // The mount check, then again after each sector of what it wrote itself.
+                let mut left = Volume::mount(Recorded::new(medium.clone(), lines)).ok().unwrap();
+                let report = left.check_at_mount().unwrap();
+                assert!(!left.held() && report.clean(), "{}: {:?}", what, report);
+                cuts += 1;
+                twins += report.renamed.is_some() as usize;
+                after += one_name(&mut left, &from, &to, &content, bits, &what) as usize;
+                let mut again = medium.clone();
+                for (lba, sector) in &left.disk.log {
+                    again[*lba as usize * SECTOR..(*lba as usize + 1) * SECTOR].copy_from_slice(sector);
+                    let mut left = Volume::mount(Recorded::new(again.clone(), lines)).ok().unwrap();
+                    assert!(left.check_at_mount().unwrap().clean() && !left.held(), "{}, and again during the check", what);
+                    one_name(&mut left, &from, &to, &content, bits, &what);
+                }
+            }
+        }
+        println!("FAT{}, {} lines, a rename {}: {} cuts, {} with both names, {} left with the new one", bits, lines, kind, cuts, twins, after);
+    }
+}
+
+#[test]
+fn a_power_loss_during_a_rename_keeps_one_name() {
+    for lines in [1, 3, 64] { rename_cuts(formatted(4400), lines, 16); }
+}
+
+#[test]
+fn a_power_loss_during_a_rename_keeps_one_name_on_fat32() {
+    if !tools() { return; }
+    let path = temp("renames32");
+    let image = mkfs(&path, 32, 40);
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    rename_cuts(image.data, 64, 32);
+}
+
+// Two entries at one chain that are not one file under two names (their sizes differ) hold the volume as before.
+#[test]
+fn a_cross_link_that_is_no_rename_still_holds_the_volume() {
+    let mut v = Volume::mount(Recorded::new(formatted(4400), 64)).ok().unwrap();
+    let root = v.root();
+    for (name, size) in [("a.dat", 5000), ("b.dat", 6000)] { let mut n = v.create(&root, name, false, STAMP).unwrap(); v.write(&mut n, 0, &content(1, size), STAMP).unwrap(); }
+    v.flush().unwrap();
+    let (a, b) = (v.lookup(&root, "a.dat").unwrap(), v.lookup(&root, "b.dat").unwrap());
+    let mut medium = v.disk.medium.clone();
+    let at = b.entry.unwrap();
+    let at = at.lba as usize * SECTOR + at.offset as usize;
+    medium[at + 26..at + 28].copy_from_slice(&(a.cluster as u16).to_le_bytes());
+    let mut left = Volume::mount(Left(&medium)).ok().unwrap();
+    let report = left.check_at_mount().unwrap();
+    assert!(left.held() && report.cross_linked == 1 && report.renamed.is_none(), "{:?}", report);
+}
+
+// 100005-KRN-0465: what the POCO C40's card gave on boot 203: a FAT sector read as other bytes, called done.
+fn garbage(seed: u32) -> [u8; SECTOR] { content(seed, SECTOR).try_into().unwrap() }
+
+// A volume of each kind of FAT with a file of `clusters` clusters, flushed, and its image.
+fn kinds(clusters: usize) -> Vec<(u32, Volume<Medium>)> {
+    let mut cases = vec![(12u32, formatted(2048))];
+    cases.extend(dirty_cases("doubt"));
+    cases.into_iter().map(|(bits, image)| {
+        let mut v = mounted(&image);
+        assert_eq!(v.bits() as u32, bits);
+        let (root, size) = (v.root(), v.cluster_bytes() as usize * clusters);
+        let mut node = v.create(&root, "log.dat", false, STAMP).unwrap();
+        v.write(&mut node, 0, &content(7, size), STAMP).unwrap();
+        v.flush().unwrap();
+        (bits, v)
+    }).collect()
+}
+
+// Where the FATs start and how long each is, from the boot sector.
+fn fats(image: &[u8]) -> (u32, u32) {
+    let word = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]) as u32;
+    (word(14), if word(22) != 0 { word(22) } else { u32::from_le_bytes(image[36..40].try_into().unwrap()) })
+}
+
+#[test]
+fn a_first_fat_sector_read_wrong_is_never_written_back() {
+    for copy in 0..2 {
+        for (what, wrong) in [("garbage", garbage(1)), ("0xFF", [0xFF; SECTOR]), ("0x00", [0; SECTOR])] {
+            for (bits, v) in kinds(3) {
+                let image = v.disk.medium.clone();
+                let (first, size) = fats(&image);
+                let mut v = mounted(&image);
+                v.disk.wrong.insert(first + copy * size, wrong);
+                let root = v.root();
+                let what = format!("FAT{bits}, copy {copy}, {what}");
+                let done = v.create(&root, "new.txt", false, STAMP).and_then(|mut n| v.write(&mut n, 0, b"x", STAMP));
+                // FAT12 has no mark to set there: a cluster found free in another sector leaves this one alone.
+                if bits == 12 && done.is_ok() { v.flush().unwrap(); assert!(v.disk.medium[(first + copy * size) as usize * SECTOR..][..SECTOR] == image[(first + copy * size) as usize * SECTOR..][..SECTOR], "{what}"); continue; }
+                assert_eq!(done.err(), Some(Error::Io), "{what}");
+                assert_eq!(v.take_doubt(), Some((first + copy * size, "ENTRY 0 IS NOT THE MEDIA BYTE")), "{what}");
+                assert_eq!(v.take_doubt(), None, "{what}: told once");
+                assert!(v.held() && !v.writable(), "{what}");
+                assert_eq!(v.create(&root, "more.txt", false, STAMP).err(), Some(Error::ReadOnly), "{what}");
+                v.flush().unwrap();
+                // FAT12 has no mark, so its new entry came first; no FAT of any kind was written.
+                let fat = first as usize * SECTOR..(first + 2 * size) as usize * SECTOR;
+                assert!(v.disk.medium[fat.clone()] == image[fat], "{what}: a FAT was written");
+                if bits != 12 { assert!(v.disk.medium == image, "{what}: the medium changed"); }
+                // Read right again, the volume is whole.
+                let mut v = mounted(&v.disk.medium);
+                let report = v.check().unwrap();
+                assert!(report.clean() && !report.dirty, "{what}: {report:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_fat_sector_that_names_no_cluster_is_never_written_back() {
+    for (bits, v) in kinds(300) {
+        if bits == 12 { continue; }
+        let image = v.disk.medium.clone();
+        let (first, size) = fats(&image);
+        for copy in 0..2 {
+            let mut v = mounted(&image);
+            let root = v.root();
+            // The sector with the entry of the file's last cluster, past the first: a longer file changes it.
+            let mut last = v.lookup(&root, "log.dat").unwrap().cluster;
+            while let next @ 2..=0xFFEF = v.fat(last).unwrap() { last = next; }
+            let lba = first + copy * size + last * bits / 8 / 512;
+            assert!(lba > first + copy * size);
+            v.disk.wrong.insert(lba, garbage(5));
+            let what = format!("FAT{bits}, copy {copy}");
+            let end = v.lookup(&root, "log.dat").unwrap();
+            let mut node = end;
+            assert!(v.write(&mut node, end.size, &content(9, v.cluster_bytes() as usize), STAMP).is_err(), "{what}");
+            assert_eq!(v.take_doubt(), Some((lba, "AN ENTRY NAMES A CLUSTER PAST THE LAST")), "{what}");
+            v.flush().unwrap();
+            let at = lba as usize * SECTOR;
+            assert!(v.held() && v.disk.medium[at..at + SECTOR] == image[at..at + SECTOR], "{what}");
+            // Left dirty, so the next mount checks it, and finds it writable.
+            let mut v = mounted(&v.disk.medium);
+            assert!(v.left_dirty(), "{what}");
+            let report = v.check_at_mount().unwrap();
+            assert!(!report.spreads() && v.writable(), "{what}: {report:?}");
+            assert_eq!(contents_of(&mut v, "log.dat").unwrap(), content(7, end.size as usize), "{what}");
+        }
+    }
+}
+
+#[test]
+fn fewer_free_clusters_than_counted_hold_the_volume_and_a_full_one_does_not() {
+    for (bits, mut v) in kinds(3) {
+        let (first, size) = fats(&v.disk.medium.clone());
+        let (root, per) = (v.root(), v.cluster_bytes());
+        // Truly full: the count and the search agree.
+        let mut full = mounted(&v.disk.medium);
+        let mut node = full.create(&root, "full.dat", false, STAMP).unwrap();
+        let free = full.free_clusters().unwrap();
+        full.write(&mut node, 0, &vec![1; (free * per) as usize], STAMP).unwrap();
+        let mut more = full.lookup(&root, "log.dat").unwrap();
+        let end = more.size;
+        assert_eq!(full.write(&mut more, end, b"x", STAMP).err(), Some(Error::NoSpace), "FAT{bits}");
+        assert!(!full.held() && full.take_doubt().is_none(), "FAT{bits}");
+        // Counted, then read as full of ends of chains.
+        v.free_clusters().unwrap();
+        for index in 1..size { v.disk.wrong.insert(first + index, [0xFF; SECTOR]); }
+        let mut node = v.lookup(&root, "log.dat").unwrap();
+        let end = node.size;
+        let ask = vec![2; per as usize * 1000];
+        assert_eq!(v.write(&mut node, end, &ask, STAMP).err(), Some(Error::Io), "FAT{bits}");
+        assert_eq!(v.take_doubt(), Some((first, "FEWER FREE CLUSTERS THAN COUNTED BEFORE")), "FAT{bits}");
+        assert!(v.held(), "FAT{bits}");
     }
 }
