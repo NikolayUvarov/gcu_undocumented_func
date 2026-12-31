@@ -122,6 +122,19 @@ look() {
 }
 look
 
+# Whether FILE reads as SOURCE past the cache, so from the disk itself. Python's, as Ubuntu 26.04's own dd (uutils 0.10)
+# cannot read so: "IO error: Invalid input".
+on_the_disk() {
+    python3 - "$1" "$2" <<'PY'
+import mmap, os, sys
+disk, part = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECT), mmap.mmap(-1, 4 << 20)
+with open(sys.argv[2], "rb") as source:
+    while n := os.readv(disk, [part]):
+        if part[:n] != source.read(n): sys.exit("the disk's file differs near byte %d" % source.tell())
+    sys.exit("the disk's file is short" if source.read(1) else 0)
+PY
+}
+
 # --- The load -----------------------------------------------------------------------------------------------------------
 if [[ $mode == load ]]; then
     source=$(mktemp /dev/shm/mind-load.XXXXXX) target=$(mktemp /var/tmp/mind-load.XXXXXX) || exit 1
@@ -136,7 +149,7 @@ if [[ $mode == load ]]; then
     while kill -0 "$load" 2>/dev/null; do
         start=$SECONDS
         # Read back past the cache, so from the disk itself.
-        if cat "$source" >"$target" && sync "$target" && dd if="$target" iflag=direct bs=4M status=none | cmp - "$source"; then rounds=$((rounds + 1)); else bad "the disk's file was not as written, $(date '+%T')"; fi
+        if cat "$source" >"$target" && sync "$target" && on_the_disk "$target" "$source"; then rounds=$((rounds + 1)); else bad "the disk's file was not as written, $(date '+%T')"; fi
         took=$((SECONDS - start)); ((took > slowest)) && slowest=$took
         now=$(hottest); ((now > most)) && most=$now
         for ((i = took; i < 60; i += 5)); do kill -0 "$load" 2>/dev/null || break; sleep 5; done

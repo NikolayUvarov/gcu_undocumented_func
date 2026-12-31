@@ -36,6 +36,8 @@ Read on them through Effector on 2026-12-31. The user is `gater`, without root.
 
 **`un-i7-930` is held back.** `gater_diag.sh` as `gater`, 15:38 UTC: the kernel counts 47 requests that the system disk (WDC WD6402AAEX) did not answer in time since the start eight hours before. The two disks of `un-i9` have 0 and 1. Under a build its cores stood at 91 to 94 C. The build there was stopped, and no load is given until root's look at SMART and the kernel's log.
 
+**`un-i7-930` again, 16:38 UTC:** the maintainer replaced the thermal paste and moved both disks from the Marvell 88SE9123 to the ICH10's ports ([hwdocs/marvell-88se9123.md](../hwdocs/marvell-88se9123.md)). Its hour of load began then: 46 C, no slowing for heat, one late request, from the start.
+
 **`un-i9`:** nothing wrong as `gater`: no late request of the system disk, 81 C under two lanes' builds and suites.
 
 **The aarch64 firmware of Ubuntu 26.04** (2025.11-3ubuntu7.4) stops at once on `-cpu max` of its QEMU 10.2.1, before our loader: CPU 0 at 0x5200, the exception vector. Every aarch64 group failed so on `un-i9`. Tried there one by one, up to `BdsDxe`:
