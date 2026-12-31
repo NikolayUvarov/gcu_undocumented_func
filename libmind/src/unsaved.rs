@@ -1,8 +1,8 @@
-//! What is typed and not saved is kept (257-APP-0311, 258-APP-0340): a record of it in the program's own directory, which goes
-//! when the file is saved or its changes are given up. One that is still there later is what a crash, a power cut or a window
-//! closed in haste left, and is offered. Here is what `edit` and `write` have in common, and the records of a program that
-//! has one document open and writes it whole; `edit` has records of its own, as its files are larger.
-//! No system calls: tested on the host by tests/edit_host.rs and tests/write_screen_host.rs.
+//! What is typed and not saved is kept (257-APP-0311, 258-APP-0340, 000-APP-0390): a record of it in the program's own
+//! directory, which goes when the file is saved or its changes are given up. One that is still there later is what a crash,
+//! a power cut or a window closed in haste left, and is offered. Here is what these programs have in common, and the records
+//! of one that has one document open and writes it whole (`write`, `calc`); `edit` has records of its own, as its files are
+//! larger. No system calls: tested on the host by tests/edit_host.rs, tests/write_screen_host.rs and tests/calc_screen_host.rs.
 use crate::chooser::same;
 use crate::sha256::{Sha256, DIGEST};
 use alloc::format;
@@ -113,7 +113,7 @@ impl Head {
 pub struct Offer { name: String, pub head: Head, old: bool, /** The file is not as it was then. */ pub changed: bool }
 
 /// What the document is at this moment; `version`: none if it has no changes that are to be kept.
-pub struct Now<'a> { pub path: &'a str, pub stamp: Stamp, pub version: Option<u64>, /** All of it, in the program's own form. */ pub whole: &'a dyn Fn() -> Vec<u8> }
+pub struct Now<'a> { pub path: &'a str, pub stamp: Stamp, pub version: Option<u64>, /** All of it, in the program's own form; none if that has more than [`MOST`] bytes. */ pub whole: &'a dyn Fn() -> Option<Vec<u8>> }
 
 // A record being written, a part at a time.
 struct Writing { name: String, bytes: Vec<u8>, at: usize, version: u64, since: usize }
@@ -185,8 +185,7 @@ impl Keeper {
         if self.seen != Some(version) || self.since.is_none() { (self.seen, self.changed) = (Some(version), now); self.since.get_or_insert(now); }
         let due = (self.changed + QUIET).min(self.since.unwrap_or(now) + LONG).max(self.rest);
         if now < due { kept.sooner(due - now); return Ok(()); }
-        let whole = (document.whole)();
-        if document.path.len() > PATH || whole.len() > MOST { return Err(String::from("it is too large for that")); }
+        let Some(whole) = (document.whole)().filter(|whole| document.path.len() <= PATH && whole.len() <= MOST) else { return Err(String::from("it is too large for that")) };
         let mut bytes = Head { path: String::from(document.path), stamp: document.stamp, at: own.now(), len: whole.len(), writer: self.writer, turn: self.turn, form: self.form }.bytes();
         bytes.extend_from_slice(&whole);
         let mut hash = Sha256::new();

@@ -30,7 +30,7 @@ Learned while `mind::gif` was written and `mind::png` got interlaced pictures ([
 
 ## GIF that moves
 
-Learned with [267-APP-0389](../issues/267-APP-0389-moving-gifs-in-gallery.md), 2026-12-31:
+Learned with [267-APP-0389](../issues-done/267-APP-0389-moving-gifs-in-gallery.done), 2026-12-31:
 
 - **What goes, goes to nothing.** A picture whose place is to be cleared before the next one (disposal 2) leaves the ground there. The specification speaks of the background color, and Pillow 13.0.0 does fill with a colour; ImageMagick (`convert -coalesce`) and ffmpeg leave it clear, and so does `mind::gif`. On the test file `moves.gif` those two and `mind::gif` have all six pictures alike, dot by dot; Pillow has another third, fourth and sixth one.
 - **Compared:** the 38 GIF files of Pillow 13.0.0's own tests that name a screen, and 114 others (LibreOffice's gallery, Go's tests, the 37 office pictures above). `mind::gif` and ImageMagick have the same pictures, but for these, all of them made to be odd:

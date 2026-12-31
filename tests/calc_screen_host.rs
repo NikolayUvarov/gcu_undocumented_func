@@ -46,6 +46,8 @@ mod formula;
 mod lines;
 #[path = "../calc/src/functions.rs"]
 mod functions;
+#[path = "../calc/src/kept.rs"]
+mod kept;
 #[path = "../calc/src/readers.rs"]
 mod readers;
 #[path = "../calc/src/rules.rs"]
@@ -96,6 +98,14 @@ mod value;
 mod waiting;
 #[path = "../calc/src/work.rs"]
 mod work;
+#[path = "../calc/src/wire.rs"]
+mod wire;
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
+#[path = "../libmind/src/unsaved.rs"]
+mod unsaved;
+#[path = "own_disk.rs"]
+mod own_disk;
 #[path = "../libmind/src/xml.rs"]
 mod xml;
 #[path = "../libmind/src/zip.rs"]
@@ -115,6 +125,7 @@ use book::Book;
 use book::all_of;
 use face::{Face, Side};
 use lines::Lines;
+use own_disk::Disk;
 use formula::{column_name, read_range, Area, At, COLUMNS, ROWS};
 use keys::{event, Key};
 use screen::{Outcome, Screen};
@@ -1619,6 +1630,7 @@ fn any_keys_on_any_screen() {
     let mut state = 5u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
     let codes = [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_DELETE, KEY_BACKSPACE, KEY_ESC, KEY_ENTER, KEY_TAB, KEY_INSERT];
+    let mut own = Disk::default();
     for round in 0..40 {
         let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
         s.system = round % 2 == 0;
@@ -1626,7 +1638,8 @@ fn any_keys_on_any_screen() {
         if round % 4 == 2 { s.opened(files::open(&std::fs::read("tests/data/calc/charts.ods").unwrap(), "charts.ods", false, Locale::default(), Default::default()).unwrap()); }
         if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default(), Default::default()).unwrap()); }
         let (mut cols, mut rows) = (80, 25);
-        for _ in 0..1500 {
+        s.keeps_as(round);
+        for step in 0..1500 {
             if dice(50) == 0 { (cols, rows) = [(80, 25), (160, 50), (1, 1), (20, 6), (12, 9), (300, 4), (45, 80)][dice(7) as usize]; }
             let mods = [0, 0, 0, MOD_SHIFT, MOD_CTRL, MOD_ALT][dice(6) as usize];
             s.modifiers = mods;
@@ -1649,6 +1662,10 @@ fn any_keys_on_any_screen() {
             }
             if outcome == Outcome::Paste { s.pasted([None, Some("1\t2\n3"), Some("=A1")][dice(3) as usize]); }
             if s.ask_time { s.time(46380.5); }
+            // What was not saved is kept now and then, and put back by a key.
+            if dice(8) == 0 { keep(&mut s, step * 700, &mut own); }
+            if dice(40) == 0 { comes_back(&s); }
+            if dice(300) == 0 { menu(&mut s, 0, 6); keep(&mut s, step * 700, &mut own); }
             let (lines, ..) = draw(&mut s, cols, rows);
             assert_eq!(lines.len(), rows);
             s.status();
@@ -2000,4 +2017,236 @@ fn a_closed_window_asks_about_a_changed_book() {
     typed(&mut s, "=1+");
     assert_eq!(s.closes(), Outcome::Redraw);
     assert!(!s.waits() && seen(&mut s, "=1+"));
+}
+
+// --- What was not saved comes back (000-APP-0390) ---
+
+/// All that is to be done at this moment.
+fn keep(s: &mut Screen, now: usize, own: &mut Disk) -> unsaved::Kept {
+    let mut all = unsaved::Kept::default();
+    loop {
+        let one = s.keep(now, own);
+        all = unsaved::Kept { again: one.again, shown: all.shown | one.shown, told: [all.told, one.told].concat() };
+        if all.again != Some(0) { return all; }
+    }
+}
+/// Another run of the program with a file, or without one.
+fn run(text: &str, path: &str, writer: u64) -> Screen {
+    let mut s = new();
+    s.root = "ram:".into();
+    s.keeps_as(writer);
+    if !path.is_empty() { s.opened(files::open(text.as_bytes(), path, false, Locale::default(), Default::default()).unwrap()); }
+    s.time(46380.5);
+    s
+}
+/// The book of a screen, packed and unpacked, is the same one: in its file, and in the value and the text of every cell.
+fn comes_back(s: &Screen) {
+    let (book, cursor) = (&s.work.book, s.work.place.cursor);
+    let (came, at) = wire::unpack(&wire::pack(book, cursor, unsaved::MOST).unwrap()).unwrap();
+    assert!((at.column, at.row, book.sheets()[at.sheet as usize]) == (cursor.column, cursor.row, cursor.sheet) && ods::write(book, cursor, None) == ods::write(&came, at, None), "{}", s.status());
+    for (&one, &other) in book.sheets().iter().zip(came.sheets()) {
+        let (held, back) = (book.held(all_of(one)), came.held(all_of(other)));
+        assert_eq!(held.len(), back.len());
+        for ((at, cell), (place, kept)) in held.iter().zip(&back) { assert_eq!((at.column, at.row, &cell.value, book.typed_text(*at)), (place.column, place.row, &kept.value, came.typed_text(*place))); }
+    }
+}
+
+#[test]
+fn what_was_not_saved_comes_back() {
+    let first = "Tea,3\nCoffee,4\n";
+    let mut own = Disk::default();
+    let mut s = run(first, "ram:a.csv", 1);
+    assert_eq!(keep(&mut s, 0, &mut own), unsaved::Kept::default());
+    // Two seconds after the last change, not before; what is typed in a cell is none until the cell takes it.
+    goto(&mut s, "B3");
+    typed(&mut s, "=B1*B2\n");
+    assert_eq!(keep(&mut s, 1000, &mut own).again, Some(2000));
+    typed(&mut s, "=SU");
+    assert_eq!(keep(&mut s, 2900, &mut own).again, Some(100));
+    let kept = keep(&mut s, 3000, &mut own);
+    assert!(kept.again.is_none() && !kept.shown && kept.told.len() == 1 && kept.told[0].starts_with("KEPT ") && kept.told[0].ends_with(" BYTES OF ram:a.csv IN 1-0.kept"), "{kept:?}");
+    typed(&mut s, "M(B1:B3)\n");
+    let place = s.work.place.cursor;
+    keep(&mut s, 60_000, &mut own);
+    keep(&mut s, 62_000, &mut own);
+    // Nothing is written again while nothing changes: not for the time, nor for another cell that is gone to.
+    let steps = own.steps;
+    goto(&mut s, "A1");
+    s.time(46381.25);
+    assert_eq!((keep(&mut s, 70_000, &mut own), own.steps, own.records()), (unsaved::Kept::default(), steps, vec!["1-1.kept"]));
+    // The program is gone; the next one offers it before anything is typed.
+    let mut s = run(first, "ram:a.csv", 2);
+    assert!(s.asks_kept() && keep(&mut s, 0, &mut own).shown && !s.asks_kept());
+    assert!(s.status().contains("DIALOG=KEPT") && seen(&mut s, "ram:a.csv as it was at 1980-00-00 00:00") && seen(&mut s, "Put it back?") && seen(&mut s, "[ Restore ] [ Later ] [ Throw away ]"));
+    enter(&mut s);
+    let kept = keep(&mut s, 0, &mut own);
+    assert_eq!((kept.told, kept.shown), (vec!["RESTORED FROM 1-1.kept".to_string()], true));
+    assert!(s.ask_time && s.work.modified() && s.work.place.cursor == place && seen(&mut s, "What was not saved is back"), "{}", s.status());
+    let texts = |s: &Screen| ["B1", "B3", "B4"].map(|cell| (s.work.book.value(at(cell)).clone(), s.work.book.typed_text(at(cell))));
+    assert_eq!(texts(&s), [(Value::Number(3.0), "3".into()), (Value::Number(12.0), "=B1*B2".into()), (Value::Number(19.0), "=SUM(B1:B3)".into())]);
+    // It stays kept, under its name, until another state is.
+    s.time(46381.25);
+    assert_eq!((keep(&mut s, 60_000, &mut own), own.records()), (unsaved::Kept::default(), vec!["1-1.kept"]));
+    // Taken back the file is as it was, and nothing is kept; done again it is.
+    ctrl(&mut s, 'u');
+    assert_eq!((texts(&s)[1].clone(), s.work.modified()), ((Value::Empty, String::new()), false));
+    assert_eq!(keep(&mut s, 60_000, &mut own).told, ["NO LONGER KEPT: 1-1.kept"]);
+    ctrl(&mut s, 'y');
+    assert_eq!(texts(&s)[2].0, Value::Number(19.0));
+    keep(&mut s, 61_000, &mut own);
+    keep(&mut s, 63_000, &mut own);
+    assert_eq!(own.records(), ["2-0.kept"]);
+    // Saved, it is no longer needed.
+    let mut outcome = press(&mut s, f(4));
+    if s.status().contains("DIALOG=LOSES") { outcome = enter(&mut s); }
+    assert!(matches!(outcome, Outcome::Save { sure: true, .. }), "{}", s.status());
+    s.saved(Ok(10));
+    keep(&mut s, 63_000, &mut own);
+    assert!(own.files.is_empty());
+}
+
+/// A record is the whole book: what its file has no place for, and what is in it of a sheet that is gone.
+#[test]
+fn a_record_has_what_the_file_has_not() {
+    let mut own = Disk::default();
+    let mut s = run("1,2\n", "ram:a.csv", 1);
+    let first = s.work.book.sheets()[0];
+    s.work.add_sheet("Second").unwrap();
+    s.work.book.sheet(first).unwrap();
+    typed(&mut s, "=a!A1+1\n");
+    keep(&mut s, 0, &mut own);
+    keep(&mut s, 2000, &mut own);
+    comes_back(&s);
+    let mut s = run("1,2\n", "ram:a.csv", 2);
+    keep(&mut s, 0, &mut own);
+    enter(&mut s);
+    keep(&mut s, 0, &mut own);
+    assert_eq!(s.work.book.sheets().len(), 2);
+    comes_back(&s);
+}
+
+#[test]
+fn nothing_is_kept_of_what_was_given_up() {
+    let large: String = (0..30_000).map(|row| format!("item {row},{}.5\n", row * 7)).collect();
+    for way in 0..5 {
+        let mut own = Disk::default();
+        let mut s = run(&large, "ram:a.csv", 1);
+        keep(&mut s, 0, &mut own);
+        typed(&mut s, "b\n");
+        keep(&mut s, 0, &mut own);
+        // In two of the ways the record is not whole yet.
+        if way > 2 { s.keep(2000, &mut own); s.keep(2000, &mut own); assert!(own.open.is_some()); } else { keep(&mut s, 2000, &mut own); assert_eq!(own.records().len(), 1); }
+        match way {
+            0 | 3 => { press(&mut s, f(10)); press(&mut s, KEY_RIGHT); assert_eq!(enter(&mut s), Outcome::Quit); }
+            1 => { press(&mut s, f(10)); assert!(matches!(enter(&mut s), Outcome::Save { .. })); assert_eq!(s.saved(Ok(7)), Outcome::Quit); }
+            _ => {
+                menu(&mut s, 0, 0); press(&mut s, KEY_RIGHT); enter(&mut s);
+                keep(&mut s, 2000, &mut own);
+                assert!(own.files.is_empty() && own.open.is_none() && !s.waits(), "{way}");
+            }
+        }
+        s.leave(&mut own);
+        assert!(own.files.is_empty() && own.open.is_none(), "{way}");
+    }
+    // A disk that is full is said once, and the work goes on.
+    let mut own = Disk { room: Some(100), ..Disk::default() };
+    let mut s = run("1,2\n", "ram:a.csv", 1);
+    typed(&mut s, "b\n");
+    keep(&mut s, 0, &mut own);
+    let kept = keep(&mut s, 2000, &mut own);
+    assert!(kept.shown && kept.told == ["NOT KEPT: the disk is full"] && own.files.is_empty() && seen(&mut s, "What is not saved is not kept for a crash: the disk is full"), "{kept:?}");
+    typed(&mut s, "c\n");
+    assert!(!keep(&mut s, 62_000, &mut own).shown);
+}
+
+#[test]
+fn a_new_book_and_the_list_of_all() {
+    let mut own = Disk::default();
+    for (n, path, words) in [(1, "", "a new one\n"), (2, "ram:a.csv", "of a\n"), (3, "data/b.csv", "of b\n")] {
+        let mut s = run("1\n", path, n);
+        keep(&mut s, 0, &mut own);
+        assert!(!s.waits());
+        typed(&mut s, words);
+        for now in [0, 2000] { keep(&mut s, now, &mut own); }
+    }
+    assert_eq!(own.files.len(), 3);
+    // Without a file the new one is offered; left there, it is in the list with the others.
+    let mut s = run("", "", 4);
+    keep(&mut s, 0, &mut own);
+    assert!(seen(&mut s, "A new book as it was at"));
+    press(&mut s, KEY_ESC);
+    keep(&mut s, 0, &mut own);
+    assert!(!s.waits() && own.files.len() == 3);
+    let list = |s: &mut Screen, own: &mut Disk| { menu(s, 0, 6); assert!(keep(s, 0, own).shown && s.status().contains("DIALOG=NOTSAVED"), "{}", s.status()); };
+    list(&mut s, &mut own);
+    let rows = draw(&mut s, 80, 25).0;
+    let row = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap_or_else(|| panic!("{text}: {rows:#?}"));
+    assert!(row("data/b.csv") < row("ram:a.csv") && row("ram:a.csv") < row("(a new book)"));
+    // One of a file that is not open is opened, and offered there: by a press as by Enter.
+    let (y, x) = (row("ram:a.csv"), rows[row("ram:a.csv")].chars().position(|c| c == 'r').unwrap());
+    assert_eq!(s.pointer(x, y, POINTER_LEFT, 0, 0), Outcome::Open("ram:a.csv".into()));
+    s.opened(files::open(b"1\n", "ram:a.csv", false, Locale::default(), Default::default()).unwrap());
+    assert!(!s.asks_kept() && seen(&mut s, "ram:a.csv as it was at"));
+    enter(&mut s);
+    keep(&mut s, 0, &mut own);
+    assert_eq!(s.work.book.typed_text(at("A1")), "of a");
+    // The new one, in the place of this one, which is asked about first.
+    list(&mut s, &mut own);
+    press(&mut s, KEY_DOWN);
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=UNSAVED"), "{}", s.status());
+    press(&mut s, KEY_RIGHT);
+    enter(&mut s);
+    assert!(s.file.path.is_empty() && seen(&mut s, "A new book as it was at"));
+    enter(&mut s);
+    keep(&mut s, 0, &mut own);
+    assert_eq!((s.work.book.typed_text(at("A1")).as_str(), own.files.len()), ("a new one", 2));
+    // Of a file that cannot be opened what was not saved goes into a new book.
+    list(&mut s, &mut own);
+    press(&mut s, KEY_RIGHT);
+    enter(&mut s);
+    press(&mut s, KEY_RIGHT);
+    assert_eq!(enter(&mut s), Outcome::Open("data/b.csv".into()));
+    s.refused("data/b.csv: no such file".into());
+    assert!(s.file.path.is_empty() && seen(&mut s, "data/b.csv as it was at") && seen(&mut s, "data/b.csv: no such file"));
+    // Thrown away it is gone; the cancelled question leaves all as it is.
+    press(&mut s, KEY_RIGHT);
+    press(&mut s, KEY_RIGHT);
+    enter(&mut s);
+    assert!(keep(&mut s, 0, &mut own).told[0].starts_with("THROWN AWAY: 3-0.kept"));
+    typed(&mut s, "x\n");
+    let mut other = run("1\n", "data/c.csv", 5);
+    typed(&mut other, "of c\n");
+    for now in [0, 2000] { keep(&mut other, now, &mut own); }
+    list(&mut s, &mut own);
+    enter(&mut s);
+    press(&mut s, KEY_ESC);
+    assert!(!s.waits() && !s.asks_kept());
+    s.refused("something else".into());
+    assert!(!s.waits() && s.work.book.typed_text(at("A1")) == "x");
+}
+
+/// A file that another program changed since it was read is asked about before it is written over.
+#[test]
+fn a_file_changed_by_another_program_is_asked_about() {
+    let mut s = run("1,2\n", "ram:a.csv", 1);
+    s.file.stamp = Some(Some((4, 1000)));
+    typed(&mut s, "5\n");
+    let Outcome::Save { path, sure: true } = press(&mut s, f(4)) else { panic!("{}", s.status()) };
+    assert!(!s.asks_first(&path, true, Some(Some((4, 1000)))) && !s.asks_first(&path, true, None));
+    assert!(s.asks_first(&path, true, Some(Some((9, 1001)))) && s.status().contains("DIALOG=CHANGED") && seen(&mut s, "Another program changed a.csv since it was read here."));
+    // Another name is chosen unless the user says otherwise; written over, it is asked about no more.
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=SAVEAS"));
+    press(&mut s, KEY_ESC);
+    press(&mut s, f(4));
+    s.file.stamp = Some(Some((4, 1000)));
+    assert!(s.asks_first(&path, true, Some(None)));
+    press(&mut s, KEY_LEFT);
+    assert_eq!(enter(&mut s), Outcome::Save { path: path.clone(), sure: true });
+    assert!(!s.asks_first(&path, true, Some(None)));
+    s.saved(Ok(6));
+    assert!(s.file.stamp.is_none() && !s.work.modified());
+    // Another file that is there is asked about as before.
+    assert!(!s.asks_first("ram:b.csv", false, Some(None)) && s.asks_first("ram:b.csv", false, Some(Some((1, 1)))) && s.status().contains("DIALOG=EXISTS"));
 }
