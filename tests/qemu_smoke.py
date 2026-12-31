@@ -30956,7 +30956,8 @@ def held_upload_check(vm, port):
 def lost_frames_check(vm, port):
     """000-NET-0140: every frame of an upload is lost for 5 s between the card and the network. The stack's timeout is 1 s and
     doubles, so what it sends again goes out about 1, 3 and 7 s after the first loss, the last one through. The line that
-    says bytes are acknowledged again names those times, 2 and 4 s apart."""
+    says bytes are acknowledged again names those times, 2 and 4 s apart. Three equal acknowledgements that were under way
+    make the stack send one segment again before its timeout, which then stands at 1 s still: 1, 2 and 4 s apart."""
     again = re.compile(r"\[NETSTACK\] TCP SOCKET \d+: BYTES ACKNOWLEDGED AGAIN AFTER (\d+) MS; SEGMENTS (\d+) SENT AGAIN, AT UPTIME ([\d., ]+) S")
     log = vm.command(f"logs {vm.services()['netstack']}", raw=True)
     assert not again.search(log), again.search(log)[0]
@@ -30979,11 +30980,12 @@ def lost_frames_check(vm, port):
     line = again.search(log)
     times = [float(at) for at in line[3].split(", ")]
     apart = [b - a for a, b in zip(times, times[1:])]
-    assert int(line[2]) >= 3 and len(times) >= 3 and 1.8 <= apart[0] <= 3 and 3.8 <= apart[1] <= 5, (line[0], apart)
+    doubled = apart[-2:]
+    assert int(line[2]) >= 3 and len(times) in (3, 4) and 1.8 <= doubled[0] <= 3 and 3.8 <= doubled[1] <= 5, (line[0], apart)
     print(f"  {line[0]}", flush=True)
     require(vm.program_logs(pid, "NETBENCH UP ", 240), "NETBENCH UP 25165824 BYTES")
     print("PASS: frames lost for 5 s in an upload (000-NET-0140): the stack names the segments it sent again and when, "
-          f"{apart[0]:.1f} and {apart[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
+          f"{doubled[0]:.1f} and {doubled[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
 
 
 def netbench_suite(args, disk):
@@ -31019,9 +31021,16 @@ def netbench_suite(args, disk):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
-        # By now the minute of the lost frames has ended: its line says what was sent again and how long nothing was sent.
-        minutes = re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))
-        assert any(int(again) >= 3 and int(waited) >= 6000 for again, waited in minutes), minutes
+        # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
+        # that minute has ended, and the loss may lie across the end of one: then two lines share it.
+        for _ in range(140):
+            minutes = [(int(again), int(waited)) for again, waited in
+                       re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))]
+            if any(a[0] + b[0] >= 3 and a[1] + b[1] >= 6000 for a, b in zip(minutes, minutes[1:] + [(0, 0)])):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(("no minute with the segments sent again", minutes))
     finally:
         vm.close()
         tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close(); paced.shutdown(); paced_udp.close()
