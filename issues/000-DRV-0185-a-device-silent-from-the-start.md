@@ -29,7 +29,7 @@ Found next to [211-DRV-0008](211-DRV-0008-usb-mouse-on-real-hardware.md), where 
   - DWC2 has no other evidence: QEMU has no such controller in this setup.
 - **What stays:**
   - The last try still holds the others for 5.5 s, once for each plug. Serving them in that time as well needs control requests that are deferred as bulk ones are ([000-DRV-0101](000-DRV-0101-usb-host-starts-bulk-transfers-and-answers-from-its-loop.md)).
-  - A device behind a hub has one try, of 5.5 s, as before.
+- **Behind a hub** a device now has two tries, of about 1 s and 5 s, where it had one of 5 s ([000-DRV-0181](000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command.md) needs the second). On the xHCI's hub in QEMU the slowest three keys take 5.5, 1.3 and 0.1 s.
 
 ## Related
 

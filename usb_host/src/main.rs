@@ -24,7 +24,7 @@ mod spill;
 mod words;
 mod xhci;
 
-use classes::{speed_name, Iface, CLASS_HUB, GONE, MAX_INTERFACES};
+use classes::{speed_name, Iface, PortTries, CLASS_HUB, GONE, MAX_INTERFACES};
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM, ERR_TIMEOUT};
 use mind::dev::{Dma, Mmio};
 use mind::idl::{usb, wire};
@@ -46,7 +46,7 @@ struct Device {
     slot: u8, root: u8, route: u32, depth: u8, speed: u8,
     parent: Option<(usize, u8)>, // the hub it is on and the port
     tt: Option<(u8, u8)>,        // the transaction translator a full- or low-speed device behind a high-speed hub uses
-    hub_ports: u8, failed: u16,  // a hub's ports, and those whose device could not be set up
+    hub_ports: u8, failed: u16, tries: PortTries,  // a hub's ports, those whose device could not be set up, and those tried once
     status: u8, pending: u16,     // a hub's status change endpoint (DCI) and the ports it said changed
     generation: u16, output: usize, ep0: Ring, rings: [(u8, Ring); MAX_RINGS], ring_count: usize,
     interfaces: [Iface; MAX_INTERFACES], count: usize,
@@ -242,7 +242,7 @@ impl Controller {
         self.step = "ADDRESS DEVICE";
         if self.xhci.address(slot).is_none() { self.discard(slot, &[output, ep0.page]); return None; }
         self.generation = self.generation.wrapping_add(1).max(1);
-        self.devices[index] = Some(Device { slot, root, route, depth, speed, parent, tt, hub_ports: 0, failed: 0, status: 0, pending: 0, generation: self.generation, output, ep0,
+        self.devices[index] = Some(Device { slot, root, route, depth, speed, parent, tt, hub_ports: 0, failed: 0, tries: PortTries::default(), status: 0, pending: 0, generation: self.generation, output, ep0,
             rings: [(0, Ring::default()); MAX_RINGS], ring_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 });
         if self.configure(index).is_none() { self.remove(index); return None; }
         Some(index)
@@ -368,7 +368,7 @@ impl Controller {
         let Some(d) = self.devices[index] else { return };
         self.remove(index);
         match d.parent {
-            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); },
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
             None => { let at = d.root as usize - 1; self.root_failed &= !(1 << at); self.root_tries[at] = 1; }
         }
     }
@@ -386,7 +386,11 @@ impl Controller {
 
     // A hub port's status and change bits.
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?;
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.xhci.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4);
+        self.xhci.brief = brief;
+        got.ok()?;
         let s = self.small(4);
         Some((u16::from_le_bytes([s[0], s[1]]), u16::from_le_bytes([s[2], s[3]])))
     }
@@ -458,12 +462,17 @@ impl Controller {
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
                 if self.xhci.stuck { return; }
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & hub::CHANGED_CONNECTION != 0 { let _ = self.control(hub, 0x23, 1, hub::C_PORT_CONNECTION, port as u16, 0); } // CLEAR_FEATURE
                 // The other changes (a SuperSpeed hub's link state among them) cleared, so the hub stops reporting them.
                 for feature in hub::other_changes(device.speed == 4, change) { let _ = self.control(hub, 0x23, 1, feature, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & hub::CONNECTED != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
@@ -475,14 +484,21 @@ impl Controller {
                     continue;
                 }
                 self.step = "HUB PORT RESET"; self.xhci.last = 0;
+                self.xhci.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| {
                     let hub_device = self.devices[hub]?;
                     let route = hub_device.route | (port as u32) << (4 * hub_device.depth as u32);
                     self.enumerate(hub_device.root, route, hub_device.depth + 1, speed, Some((hub, port)), false)
                 });
+                self.xhci.brief = false;
                 if self.xhci.stuck { self.add_suspect(device.root, route, format_args!("{}.{}", Path(device.root, device.route), port)); return; }
                 if self.hub_port(hub, port).is_some_and(|(_, change)| change & 1 != 0) { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); }
-                if set_up.is_none() { if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; } mind::println!("[USB] {}PORT {}.{}: DEVICE NOT SET UP AT {} (COMPLETION {})", Tag(self.xhci.number), Path(device.root, device.route), port, self.step, self.xhci.last); }
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
+                if set_up.is_none() { mind::println!("[USB] {}PORT {}.{}: DEVICE NOT SET UP AT {} (COMPLETION {}, TRY {} OF 2)", Tag(self.xhci.number), Path(device.root, device.route), port, self.step, self.xhci.last, 2 - again as u8); }
             }
         }
     }
@@ -1068,7 +1084,7 @@ impl Host {
         let (offset, length) = (offset as usize, length as usize);
         if length == 0 || length > BULK_MAX || offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
-        if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
+        if bus.hc.polled(qh) || bus.hc.armed(qh).is_some() { return Err(Error::Invalid); } // `isochronous` or `reports` gives its transfers
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
         match bus.bulk(index, qh, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
@@ -1085,6 +1101,7 @@ impl Host {
         let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied()
             .find(|e| e.address == address && e.is_in() && (e.is_interrupt() || e.is_bulk() && e.packet <= 64)).ok_or(Error::Invalid)?;
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
         let wanted = longest.filter(|&l| l > endpoint.packet);
         let armed = match bus.hc.armed(qh) {
             Some(armed) if wanted.is_some_and(|l| l as u32 != bus.hc.armed_length(armed)) => return Err(Error::Invalid),
@@ -1316,7 +1333,9 @@ impl Host {
                 if !bus.hc.arm(p, endpoint.packet, endpoint.interval, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] DWC2 DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(p).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(p).ok_or(Error::NoMemory)?;
+                if badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         // A newly armed endpoint is polled at once, so that its first answer holds what the device has.

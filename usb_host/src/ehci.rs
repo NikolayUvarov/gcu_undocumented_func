@@ -10,7 +10,7 @@
 // SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
 // against a model of the controller.
 use alloc::vec::Vec;
-use crate::classes::{barrier, GONE};
+use crate::classes::{barrier, PortTries, GONE};
 use crate::iso_ring::{Descriptors, Ring};
 use crate::revive;
 use crate::spill::Spill;
@@ -97,13 +97,14 @@ const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
 
 // Transfer descriptor token: status, PID, error count, interrupt on complete, length, data toggle.
 const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BUFFER_ERROR: u32 = 0x20; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const MISSED: u32 = 0x04;
-const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
+const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const PIDS: u32 = 3 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
 const T: u32 = 1; const TYPE_QH: u32 = 2;
 const STALL: u32 = 6; // as xHCI names a stall
 // A halted descriptor's status as xHCI names it. An error halts it when its tries are used up (CERR 0); a halt with tries
-// left is a stall, whatever an earlier try that was repeated left in the status (EHCI 1.0, table 3-16).
-fn code_of(halted: u32) -> u32 {
-    if halted & BABBLE != 0 { 3 } else if halted & CERR != 0 { STALL } else if halted & (XACT | MISSED) != 0 { 4 } else if halted & BUFFER_ERROR != 0 { 2 } else { STALL }
+// left is a stall, whatever an earlier try that was repeated left in the status (EHCI 1.0, table 3-16). Only a missed
+// complete-split of an IN halts it with tries left as well (table 4-13).
+pub(crate) fn code_of(halted: u32) -> u32 {
+    if halted & BABBLE != 0 { 3 } else if halted & (MISSED | PIDS) == MISSED | PID_IN { 4 } else if halted & CERR != 0 { STALL } else if halted & (XACT | MISSED) != 0 { 4 } else if halted & BUFFER_ERROR != 0 { 2 } else { STALL }
 }
 const POLLED_TOKEN: u32 = ACTIVE | PID_IN | CERR | (BULK_STREAM_BYTES as u32) << 16;
 
@@ -189,7 +190,8 @@ impl Packets {
         let need = 2 + data.len();
         let room = self.queue.len();
         if self.len + need > room { (self.stats.dropped, self.gap) = (self.stats.dropped + 1, true); return; }
-        let head = (data.len() as u16 | if error || core::mem::take(&mut self.gap) { 0x8000 } else { 0 }).to_le_bytes();
+        let after_loss = core::mem::take(&mut self.gap);
+        let head = (data.len() as u16 | if error || after_loss { 0x8000 } else { 0 }).to_le_bytes();
         let at = (self.head + self.len) % room;
         ring_write(&mut self.queue, at, &head);
         let mut to = at + 2;
@@ -664,6 +666,7 @@ impl Ehci {
     /// back on it once its bytes are in the spill, so the device never waits on the client. The transfers, or why not.
     pub fn start_polled(&mut self, qh: usize) -> Result<usize, &'static str> {
         if let Some(p) = self.polled_of(qh).and_then(|at| self.polled[at].as_ref()) { return Ok(p.tds.len()); }
+        if self.armed(qh).is_some() { return Err("ITS REPORTS ARE READ ALREADY"); }
         let Some(at) = self.polled.iter().position(Option::is_none) else { return Err("TWO ENDPOINTS ARE POLLED ALREADY") };
         let area = self.iso_end - (at + 1) * POLLED_AREA;
         if area < ISO_DATA + self.iso[WIDE].as_ref().map_or(0, |i| i.ring.frames * i.packets.area) { return Err("NO ROOM BESIDE THE ISOCHRONOUS STREAM"); }
@@ -758,7 +761,7 @@ impl Ehci {
 pub struct Device {
     address: u8, root: u8, depth: u8, speed: u8,
     parent: Option<(usize, u8)>, tt: Option<(u8, u8)>,
-    hub_ports: u8, failed: u16, status: Option<usize>, pending: u16,
+    hub_ports: u8, failed: u16, tries: PortTries, status: Option<usize>, pending: u16,
     pub generation: u16, ep0: usize, pipes: [(u8, usize); MAX_PIPES], pipe_count: usize,
     pub interfaces: [Iface; MAX_INTERFACES], pub count: usize,
 }
@@ -896,28 +899,43 @@ impl Bus {
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & 1 != 0 { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); } // CLEAR_FEATURE C_PORT_CONNECTION
                 // Enable and over-current changes are cleared too, or the status endpoint would name the port on every poll.
                 if change & 2 != 0 { let _ = self.control(hub, 0x23, 1, 17, port as u16, 0); }
                 if change & 8 != 0 { let _ = self.control(hub, 0x23, 1, 19, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & 1 != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
                 if !connected || self.devices[hub].is_none_or(|d| d.failed & bit != 0) { continue; }
+                self.hc.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| self.enumerate(device.root, device.depth + 1, speed, Some((hub, port))));
+                self.hc.brief = false;
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
                 if set_up.is_none() {
-                    if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; }
-                    mind::println!("[USB] EHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {})", self.name, device.address, port, self.hc.last);
+                    mind::println!("[USB] EHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {}, TRY {} OF 2)", self.name, device.address, port, self.hc.last, 2 - again as u8);
                 }
             }
         }
     }
 
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?; // GET_STATUS of the port
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.hc.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4); // GET_STATUS of the port
+        self.hc.brief = brief;
+        let got = got.ok()?;
         if got < 4 { return None; }
         let bytes = self.hc.small(4);
         Some((u16::from_le_bytes([bytes[0], bytes[1]]), u16::from_le_bytes([bytes[2], bytes[3]])))
@@ -944,7 +962,7 @@ impl Bus {
         let tt = parent.and_then(|(p, port)| { let hub = self.devices[p]?; if hub.speed == 3 && speed < 3 { Some((hub.address, port)) } else { hub.tt } });
         // Address 0 with the smallest packet size, for the first 8 bytes of the device descriptor and SET_ADDRESS.
         let zero = self.hc.pipe(0, 0, speed, if speed == 3 { 64 } else { 8 }, tt, Kind::Control)?;
-        let mut device = Device { address: 0, root, depth, speed, parent, tt, hub_ports: 0, failed: 0, status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
+        let mut device = Device { address: 0, root, depth, speed, parent, tt, hub_ports: 0, failed: 0, tries: PortTries::default(), status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
         self.devices[index] = Some(device);
         let first = self.control(index, 0x80, 6, 0x0100, 0, 8).ok().map(|_| self.hc.small(8)[7] as u16);
         let addressed = first.is_some() && self.control(index, 0x00, 5, address as u16, 0, 0).is_ok();
@@ -1041,7 +1059,7 @@ impl Bus {
         let Some(d) = self.devices[index] else { return };
         self.remove(index);
         match d.parent {
-            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); },
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
             None => { self.root_failed &= !(1 << d.root); self.root_tries[d.root as usize] = 1; }
         }
     }

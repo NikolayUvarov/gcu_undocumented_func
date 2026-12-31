@@ -34033,39 +34033,39 @@ def refused_interface_check(args, disk):
 
 
 def silent_device_check(args, disk):
-    """000-DRV-0185: a device that answers nothing from the moment it is plugged in (tests/usbredir_stub.py), on an xHCI, an
-    EHCI and an OHCI. Its port is tried three times, twice for a second and then for USB's 5 s, and left alone. The hub's
-    keyboard types between the tries: one key at most waits for the last of them."""
+    """000-DRV-0185: a device that answers nothing from the moment it is plugged in (tests/usbredir_stub.py), on an xHCI, behind
+    the hub there, on an EHCI and on an OHCI. A root port is tried three times, a hub's twice: for a second each, the last time
+    for USB's 5 s. Then it is left alone. The hub's keyboard types between the tries: one key at most waits for the last."""
     import usbredir_stub
     said = []
-    for name, speed in (("xHCI", "LOW"), ("EHCI", "HIGH"), ("OHCI", "LOW")):
+    for name, speed, tried in (("xHCI", "LOW", 3), ("xHCI's hub", "LOW", 2), ("EHCI", "HIGH", 3), ("OHCI", "LOW", 3)):
         with tempfile.TemporaryDirectory(prefix="mind-mute-") as short:
-            path, whole = Path(short) / "usb.sock", name == "xHCI"
+            path, port = Path(short) / "usb.sock", {"xHCI": "3", "xHCI's hub": "1.6"}.get(name)
             mute = usbredir_stub.SilentKeyboard(path, True, getattr(usbredir_stub, speed))
             mute.start()
             vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
-                    extra=["-chardev", f"socket,id=mute,path={path}", *([] if whole else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+                    extra=["-chardev", f"socket,id=mute,path={path}", *([] if port else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
             try:
                 vm.send("run keys\n")
                 vm.expect("[KEYS] READY")
                 time.sleep(.2)
-                vm.qmp("device_add", driver="usb-redir", chardev="mute", id="mute", **({"bus": "xhci.0", "port": "3"} if whole else {"bus": "other.0"}))
+                vm.qmp("device_add", driver="usb-redir", chardev="mute", id="mute", **({"bus": "xhci.0", "port": port} if port else {"bus": "other.0"}))
                 began, waits, last = time.monotonic(), [], None
-                # Until 8 s after the third request: a fourth try would come within them.
+                # Until 8 s after the last try's request: another would come within them.
                 while time.monotonic() < (last or began + 55) + 8:
                     start, pressed = len(vm.log), time.monotonic()
                     vm.hmp("sendkey b")
                     require(logged(vm, start, "char=b", timeout=60), "char=b")
                     waits.append(time.monotonic() - pressed)
-                    if mute.asked >= 3 and last is None:
+                    if mute.asked >= tried and last is None:
                         last = time.monotonic()
                     time.sleep(.1)
-                assert mute.asked == 3, (mute.asked, mute.error)
+                assert mute.asked == tried, (mute.asked, mute.error)
                 vm.send_bytes(b"\x1b")
                 vm.expect("EXITED. SHELL RESUMED.")
                 log = vm.command("dmesg -s usb_host", raw=True)
-                tries = re.findall(r"NOT SET UP[^\r\n]*TRY (\d) OF 3\)", log)
-                assert tries == ["1", "2", "3"], log[-2500:]
+                tries = re.findall(r"NOT SET UP[^\r\n]*TRY (\d) OF (\d)\)", log)
+                assert tries == [(str(n + 1), str(tried)) for n in range(tried)], log[-2500:]
                 slow = sorted(waits)[-3:]
                 assert slow[-1] < 8 and slow[-2] < 4, waits
                 assert "PANIC" not in vm.log, vm.log[-2000:]

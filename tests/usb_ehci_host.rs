@@ -1228,6 +1228,65 @@ fn packets(bus: &mut ehci::Bus, address: u8, endpoint: u8) -> Vec<Vec<u8>> {
     }
 }
 
+// 000-DRV-0181: behind a hub, a device whose port was reset for its next owner gets a second try, and a hub that did not
+// answer once is asked again: with one try the stick was gone until it was plugged in anew.
+#[test]
+fn behind_a_hub_a_device_gets_a_second_try_and_a_silent_hub_is_asked_again() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::hub(2));
+    for port in [1, 2] { plug_behind(1, port, Device::stick(Speed::High)); }
+    for _ in 0..3 { bus.scan(); }
+    let stick = |bus: &ehci::Bus| { let address = behind(1, 2, |d| d.address); (0..16).find(|&i| address != 0 && bus.devices[i].is_some() && bus.address_of(i) == address) };
+    let scan = |bus: &mut ehci::Bus| { let from = with(|m| m.now); run(1); bus.hc.pump(); bus.scan(); with(|m| m.now) - from };
+    // Silent for one try, of a second: the next scan sets it up.
+    bus.reset(stick(&bus).unwrap());
+    behind(1, 2, |d| d.deaf = true);
+    let took = scan(&mut bus);
+    assert!(said("PORT 2: DEVICE NOT SET UP (COMPLETION 0, TRY 1 OF 2)") && (1_000..1_500).contains(&took), "{took}: {:#?}", logged());
+    behind(1, 2, |d| d.deaf = false);
+    scan(&mut bus);
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    // The hub silent for one question after a reset: the port is asked for again, its neighbour stays.
+    bus.reset(stick(&bus).unwrap());
+    on_port(1, |d| d.deaf = true);
+    assert!((1_000..1_500).contains(&scan(&mut bus)) && stick(&bus).is_none());
+    on_port(1, |d| d.deaf = false);
+    scan(&mut bus);
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    assert_eq!((0..16).filter(|&i| bus.devices[i].is_some()).count(), 3);
+    // Silent in both tries: left alone from then on, at the sweeps too, until it is plugged in anew.
+    bus.reset(stick(&bus).unwrap());
+    behind(1, 2, |d| d.deaf = true);
+    scan(&mut bus);
+    assert!((5_000..5_500).contains(&scan(&mut bus)) && said("PORT 2: DEVICE NOT SET UP (COMPLETION 0, TRY 2 OF 2)"), "{:#?}", logged());
+    for _ in 0..4 { run(2_000); assert!(scan(&mut bus) < 100); }
+    unplug_behind(1, 2);
+    for _ in 0..2 { run(300); bus.hc.pump(); bus.scan(); }
+    plug_behind(1, 2, Device::stick(Speed::High));
+    for _ in 0..2 { run(300); bus.hc.pump(); bus.scan(); }
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    nothing_wrong();
+}
+
+#[test]
+fn an_endpoint_whose_reports_are_read_is_not_kept_polled_as_well() {
+    // Both at once left the queue head to the first one freed and 64 descriptors to nobody (the review of 000-DRV-0181).
+    let (mut bus, input, _) = a_stick();
+    assert!(bus.hc.arm(input, 64, None));
+    assert_eq!(bus.hc.start_polled(input), Err("ITS REPORTS ARE READ ALREADY"));
+    assert!(!bus.hc.polling());
+}
+
+#[test]
+fn a_halted_descriptor_is_named_by_its_status() {
+    // EHCI 1.0, tables 3-16 and 4-13: a missed complete-split of an IN halts with tries left, and is no stall.
+    let (halted, tries, input) = (0x40, 3 << 10, 1 << 8);
+    for (token, code) in [(halted | tries | input, 6), (halted | tries, 6), (halted | tries | input | 0x08, 6), (halted | tries | input | 0x04, 4), (halted | tries | 0x04, 6), (halted | input | 0x08, 4),
+        (halted | input | 0x04, 4), (halted | input | 0x20, 2), (halted | tries | input | 0x10, 3)] {
+        assert_eq!(ehci::code_of(token), code, "{token:#X}");
+    }
+}
+
 #[test]
 fn the_packet_after_lost_ones_carries_the_mark() {
     let mut bus = bus(1, 0);

@@ -887,6 +887,27 @@ fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
 }
 
 #[test]
+fn a_bluetooth_controllers_events_wait_for_a_late_client() {
+    // 700-DRV-0178: an event of many packets broken by one dropped is lost whole. Without `keep_all` the oldest goes.
+    for kept in [false, true] {
+        let mut bus = bus();
+        plug(Device::keyboard(Speed::Full));
+        bus.scan();
+        let index = index_of(&bus, 1);
+        let p = bus.pipe_of(index, 0x81).unwrap();
+        assert!(bus.hc.arm(p, 8, 10, None));
+        let armed = bus.hc.armed(p).unwrap();
+        if kept { bus.hc.keep_all(armed); }
+        on_root(|d| for n in 0..12u8 { d.reports.push_back(vec![n; 8]); });
+        for _ in 0..40 { sleep(10); bus.hc.pump(); }
+        let mut got = Vec::new();
+        for _ in 0..12 { let _ = bus.hc.take_reports(armed, |r| got.push(r[0])); sleep(10); bus.hc.pump(); }
+        assert_eq!(got, if kept { (0..12).collect::<Vec<_>>() } else { (4..12).collect() });
+        nothing_wrong();
+    }
+}
+
+#[test]
 fn a_ch340_on_the_port_is_polled_for_its_bulk_data() {
     let mut bus = bus();
     plug(Device::converter());

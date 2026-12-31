@@ -19,6 +19,23 @@ impl Iface {
     pub fn leave(&mut self) { (self.owner, self.info.left) = (0, true); }
 }
 
+/// A hub's ports whose device was not set up at the first try, and how often in a row the hub itself did not answer
+/// (000-DRV-0181). A device whose port was reset for its next owner is lost to it if one try is all it gets.
+#[derive(Clone, Copy, Default)]
+pub struct PortTries { once: u16, silent: u8 }
+
+impl PortTries {
+    /// The device of the port with this bit was not set up: true the first time, when the next scan tries it again.
+    pub fn failed(&mut self, bit: u16) -> bool { self.once ^= bit; self.once & bit != 0 }
+    /// It was set up, or another one came: the next failure is a first one.
+    pub fn settled(&mut self, bit: u16) { self.once &= !bit; }
+    /// Whether the port's next try is its first, which waits a second for an answer and not five (000-DRV-0185).
+    pub fn first(&self, bit: u16) -> bool { self.once & bit == 0 }
+    /// The hub did not say its port's status: true three times in a row, when the next scan asks again.
+    pub fn unanswered(&mut self) -> bool { self.silent = self.silent.saturating_add(1); self.silent <= 3 }
+    pub fn answered(&mut self) { self.silent = 0; }
+}
+
 /// The code of a transfer that ended because nothing is connected to its device's root port any more (211-DRV-0021); 0 is
 /// no answer in time, any other the controller's, as xHCI names it.
 pub const GONE: u32 = 256;

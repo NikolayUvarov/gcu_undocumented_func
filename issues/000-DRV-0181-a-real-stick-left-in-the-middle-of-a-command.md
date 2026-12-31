@@ -44,6 +44,14 @@ Linux's `usb-storage` does not rely on the class's reset either: after an error 
   - a device whose last owner ended holding it has its port reset before anything is asked of it: `[USB] STORAGE: FFFF:5678 WAS HELD BY A DRIVER THAT ENDED: ITS PORT IS RESET BEFORE ANYTHING IS ASKED OF IT`. Where `usb_host` refuses, the class's reset in full comes before the first command;
   - while it runs, a device that misses a transfer gets the class's reset in full, as before the reset alone. One still silent after it has its port reset, and the next request finds it.
 
+- **Found by a review of the branch, 2026-12-31, and put right before landing:**
+  - **Behind a hub the reset could lose the stick.** A hub's port had one try at its device, and one status the hub did not give ended the search. One failure after the reset, and the disk was gone until it was plugged in again. Now a hub's port has two tries, and a hub that does not answer is asked again, three times in a row at most, on all four controllers.
+  - **EHCI:** an endpoint whose reports are read can no longer be kept polled as a bulk stream as well, or used for a single transfer. Together they left 64 descriptors to nobody. No client of ours does it.
+  - **EHCI:** a missed complete-split of an IN is an error and no stall, although it halts the endpoint with tries left (EHCI 1.0, table 4-13, as Linux's `ehci-q.c` cites it).
+  - **EHCI:** the mark of a lost packet stays on one packet when that packet itself has an error.
+  - **DWC2:** a Bluetooth controller's events wait for a late client, as on the other three (700-DRV-0178).
+  - The tests are in the host models of EHCI and DWC2, and all but the packet's mark have one. They fail with the driver as it was.
+
 ## Acceptance criteria
 
 - [x] **Host tests:** OHCI and DWC2 in their models: after an odd number of packets each way, both endpoints cleared without a stall, the next command reaches the device and its answer the host; EHCI, OHCI and DWC2: a device set up anew is reset once on its port, its handles ended, a neighbour behind the same hub not touched (`tests/usb_ehci_host.rs`, `tests/usb_ohci_host.rs`, `tests/usb_dwc2_host.rs`). The claim's byte, said once; the three requests and their order (`tests/usb_storage_host.rs`). xHCI has no model: it is shown in QEMU and on the MacBook.
