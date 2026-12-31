@@ -469,7 +469,8 @@ pub const BLOCK_DEVICES: usize = 3;
 pub const SLOT_RAMDISK: usize = 5;
 pub const SLOT_VFS_RTC: usize = 6;
 // For vfs_server, slots 16..21: on a disk with a partition table, a window of each partition it may mount, in place of
-// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows).
+// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows). Slots left are for whole
+// disks past the BLOCK_DEVICES above (`whole` there, 352-KRN-0473).
 pub const SLOT_VFS_PARTS_FIRST: usize = 16;
 pub const VFS_PARTS: usize = 6;
 // Shell: application slots plus process control, the input privilege and the COM1 port range.
