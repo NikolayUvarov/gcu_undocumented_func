@@ -139,6 +139,42 @@ pub fn power_off<E>(mut io: impl FnMut(Write) -> Result<u32, E>, mut wait: impl 
     Ok(())
 }
 
+// The core's own registers the stop below uses, facts of vipcore as in a733_npu/src/fe.rs (178-DRV-0154).
+const CORE_CLOCK: usize = 0x000;
+const CORE_IDLE: usize = 0x004;
+const CORE_IRQ_ACK: usize = 0x010;
+const CORE_IRQ_ENABLE: usize = 0x014;
+const CORE_MMU: usize = 0x388;
+const CORE_RESET: usize = 0x3a8;
+const CORE_RUN: u32 = 0x0007_0900;
+const CORE_ISOLATED: u32 = 0x8_0000;
+const CORE_IDLE_ALL: u32 = 0x7fff_ffff;
+
+/// Stops the NPU's DMA through its retained page alone, as init holds no platform privilege after READY (MC-3.12): the
+/// core isolated and reset, two clean passes within ten, every module idle, no interrupt left on. Its clocks stay on.
+pub fn halt(regs: &mut impl crate::dwc3_platform::Registers) -> bool {
+    if regs.read(IDENTITY[0].0) != Some(IDENTITY[0].1) || regs.read(IDENTITY[1].0) != Some(IDENTITY[1].1) { return false; }
+    let mut passes = 0;
+    for _ in 0..10 {
+        for (offset, value, settle) in [(CORE_IRQ_ENABLE, 0, false), (0x104, 0, false), (0x10c, 0x015a_0881, false), (0x10c, 0x015a_0880, false),
+            (CORE_CLOCK, CORE_RUN | 0x200, true), (CORE_CLOCK, CORE_RUN, true), (CORE_CLOCK, CORE_RUN | CORE_ISOLATED, false),
+            (CORE_RESET, 1, true), (CORE_RESET, 0, true), (CORE_CLOCK, CORE_RUN, true)] {
+            if !regs.write(offset, value) { return false; }
+            if settle { regs.wait(); }
+        }
+        let idle = regs.read(CORE_IDLE).is_some_and(|v| v & 1 != 0) && regs.read(CORE_CLOCK).is_some_and(|v| v & 0x3_0000 == 0x3_0000);
+        if idle && regs.read(CORE_MMU).is_some_and(|v| v & 1 == 0) { passes += 1; }
+        if passes == 2 { break; }
+    }
+    if passes < 2 || regs.read(CORE_IDLE) != Some(CORE_IDLE_ALL) || !regs.write(CORE_IRQ_ENABLE, 0) { return false; }
+    let _ = regs.read(CORE_IRQ_ACK); // an event of the ended instance is not the next one's
+    #[cfg(target_arch = "aarch64")]
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)); }
+    #[cfg(not(target_arch = "aarch64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    true
+}
+
 // Model, revision, customer (the vendor's PID), product and ECO, as Linux's vipcore reads them on the board (2026-12-16).
 pub const IDENTITY: [(usize, u32, &str); 5] = [(0x20, 0x9000, "MODEL"), (0x24, 0x9202, "REVISION"), (0x30, 0x1000_003b, "CUSTOMER"),
     (0xa8, 0x0509_0009, "PRODUCT"), (0xe8, 0x0800_0000, "ECO")];

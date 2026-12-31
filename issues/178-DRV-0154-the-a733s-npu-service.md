@@ -1,6 +1,6 @@
 # 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset
 
-**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: the service and init's part are in `main` since 13f6ae31f, 2026-12-24) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: jobs by interrupt, the timeout's reset and restarts shown on the board from `main`'s service; the MMU tables' model test is open) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,7 +23,7 @@
 ## Acceptance criteria
 
 - [ ] The model tests above pass. The aarch64 build passes.
-- [ ] On the board (MC-12.1): a job completes by interrupt, a forced timeout resets the core, and the next job completes. No late result is accepted.
+- [x] On the board (MC-12.1): a job completes by interrupt, a forced timeout resets the core, and the next job completes. No late result is accepted (the board's runs of 2026-12-30, below; a late event is refused in the model test, and none came on the board).
 - [ ] Nothing is claimed for another board or configuration.
 
 ## Related
@@ -866,3 +866,12 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
   - int16 affine 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64;
   - client PASS.
 - **Boot 16** (17:32 UTC, ring `d833fb30…`) had the same results, polled: the service could not create the endpoint for its line (no endpoint in its quota), and fell back to the poll as designed.
+
+## On the board, 2026-12-30: `main`'s service, its jobs by interrupt and its restarts
+
+The service as it is in `main` since 13f6ae31f, on two images of the day (U: `main` 87ea347ca with the bench's lines; V: the same with 178-KRN-0341's restart). Their rings' hashes and the restarts are in [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+
+- **Five whole checks** (one on U, four on V: the first start, two after restarts and one after a kill), each `FIRST JOB PASS, SHAPES 13/13, TIMEOUT RESET true, AFTER THE RESET true`, all 13 shapes exact, no job writing outside its output.
+- **By interrupt:** submit to event with the line, 20 jobs each: least 20–21 µs, median 21–46 µs, most 43–145 µs. Polled at 1 ms: median 1015–1054 µs.
+- **The timeout:** a stream that never ends was reset after 20.8 ms, and the job after it gave identical outputs.
+- **int16 affine:** 3072 of 3072 exact against the simulation; at most 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64, the bound 0.01.
