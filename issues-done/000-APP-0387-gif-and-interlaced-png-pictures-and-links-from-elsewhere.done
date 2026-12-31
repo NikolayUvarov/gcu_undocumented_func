@@ -4,7 +4,7 @@
 
 ## Problem
 
-The eighth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md), in two parts:
+The eighth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done), in two parts:
 
 - **Pictures:** `write` showed the words of a GIF picture and of a PNG whose rows come in passes (interlaced), not the picture. 44 of 2333 real office files have one. The other programs that show pictures could not read them either.
 - **Links:** a document saved in another directory kept addresses like `b.md` or `../plan.odt` as they were, so they led nowhere from there. The known limits of [258-APP-0351](258-APP-0351-pictures-go-along.done) name it.

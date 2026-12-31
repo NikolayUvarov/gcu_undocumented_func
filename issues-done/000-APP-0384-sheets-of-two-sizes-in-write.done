@@ -4,7 +4,7 @@
 
 ## Problem
 
-The sixth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). A document of `write` has one paper. A wide table on a page that lies on its side, between pages that stand, cannot be made, and a file that has one is shown on the paper that most of its text is on.
+The sixth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). A document of `write` has one paper. A wide table on a page that lies on its side, between pages that stand, cannot be made, and a file that has one is shown on the paper that most of its text is on.
 
 Of 1973 real `.docx` files (counted 2026-12-31) 170 have several sections. In 100 of them a section begins a page, and `write` shows none of these pages begin there. In 50 such pages have another size or other margins. None of 362 real `.odt` files has kinds of pages with other sizes or margins.
 

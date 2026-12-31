@@ -4,7 +4,7 @@
 
 ## Problem
 
-The fifth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). The lines of an address, a poem or a list without signs stand close to each other, and there is room above the first and below the last. Word and LibreOffice have a word for it (`w:contextualSpacing`, `style:contextual-spacing`): no room between two paragraphs of one style. `write` looked at it in lists only, so 18 of 1971 real `.docx` files had room where there is none, between 163 pairs of paragraphs, and it could not be made by hand but by a room of 0 on each paragraph.
+The fifth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). The lines of an address, a poem or a list without signs stand close to each other, and there is room above the first and below the last. Word and LibreOffice have a word for it (`w:contextualSpacing`, `style:contextual-spacing`): no room between two paragraphs of one style. `write` looked at it in lists only, so 18 of 1971 real `.docx` files had room where there is none, between 163 pairs of paragraphs, and it could not be made by hand but by a room of 0 on each paragraph.
 
 ## Plan
 

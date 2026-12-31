@@ -4,7 +4,7 @@
 
 ## Problem
 
-The ninth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). 243 of 1973 real `.docx` files and 6 of 362 `.odt` files have text boxes, and in 104 of the 243 more than half of the text is in them. `write` kept them in the file and showed a grey word in their place, so such a document looked empty. One could not be made there.
+The ninth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). 243 of 1973 real `.docx` files and 6 of 362 `.odt` files have text boxes, and in 104 of the 243 more than half of the text is in them. `write` kept them in the file and showed a grey word in their place, so such a document looked empty. One could not be made there.
 
 ## Plan
 
@@ -66,4 +66,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0381](000-APP-0381-pictures-at-places-of-their-own.done) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [000-APP-0381](000-APP-0381-pictures-at-places-of-their-own.done) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)

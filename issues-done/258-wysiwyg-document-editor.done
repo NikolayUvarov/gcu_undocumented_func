@@ -111,7 +111,7 @@
 - **Otherwise than planned:**
   - The document is a row of paragraphs with their containers, not a tree of blocks.
   - The converters are a part of `write` that runs as a worker with the file's bytes alone (MC-11.11), not programs of their own.
-- **Not made:** an endless sheet without pages, a ruler at the side; printing to a printer, which the system has none of. What office files show besides is [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md).
+- **Not made:** an endless sheet without pages, a ruler at the side; printing to a printer, which the system has none of. What office files show besides is [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done).
 
 **Not run:** a real machine; our files in Word, OpenOffice or Acrobat (LibreOffice opens them); AArch64 in QEMU for what came after 258-APP-0348, up to which the landing gate of round 262 ran it.
 

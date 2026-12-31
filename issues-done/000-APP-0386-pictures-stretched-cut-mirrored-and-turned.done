@@ -4,7 +4,7 @@
 
 ## Problem
 
-The tenth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). A file may show a picture with other sides than its dots give, without a part of it, mirrored or turned. `write` showed each whole, upright and as high as its dots make it: of 291 pictures in 1959 real `.docx` files 54 have other sides than their dots give, 12 are cut, 10 turned and 2 mirrored. None of that could be done by hand.
+The tenth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). A file may show a picture with other sides than its dots give, without a part of it, mirrored or turned. `write` showed each whole, upright and as high as its dots make it: of 291 pictures in 1959 real `.docx` files 54 have other sides than their dots give, 12 are cut, 10 turned and 2 mirrored. None of that could be done by hand.
 
 ## Plan
 

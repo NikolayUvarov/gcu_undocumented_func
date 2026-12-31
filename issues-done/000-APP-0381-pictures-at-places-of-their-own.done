@@ -4,7 +4,7 @@
 
 ## Problem
 
-The seventh point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). Since [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done) a picture is among the words or at an edge of the text. Office files put it anywhere: of 105 pictures in 1973 `.docx` files that are not in a line, 83 say a length from the left, 27 are behind the words or over them, and 20 are measured from the sheet's upper edge. `write` showed them at the nearer edge or among the words, and those of heads and feet that are behind the page not at all.
+The seventh point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). Since [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done) a picture is among the words or at an edge of the text. Office files put it anywhere: of 105 pictures in 1973 `.docx` files that are not in a line, 83 say a length from the left, 27 are behind the words or over them, and 20 are measured from the sheet's upper edge. `write` showed them at the nearer edge or among the words, and those of heads and feet that are behind the page not at all.
 
 ## Plan
 
@@ -56,4 +56,4 @@ What the rules are is in [docs/write/pages.md](../docs/write/pages.md), section 
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done)
