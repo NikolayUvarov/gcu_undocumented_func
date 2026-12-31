@@ -52,6 +52,7 @@ Whether 2 s is enough for a real USB stick, which its driver has to find again, 
 - [x] The program meets no error but after a late return, and no byte that is not its own; the volume is clean and every file whole on the host.
 - [x] A stopped driver's memory comes back.
 - [x] The mend in `vfs_server` (000-KRN-0486) is reviewed by KRN: accepted, 2026-12-31.
+- [x] KRN's condition for the gate (`DRV/2026-12-31T1854Z-KRN-0486-repeats-accepted.md`): run at least 20 times on one machine in two lanes. 20 of 20 passed on LEG9 on 2026-12-31, x86-64, two at a time on four host CPUs (seeds 8001 to 8010 and 8101 to 8110): 100 disks, 1020 stops, no error, the longest return 1.1 s.
 - [ ] The suite passes in the gate's groups "x86: files and block writes" and "aarch64: files and the block store".
 
 ## Not covered
