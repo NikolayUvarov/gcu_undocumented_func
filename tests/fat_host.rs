@@ -35,8 +35,11 @@ fn tools() -> bool {
     ok
 }
 
+// A directory of its own for each call: tests that run at once ask for the same name (000-ASR-0018).
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mind-fat-{}-{}", std::process::id(), name));
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("mind-fat-{}-{call}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("disk.img")
 }

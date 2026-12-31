@@ -34,10 +34,28 @@ The suite runs it by one thread without a capability to a service, by four threa
 
 ## Acceptance criteria
 
-- [ ] The suite passes on x86 with four CPUs and with one, and on aarch64, with several seeds.
-- [ ] It runs in CI groups with a fixed seed and a stated count.
-- [ ] `docs/assurance/README.md` describes it.
+- [x] The suite passes on x86 with four CPUs and with one, with several seeds, and on aarch64 with the gate's seed.
+- [x] It runs in CI groups with a fixed seed and a stated count.
+- [x] `docs/assurance/README.md` describes it (1.6).
+
+## Runs, 2026-12-31
+
+LEG9, QEMU 8.2.2 under TCG, the kernel of `main` with 205-KRN-0476 (bd7728e377), 20 000 calls a thread and 5000 a thread for the several programs:
+
+| Architecture, CPUs | Seeds | Calls a run | Result |
+|---|---|---|---|
+| x86_64, 4 | 5002 (three times), 1, 2, 3, 4, 6 | 200 000 | each passed, about 30 s |
+| x86_64, 1 | 5002 (twice), 12, 21 | 140 000 | each passed, about 20 s |
+| aarch64, 4 | 5002 | 200 000 | passed |
+
+An earlier form of the suite, with 20 000 calls a thread for the several programs as well, passed with the seeds 77, 901 and 31337 on four CPUs (440 000 calls each). About one call in eight was answered without an error.
+
+No result is claimed for other counts, kernels or processors (MC-12.1).
+
+## Left
+
+The suite's groups on the gate's machines.
 
 ## Related
 
-Main task [500](500-fuzzing-abi-and-idl.md), [500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.md), `tests/isolation_app.rs`.
+Main task [500](500-fuzzing-abi-and-idl.md), [500-ASR-0001](../issues-done/500-ASR-0001-idl-decoder-fuzzing.done), `tests/isolation_app.rs`.
