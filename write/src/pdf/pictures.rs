@@ -1,19 +1,22 @@
-//! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, and all
-//! others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
+//! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, a WebP
+//! that is no exact one as a JPEG, and all others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
 use super::file::{File, Packer};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::exif::{self, Turn};
 use mind::gif::{Gif, CLEAR};
+use mind::jpeg::Encoder;
 use mind::png::Png;
-use mind::{bmp, gif, jpegdec, png};
+use mind::{bmp, gif, jpegdec, png, webp};
 
 /// The widest and the highest one, in dots.
 const LIMIT: usize = 16_384;
+/// How well a picture is written as a JPEG, of 100.
+const QUALITY: u8 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Jpeg(Jpeg), Png, Gif, Bmp }
+enum Kind { Jpeg(Jpeg), Png, Gif, Webp, Bmp }
 
 /// What a JPEG says of its colours: how many there are, and whether Adobe's programs wrote it, which turn four of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ impl Picture {
         let (kind, stored, turn) = if let Some(size) = png::size(head) { (Kind::Png, size, Turn::default()) }
         else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
         else if let Some(size) = gif::size(head) { (Kind::Gif, size, Turn::default()) }
+        else if let Some(size) = webp::size(head) { (Kind::Webp, size, Turn::default()) }
         else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) } else { return Err("of a kind that is not known here") };
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })
@@ -65,6 +69,7 @@ impl Picture {
             }
             Kind::Png => match Png::open(data, LIMIT) { Ok(png) => as_png(&png, &about, number, file), Err(_) => white((w, h), &about, number, file) },
             Kind::Gif => match Gif::open(data, LIMIT) { Ok(gif) => as_gif(&gif, &about, number, file), Err(_) => white((w, h), &about, number, file) },
+            Kind::Webp => match webp::Pictures::open(data, LIMIT).and_then(|mut all| all.next()) { Ok(Some(one)) => as_webp(&one, (w, h), &about, number, file), _ => white((w, h), &about, number, file) },
             Kind::Bmp => {
                 let mut rows = Rows::new(3 * w, 3, false);
                 let mut line = Vec::with_capacity(3 * w);
@@ -110,6 +115,41 @@ fn as_gif(gif: &Gif, about: &dyn Fn(String) -> String, number: u32, file: &mut F
         more = format!("/SMask {mask_number} 0 R");
     }
     rows.write(h, &about(format!("/ColorSpace{}{more}", indexed(gif.palette, 256))), number, file)
+}
+
+/// The first picture of a WebP: one that is not exact is written as a JPEG, if there is the memory for it, as it would be ten
+/// times as large packed. What is clear in it, or missing because it is damaged, is not drawn.
+fn as_webp(one: &webp::Frame, (w, h): (usize, usize), about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
+    let mut whole = Vec::new();
+    let photo = !one.exact() && whole.try_reserve_exact(w * h).is_ok();
+    let (mut rows, mut mask) = (Rows::new(3 * w, 3, false), Rows::new(w, 1, false));
+    let (mut line, mut shown, mut clear) = (alloc::vec![0u32; w], Vec::with_capacity(3 * w), false);
+    let mut push = |line: &[u32]| {
+        shown.clear();
+        shown.extend(line.iter().map(|dot| (dot >> 24) as u8));
+        clear |= shown.iter().any(|&one| one < 255);
+        mask.push(&shown);
+        if photo { whole.extend_from_slice(line); return; }
+        shown.clear();
+        shown.extend(line.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]));
+        rows.push(&shown);
+    };
+    for _ in 0..one.top { push(&line); }
+    let mut count = one.top;
+    let _ = one.rows(&mut |_, dots| { line[one.left..][..one.wide].copy_from_slice(dots); push(&line); count += 1; });
+    line.fill(0);
+    while count < h { push(&line); count += 1; }
+    let mut more = String::new();
+    if clear {
+        let mask_number = file.number();
+        mask.write(h, &about(String::from("/ColorSpace/DeviceGray")), mask_number, file)?;
+        more = format!("/SMask {mask_number} 0 R");
+    }
+    let about = about(format!("/ColorSpace/DeviceRGB{more}"));
+    if !photo { return rows.write(h, &about, number, file); }
+    let mut jpeg = Vec::new();
+    Encoder::new(QUALITY).encode(&whole, w, h, w, &mut jpeg);
+    file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/DCTDecode"), &[&jpeg])
 }
 
 fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {

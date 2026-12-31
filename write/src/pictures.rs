@@ -78,15 +78,6 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
     if let Some((_, (w, h))) = picture::size(head) { return known(w as u32, h as u32); }
     let short = |at: usize| Some(u32::from(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?)));
     match kind(head)?.end {
-        "webp" => {
-            let bits = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
-            match head.get(12..16)? {
-                b"VP8X" => known((bits(24)? & 0xFF_FFFF) + 1, (bits(26)? >> 8) + 1),
-                b"VP8L" => known((bits(21)? & 0x3FFF) + 1, (bits(21)? >> 14 & 0x3FFF) + 1),
-                b"VP8 " => known(short(26)? & 0x3FFF, short(28)? & 0x3FFF),
-                _ => None,
-            }
-        }
         // The first list of what is said of it.
         "tif" => {
             let large = head[0] == b'M';

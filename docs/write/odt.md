@@ -228,8 +228,8 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   that name.
 - **How large it is shown:** the part of the text's width that the document says, or as many dots as it has at 96 an inch, and no
   wider than the text.
-- **On the pages and in a PDF** are JPEG, PNG, GIF and BMP pictures; of a moving GIF the first one (000-APP-0387). The others are
-  their words there, and stay in the files.
+- **On the pages and in a PDF** are JPEG, PNG, GIF, WebP and BMP pictures; of a moving one the first (000-APP-0387, 000-APP-0391). The
+  others are their words there, and stay in the files.
 - **How large a file shows it** (258-APP-0352) is what the document has when it is opened: `style:rel-width`, else `svg:width`, or in
   a `.docx` file `wp:extent`, else the width in the style of a shape of the older kind. It becomes whole hundredths of the text's
   width, 100 for one that is wider. If that is the size its dots give, within half a hundredth, the document says no width. The first

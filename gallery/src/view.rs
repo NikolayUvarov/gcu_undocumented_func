@@ -1,5 +1,5 @@
 //! One picture on the whole frame (267-APP-0281): fitted, or at a size of its own and moved, turned as its camera says; or
-//! a video (267-APP-0283), whose picture is the frame that is due; or a GIF that moves (267-APP-0389).
+//! a video (267-APP-0283), whose picture is the frame that is due; or a picture that moves (267-APP-0389, 000-APP-0391).
 use crate::album::File;
 use crate::canvas::{Canvas, GROUND};
 use crate::exif::Turn;
@@ -90,7 +90,7 @@ impl View {
         true
     }
 
-    // The picture `at` of the moving GIF is held from now on; whether it could be read. One that could not is where it ends.
+    // The picture `at` of the moving one is held from now on; whether it could be read. One that could not is where it ends.
     fn take(&mut self, at: usize) -> bool {
         let to = if self.look.fitted() { self.turn.size(self.look.area()) } else { (HELD, HELD) };
         let Some(moving) = &mut self.moving else { return false };
@@ -102,7 +102,7 @@ impl View {
         true
     }
 
-    // The next picture of the moving GIF, if it is due.
+    // The next picture of the moving one, if it is due.
     fn moved(&mut self) -> bool {
         let Some(at) = self.moving.as_mut().and_then(|moving| moving.moves.next(now_ms())) else { return false };
         let there = self.take(at);
@@ -110,7 +110,7 @@ impl View {
         there
     }
 
-    /// The moving GIF stands, or goes on.
+    /// The moving picture stands, or goes on.
     pub fn play(&mut self) {
         let Some(moving) = &mut self.moving else { return };
         if moving.moves.goes() { moving.moves.stop(); } else { moving.go(); }
@@ -128,7 +128,7 @@ impl View {
     /// Whether something moves in it by itself, and the milliseconds until it is to be looked at again.
     pub fn wait_ms(&self) -> Option<u64> { match (&self.film, &self.moving) { (Some(film), _) => film.wait(), (_, Some(moving)) => moving.moves.wait(now_ms()), _ => None } }
 
-    /// The picture of the video or the GIF that is due is read, if it is not the one held; whether there is another one.
+    /// The picture of the video or of the moving one that is due is read, if it is not the one held; whether there is another one.
     pub fn on(&mut self) -> bool {
         if self.moving.is_some() { return self.moved(); }
         let to = self.turn.size(if self.look.fitted() { self.look.area() } else { most((HELD, HELD)) });

@@ -54,6 +54,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
@@ -1107,6 +1115,9 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
         let cover = Picture::decode(&read(name), 0, (128, 128), &mut || {}).unwrap();
         assert_eq!((cover.kind, cover.dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>()), (kind, read(&format!("{name}.rgb"))), "{name}");
     }
+    // A WebP cover, as libwebp decodes it (000-APP-0391).
+    let cover = Picture::decode(&read("exact.webp"), 0, (128, 128), &mut || {}).unwrap();
+    assert_eq!((cover.kind, cover.dots.iter().flat_map(|dot| (dot | 0xFF00_0000).to_be_bytes()).collect::<Vec<_>>()), ("WEBP", read("exact.webp.argb")));
     // 160 by 96 shrunk to 128 by 77: each dot against the mean of its pixels, from the picture's own formula.
     let big = |x: usize, y: usize| { let n = (x * 7919 + y * 104_729 + x * y * 31) % 251; [(x * 3 + n / 8) & 255, (y * 5 + n / 4) & 255, n & 255] };
     let mut calls = 0;
@@ -1144,7 +1155,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     }
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
-    for (data, why) in [(&b""[..], "neither a JPEG, a PNG, a GIF nor a BMP"), (b"-->", "neither a JPEG, a PNG, a GIF nor a BMP"), (b"GIF89a\x10\0\x10\0", "a GIF cut short")] {
+    for (data, why) in [(&b""[..], "no JPEG, PNG, GIF, WebP or BMP"), (b"-->", "no JPEG, PNG, GIF, WebP or BMP"), (b"GIF89a\x10\0\x10\0", "a GIF cut short")] {
         assert_eq!(Picture::decode(data, 0, (128, 128), &mut || {}).err(), Some(why));
     }
     for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Picture::decode(&data[..cut], 0, (128, 128), &mut || {}).is_err(), "{cut} of {}", data.len()); } }

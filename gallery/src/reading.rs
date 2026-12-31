@@ -100,7 +100,7 @@ fn read(kept: &mut Option<Reader>, data: &Bytes, ask: Ask, spare: Option<Bytes>)
     Picture::of(answer)
 }
 
-/// A moving GIF (267-APP-0389): its file's bytes, and the worker that keeps what its pictures are drawn on.
+/// A moving GIF or WebP (267-APP-0389, 000-APP-0391): its file's bytes, and the worker that keeps what its pictures are drawn on.
 pub struct Moving { data: Bytes, reader: Option<Reader>, spare: Option<Bytes>, pub moves: Moves, /** How long the picture held is shown. */ pause: u32 }
 
 impl Moving {

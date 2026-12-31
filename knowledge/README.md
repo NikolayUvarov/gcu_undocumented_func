@@ -80,6 +80,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
 | [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
 | [71-gif-and-interlaced-png-pictures.md](71-gif-and-interlaced-png-pictures.md) | GIF and interlaced PNG pictures: what 2333 real office files have of them, our decoders beside Pillow, how rows of a palette pack best, what a picture in passes costs |
+| [72-webp-pictures.md](72-webp-pictures.md) | WebP pictures: what the RFCs leave open (colours, a file cut short, pauses, EXIF), 458 pictures and 25 moving files compared with libwebp, how they go into a PDF, and times |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
