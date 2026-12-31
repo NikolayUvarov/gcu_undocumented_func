@@ -79,6 +79,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [61-web-pages-as-documents.md](61-web-pages-as-documents.md) | Web pages read as documents (`write`): tags nobody ended, how pandoc, GitHub, LibreOffice, Word, Google Docs and Wikipedia write notes and lists, which styles matter, what `latin1` means, hostile pages; 4926 pages compared with lxml |
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
 | [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
+| [71-gif-and-interlaced-png-pictures.md](71-gif-and-interlaced-png-pictures.md) | GIF and interlaced PNG pictures: what 2333 real office files have of them, our decoders beside Pillow, how rows of a palette pack best, what a picture in passes costs |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

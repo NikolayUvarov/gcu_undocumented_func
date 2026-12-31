@@ -14,6 +14,7 @@ use crate::pose::Pose;
 use crate::stops;
 use crate::styles::{allowed, Says};
 use crate::walls::{Told, Walls};
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -116,7 +117,7 @@ impl<'a> Writer<'a> {
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {
-            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
+            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.raw(whole)); }
             Some(block) => {
                 let lines: Vec<&str> = of.paragraphs[block.range.start].text().lines().collect();
                 self.line("---");
@@ -124,7 +125,7 @@ impl<'a> Writer<'a> {
                 for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) { self.line(line); }
                 self.line("---");
             }
-            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
+            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.raw(0..begins)); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
             None if of.own => self.out.push_str(&format!("---\n{ours}\n---\n")),
             None => {}
         }
@@ -138,7 +139,8 @@ impl<'a> Writer<'a> {
                 Some(at) => {
                     let block = self.source.blocks[at].clone();
                     if self.definitions(passed..block.whole.start, ends) { next = None; }
-                    let mut raw = &self.source.text[block.whole.clone()];
+                    let raw = self.raw(block.whole.clone());
+                    let mut raw = raw.as_ref();
                     if next != Some(at) { self.part(ends); if !self.out.is_empty() { raw = raw.trim_start_matches(['\n', '\r']); } }
                     self.out.push_str(raw);
                     if !self.out.ends_with(['\n', '\r']) { self.out.push_str(ends); }
@@ -165,6 +167,25 @@ impl<'a> Writer<'a> {
     /// Ends what was written with an empty line.
     fn part(&mut self, ends: &str) { if !self.out.is_empty() && !["\n\n", "\n\r\n", "\r\r"].iter().any(|end| self.out.ends_with(end)) { self.out.push_str(ends); } }
 
+    fn defines(&self, one: &Definition) -> String { format!("[{}]: {}{}", one.name.replace(['\n', '\r'], " "), destination(&self.source.home.way(&one.to), false), title(&one.title, false)) }
+    /// A part of the file as it is, but that its definitions lead from where it is written to.
+    fn raw(&self, within: Range<usize>) -> Cow<'a, str> {
+        let source = self.source;
+        let mut from = within.start;
+        let mut out = String::new();
+        if source.home.ways.is_some() {
+            for one in source.definitions[self.defined(&within)].iter().filter(|one| source.home.way(&one.to) != one.to) {
+                let was = &source.text[one.bytes.clone()];
+                // With what stands before it in a list or a quotation.
+                out.extend([&source.text[from..one.bytes.start], &was[..was.find('[').unwrap_or(0)], &self.defines(one)]);
+                from = one.bytes.start + was.trim_end_matches(['\n', '\r']).len();
+            }
+        }
+        if out.is_empty() { return Cow::Borrowed(&source.text[within]); }
+        out.push_str(&source.text[from..within.end]);
+        Cow::Owned(out)
+    }
+
     /// Writes the definitions of a part of the file that are not in what is written yet; whether there were any.
     fn definitions(&mut self, within: Range<usize>, ends: &str) -> bool {
         let source = self.source;
@@ -176,7 +197,7 @@ impl<'a> Writer<'a> {
             any = true;
             let block = source.blocks.partition_point(|block| block.bytes.start <= one.bytes.start).checked_sub(1);
             let raw = !block.is_some_and(|block| source.blocks[block].bytes.contains(&one.bytes.start));
-            if raw { self.out.push_str(source.text[one.bytes.clone()].trim_end_matches(['\n', '\r'])); } else { self.out.push_str(&format!("[{}]: {}{}", one.name.replace(['\n', '\r'], " "), destination(&one.to, false), title(&one.title, false))); }
+            self.out.push_str(&if raw && source.home.way(&one.to) == one.to { Cow::Borrowed(source.text[one.bytes.clone()].trim_end_matches(['\n', '\r'])) } else { Cow::Owned(self.defines(one)) });
             self.out.push_str(ends);
         }
         any

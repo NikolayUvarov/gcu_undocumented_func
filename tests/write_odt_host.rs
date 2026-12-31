@@ -8,6 +8,8 @@ extern crate self as mind;
 mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -80,6 +82,8 @@ mod pictures;
 mod docx;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/files.rs"]
 mod files;
 #[path = "../write/src/web/mod.rs"]

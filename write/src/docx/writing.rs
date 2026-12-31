@@ -282,7 +282,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
     if settings.is_none() && document.styles.step != texts.step() { leave(&mut left, "how far tabs go that no stop is said for"); }
     let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });
-    let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, gone.unwrap_or_default(), when)?;
+    let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, gone.unwrap_or_default(), &document.source.home, when)?;
     Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
 }
 

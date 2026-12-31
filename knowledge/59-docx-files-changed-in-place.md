@@ -298,7 +298,15 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   LibreOffice 24.2.7.2 has the middle of the turned picture where the middle of these is (1739, 1483).
 - **One in the line of words** gets the room of its corners from LibreOffice, no more.
 - **Nine of the turned pictures beside LibreOffice's,** from the PDF files of both: as large within 2.2 pt, and at the same place within 2.3 pt. Two that stand in the line of words (0641, 1740) begin 12 and 36 pt farther to the left in `write`. A picture wider than the text (1030: 441.9 pt in 425.2) `write` makes as wide as the text.
-- **PNG pictures with interlaced rows:** 15 in 13 files. `write` does not decode them yet.
+- **PNG pictures with interlaced rows:** 15 in 13 files. GIF ones and these are decoded since 2026-12-31: [knowledge/71](71-gif-and-interlaced-png-pictures.md).
+
+## Addresses that lead from the file's directory
+
+2026-12-31, [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done). A relation with `TargetMode="External"` and a relative `Target` leads from the directory the file is in, so it has to be changed when the file is saved in another one.
+
+- **How many real files have them:** 5 of 1971 have links or linked pictures of that kind: `relative.docx`, `New/test.docx`, a mail address that lost its `mailto:` (`../2007/…@…`), and linked pictures beside the file in 2.
+- **Others are not addresses of a file:** what a chart was made from (`Book1`, `Chart%20in%20Microsoft%20Word`; 4 files), and the template (`Normal.dotm`; 1). `write` leaves them.
+- **No field has one** (`HYPERLINK`, `INCLUDEPICTURE` and the like) in these files.
 
 ## Pandoc
 

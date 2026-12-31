@@ -13,6 +13,8 @@ mod numbers;
 mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -77,6 +79,8 @@ mod doc;
 mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/headings.rs"]
 mod headings;
 #[path = "../write/src/refers.rs"]

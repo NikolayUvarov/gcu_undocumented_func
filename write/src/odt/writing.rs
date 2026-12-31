@@ -19,7 +19,7 @@ use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
 use crate::contents::Paged;
 use crate::doc::*;
-use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
+use crate::office::xml::{added, attributes, escape, escaped, find, first, put, readdressed, spaced, text as written, usual, value, Attributes};
 use crate::office::captions::had;
 use crate::headings::{plain, ranked, LEVELS};
 use crate::office::ranks::UNCOUNTED;
@@ -231,6 +231,12 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
     if ours && captions::outdated(main, &text, &fitted.refers) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
+    // In another directory it leads from there.
+    let way = |xml: &str| document.source.home.ways.as_ref().and_then(|_| readdressed(xml, |tag| tag.attributes().find(|(name, _)| *name == b"xlink:href").map(|(_, value)| value), |href| {
+        let (is, to) = if crate::office::whole(href) || has(href.trim_start_matches("./")) { return href.into() } else { let is = super::address(href, &has); let to = document.source.home.way(&is); (is, to) };
+        if to == is { href.into() } else { super::placed(&to, &has) }
+    }));
+    let (text, styled) = (way(&text).unwrap_or(text), way(&styled).unwrap_or(styled));
     // A part that says what it said keeps its bytes, whatever names it has for the spaces of names.
     let new = |name: &str, is: &str, was: &str| !(ours && is == was && there.contains(name));
     let bytes = packed(old.as_ref(), new("content.xml", &text, main).then_some(text.as_str()), new("styles.xml", &styled, &stood).then_some(styled.as_str()), &pictures.parts, when)?;

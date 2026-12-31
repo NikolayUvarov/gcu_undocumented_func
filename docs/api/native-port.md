@@ -146,7 +146,7 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 |---|---|---|---|
 | A JPEG still, written | baseline 8-bit YCbCr 4:2:0, quality scaled as libjpeg scales it, a restart marker each row of 16×16 blocks | `libmind/src/jpeg.rs`; `tests/jpeg_host.rs` decodes what it writes | present |
 | A JPEG read | greyscale or YCbCr, any sampling, restart markers; baseline (`decode`) and progressive (`progressive`, or `preview` for an eighth of its size); 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, `tests/progressive_host.rs`, fuzzed | present |
-| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
+| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, interlaced or not | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |
 | Sound in the same file | a 16-bit PCM stream (`01wb` chunks) beside the frames, any rate and channel count, in the file's order in `idx1` | `libmind/src/avi.rs` `Sound`, `Index::add_sound`; `tests/jpeg_host.rs`; `camera -a` records the microphone into it (`tests/camera_host.rs`, the `cameras` suite in x86 QEMU) | present |

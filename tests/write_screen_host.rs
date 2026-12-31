@@ -13,6 +13,8 @@ mod font16;
 mod mime;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -124,6 +126,8 @@ mod pictures;
 mod docx;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/files.rs"]
 mod files;
 #[path = "../write/src/web/mod.rs"]
@@ -184,6 +188,8 @@ mod talks;
 mod reviews;
 #[path = "write_pictured.rs"]
 mod pictured;
+#[path = "write_elsewhere.rs"]
+mod led_elsewhere;
 #[path = "write_papers.rs"]
 mod papers;
 #[path = "write_looks.rs"]

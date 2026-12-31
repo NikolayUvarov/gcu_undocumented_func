@@ -1,6 +1,6 @@
 //! The pictures of a document on the screen (258-APP-0344): their sizes, which the pages need, and their dots at the size
 //! they are shown in, kept while there is room for them. No system calls: tested on the host by tests/write_desk_host.rs.
-use crate::doc::Document;
+use crate::doc::{Document, Format};
 use crate::pdf::pictures::Picture as Head;
 use crate::pictures::HEAD;
 use crate::pose::Pose;
@@ -68,9 +68,11 @@ fn posed(to: &mut Dots, held: &Held, (x, y, wide, high): (i32, i32, i32, i32), (
 impl Shelf {
     pub fn new(load: Load, dir: String) -> Self { Self { load, dir, heads: Rc::default(), held: BTreeMap::new(), count: 0 } }
 
-    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { document.source.picture(from, most).or_else(|| beside(load, dir, from, most)) }
+    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { document.source.picture(from, most).or_else(|| Self::beside(load, dir, document, from, most)) }
+    // One that the document has not with it: a text that was saved elsewhere leads to it otherwise.
+    fn beside(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { beside(load, dir, document.source.put(from, Format::Markdown), most) }
     fn head(load: Load, dir: &str, document: &Document, from: &str) -> Option<Head> {
-        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (beside(load, dir, from, HEAD)?, false) };
+        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (Self::beside(load, dir, document, from, HEAD)?, false) };
         let head = Head::of(&bytes).ok()?;
         Some(if within { head.lying() } else { head })
     }

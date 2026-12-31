@@ -22,7 +22,7 @@ use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
 use crate::paper::{millimetres, number, numbers, Paper, NAMED};
-use crate::pictures::{carried, led, Album, Part, Pictures};
+use crate::pictures::{carried, Album, Part, Pictures};
 use crate::refers::{self, Target};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
@@ -884,8 +884,9 @@ impl Screen {
     fn save_to(&mut self, path: String, shape: As, sure: bool) -> Outcome {
         (self.leaves, self.putting) = (Left::new(), Putting::default());
         self.saving = Some(Saving { path: path.clone(), shape, copy: true });
+        let led = self.editor.document.leads((&self.file.path, self.file.format), &path, if let As::Document(format) = shape { Some(format) } else { None });
         let written = match shape {
-            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| led(self.put(from), parent(&self.file.path), parent(&path)), &|from| { let head = self.editor.document.source.picture(from, crate::pictures::HEAD).or_else(|| self.picture(from, crate::pictures::HEAD))?; pdf::pictures::Picture::of(&head).ok().map(|head| head.size()).or_else(|| crate::pictures::size(&head)) }); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
+            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| crate::pictures::led(self.put(from), parent(&self.file.path), parent(&path)), &|from| { let head = self.editor.document.source.picture(from, crate::pictures::HEAD).or_else(|| self.picture(from, crate::pictures::HEAD))?; pdf::pictures::Picture::of(&head).ok().map(|head| head.size()).or_else(|| crate::pictures::size(&head)) }); (self.written, self.leaves) = (text.into_bytes(), left); self.editor.document.returns(led); return self.offered(path, sure); }
             // The file itself is made while it is written.
             As::Paper => files::room(&self.editor.document).map(|()| None),
             As::Document(Format::Markdown) => files::room(&self.editor.document).map(|()| {
@@ -893,10 +894,15 @@ impl Screen {
                 Some(files::marked(&self.editor.document, Pictures::beside(&self.editor.document, &path, (&self.file.path, self.file.format), &load)))
             }),
             As::Document(format) => {
-                let load = |from: &str, most: usize| self.picture(from, most);
-                files::written(&self.editor.document, format, self.now, &load, &|document| pdf::pages(document, &load)).map(Some)
+                let load = |from: &str, most: usize| self.picture(led.pictures.get(from).map_or(from, String::as_str), most);
+                files::written(&self.editor.document, format, self.now, &load, &|document| pdf::pages(document, &load)).map(|mut written| {
+                    // By their addresses in the document.
+                    written.album = written.album.into_iter().map(|(from, taken)| (led.pictures.get(&from).cloned().unwrap_or(from), taken)).collect();
+                    Some(written)
+                })
             }
         };
+        self.editor.document.returns(led);
         let written = match written {
             Ok(Some(written)) => written,
             Ok(None) => { self.leaves = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &|from, most| self.picture(from, most)).left; return self.offered(path, sure); }
@@ -952,9 +958,12 @@ impl Screen {
     /// Writes the file for [`Outcome::Save`], a part at a time; gives how many bytes it has.
     pub fn write(&mut self, sink: &mut pdf::file::Sink) -> Result<usize, String> {
         if let Some(Saving { path, shape: As::Paper, .. }) = &self.saving {
+            let led = self.editor.document.leads((&self.file.path, self.file.format), path, None);
             let load = |from: &str, most: usize| self.picture(from, most);
             let name = name_of(path);
-            let (pages, bytes) = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink)?;
+            let written = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink);
+            self.editor.document.returns(led);
+            let (pages, bytes) = written?;
             self.sheets = pages;
             return Ok(bytes as usize);
         }
@@ -994,8 +1003,12 @@ impl Screen {
         if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes{beside}. The document itself is in {}", name_of(&path), self.title())); }
         self.editor.is_saved();
         let another = self.file.path != path;
-        self.file = File { path, format, read_only: false, stamp: None };
+        let was = core::mem::replace(&mut self.file, File { path, format, read_only: false, stamp: None });
+        // What was copied leads from there as well.
+        if another { self.clip = self.clip.take().map(|clip| carried(clip, &self.editor.document.source, (&was.path, was.format), &self.file.path)); }
+        let led = self.editor.document.settles((&was.path, was.format), &self.file.path, format, &put.album);
         let said = self.puts(put, another);
+        if let Some(desk) = self.desk.as_mut().filter(|_| led) { desk.shelf.renew(); }
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = format == Format::Markdown && !document.source.own && settled::own(document);

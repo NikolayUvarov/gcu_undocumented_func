@@ -34,6 +34,8 @@ mod png;
 #[allow(dead_code)]
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;

@@ -5,7 +5,8 @@ use super::remarks::Parts;
 use super::styles::Styles;
 use super::ends::{self, Shown};
 use super::{blank, numbering, Around, Relation, Relations};
-use crate::office::xml::{added, escaped, first, past, usual, Spaces};
+use crate::elsewhere::Home;
+use crate::office::xml::{added, escaped, first, past, readdressed, usual, Spaces};
 use crate::office::GENERATOR;
 use crate::paper::Paper;
 use crate::pictures::Part;
@@ -17,7 +18,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use mind::deflate::Archive;
 use mind::package::{owned, said, Files};
-use mind::xml::{local, Event, Reader};
+use mind::xml::{local, Event, Reader, Tag};
 
 /// The namespaces of what is read and written, those of the standard's strict form after them.
 pub const SPACES: [(&str, &str); 15] = [
@@ -281,6 +282,13 @@ impl Leads {
     }
 }
 
+// The address of a relation that leads out of the file, as a person says it: what a chart was made from has no address.
+fn leading<'a>(tag: &Tag<'a>) -> Option<&'a [u8]> {
+    let outside = local(tag.name) == b"Relationship" && said(tag, "TargetMode").is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+    let named = |wanted: &[u8]| tag.attributes().find(|(name, _)| *name == wanted).map(|(_, value)| value);
+    named(b"Target").filter(|_| outside && [&b"/hyperlink"[..], b"/image", b"/subDocument", b"/frame"].iter().any(|kind| named(b"Type").is_some_and(|of| of.ends_with(kind))))
+}
+
 /// More elements at the end of a list of them. `more` gets what stands before the names of that list.
 fn longer(old: &str, more: impl Fn(&str) -> String) -> String {
     let Some(root) = first(old) else { return old.into() };
@@ -331,7 +339,7 @@ fn ends(types: &str) -> BTreeMap<String, String> {
 
 /// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were; `more`: the pictures it gets.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretches, styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], gone_ends: Vec<(String, String)>, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretches, styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], gone_ends: Vec<(String, String)>, home: &Home, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -361,6 +369,11 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretch
         let was = if texts.relations[nth].is_empty() { blank::NONE } else { &texts.relations[nth] };
         let xml = longer(&clean(was, name), |space| more.iter().map(|(id, one)| format!("<{space}Relationship Id=\"{}\" Type=\"{}\" Target=\"{}{}\"{}/>", escaped(id), escaped(&one.of), if one.outside { "" } else { "/" }, escaped(&one.to), if one.outside { " TargetMode=\"External\"" } else { "" })).collect());
         related_ones.push((related(name), xml));
+    }
+    // In another directory they lead from there, and so do those of the parts that stay as they are.
+    if home.ways.is_some() {
+        if let Some(old) = old { for name in texts.all.iter().filter(|name| name.contains("/_rels/") && !gone.contains(*name) && !related_ones.iter().any(|(other, _)| other == *name)).collect::<Vec<_>>() { related_ones.push((name.clone(), part(old, name)?)); } }
+        for (_, xml) in &mut related_ones { if let Some(other) = readdressed(xml, leading, |to| home.way(to)) { *xml = other; } }
     }
     let main = format!("/{}", names.main);
     let types = of("[Content_Types].xml", blank::TYPES)?;

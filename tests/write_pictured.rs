@@ -57,7 +57,7 @@ pub fn opened(file: &[u8], path: &str) -> Screen {
     s
 }
 pub fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
-fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
+pub fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
 pub fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
 /// The addresses of the pictures, in the order they are shown.
 fn shown(document: &Document) -> Vec<String> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some(from.clone()), _ => None }).collect() }
@@ -269,19 +269,21 @@ fn parts_are_declared_as_the_file_does() {
 }
 
 thread_local! { static DISK: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) }; }
-fn on_disk(path: &str, most: usize) -> Option<Vec<u8>> { DISK.with(|disk| disk.borrow().get(path).map(|bytes| bytes[..bytes.len().min(most)].to_vec())) }
-fn puts(path: &str, bytes: &[u8]) { DISK.with(|disk| disk.borrow_mut().insert(path.into(), bytes.to_vec())); }
+pub fn on_disk(path: &str, most: usize) -> Option<Vec<u8>> { DISK.with(|disk| disk.borrow().get(path).map(|bytes| bytes[..bytes.len().min(most)].to_vec())) }
+pub fn puts(path: &str, bytes: &[u8]) { DISK.with(|disk| disk.borrow_mut().insert(path.into(), bytes.to_vec())); }
+/// A file is no more.
+pub fn gone(path: &str) { DISK.with(|disk| disk.borrow_mut().remove(path)); }
 fn names() -> Vec<String> { DISK.with(|disk| disk.borrow().keys().cloned().collect()) }
 /// Another document in the same window.
-fn turned_to(s: &mut Screen, path: &str) {
+pub fn turned_to(s: &mut Screen, path: &str) {
     let file = on_disk(path, usize::MAX).unwrap();
     opens(s, &file, path);
     if s.editor.document.source.format == Format::Docx { s.editor.document.source.package = file; }
 }
 /// A window over the disk with a document of it.
-fn at(path: &str) -> Screen { let mut s = Screen::new(Document::default()); (s.load, s.root) = (on_disk, "ram:".into()); turned_to(&mut s, path); s }
+pub fn at(path: &str) -> Screen { let mut s = Screen::new(Document::default()); (s.load, s.root) = (on_disk, "ram:".into()); turned_to(&mut s, path); s }
 /// Saves it, with all that is written beside it; gives how many pictures were.
-fn stored(s: &mut Screen, path: &str) -> usize {
+pub fn stored(s: &mut Screen, path: &str) -> usize {
     let mut out = named(s, path);
     while matches!(out, Outcome::Redraw) && s.waits() { assert!(!s.status().contains("DIALOG=FORM"), "{}", s.status()); out = press(s, KEY_ENTER); }
     let Outcome::Save { path, .. } = out else { panic!("{}", s.status()) };
@@ -295,8 +297,8 @@ fn stored(s: &mut Screen, path: &str) -> usize {
 }
 /// What each picture of a document shows, as the pages and the files have it.
 fn seen(s: &Screen) -> Vec<Option<Vec<u8>>> { shown(&s.editor.document).iter().map(|from| s.editor.document.source.picture(from, usize::MAX).or_else(|| s.picture(from, usize::MAX))).collect() }
-fn copied(s: &mut Screen) { s.key(letter('a', MOD_CTRL)); s.key(letter('c', MOD_CTRL)); }
-fn pasted(s: &mut Screen) { s.key(key(KEY_END, MOD_CTRL)); s.key(letter('v', MOD_CTRL)); }
+pub fn copied(s: &mut Screen) { s.key(letter('a', MOD_CTRL)); s.key(letter('c', MOD_CTRL)); }
+pub fn pasted(s: &mut Screen) { s.key(key(KEY_END, MOD_CTRL)); s.key(letter('v', MOD_CTRL)); }
 
 /// Two files with pictures of one name, `Pictures/p.png` or `word/media/p.png`.
 fn two() -> (Vec<u8>, Vec<u8>) {
@@ -348,7 +350,7 @@ fn a_markdown_text_has_its_pictures_beside_it() {
     let mut s = at("ram:a/one.odt");
     assert_eq!(stored(&mut s, "ram:c/my text.md"), 1);
     let text = String::from_utf8(on_disk("ram:c/my text.md", 1 << 20).unwrap()).unwrap();
-    assert_eq!(text, "Look: ![it](my-text-pictures/p.png) and [there](o.md) and [here](#x).\n");
+    assert_eq!(text, "Look: ![it](my-text-pictures/p.png) and [there](../a/o.md) and [here](#x).\n");
     assert!(on_disk("ram:c/my-text-pictures/p.png", 1 << 20) == Some(one.clone()) && s.status().ends_with(&format!("FILE=ram:c/my text.md SAID=Saved {} bytes, 1 picture in my-text-pictures", text.len())), "{}", s.status());
     // It is that file's now, and is not written again.
     typed(&mut s, "x");
