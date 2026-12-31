@@ -57,7 +57,8 @@ import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
 from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
-ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
+# What is not the guest's text: terminal sequences, and the line QEMU's own audio prints into it after a stall of the host.
+ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\)\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
@@ -24889,10 +24890,12 @@ def usbaudio_suite(args):
     """000-DRV-0073: a USB Audio Class 1 device in audio_gw. QEMU's usb-audio (UAC1, 48 kHz stereo playback) on an xHCI
     of its own: usb_host streams its isochronous OUT endpoint, the gateway takes it in the codec's place, and beep's
     packets go out on it while beep plays; unplugged, the codec comes back. 000-DRV-0080: a second one plugged in beside
-    it is the one that plays, and the first plays again once the second is gone."""
+    it is the one that plays, and the first plays again once the second is gone. 205-KRN-0468: on aarch64, whose virt has
+    no codec, the gateway runs for the USB host controller alone, and answers without an output once the device is gone."""
+    codec = args.arch == "x86_64"
     with tempfile.TemporaryDirectory(prefix="mind-uac-") as temp:
         wav, wav2 = Path(temp) / "usb.wav", Path(temp) / "usb2.wav"
-        vm = VM(args, IMAGE, audio="none", audio_card="HDA",
+        vm = VM(args, IMAGE, **({"audio": "none", "audio_card": "HDA"} if codec else {}),
                 extra=["-audiodev", f"wav,id=usnd,path={wav}", "-audiodev", f"wav,id=usnd2,path={wav2}",
                        "-device", "qemu-xhci,id=axhci", "-device", "usb-audio,bus=axhci.0,audiodev=usnd,id=uac"])
         try:
@@ -24918,7 +24921,8 @@ def usbaudio_suite(args):
             stopped = re.search(r"\[AUDIO\] USB PLAYBACK STOPPED: INTERFACE \d+; (\d+) PACKETS SENT, (\d+) OF THEM SILENCE", log)
             assert stopped and int(stopped[1]) > 500, log
             # Its close (000-DRV-0081): SET_INTERFACE 0 before the endpoint is dropped, and no error from it on the stream's last line.
-            usb = vm.service_logs("usb_host", "STREAMS CLOSED")
+            vm.service_logs("usb_host", "STREAMS CLOSED")
+            usb = vm.command("dmesg -s usb_host", raw=True)  # the whole log: a loaded host's lines on a dry ring push the first ones out of `logs`
             require(usb, f"ENDPOINT {attached[4]} STREAMS OUT")
             closed = re.search(rf"INTERFACE {attached[3]} SETTING 0: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE DONE IN ([\d.]+) MS, ENDPOINTS DROPPED IN ([\d.]+) MS", usb)
             assert closed, usb
@@ -24954,14 +24958,26 @@ def usbaudio_suite(args):
                 if again in log:
                     break
             require(log, again)
-            # Unplugged: the gateway goes back to the codec.
+            if not codec:
+                # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
+                vm.command("svc restart usb_host", timeout=60)
+                log = ""
+                for _ in range(40):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "ATTACHED: PLAYBACK YES" in log:
+                        break
+                require(log, f"[AUDIO] USB {attached[1]}:{attached[2]} ATTACHED: PLAYBACK YES")
+                require(vm.command("beep", timeout=30), "[BEEP] DEVICE=true RATE=48000")
+            # Unplugged: the gateway goes back to the codec, or to no output where there is none.
             vm.qmp("device_del", id="uac")
-            log = ""
+            back, log = "LEVELS THE CODEC AGAIN" if codec else f"USB {attached[1]}:{attached[2]} GONE", ""
             for _ in range(20):
-                log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
-                if "THE CODEC AGAIN" in log:
+                log += vm.service_logs("audio_gw", back)
+                if back in log:
                     break
-            require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            require(log, f"[AUDIO] {back}")
+            if not codec:
+                require(vm.command("beep"), "[BEEP] DEVICE=false")
         finally:
             vm.close()
         # What the device heard: usb-audio's wav holds beep's tone. With the Isoch TRB written as type 17, QEMU ended each
@@ -24978,9 +24994,10 @@ def usbaudio_suite(args):
           f"{stopped[1]} packets ({stopped[2]} of silence) of up to {attached[5]} bytes while beep played, and the device heard "
           f"{heard[0]:.2f} s of tone; its close told the device first (SET_INTERFACE {closed[1]} ms, the endpoint dropped {closed[2]} ms after) "
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
-          f"unplugged, the codec again", flush=True)
-    audiostub_check(args)
-    capture_stick_check(args)
+          f"unplugged, {'the codec again' if codec else 'no output: the machine has no codec; found again after a restart of usb_host too (205-KRN-0468)'}", flush=True)
+    if codec:
+        audiostub_check(args)
+        capture_stick_check(args)
 
 
 def audiostub_check(args):
