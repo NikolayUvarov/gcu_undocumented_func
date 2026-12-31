@@ -18629,8 +18629,9 @@ def update_suite(args):
         cut = (newer / largest[0]).stat().st_size // 2
         https.cuts[f"/blobs/{largest[1]}"] = cut
         # 100005-UPD-0070: once the rest of that file is asked for, the disk answers nothing for 14 s: past its driver's limit
-        # (10 s) and into the 10 s in which vfs_server does not ask it.
-        stall, stalled = stall_disk(vm, image.path, 14, lambda: any(path == f"/blobs/{largest[1]}" and part for path, part in https.requests))
+        # (10 s) and into the 10 s in which vfs_server does not ask it. Not on x86, whose disk here is AHCI's: QEMU 8.2.2 ends
+        # when such a port is stopped with a command held back (knowledge/67, 000-DRV-0174).
+        stall, stalled = (None, []) if arch == "x86_64" else stall_disk(vm, image.path, 14, lambda: any(path == f"/blobs/{largest[1]}" and part for path, part in https.requests))
         vm.collect(); vm.output = ""
         since = len(vm.log)
         # How long each boot file took, as the updater logs it (351-UPD-0018): evidence for a slow machine, not a check.
@@ -18652,13 +18653,14 @@ def update_suite(args):
             time.sleep(1)
         attempt = log.rpartition("[UPDATER] FETCH: VERSION 6 INTO SLOT")[2]
         fetched = re.findall(r"\[UPDATER\] FETCH: \d+ OF \d+: [^\n]*", attempt)
-        stall.join(60)
-        assert stalled and stalled[0].endswith("answered nothing for 14 s"), stalled
-        # One fetch, which waited: a try given at once was not sent to the drive, and the one past the silence went through.
-        assert log.count("[UPDATER] FETCH: VERSION 6 INTO SLOT") == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, log[-4000:]
-        waited = re.findall(r"\[UPDATER\] [^\n]* REFUSED \(Io\) AFTER (\d+) MS: DONE AGAIN IN (\d+) MS, TRY (\d) OF 6", attempt)
-        assert waited and int(waited[0][0]) >= 1000 and ("11000", "5") in {(ms, n) for _, ms, n in waited} and " REFUSED 6 TIMES" not in attempt, (waited, attempt[-4000:])
-        print(f"PASS: update: {stalled[0]} while the slot was written: the fetch went on by itself (100005-UPD-0070; refused after, ms: {[int(w[0]) for w in waited]})", flush=True)
+        if stall:
+            stall.join(60)
+            assert stalled and stalled[0].endswith("answered nothing for 14 s"), stalled
+            # One fetch, which waited: a try given at once was not sent to the drive, and the one past the silence went through.
+            assert log.count("[UPDATER] FETCH: VERSION 6 INTO SLOT") == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, log[-4000:]
+            waited = re.findall(r"\[UPDATER\] [^\n]* REFUSED \(Io\) AFTER (\d+) MS: DONE AGAIN IN (\d+) MS, TRY (\d) OF 6", attempt)
+            assert waited and int(waited[0][0]) >= 1000 and ("11000", "5") in {(ms, n) for _, ms, n in waited} and " REFUSED 6 TIMES" not in attempt, (waited, attempt[-4000:])
+            print(f"PASS: update: {stalled[0]} while the slot was written: the fetch went on by itself (100005-UPD-0070; refused after, ms: {[int(w[0]) for w in waited]})", flush=True)
         # init's confirmation is a kernel line that can land inside the shell's first prompt (M…IND>): the suite waits for
         # the line, whole, then for a fresh prompt (000-KRN-0136).
         try:
