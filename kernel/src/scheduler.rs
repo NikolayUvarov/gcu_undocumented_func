@@ -1255,14 +1255,14 @@ impl Scheduler {
                 unsafe { crate::arch::serial::console_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
                 Ok(Capability::Console(0))
             }
-            // The second channel (ABI 47, 100004-KRN-0378): the H5's UART1, opened by the kernel the first time; ERR_IO
-            // when APB2 is not the 24 MHz oscillator undivided or the UART stays busy.
+            // The second channel (ABI 47, 100004-KRN-0378): the H5's or the A733's UART1, opened by the kernel the first
+            // time; ERR_IO when its clock is not the 24 MHz oscillator undivided or the UART stays busy.
             PLATFORM_CONSOLE if a == 1 => {
                 let line = platform::second_line().ok_or(ERR_NOT_FOUND)?;
                 if self.second.is_some() { return Err(ERR_BUSY); }
                 let ring = || alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| ERR_NO_MEMORY);
                 let channel = Console { rx: ring()?, tx: ring()?, reader: None, overruns: 0, lost: 0 };
-                if !unsafe { crate::arch::serial::second_open() } { return Err(ERR_IO); }
+                if !unsafe { crate::arch::serial::second_open(&mut |line| self.say(line)) } { return Err(ERR_IO); }
                 self.second = Some(channel);
                 unsafe { crate::arch::serial::second_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
                 Ok(Capability::Console(1))

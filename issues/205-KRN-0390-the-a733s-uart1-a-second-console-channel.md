@@ -1,6 +1,6 @@
 # 205-KRN-0390 — The A733's UART1 as the second console channel, for the AIC8800D80's Bluetooth
 
-**Type:** kernel (aarch64) · **Owner:** `KRN`; MOB runs it on the board · **Priority:** P2 · **Status:** open · **Blocked by:** [100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md) in `main` · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.4
+**Type:** kernel (aarch64) · **Owner:** `KRN`; MOB runs it on the board · **Priority:** P2 · **Status:** in progress (2026-12-31: written on BLT's branch `claude/205-BLT-0017-the-a733s-bluetooth` for KRN's review) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -30,6 +30,24 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 - Host tests: the tuple and its refusals; the masked writes touch only their bytes.
 - QEMU: no change (no such tuple on `virt`). The aarch64 groups pass.
 - On the board: the channel opened at 1 500 000 with AFCE, and an HCI Reset answered after the Wi-Fi firmware load. Recorded by MOB with the build.
+
+## Progress
+
+**2026-12-31, written by the Bluetooth track, for KRN's review.**
+- `common/fdt.rs` `a733_second_uart`: the tuple of the plan. The root carries both names, the CCU and the pin controller have their sizes, and the node has `sunxi,uart-fifosize` 256 and `uart1_type` 4 (read from the board's tree today). SPI 3 comes through the wake-up controller, as the console's interrupt does.
+- `common/nodes.rs` `second_open`: one description for both boards, which the kernel's `second_open` and `second_bits` follow. The kernel's budget is not touched (10217 lines of 10217).
+- Two values differ from the plan's words:
+  - The clock's register is checked on bits 26:24 and 4:0 (five bits of M).
+  - "No pull" is written: PIO+0x3B0 bits 12 to 19 are set to 0, so that a pull left by the firmware does not stay.
+- **`init`** asks for the channel as `bt_hci` starts for the first time, not at the boot's beginning as on the H5. Opening it drives PG6 and PG8 into the chip, and nothing may drive the chip's pins before its rails are read on (205-KRN-0389). `aic8800` is started only after that, so `bt_hci` follows it.
+- Read on the board under Linux with `hci0` up: CCU+0x538 0, CCU+0xE04 0x00010001, PIO+0x380 0x22222222, PIO+0x384 0x0FFFF022, PIO+0x3B0 0x00000555. The writes leave each of them as it is, which the host test checks.
+- **Host tests:** `fdt_host` (the tuple, nine refusals of one changed part each, five other boards' trees), `nodes_host` (the writes, what the kernel keeps, SDC1's bits left alone, the clock).
+- **KRN's five points of review** (`BLT/2026-12-31T1419Z-KRN-uart1-of-the-a733-go-ahead.md`):
+  1. Another board on the same image: `second_uart` is `None` there, so no register is read or written.
+  2. What the firmware left: the system log has each register as it reads, with the mask and the value, before it is written (`SECOND UART: 0x… READS …`), on the H5 too.
+  3. A UART that never gets ready: `second_rate` waits at most 1 000 000 turns for the transmitter and asks for the divisor 100 times, then the channel is refused with `ERR_IO`, and `init` gives `bt_hci` a USB controller.
+  4. The first console while the second is set up, and 5. the board's log: left for the run.
+- **Left:** the aarch64 groups, and the run on the board.
 
 ## Related
 

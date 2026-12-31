@@ -102,7 +102,7 @@ pub fn dma_coherent() -> bool { board::DMA_COHERENT.load(core::sync::atomic::Ord
 pub fn console() -> usize { board::get(&board::UART) }
 // The console's line, for its channel (100000-KRN-0222).
 pub fn console_line() -> Option<usize> { (board::get(&board::UART) != 0).then(|| board::get(&board::UART_LINE)) }
-// The second console channel's line, the H5's UART1 (100004-KRN-0378).
+// The second console channel's line, UART1's (100004-KRN-0378, 205-KRN-0390).
 pub fn second_line() -> Option<usize> { (board::get(&board::SECOND_UART) != 0).then(|| board::get(&board::SECOND_LINE)) }
 /// No line by number: a node's lines are lent through its node (PLATFORM_NODE_IRQ).
 pub fn irq(_line: usize) -> bool { false }

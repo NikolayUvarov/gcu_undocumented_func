@@ -374,7 +374,8 @@ struct Init { low_off_attempted: bool, plans: [Option<Plan>; UNITS], pids: [u64;
               // The kernel's record of the last run it stopped on a fault, taken as the boot started (801-KRN-0265), and
               // the last run that did not end as asked, from its mark (801-UPD-0045).
               fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished>,
-              // The second console channel, the H5's UART1, kept for bt_hci's `uart` (100004-KRN-0378, 100004-BLT-0016).
+              // The second console channel, kept for bt_hci's `uart`: the H5's UART1 (100004-KRN-0378, 100004-BLT-0016), the
+              // A733's from bt_hci's first start (205-KRN-0390).
               second_console: Option<usize> }
 
 // The EMAC node's properties init passes on (100004-KRN-0305).
@@ -1776,8 +1777,22 @@ impl Init {
             // A USB Bluetooth controller's HCI driver (700-KRN-0176, for 700-BLT-0001): usb_host's client badged for the
             // wireless controller interface alone, as usb_serial's is for converters, and a reader for its patch.
             "bt_hci" => {
-                if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
+                // The A733's AIC8800D80 on UART1 (205-BLT-0017): the kernel opens the line, driving its pins, only once
+                // aic8800 was started, which had read the chip's rails on. The driver waits for the patches aic8800 puts
+                // in with the Wi-Fi's. Without that chip, or its line, a USB controller, as elsewhere.
+                if self.nodes.a733_sdio.is_some() && self.second_console.is_none() && self.running(service_index("aic8800")) {
+                    match platform::cap(PLATFORM_CONSOLE, 1, 0) {
+                        Ok(channel) => { self.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED FOR BT_HCI (THE A733'S UART1)"); }
+                        Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?}): BT_HCI GETS A USB CONTROLLER", error),
+                    }
+                }
+                if let Some(channel) = self.second_console.filter(|_| self.nodes.a733_sdio.is_some()) {
+                    grants.copy(SLOT_DEV0, channel, 0);
+                    let _ = core::fmt::Write::write_str(&mut args, "uart rate=1500000 wait=60");
+                } else {
+                    if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
+                    grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
+                }
                 // A reader's client of vfs_server for the controller's patch and configuration in data/firmware/rtl_bt/.
                 if self.running(service_index("vfs_server")) { grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); }
                 // The input privilege, as usb_hid's, for a Bluetooth keyboard's and mouse's reports (700-KRN-0280, for 700-BLT-0008).
@@ -4238,8 +4253,9 @@ fn boot(info: &'static BootInfo) {
     if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The A733's display engine as the firmware left it (205-DRV-0142).
     if let Some(de) = init.nodes.a733_de { a733_display(de, init.fb.0); }
-    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
-    if cfg!(target_arch = "aarch64") {
+    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it. The A733's is opened as bt_hci
+    // starts (205-KRN-0390), and no other board has one.
+    if cfg!(target_arch = "aarch64") && init.nodes.a733_sdio.is_none() {
         match platform::cap(PLATFORM_CONSOLE, 1, 0) {
             Ok(channel) => { init.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED, KEPT FOR BT_HCI"); }
             Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?})", error),
