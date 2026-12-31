@@ -7,6 +7,9 @@ repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 [dependencies]
 libmind = { path = "../libmind" }
 
+[features]
+node-keep-test = [] # test only: keeps one VirtIO node of QEMU's `virt` and says what NODE_UPDATE answers after READY (100004-KRN-0464)
+
 [profile.release]
 panic = "abort"
 opt-level = 3

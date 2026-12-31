@@ -12,6 +12,10 @@ use crate::diff::{self, DiffLine};
 use crate::llm::{CacheControl, ContentBlock, JsonValue, LocalJson, ToolDefinition};
 use crate::mask;
 use crate::mcp::{McpAuthority, McpCallOutcome, McpDiscoveredTool, McpServerConfig};
+use crate::mindapp::{
+    self, build_approval_preview, compile_and_validate, dry_run_plan_check, execute_compiled,
+    parse_mindapp_request, requests_write_mount, CompiledMindApp,
+};
 use crate::pattern::Pattern;
 use crate::webfetch;
 
@@ -350,6 +354,15 @@ pub fn tool_definitions_with_mcp(mcp_tools: &[McpDiscoveredTool]) -> Vec<ToolDef
             cache_control: None,
         },
         ToolDefinition {
+            name: "run_mindapp".into(),
+            description: "Compile and run a deterministic capability-sandboxed MindApp (.ma) program in memory via mindc + MindVM (zero network, TLS, blockstore, UI, or shell capabilities). Entry header: 'app \"name\" version 1'. Optional read_dir mounts read-only as alias \"in\" ('require files \"in\" ro' / std::fs::open_ro(caps, \"in\")); optional write_dir mounts read-write as alias \"out\" ('require files \"out\" rw' / std::fs::open_rw(caps, \"out\"), requires user approval and is refused in plan mode). In plan mode without write_dir, performs a compile-and-validate dry-run without executing I/O.".into(),
+            input_schema: schema(
+                "{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"read_dir\":{\"type\":\"string\"},\"write_dir\":{\"type\":\"string\"},\"fuel_limit\":{\"type\":\"integer\"},\"max_memory_pages\":{\"type\":\"integer\"}},\"required\":[\"source\"]}",
+            ),
+            strict: false,
+            cache_control: None,
+        },
+        ToolDefinition {
             name: "ask_user".into(),
             description: "Ask the user a clarifying question at the terminal.".into(),
             input_schema: schema("{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"}},\"required\":[\"question\"]}"),
@@ -478,11 +491,18 @@ pub fn execute_subagent_readonly_tool_call(
     }
 }
 
-/// Returns true if `name` changes external state and therefore must be bracketed by `Outcome::Pending` -> `Done`/`Failed`
-/// checkpoint saves (`MC-6.10`, `Appendix B.4`).
-pub fn is_state_changing_tool(name: &str, mcp_tools: &[McpDiscoveredTool]) -> bool {
+/// Returns true if `name` (with `input`) changes external state and therefore must be bracketed by
+/// `Outcome::Pending` -> `Done`/`Failed` checkpoint saves (`MC-6.10`, `Appendix B.4`).
+pub fn is_state_changing_tool(
+    name: &str,
+    input: &JsonValue,
+    mcp_tools: &[McpDiscoveredTool],
+) -> bool {
     if matches!(name, "write_file" | "edit_file" | "make_dir" | "run_command") {
         return true;
+    }
+    if name == "run_mindapp" {
+        return requests_write_mount(input);
     }
     mcp_tools
         .iter()
@@ -520,6 +540,9 @@ pub enum MutatingAction {
     },
     RunCommand {
         cmd: String,
+    },
+    RunMindApp {
+        compiled: CompiledMindApp,
     },
     McpMutating {
         server: McpServerConfig,
@@ -575,6 +598,7 @@ impl PreparedMutatingCall {
                 };
                 (body, format!("[tool] run_command {:?}", cmd))
             }),
+            MutatingAction::RunMindApp { compiled } => execute_compiled(compiled, ws),
             MutatingAction::McpMutating { server, raw_tool_name, arguments } => {
                 match ws.call_mcp_tool(&server, &raw_tool_name, &arguments) {
                     Ok(out) if !out.is_error => {
@@ -777,6 +801,29 @@ pub fn prepare_mutating_tool_call(
                 action: MutatingAction::RunCommand { cmd: cmd.to_string() },
             })
         }
+        "run_mindapp" => {
+            let req = parse_mindapp_request(input).map_err(fail)?;
+            let target = req.write_target_display();
+            let proposal = ApprovalProposal {
+                tool_name: "run_mindapp".into(),
+                target: target.clone(),
+                summary: format!(
+                    "Compile & run MindApp (.ma) with write_dir={} (fuel<={}, mem_pages<={})",
+                    target, req.fuel_limit, req.max_memory_pages
+                ),
+                diff: build_approval_preview(&req),
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            let compiled = compile_and_validate(&req, ws).map_err(fail)?;
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: "run_mindapp".into(),
+                effect_label: make_effect_label("run_mindapp", &target),
+                target,
+                check: PendingTargetCheck::External,
+                action: MutatingAction::RunMindApp { compiled },
+            })
+        }
         other => {
             let Some(mcp) = mcp_tools
                 .iter()
@@ -833,6 +880,7 @@ pub fn execute_non_mutating_tool_call(
         "list_dir" => exec_list_dir(input, ws),
         "find_files" => exec_find_files(input, ws),
         "grep_files" | "grep_search" => exec_grep_files(input, ws),
+        "run_mindapp" => exec_readonly_mindapp(input, ws, policy),
         "fetch_url" => exec_fetch_url(input, ws, policy, approver),
         "ask_user" => exec_ask_user(input, approver),
         "update_tasks" => exec_update_tasks(input, tasks),
@@ -892,7 +940,7 @@ pub fn execute_tool_call_with_mcp(
     tasks: &mut Vec<TaskItem>,
     approver: &mut dyn Approver,
 ) -> ToolExecution {
-    if is_state_changing_tool(name, mcp_tools) {
+    if is_state_changing_tool(name, input, mcp_tools) {
         match prepare_mutating_tool_call(tool_use_id, name, input, mcp_tools, ws, policy, approver) {
             Ok(prepared) => prepared.execute(ws).0,
             Err(denied) => denied,
@@ -1121,6 +1169,24 @@ fn exec_readonly_mcp(
     } else {
         Ok((out.content, format!("[tool] {} ({})", mcp.definition.name, mcp.server_url)))
     }
+}
+
+fn exec_readonly_mindapp(
+    input: &JsonValue,
+    ws: &mut dyn Workspace,
+    policy: &PermissionPolicy,
+) -> Result<(String, String), String> {
+    let req = mindapp::parse_mindapp_request(input)?;
+    if req.write_dir.is_some() {
+        return Err(String::from(
+            "internal error: mutating run_mindapp called through read-only path",
+        ));
+    }
+    if policy.mode() == PermissionMode::Plan {
+        return dry_run_plan_check(&req, ws);
+    }
+    let compiled = compile_and_validate(&req, ws)?;
+    execute_compiled(compiled, ws)
 }
 
 fn exec_fetch_url(

@@ -32,6 +32,10 @@ DRV found two faults in `init`'s grants to `sunxi_display` (`KRN/2026-12-02T2201
 - **Built:** `init` for both architectures, no warning.
 - **Run here, x86 QEMU, `--suites normal,display`:** 11 checks passed, the screen mode and the colours on VGA std, virtio-vga and ramfb among them. QEMU has none of the boards' display nodes, so this shows only that nothing else changed.
 
+## Progress — 2026-12-13: the Zero 3's criterion (MOB)
+
+Met on exact main 1ce4c4de3 (release 202612071701: `REGION 8100 KIB AT 0x40050000, THE FIRST SCREEN`, the console seen on the monitor) and again on release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner. The Zero Plus2's criterion is the H5's lead session's run.
+
 ## Related
 
 - 100004-KRN-0319, 0321, 0323: the grants this fixes.

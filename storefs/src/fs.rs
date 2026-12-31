@@ -4,14 +4,15 @@
 //! more than the one they came from. Reads go to the store, every block checked against its CID. A change of a
 //! directory (a directory made, a file made or emptied, a removal, a move) is one publication by the name's
 //! compare-and-swap. A file written is held as the chunks it changed, and at its `flush` or `close` stored as an object
-//! of `dag`, put into the tree and published. If another writer published first, nothing is published (Conflict): the
-//! tree drops what it did not publish and follows the name to its current version, never merging. A tree that holds no
-//! unpublished data follows the name before each call. A scope (311-STO-0037; MC-3.1, 3.4) is a client confined to one
+//! of `dag`, put into the tree and published. What others published meanwhile stays: the change is made on the name's
+//! current version, and a written file whose entry there is no longer the object it was read from is dropped, told
+//! (Conflict) and not published, so nobody's write of a file is lost unseen (311-STO-0069). A tree that holds no
+//! unpublished data follows the name before each call, another before it changes anything. A scope (311-STO-0037; MC-3.1, 3.4) is a client confined to one
 //! directory, by a badge of its own: its root of the directory's volume is that directory, by its path, and every other
 //! root is refused; it may write only if asked and its maker's handle may; its first task, or the one its maker names
 //! (`adopt`), is its only user, and it ends with that task, or after a minute if nobody took it up. No heap and no
 //! system calls (the clock and whether a task is alive are given); every bound is fixed and named, a client holds at
-//! most half of each table, and a request past one is refused with nothing changed: tests/storefs_host.rs.
+//! most its share of each table, and a request past one is refused with nothing changed: tests/storefs_host.rs.
 use crate::cid::{self, Cid, Codec};
 use crate::dag::{self, Blocks, Builder, CHUNK};
 use crate::tree::{self, Kind, NAME_MAX};
@@ -19,26 +20,31 @@ use crate::vfs;
 use crate::worktree::{self, Names, Worktree};
 
 /// Trees open at once: each `root` opens one, and the handles opened from it share it.
-pub const TREES: usize = 4;
+pub const TREES: usize = 8;
 /// Handles open at once, of every client.
 pub const HANDLES: usize = 64;
 /// Files open at once: the handles of one path in one tree share one.
 pub const FILES: usize = 32;
-/// Chunks of written files held at once, of CHUNK bytes each (256 KiB): a write past them is Full until a flush.
-pub const CHUNKS: usize = 16;
+/// Chunks of written files held at once, of CHUNK bytes each (512 KiB): a write past them is Full until a flush.
+pub const CHUNKS: usize = 32;
 /// Scopes at once: a scope keeps a path and no tree until its user opens its root, and one nobody took up ends after
-/// SCOPE_UNUSED_MS; 16 is four for each of the TREES that can be open, for the shell to lend one to each program it starts.
-pub const SCOPES: usize = 16;
-/// What one client (PID and badge) holds at most of each, and makes at most of SCOPES: half.
-pub const TREES_EACH: usize = TREES / 2;
+/// SCOPE_UNUSED_MS; four for each of the TREES that can be open, for the shell to lend one to each program it starts and
+/// the loader to give each its own directory (311-KRN-0237).
+pub const SCOPES: usize = 32;
+/// What one client (PID and badge) holds at most of each, and makes at most of SCOPES: a quarter of the trees and chunks,
+/// half of the others.
+pub const TREES_EACH: usize = TREES / 4;
 pub const HANDLES_EACH: usize = HANDLES / 2;
 pub const FILES_EACH: usize = FILES / 2;
-pub const CHUNKS_EACH: usize = CHUNKS / 2;
+pub const CHUNKS_EACH: usize = CHUNKS / 4;
 pub const SCOPES_EACH: usize = SCOPES / 2;
 /// A scope's badge is one from here to u16::MAX, as vfs_server's: init's badges are below it.
 pub const SCOPE_BADGE_FIRST: u16 = 0x100;
 /// Milliseconds a scope nobody took up lasts: a minute, as vfs_server's.
 pub const SCOPE_UNUSED_MS: u64 = 60_000;
+// How often a flush is made again when a writer that is not storefs's client (`blocks`) publishes between its look at the
+// name and its compare-and-swap.
+const TRIES: usize = 4;
 // How many badges scopes take in turn.
 const SCOPE_BADGES: u16 = u16::MAX - SCOPE_BADGE_FIRST + 1;
 /// Bytes a file is at most after a write or a truncation: 64 MiB.
@@ -52,7 +58,7 @@ pub const VOLUME_MAX: usize = 16;
 /// The volumes vfs_server holds, never storefs's: a files client asks vfs_server first, and storefs for a volume
 /// vfs_server answers `not-found` (the kernel track's way (b), 2026-10-30). So these, and the boot disk's empty name, are
 /// NotFound here.
-pub const VFS_VOLUMES: [&str; 3] = ["ram", "log", "models"];
+pub const VFS_VOLUMES: [&str; 4] = ["ram", "log", "models", "apps"];
 /// `open`'s mode bits, as `vfs.wit` has them: write, create, truncate, refuse an existing file.
 pub const WRITE: u8 = 1;
 pub const CREATE: u8 = 2;
@@ -168,9 +174,10 @@ impl View {
 }
 
 // A handle: its client, its tree, a directory's or a file's (`file`), whether it may write, and its path from the
-// tree's root.
+// tree's root. `uses` counts the slot's handles: a number is its slot in the low byte and that count above it, so one
+// closed behind its client's back names nothing once the slot is given again (311-STO-0067). It goes round after 2^24.
 #[derive(Clone, Copy)]
-struct Handle { used: bool, pid: u64, badge: u16, tree: usize, directory: bool, writable: bool, file: usize, len: usize, path: [u8; PATH] }
+struct Handle { used: bool, uses: u32, pid: u64, badge: u16, tree: usize, directory: bool, writable: bool, file: usize, len: usize, path: [u8; PATH] }
 impl Handle { fn path(&self) -> &[u8] { &self.path[..self.len] } }
 
 // A file open in a tree, its handles' (none: free): the object it was read as (`base`, read below `stored` bytes alone),
@@ -193,7 +200,7 @@ impl Scope {
     fn path(&self) -> &str { core::str::from_utf8(&self.path[..self.depth]).unwrap_or("") }
 }
 
-/// The service's state: 796 KiB, all zeros when new, so a program keeps it in a static in `.bss` (`new` is `const`).
+/// The service's state: 1400 KiB, all zeros when new, so a program keeps it in a static in `.bss` (`new` is `const`).
 pub struct Fs {
     trees: [Worktree; TREES],
     views: [View; TREES],
@@ -213,7 +220,7 @@ impl Fs {
     pub const fn new() -> Self {
         const TREE: Worktree = Worktree::new();
         const VIEW: View = View { users: 0, pid: 0, badge: 0, len: 0, volume: [0; VOLUME_MAX] };
-        const HANDLE: Handle = Handle { used: false, pid: 0, badge: 0, tree: 0, directory: false, writable: false, file: 0, len: 0, path: [0; PATH] };
+        const HANDLE: Handle = Handle { used: false, uses: 0, pid: 0, badge: 0, tree: 0, directory: false, writable: false, file: 0, len: 0, path: [0; PATH] };
         const FILE: File = File { users: 0, tree: 0, base: [0; cid::BYTES], stored: 0, size: 0, changed: false, stale: false, read: 0, current: 0 };
         const SLOT: Slot = Slot { used: false, file: 0, index: 0 };
         const SCOPE: Scope = Scope { used: false, badge: 0, cap: 0, maker: Client { pid: 0, badge: 0 }, taken: false, user: 0, made: 0, writable: false, len: 0, volume: [0; VOLUME_MAX], depth: 0, path: [0; PATH] };
@@ -321,7 +328,7 @@ impl Fs {
     /// A directory below directory `dir`; with `create`, each one missing on the way is made if `dir` may write, all of
     /// them one publication.
     pub fn open_dir<S: Blocks + Names + Roots>(&mut self, store: &mut S, client: Client, dir: u32, path: &str, create: bool) -> Result<u32, Error> {
-        let d = self.directory(store, client, dir)?;
+        let d = self.directory_to(store, client, dir, create)?;
         let (t, may, from) = (self.handles[d].tree, self.handles[d].writable, self.handles[d].len);
         let mut out = [0; PATH];
         let len = join(self.handles[d].path(), path, &mut out)?;
@@ -343,15 +350,14 @@ impl Fs {
             }
         }
         if made { self.commit(store, t)?; }
-        self.add(h, client, t, true, may, 0, &out[..len]);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, true, may, 0, &out[..len]))
     }
 
     /// A file below directory `dir`, by `mode` (WRITE, CREATE, TRUNCATE and NEW): the handles of one file in a tree share
     /// what is written through them. WRITE, CREATE and TRUNCATE need a `dir` that may write, and the handle may write with
     /// WRITE alone. A file made or emptied here is one publication.
     pub fn open<S: Blocks + Names + Roots>(&mut self, store: &mut S, client: Client, dir: u32, path: &str, mode: u8) -> Result<u32, Error> {
-        let d = self.directory(store, client, dir)?;
+        let d = self.directory_to(store, client, dir, mode & (CREATE | TRUNCATE) != 0)?;
         let (t, from) = (self.handles[d].tree, self.handles[d].len);
         if mode & (WRITE | CREATE | TRUNCATE) != 0 && !self.handles[d].writable { return Err(Error::Denied); }
         let mut out = [0; PATH];
@@ -390,8 +396,7 @@ impl Fs {
             (file.base, file.stored, file.size, file.changed) = (base.to_bytes(), 0, 0, false);
         }
         if shared.is_none() { self.files[f] = File { users: 0, tree: t, base: base.to_bytes(), stored: size, size, changed: false, stale: false, read: 0, current: 0 }; }
-        self.add(h, client, t, false, mode & WRITE != 0, f, path);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, false, mode & WRITE != 0, f, path))
     }
 
     /// Up to `out.len()` bytes of a file from `offset`, as written through its handles; fewer at its end.
@@ -516,7 +521,7 @@ impl Fs {
     /// Removes a file or an empty directory below directory `dir`, which must be able to write: one publication. Its
     /// handles are closed.
     pub fn remove<S: Blocks + Names + Roots>(&mut self, store: &mut S, client: Client, dir: u32, path: &str) -> Result<(), Error> {
-        let d = self.directory(store, client, dir)?;
+        let d = self.directory_to(store, client, dir, true)?;
         let (t, from) = (self.handles[d].tree, self.handles[d].len);
         let mut out = [0; PATH];
         let len = join(self.handles[d].path(), path, &mut out)?;
@@ -533,7 +538,7 @@ impl Fs {
     /// Moves `from` below directory `dir` to `to` below directory `target`, both of one tree and able to write: one
     /// publication. The handles of what moves follow it.
     pub fn rename<S: Blocks + Names + Roots>(&mut self, store: &mut S, client: Client, dir: u32, from: &str, target: u32, to: &str) -> Result<(), Error> {
-        let d = self.directory(store, client, dir)?;
+        let d = self.directory_to(store, client, dir, true)?;
         let e = self.directory(store, client, target)?;
         let t = self.handles[d].tree;
         if self.handles[e].tree != t { return Err(Error::Invalid); }
@@ -562,10 +567,10 @@ impl Fs {
     }
 
     /// Through a handle that may write, stores what was written (a file's handle: its file; a directory's: every file
-    /// written below it) and publishes it, by the name's compare-and-swap, at once. Another writer's version is Conflict,
-    /// nothing published: the tree drops what it did not publish and follows the name. A file the working tree cannot
-    /// take for its bounds is put after the files before it are published. A handle that may not write has nothing to
-    /// flush.
+    /// written below it) and publishes it, by the name's compare-and-swap, at once, on the name's current version. One of
+    /// those files changed, removed or moved by another writer since it was read is Conflict, nothing published. A file the
+    /// working tree cannot take for its bounds is put after the files before it are published. A handle that may not write
+    /// has nothing to flush.
     pub fn flush<S: Blocks + Names + Roots>(&mut self, store: &mut S, client: Client, handle: u32) -> Result<(), Error> {
         let h = self.handle(client, handle)?;
         self.publish(store, h)
@@ -611,8 +616,7 @@ impl Fs {
         // A directory: the root's block, and each on the way to it, read and checked against its CID.
         if self.trees[t].lookup(store, text(path)?)?.kind != Kind::Directory { return Err(Error::NotDirectory); }
         self.views[t] = view;
-        self.add(h, client, t, true, may, 0, path);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, true, may, 0, path))
     }
 
     // The scope whose badge is `badge`.
@@ -629,7 +633,8 @@ impl Fs {
 
     // Handle `id` if it is `client`'s.
     fn handle(&self, client: Client, id: u32) -> Result<usize, Error> {
-        match self.handles.get(id as usize) { Some(h) if h.used && h.pid == client.pid && h.badge == client.badge => Ok(id as usize), _ => Err(Error::Invalid) }
+        let slot = (id & 0xFF) as usize;
+        match self.handles.get(slot) { Some(h) if h.used && h.uses == id >> 8 && h.pid == client.pid && h.badge == client.badge => Ok(slot), _ => Err(Error::Invalid) }
     }
 
     // Handle `id` of `client` once its tree followed the name: one the move closed is Invalid.
@@ -642,6 +647,13 @@ impl Fs {
     fn directory<S: Blocks + Roots>(&mut self, store: &mut S, client: Client, id: u32) -> Result<usize, Error> {
         let h = self.now(store, client, id)?;
         if self.handles[h].directory { Ok(h) } else { Err(Error::NotDirectory) }
+    }
+
+    // The same for a call that changes the tree if `changes`: it follows its name first, whatever it holds.
+    fn directory_to<S: Blocks + Roots>(&mut self, store: &mut S, client: Client, id: u32, changes: bool) -> Result<usize, Error> {
+        let h = self.handle(client, id)?;
+        if changes { self.catch_up(store, self.handles[h].tree)?; }
+        self.directory(store, client, id)
     }
 
     // The file of a handle that may write.
@@ -663,13 +675,17 @@ impl Fs {
         self.handles.iter().find(|h| h.used && h.tree == t && !h.directory && !self.files[h.file].stale && h.path() == path).map(|h| h.file)
     }
 
+    // Takes free slot `h` for a handle; its number.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, h: usize, client: Client, tree: usize, directory: bool, writable: bool, file: usize, path: &[u8]) {
+    fn add(&mut self, h: usize, client: Client, tree: usize, directory: bool, writable: bool, file: usize, path: &[u8]) -> u32 {
         let handle = &mut self.handles[h];
+        handle.uses = (handle.uses + 1) & (u32::MAX >> 8);
+        let id = handle.uses << 8 | h as u32;
         (handle.used, handle.pid, handle.badge, handle.tree, handle.directory, handle.writable, handle.file, handle.len) = (true, client.pid, client.badge, tree, directory, writable, file, path.len());
         handle.path[..path.len()].copy_from_slice(path);
         self.views[tree].users += 1;
         if !directory { self.files[file].users += 1; }
+        id
     }
 
     // Closes handle `h` without publishing.
@@ -700,27 +716,34 @@ impl Fs {
     // Before a call on tree `t`: if it holds no unpublished data and its name has moved, it follows the name.
     fn refresh<S: Blocks + Roots>(&mut self, store: &mut S, t: usize) -> Result<(), Error> {
         if self.files.iter().any(|f| f.users > 0 && f.tree == t && f.changed) { return Ok(()); }
+        self.catch_up(store, t)
+    }
+
+    // Before a change of tree `t`: it follows its name if that has moved, whatever it holds.
+    fn catch_up<S: Blocks + Roots>(&mut self, store: &mut S, t: usize) -> Result<(), Error> {
         let (version, root) = store.current(self.views[t].name(&mut [0; NAME]))?;
         if version != self.trees[t].base().1 { self.follow(store, t, version, root); }
         Ok(())
     }
 
-    // Moves tree `t` to `version` of its name, whose root is `root`. A file whose data was not published is dropped and
-    // answers Conflict until closed; any other open file is read again at its path; a handle whose entry is gone, or no
-    // longer of its kind, is closed, as a removal closes it.
+    // Moves tree `t` to `version` of its name, whose root is `root`. A file written and not published keeps its data if its
+    // entry is still the object it was read from; otherwise it is dropped and answers Conflict until closed. Any other open
+    // file is read again at its path; a handle whose entry is gone, or no longer of its kind, is closed, as a removal
+    // closes it.
     fn follow<S: Blocks>(&mut self, store: &mut S, t: usize, version: u64, root: Option<Cid>) {
         let read = self.trees[t].base().1;
         self.trees[t].start(root, version);
         for f in 0..FILES {
             if self.files[f].users == 0 || self.files[f].tree != t || self.files[f].stale { continue; }
+            let Some(h) = self.handles.iter().position(|h| h.used && !h.directory && h.file == f) else { continue };
+            let found = match text(self.handles[h].path()) { Ok(at) => self.trees[t].lookup(store, at).ok(), Err(_) => None };
             if self.files[f].changed {
+                if matches!(&found, Some(worktree::Found { kind: Kind::File, cid: Some(cid), .. }) if cid.to_bytes() == self.files[f].base) { continue; }
                 self.drop_chunks(f, 0);
                 let file = &mut self.files[f];
                 (file.changed, file.stale, file.read, file.current) = (false, true, read, version);
                 continue;
             }
-            let Some(h) = self.handles.iter().position(|h| h.used && !h.directory && h.file == f) else { continue };
-            let found = match text(self.handles[h].path()) { Ok(at) => self.trees[t].lookup(store, at).ok(), Err(_) => None };
             match found {
                 Some(worktree::Found { kind: Kind::File, size, cid: Some(cid) }) => {
                     let file = &mut self.files[f];
@@ -750,17 +773,34 @@ impl Fs {
         Err(e.into())
     }
 
-    // What `flush` does for handle `h`.
+    // What `flush` does for handle `h`: the files written through it, or below it, all put on the name's current version.
     fn publish<S: Blocks + Names + Roots>(&mut self, store: &mut S, h: usize) -> Result<(), Error> {
         let Handle { tree: t, directory, writable, file, .. } = self.handles[h];
         if !writable { return Ok(()); }
         if !directory { self.live(file)?; }
+        let mut wanted = [false; FILES];
+        for (f, wanted) in wanted.iter_mut().enumerate() {
+            let below = || self.handles.iter().any(|o| o.used && !o.directory && o.file == f && under(o.path(), self.handles[h].path()));
+            *wanted = self.files[f].users > 0 && self.files[f].tree == t && self.files[f].changed && if directory { below() } else { f == file };
+        }
+        if !wanted.contains(&true) { return Ok(()); }
+        let mut tries = TRIES;
+        loop {
+            self.catch_up(store, t)?;
+            for f in (0..FILES).filter(|&f| wanted[f]) { self.live(f)?; }
+            match self.put_files(store, t, &wanted) {
+                Err(Error::Conflict { .. }) if tries > 1 => tries -= 1,
+                done => return done,
+            }
+        }
+    }
+
+    // Stores the files of `wanted` still unpublished, puts them into tree `t` and publishes it.
+    fn put_files<S: Blocks + Names + Roots>(&mut self, store: &mut S, t: usize, wanted: &[bool; FILES]) -> Result<(), Error> {
         // Each file stored and put into the tree, until it is published: the file, its object and size.
         let (mut put, mut n) = ([(0, [0; cid::BYTES], 0); FILES], 0);
-        for f in 0..FILES {
-            let below = self.handles.iter().any(|o| o.used && !o.directory && o.file == f && under(o.path(), self.handles[h].path()));
-            let wanted = if directory { self.files[f].users > 0 && self.files[f].tree == t && self.files[f].changed && below } else { f == file && self.files[f].changed };
-            if !wanted { continue; }
+        for f in (0..FILES).filter(|&f| wanted[f]) {
+            if !self.files[f].changed { continue; }
             if let Err(e) = self.put_file(store, t, f, &mut put, &mut n) { self.drop_edits(t); return Err(e); }
         }
         self.commit(store, t)?;

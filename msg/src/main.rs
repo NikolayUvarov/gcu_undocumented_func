@@ -18,10 +18,12 @@ extern crate alloc;
 
 mod cli;
 #[allow(dead_code)]
+mod gui;
+#[allow(dead_code)]
 #[path = "tui.rs"]
 mod ui;
 
-pub use mind::{font16, keys, tui};
+pub use mind::{abi, font16, keys, tui};
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -944,18 +946,7 @@ fn open_tls_session(host: &str, address: u32, port: u16, pin: Option<&[u8; 32]>)
         Err(_) => return Err(Fail(EXIT_NET, String::from("no TLS client lent by launcher"))),
     };
     let outcome = match pin {
-        Some(spki) => {
-            let mut pins = List::<tls::Pin, 2>::default();
-            let mut digest = List::default();
-            for &b in spki {
-                digest.push(b);
-            }
-            pins.push(tls::Pin {
-                kind: tls::PinKind::Spki,
-                digest,
-            });
-            tls::connect_pins(TLS, session, host, address, port, pins.as_slice(), CONNECT_MS)
-        }
+        Some(spki) => tls::connect_pinned(TLS, session, host, address, port, spki, CONNECT_MS),
         None => tls::connect(TLS, session, host, address, port, false, CONNECT_MS),
     };
     match outcome {
@@ -2641,6 +2632,18 @@ fn tui_refresh_badge(client: &Client, rooms: &[RoomInfo], active_target: Option<
     cli::format_e2ee_badge(&client.peers, &client.cfg.account, active_target, room_members)
 }
 
+fn tui_peer_safety_number(client: &Client, active_target: Option<&str>) -> Option<String> {
+    let peer = active_target.filter(|t| !t.is_empty() && !t.starts_with('#'))?;
+    let entry = client.peers.iter().find(|e| e.account == peer)?;
+    let peer_bundle = PublicBundle {
+        account: entry.account.clone(),
+        public_key: entry.public_key,
+        x25519_public: entry.x25519_public,
+        x25519_sig: entry.x25519_sig,
+    };
+    safety_number(&client.secrets.public_bundle(), &peer_bundle).ok()
+}
+
 fn tui_sync_directory(
     client: &mut Client,
     known: &mut Vec<String>,
@@ -3025,7 +3028,7 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                         draw(&mut term, &mut screen);
                         continue;
                     };
-                    let Ok(seq) = file_id.parse::<u64>() else {
+                    let Ok(seq) = file_id.strip_prefix("seq:").unwrap_or(&file_id).parse::<u64>() else {
                         screen.status = format!("Invalid attachment seq '{file_id}'");
                         draw(&mut term, &mut screen);
                         continue;
@@ -3088,6 +3091,413 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
     }
 }
 
+// ============================================================================
+// Graphical Pixel-Window (`Kind::Pixels`) Mode in `wm` (`950-COM-0019`)
+// ============================================================================
+
+fn gui_present(
+    screen: &mind::gfx::Screen,
+    gui: &mut gui::MsgGui,
+    frame: &mut Vec<u32>,
+    prev: &mut Vec<u32>,
+) {
+    let (w, h) = (screen.width, screen.height);
+    let total = w.saturating_mul(h);
+    if frame.len() != total {
+        frame.clear();
+        frame.resize(total, gui::palette::BG_APP);
+        prev.clear();
+    }
+    gui.render(frame, w, h);
+    if prev.len() != total {
+        prev.clear();
+        prev.resize(total, u32::MAX);
+    }
+    for y in 0..h {
+        let row_off = y * w;
+        for x in 0..w {
+            let idx = row_off + x;
+            let px = frame[idx];
+            if prev[idx] != px {
+                prev[idx] = px;
+                screen.pixel(x, y, px);
+            }
+        }
+    }
+    if let Some(surf) = mind::windowed::surface() {
+        surf.set_wants_text(gui.wants_text());
+    }
+    mind::windowed::flush();
+}
+
+#[inline(never)]
+fn gui_apply_action(
+    action: ui::ChatAction,
+    account: &str,
+    client: &mut Client,
+    gui: &mut gui::MsgGui,
+    known_targets: &mut Vec<String>,
+    unread: &mut Vec<(String, usize)>,
+    cached_rooms: &mut Vec<RoomInfo>,
+    screen: &mind::gfx::Screen,
+    frame: &mut Vec<u32>,
+    prev: &mut Vec<u32>,
+) -> bool {
+    match action {
+        ui::ChatAction::None => false,
+        ui::ChatAction::Quit => true,
+        ui::ChatAction::SelectConversation(_) => {
+            if let Some(active) = gui.active_target().map(String::from) {
+                gui.status = format!("Loading {active}…");
+                gui_present(screen, gui, frame, prev);
+                match tui_load_conversation(client, account, &active, unread) {
+                    Ok(msgs) => {
+                        gui.set_messages(msgs, true);
+                        gui.set_conversations(tui_build_entries(known_targets, unread), Some(&active));
+                        let badge = tui_refresh_badge(client, cached_rooms, Some(&active));
+                        let sn = tui_peer_safety_number(client, Some(&active));
+                        gui.set_security(badge, sn);
+                        gui.status = if gui.security_badge.contains("KEY CHANGED") {
+                            format!("WARNING: key changed for {active}! Verify via msg safety / msg verify")
+                        } else {
+                            format!("Viewing {active} ({} messages)", gui.messages.len())
+                        };
+                    }
+                    Err(Fail(_, why)) => gui.status = why,
+                }
+            }
+            false
+        }
+        ui::ChatAction::OpenConversation(raw_target) => {
+            match Target::parse(&raw_target) {
+                Ok(t) => {
+                    let wire = t.to_wire();
+                    if let Target::Account(ref peer_acc) = t {
+                        let req = ContactAddRequest {
+                            contact: peer_acc.clone(),
+                        };
+                        let _ = client.authed_call(Method::Post, "/mmp/2/contacts", req.encode().as_bytes(), &[200]);
+                    }
+                    tui_push_target(known_targets, &wire);
+                    gui.set_conversations(tui_build_entries(known_targets, unread), Some(&wire));
+                    match tui_load_conversation(client, account, &wire, unread) {
+                        Ok(msgs) => {
+                            gui.set_messages(msgs, true);
+                            gui.set_conversations(tui_build_entries(known_targets, unread), Some(&wire));
+                            let badge = tui_refresh_badge(client, cached_rooms, Some(&wire));
+                            let sn = tui_peer_safety_number(client, Some(&wire));
+                            gui.set_security(badge, sn);
+                            gui.focus = gui::GuiFocus::Compose;
+                            gui.narrow_pane = gui::NarrowPane::Conversation;
+                            gui.status = format!("Opened {wire}");
+                        }
+                        Err(Fail(_, why)) => gui.status = why,
+                    }
+                }
+                Err(e) => {
+                    gui.status = format!("Invalid target '{raw_target}': {e}");
+                }
+            }
+            false
+        }
+        ui::ChatAction::Send(body_text) => {
+            let Some(active) = gui.active_target().map(String::from) else {
+                gui.status = String::from("Open or select a conversation first ('o' or '+')");
+                return false;
+            };
+            if let Err(e) = mmp::validate_text(&body_text) {
+                gui.status = format!("Invalid message: {e}");
+                return false;
+            }
+            let Ok(to) = Target::parse(&active) else {
+                gui.status = format!("Invalid target '{active}'");
+                return false;
+            };
+            let mut rnd = [0u8; 16];
+            if !mind::random::fill(&mut rnd) {
+                gui.status = String::from("No random bytes for client_id");
+                return false;
+            }
+            gui.status = format!("Encrypting & sending to {active}…");
+            gui_present(screen, gui, frame, prev);
+            match client.send_encrypted(&to, hex(&rnd), false, &body_text, false) {
+                Ok(resp) => {
+                    if let Ok(msgs) = tui_load_conversation(client, account, &active, unread) {
+                        gui.set_messages(msgs, true);
+                    }
+                    let badge = tui_refresh_badge(client, cached_rooms, Some(&active));
+                    let sn = tui_peer_safety_number(client, Some(&active));
+                    gui.set_security(badge, sn);
+                    gui.status = format!("Sent #{} to {active}", resp.seq);
+                    mind::println!("[MSG-GUI] SENT SEQ={} TO {}", resp.seq, active);
+                }
+                Err(Fail(_, why)) => gui.status = why,
+            }
+            false
+        }
+        ui::ChatAction::Refresh => {
+            gui.status = String::from("Refreshing…");
+            gui_present(screen, gui, frame, prev);
+            let keep = gui.active_target().map(String::from);
+            let _ = tui_sync_directory(client, known_targets, cached_rooms);
+            let _ = tui_poll_events(client, account, known_targets, unread, keep.as_deref());
+            gui.set_conversations(tui_build_entries(known_targets, unread), keep.as_deref());
+            if let Some(active) = gui.active_target().map(String::from) {
+                if let Ok(msgs) = tui_load_conversation(client, account, &active, unread) {
+                    gui.set_messages(msgs, false);
+                    gui.set_conversations(tui_build_entries(known_targets, unread), Some(&active));
+                }
+                let badge = tui_refresh_badge(client, cached_rooms, Some(&active));
+                let sn = tui_peer_safety_number(client, Some(&active));
+                gui.set_security(badge, sn);
+            }
+            gui.status = String::from("Refreshed");
+            false
+        }
+        ui::ChatAction::SendDocument { path, caption } => {
+            let Some(active) = gui.active_target().map(String::from) else {
+                gui.status = String::from("Open or select a conversation first ('o' or '+')");
+                return false;
+            };
+            let Ok(to) = Target::parse(&active) else {
+                gui.status = format!("Invalid target '{active}'");
+                return false;
+            };
+            gui.status = format!("Encrypting & uploading {path} to {active}…");
+            gui_present(screen, gui, frame, prev);
+            match client.send_file_attachment(&to, &path, caption.as_deref(), None, false) {
+                Ok((resp, desc, _)) => {
+                    if let Ok(msgs) = tui_load_conversation(client, account, &active, unread) {
+                        gui.set_messages(msgs, true);
+                    }
+                    let badge = tui_refresh_badge(client, cached_rooms, Some(&active));
+                    let sn = tui_peer_safety_number(client, Some(&active));
+                    gui.set_security(badge, sn);
+                    gui.status = format!(
+                        "Sent file #{} ({}, {}) to {active}",
+                        resp.seq,
+                        desc.filename,
+                        format_byte_size(desc.plain_size)
+                    );
+                    mind::println!("[MSG-GUI] SENT FILE SEQ={} BYTES={} TO {}", resp.seq, desc.plain_size, active);
+                }
+                Err(Fail(_, why)) => gui.status = why,
+            }
+            false
+        }
+        ui::ChatAction::DownloadFile { file_id, dest_path } => {
+            let Some(active) = gui.active_target().map(String::from) else {
+                gui.status = String::from("Select a conversation first");
+                return false;
+            };
+            let Ok(peer) = Target::parse(&active) else {
+                gui.status = format!("Invalid target '{active}'");
+                return false;
+            };
+            let Ok(seq) = file_id.strip_prefix("seq:").unwrap_or(&file_id).parse::<u64>() else {
+                gui.status = format!("Invalid attachment seq '{file_id}'");
+                return false;
+            };
+            gui.status = format!("Downloading & verifying E2EE attachment #{seq}…");
+            gui_present(screen, gui, frame, prev);
+            match client.fetch_and_decrypt_attachment(&peer, seq, false) {
+                Ok((fa, mut plain)) => {
+                    let rel = if dest_path.starts_with("downloads/") {
+                        dest_path
+                    } else {
+                        format!("downloads/{seq}_{}", fa.filename)
+                    };
+                    match write_own_rel_file(&rel, &plain) {
+                        Ok(()) => {
+                            gui.status = format!(
+                                "Saved #{seq} to own:{rel} ({} bytes, E2EE verified)",
+                                plain.len()
+                            );
+                            mind::println!("[MSG-GUI] SAVED FILE SEQ={} BYTES={}", seq, plain.len());
+                        }
+                        Err(Fail(_, why)) => gui.status = why,
+                    }
+                    wipe_bytes(&mut plain);
+                }
+                Err(Fail(_, why)) => gui.status = why,
+            }
+            false
+        }
+        ui::ChatAction::NextAccount | ui::ChatAction::ActivateButton { .. } => false,
+    }
+}
+
+#[inline(never)]
+fn do_gui(info: &'static BootInfo, account: &str, size: Option<(usize, usize)>) -> Result<(), Fail> {
+    if !mind::windowed::requested() {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(
+            EXIT_USAGE,
+            String::from(
+                "msg (--gui) opens a pixel window in wm: start wm, open the shell window (Ctrl+Alt+F5), and run msg --gui there",
+            ),
+        ));
+    }
+    let (req_w, req_h) = size.unwrap_or(cli::GUI_DEFAULT_SIZE);
+    let win_info = mind::windowed::pixels(info, req_w, req_h, "msg");
+    if !mind::windowed::active()
+        || mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN)
+    {
+        mind::println!(
+            "msg: no window manager shows its window: start wm, then run msg --gui in the shell's window there (Ctrl+Alt+F5)"
+        );
+        mind::sys::call(SYSCALL_EXIT, 1, 0);
+        unreachable!();
+    }
+    let Some(mut screen) = mind::gfx::Screen::new(win_info) else {
+        return Err(Fail(EXIT_STATE, String::from("window broker gave no pixel surface")));
+    };
+    mind::input::pointer(true);
+    mind::windowed::closes_itself();
+
+    let mut client = Client::open(account)?;
+    let label = format!("{}@{}:{}", client.cfg.account, client.cfg.host, client.cfg.port);
+    let mut cached_rooms: Vec<RoomInfo> = Vec::new();
+    let badge = tui_refresh_badge(&client, &cached_rooms, None);
+    let mut gui = gui::MsgGui::new(client.cfg.account.clone(), label, badge);
+    let mut frame: Vec<u32> = Vec::new();
+    let mut prev: Vec<u32> = Vec::new();
+
+    mind::println!(
+        "[MSG-GUI] OPENED PIXEL WINDOW {}X{} ACCOUNT={}",
+        screen.width,
+        screen.height,
+        account
+    );
+    gui.status = String::from("Connecting and syncing E2EE conversations…");
+    gui_present(&screen, &mut gui, &mut frame, &mut prev);
+
+    let mut known_targets: Vec<String> = Vec::new();
+    let mut unread: Vec<(String, usize)> = Vec::new();
+
+    if let Err(Fail(_, why)) = tui_sync_directory(&mut client, &mut known_targets, &mut cached_rooms) {
+        gui.status = why;
+    }
+    if let Err(Fail(_, why)) = tui_poll_events(&mut client, account, &mut known_targets, &mut unread, None) {
+        gui.status = why;
+    }
+    gui.set_conversations(tui_build_entries(&known_targets, &unread), None);
+    if let Some(active) = gui.active_target().map(String::from) {
+        match tui_load_conversation(&mut client, account, &active, &mut unread) {
+            Ok(msgs) => {
+                gui.set_messages(msgs, true);
+                gui.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
+                let b = tui_refresh_badge(&client, &cached_rooms, Some(&active));
+                let sn = tui_peer_safety_number(&client, Some(&active));
+                gui.set_security(b, sn);
+                gui.status = format!("Connected as {account} ({} chats)", gui.conversations.len());
+            }
+            Err(Fail(_, why)) => gui.status = why,
+        }
+    } else if gui.status.starts_with("Connecting") {
+        let b = tui_refresh_badge(&client, &cached_rooms, None);
+        gui.set_security(b, None);
+        gui.status = format!("Connected as {account} (no chats yet — click + or press 'o')");
+    }
+    gui_present(&screen, &mut gui, &mut frame, &mut prev);
+
+    let mut last_poll = now_ms();
+    loop {
+        if mind::windowed::closing() {
+            mind::println!("[MSG-GUI] WINDOW CLOSED");
+            return Ok(());
+        }
+        let mut need_draw = false;
+        if let Some(resized) = mind::windowed::pixels_resized() {
+            if let Some(new_screen) = mind::gfx::Screen::new(&resized) {
+                screen = new_screen;
+                prev.clear();
+                need_draw = true;
+                mind::println!("[MSG-GUI] RESIZED {}X{}", screen.width, screen.height);
+            }
+        }
+        let mut had_input = false;
+        while let Some(inp) = mind::input::read_input() {
+            match inp {
+                mind::input::Input::Key(kev) => {
+                    if let Some(key) = keys::Key::from_event(kev.to_word()) {
+                        had_input = true;
+                        need_draw = true;
+                        let act = gui.key(key);
+                        if gui_apply_action(
+                            act,
+                            account,
+                            &mut client,
+                            &mut gui,
+                            &mut known_targets,
+                            &mut unread,
+                            &mut cached_rooms,
+                            &screen,
+                            &mut frame,
+                            &mut prev,
+                        ) {
+                            mind::println!("[MSG-GUI] ENDED");
+                            return Ok(());
+                        }
+                    }
+                }
+                mind::input::Input::Pointer(p) => {
+                    let (chg, act) = gui.pointer(p.buttons, p.x, p.y, p.wheel);
+                    if chg || act != ui::ChatAction::None {
+                        had_input = true;
+                        need_draw = true;
+                    }
+                    if gui_apply_action(
+                        act,
+                        account,
+                        &mut client,
+                        &mut gui,
+                        &mut known_targets,
+                        &mut unread,
+                        &mut cached_rooms,
+                        &screen,
+                        &mut frame,
+                        &mut prev,
+                    ) {
+                        mind::println!("[MSG-GUI] ENDED");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if had_input {
+            last_poll = now_ms();
+        } else if now_ms().saturating_sub(last_poll) >= 1500 {
+            last_poll = now_ms();
+            let keep = gui.active_target().map(String::from);
+            if let Ok((active_dirty, count)) =
+                tui_poll_events(&mut client, account, &mut known_targets, &mut unread, keep.as_deref())
+            {
+                if count > 0 {
+                    gui.set_conversations(tui_build_entries(&known_targets, &unread), keep.as_deref());
+                    if active_dirty {
+                        if let Some(ref active) = keep {
+                            let at_bottom = gui.scroll_from_bottom == 0;
+                            if let Ok(msgs) = tui_load_conversation(&mut client, account, active, &mut unread) {
+                                gui.set_messages(msgs, at_bottom);
+                                gui.set_conversations(tui_build_entries(&known_targets, &unread), Some(active));
+                            }
+                            let b = tui_refresh_badge(&client, &cached_rooms, Some(active));
+                            let sn = tui_peer_safety_number(&client, Some(active));
+                            gui.set_security(b, sn);
+                        }
+                    }
+                    need_draw = true;
+                }
+            }
+        }
+        if need_draw {
+            gui_present(&screen, &mut gui, &mut frame, &mut prev);
+        }
+        mind::windowed::wait(100);
+    }
+}
+
 fn execute(info: &'static BootInfo) -> Result<(), Fail> {
     let words = match cli::split(mind::process::args_str()) {
         Ok(w) => w,
@@ -3103,7 +3513,7 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
             return Err(Fail(EXIT_USAGE, e));
         }
     };
-    if !matches!(cmd, Command::Tui) {
+    if !matches!(cmd, Command::Tui | Command::Gui { .. }) {
         let _ = mind::ipc::drop_cap(SLOT_WINDOW);
     }
     if !matches!(cmd, Command::SaveFile { .. }) {
@@ -3123,6 +3533,16 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
                 }
             };
             do_tui(info, &acc)
+        }
+        Command::Gui { size } => {
+            let acc = match active_account(acc_override.as_deref()) {
+                Ok(a) => a,
+                Err(f) => {
+                    let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+                    return Err(f);
+                }
+            };
+            do_gui(info, &acc, size)
         }
         Command::Register {
             server,
@@ -3201,7 +3621,7 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("msg — MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016).\nNOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext messages and E2EE file blobs <= 256 KiB / 262144 bytes; filenames, MIME types and file keys travel inside E2EE message ciphertexts; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3). Superseded mmp/1 is refused by name (MC-12.4).\nUsage: msg [--account NAME] [register | send | send-file | save-file | read [--follow] | safety | verify | contacts | add | rooms [create|update] | checkpoint | wait]\nExit statuses: 0 ok, 2 usage/bounds (>4096 B text or >262144 B / 256 KiB file), 3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6), 5 certificate/pin/E2EE refused, 6 transport, 7 timeout, 8 server refusal.");
+    mind::about!("msg — MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0019).\nNOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext messages and E2EE file blobs <= 256 KiB / 262144 bytes; filenames, MIME types and file keys travel inside E2EE message ciphertexts; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3). Superseded mmp/1 is refused by name (MC-12.4).\nUsage: msg [--account NAME] [--gui [--size WxH] | register | send | send-file | save-file | read [--follow] | safety | verify | contacts | add | rooms [create|update] | checkpoint | wait]\nExit statuses: 0 ok, 2 usage/bounds (>4096 B text or >262144 B / 256 KiB file), 3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6), 5 certificate/pin/E2EE refused, 6 transport, 7 timeout, 8 server refusal.");
     let code = match execute(info) {
         Ok(()) => OK,
         Err(Fail(code, why)) => {

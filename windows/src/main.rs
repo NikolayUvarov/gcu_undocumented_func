@@ -38,7 +38,7 @@ impl Broker {
         let (width, height) = (width as usize, height as usize);
         let (kind, fits) = match kind {
             Kind::Text => (layout::Kind::Text, width <= layout::MAX_COLUMNS && height <= layout::MAX_ROWS),
-            Kind::Pixels => (layout::Kind::Pixels, width <= layout::MAX_PIXELS.0 && height <= layout::MAX_PIXELS.1),
+            Kind::Pixels => (layout::Kind::Pixels, layout::pixels_fit(width, height)),
         };
         if width == 0 || height == 0 || !fits { return Err(Error::Invalid); }
         let pages = Pages::new(layout::bytes(kind, width, height)).ok_or(Error::Limit)?;
@@ -109,8 +109,8 @@ impl Broker {
     }
 
     fn info(w: &Window) -> Info {
+        let mut title = [0u8; TITLE]; let len = w.surface.title(&mut title); // before the size (000-KRN-0446)
         let (kind, width, height) = w.surface.check().unwrap_or((mind::window::Kind::Text, 0, 0));
-        let mut title = [0u8; TITLE]; let len = w.surface.title(&mut title);
         Info { id: w.id, owner: w.owner, kind: if kind == mind::window::Kind::Pixels { Kind::Pixels } else { Kind::Text }, width: width as u16, height: height as u16,
                title: Text::new(core::str::from_utf8(&title[..len]).unwrap_or("")).unwrap_or_default(), place: w.place }
     }

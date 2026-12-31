@@ -25,6 +25,7 @@ mod improvenote;
 mod installctl;
 mod installer;
 mod keymap;
+mod mapp;
 mod modectl;
 mod modes;
 mod msh;
@@ -90,7 +91,7 @@ use mind::script::Interpreter;
 use mind::sys::Error;
 
 // The shell's commands (`help`); `help <name>` shows the lines that name it.
-const HELP: &str = "- help [command or program]: these lines; with a name, what that command or program does (a program also answers <name> --help)\n- list [-l] [mask]: programs on the disk and services; -l: what each program does; a mask keeps the names that match (list a*, list -l *mon*)\n- run [-d <domain>] <name|path> [args] [&]: new instance; a path up to 63 bytes, as an installed application's (run data/apps/<name>/<file>); -d: the block store it asks for is the shell's memory domain of that number alone (blocks domains lists them)\n- <name> [args]: run a program in the foreground (say hello, listen 3)\n- boot: run app\n- cpus: online processors, busy and idle time, the vector state each task keeps (FPU=XSAVE+AVX, +AVX512, +AMX)\n- free: the machine's memory (the frame pool programs run in), then the kernel's arena by use\n- physmap: physical memory map\n- pmap <id>: address space of a task\n- stat <id>: task details\n- stat <tasks|cpus|memory|physmap|vmap PID|caps PID|endpoints|irqs|devices>: kernel statistics\n- caps <id>: capabilities of a task; caps: the caps tool (derivation tree, what a revoke removes)\n- endpoints, irqs, devices: kernel objects\n- time: the time of day, the uptime, the monotonic clock and its resolution (clock: the clock program, full screen)\n- date: calendar date and time in the time zone; date set YYYY-MM-DD HH:MM[:SS]: set the clock, in that zone (the RTC keeps UTC); date zone [+HH:MM|-HH:MM|UTC]: the zone every clock shows, kept in data/clock.conf (no summer time)\n- hostname [name]: the machine's name (mindcore when none is set); with a name, sets it: 1 to 63 of a-z 0-9 -, neither first nor last a hyphen, kept in data/machine/name and logged\n- volume [0-100|mute|unmute], mic [0-100|boost on|off]: the output's level and the microphone's gain in per cent of their range, with their dB; a change kept in data/sound.conf and set again at the shell's start\n- battery: the battery's charge, on the mains or not, the time left or to full, voltage, current, capacity and cycles (the battery service, where the firmware names one)\n- cd [directory], pwd: the current directory, named in the prompt (MIND diag>): paths that name no volume start there, in every command and in a program's arguments; cd alone: the boot disk's root; cd ..: up\n- ls [path], cat <file>: files (ram: is the RAM disk; log: the boot disk's log partition, with each boot's system log; models: the model disk, read-only)\n- write <file> <text>, mkdir, rm, mv <from> <to>, sync: change files on ram:, on log: and in data/\n- > <file>, >> <file>: after a command, what it prints goes into the file (>> adds to it), taken from the current directory; a line that starts ERROR: stays on the screen (ls data > ram:list.txt, dmesg >> data/boot.txt)\n- <command> | <program> [| <program>]: what the command prints is the program's text input, and what that one prints the next one's (ps | grep wm, dmesg | grep SHELL | grep -c START)\n- <program> < <file>: the file, taken from the current directory, is the program's text input (grep wm < ram:ps.txt; sha256 < notes.txt); before the first |\n- faults: recent process faults\n- ps: tasks\n- quotas: task and endpoint quotas (used/limit)\n- budget <pid> <ms> <period ms>: CPU budget (0: no limit)\n- fg <id|name>: foreground; a name takes the program called so (or whose name holds it), several are listed by PID\n- kill <id>: terminate\n- logs <id>: buffered output\n- logger <text>: a line in the system log (dmesg shows it)\n- net [arp <ip>]: network card (MAC, link, counters); ARP query while the stack is stopped\n- ip [offload on|off]: address, gateway and DNS server, every card with its kind (WIRED, WI-FI) and DEFAULT, PREFERRED or DOWN; transmit checksum offload\n- netgrants, netrevoke <program>: flow grants of the network policy broker\n- netstat [-i]: the open sockets (protocol, ports, remote address, TCP state, bytes each way, the program), then the cards; -i: the cards alone\n- netpolicy [add <line> | remove <line>]: the network policy's lines; a change after you agree to it, kept on the disk\n- a running program's question about the network (NETWORK: ... ASKS TO REACH host:port): N no (the default), O once, S for this run, A always (a line of the policy); shown on the console it was started from, unanswered in 60 s refused (000-APP-0120)\n- mode [development|maintenance|remote-update|link-remote-update on|off [reason]]: the machine's modes, in which init runs the Effector agent's services, and the owner's permissions: remote-update, a release from the Effector server may be installed (with a mode on), link-remote-update, the link's console may switch it (data/mode.conf); on after you agree to it at this console, off at once\n- effector policy [show | allow <line> | deny <line>]: the owner's Effector policy (data/effector/policy, docs/effector/policy.md): a rule added or put in place of the one with its key, or taken out; the whole new policy must parse before it is written, an allow after you agree to it at this console\n- effector status: whether the Effector gateway runs, its policy loaded or not, and where it keeps its state (STATE: VOLATILE IN ram:system/effector_gw, gone at the next boot, on a live boot)\n- ping [-c count] [-i seconds] [-w seconds] [-f] [-s bytes] [-p hex] <host>: echo requests, 3 a second apart, each waiting 1 s for its reply (-c 0: until Esc); -f: the next at once, a dot for each one lost, 100 by default; -s: 0 to 1472 data bytes, -p: 1 to 16 bytes repeated over them (56 bytes with -p alone), each reply's data checked\n- nslookup <name> [server[:port]], fetch <host>[:port] [path]: network\n- https [-c] <host>[:port] [path] [name]: HTTPS GET, server certificate verified (-c: offer the device certificate)\n- tls cert: the device certificate (PEM)\n- ssh [-p port] [-t] [--dump file] user@host [command]: a terminal on another machine (the program sshc), logged in with the device key; the server known by data/ssh/known_hosts, a new one's fingerprint asked about (O once, A always, N no); with a command, its output here and its exit status; ~. closes, ~? lists the escapes. ssh --key: the device's public key as a line for the server's authorized_keys\n- nn [status], nn models: the model service (nnd): its memory, workers, models, sessions and badges, and the badges the shell lent to programs that asked for it; nn load <path> <id>, nn unload <id>: a model on models: or under data/models/, its ID 64 hex digits; nn run <id> <file>: the file's rows (numbers apart by spaces or commas, one row a line) through it, each output row as a line; nn bench <id>: rows a second and the session's memory, for this machine only (262-APP-0112)\n- tpm [seal <text>]: the TPM (manufacturer, interface); seal: a check that the shell may not seal\n- passphrase: keystore's passphrase, which seals the device key where no TPM does, typed with no echo at a console or the shell's window (never in a script or for a program): while the boot waits for it, it opens the key; else it sets one (the one set: Enter alone the first time) or changes it, the new one typed twice, 8 to 128 bytes\n- release <file>: a release channel file or a boot manifest as the parser service reads it, shown only if its answer makes the file\n- update [status|kept|check|fetch|apply [tries]|rollback]: the updater (update.txt): the running slot and version, the boot record, what is staged, and the channel it holds; kept: the releases the block store keeps for it (version, pin, bytes, root); check reads the source's channel, fetch stages a newer release in the other slot (the shell waits for it), apply and rollback boot the other slot on trial after you agree (tries 1 to 9, 3 by default)\n- install [N]: on a live boot, the disks of this machine; N: MIND Core written onto disk N, erasing it, once its words are typed back at this console (never from the link or SSH), and asked again for a disk with partitions\n- heap\n- clear\n- keymap [us|ru] [--switch both|ctrl-shift|alt-shift|caps|none]: keyboard layout and layout switch\n- voice on [--wav file] [seconds], voice off, voice listen: voice control (F12: speak, Esc: cancel; asks before stopping a service or rebooting); voice enable [--wav file] [seconds], voice disable: on at each start of the shell, kept in data/voice.conf\n- screen [second [keep|stretch]]: the desk's screens, their names, sizes and places; second: the second screen a display driver offers and how the first is shown on it while no program draws the desk: keep, in its own shape, centred; stretch, filling it. screen place <name> right-of|left-of|below|above <other> [start|end]: where a screen stands against another on the desk wm draws over them all, the edge they share at its start (top or left) or end. Both kept in data/displays.txt and set again at the shell's start. screen modes: the first screen's modes the firmware lists, the one in use and why; screen mode <width>x<height>|auto: the one it starts in from the next start, a listed one or the loader's own choice, kept in data/displays.txt for the loader (a program's client is asked)\n- screenshot [-d seconds] [file]: the screen as a BMP (data/media/screen-NNN.bmp, ram: when data/ cannot be written); -d: that many seconds later, the shell going on; PrintScreen or Ctrl+Alt+F6: one at once, whatever is in front\n- reboot [-f] [--off], poweroff [-f], shutdown [-f]: write cached files to the disks, stop the services (not with -f) and restart the machine; --off, poweroff and shutdown turn it off (ACPI S5 on x86, PSCI on aarch64)\n- check [group …], kbench [group …] [--quick], bench [group …] [--quick]: a self-test, the kernel's and the components' performance, each a table; the full log on log: (also in wm's menu, Tests and performance)\n- msh <file> [args], msh -c \"code\", msh --check <file>: scripts (docs/msh.md); let, if, for, while, fn and try work at the prompt too; autorun.msh at the boot volume's root runs once at start, then wm where data/wm.conf says desktop = on (wm's Settings, Screen page)\n- stop\nCTRL+ALT+F5 OR SHELL IN WM'S MENU (A RIGHT CLICK ON THE DESKTOP, ALT+P): ANOTHER WINDOW OF THE SHELL EACH TIME (SHELL, SHELL 2…), EACH A SESSION OF ITS OWN; IT TAKES EVERY COMMAND BUT FG (REBOOT, POWEROFF AND STOP ASK FIRST); PROGRAMS STARTED THERE OPEN IN WINDOWS (PS: CONSOLE=5 AND ON). CONSOLE IN WM IS A TERMINAL FOR PROGRAMS WITH WHAT WM HOLDS, NOT A SECOND SHELL: THE SHELL ALONE HOLDS THE OPERATOR'S AUTHORITY.\nCTRL+Z: SHELL, KEEP RUNNING. ESC: EXIT FOREGROUND APP. CTRL+ALT+F1…F4: CONSOLES 1-4, EACH WITH ITS OWN LINE, HISTORY AND PROGRAMS (THE SERIAL LINE IS CONSOLE 1).\nKEYS: ←/→ HOME/END DEL EDIT THE LINE, ↑/↓ HISTORY, TAB COMPLETES A COMMAND, A PROGRAM OR A PATH (AGAIN: THE CHOICES), ESC CLEARS, SHIFT+PGUP/PGDN SCROLL, CTRL+L CLEARS THE SCREEN, CTRL+SHIFT OR ALT+SHIFT: EN/RU.\n";
+const HELP: &str = "- help [command or program]: these lines; with a name, what that command or program does (a program also answers <name> --help)\n- list [-l] [mask]: programs on the disk and services; -l: what each program does; a mask keeps the names that match (list a*, list -l *mon*)\n- run [-d <domain>] <name|path> [args] [&]: new instance; a path up to 63 bytes, as an installed application's (run data/apps/<name>/<file>); -d: the block store it asks for is the shell's memory domain of that number alone (blocks domains lists them)\n- <name> [args]: run a program in the foreground (say hello, listen 3)\n- [run] <file>.mapp [--dir name=directory:ro|rw] [--store name] [--tui] [-- args]: a portable package, in mindvm with its own directory to read, or with the directories named; no network\n- linux [--caps] <path> [args] [&]: a static-pie Linux x86-64 program (as Rattle builds them) under linuxrt in its own task, its calls translated there; --caps: the runtime first lists what the task holds\n- boot: run app\n- cpus: online processors, busy and idle time, the vector state each task keeps (FPU=XSAVE+AVX, +AVX512, +AMX)\n- free: the machine's memory (the frame pool programs run in), then the kernel's arena by use\n- physmap: physical memory map\n- pmap <id>: address space of a task\n- stat <id>: task details\n- stat <tasks|cpus|memory|physmap|vmap PID|caps PID|endpoints|irqs|devices>: kernel statistics\n- caps <id>: capabilities of a task; caps: the caps tool (derivation tree, what a revoke removes)\n- endpoints, irqs, devices: kernel objects\n- time: the time of day, the uptime, the monotonic clock and its resolution (clock: the clock program, full screen)\n- date: calendar date and time in the time zone; date set YYYY-MM-DD HH:MM[:SS]: set the clock, in that zone (the RTC keeps UTC); date zone [+HH:MM|-HH:MM|UTC]: the zone every clock shows, kept in data/clock.conf (no summer time)\n- hostname [name]: the machine's name (mindcore when none is set); with a name, sets it: 1 to 63 of a-z 0-9 -, neither first nor last a hyphen, kept in data/machine/name and logged\n- volume [0-100|mute|unmute], mic [0-100|boost on|off]: the output's level and the microphone's gain in per cent of their range, with their dB; a change kept in data/sound.conf and set again at the shell's start\n- battery: the battery's charge, on the mains or not, the time left or to full, voltage, current, capacity and cycles (the battery service, where the firmware names one)\n- cd [directory], pwd: the current directory, named in the prompt (MIND diag>): paths that name no volume start there, in every command and in a program's arguments; cd alone: the boot disk's root; cd ..: up\n- ls [path], cat <file>: files (ram: is the RAM disk; log: the boot disk's log partition, with each boot's system log; models: the model disk, read-only)\n- write <file> <text>, mkdir, rm, mv <from> <to>, sync (write [file] without a text: the editor of documents): change files on ram:, on log: and in data/\n- > <file>, >> <file>: after a command, what it prints goes into the file (>> adds to it), taken from the current directory; a line that starts ERROR: stays on the screen (ls data > ram:list.txt, dmesg >> data/boot.txt)\n- <command> | <program> [| <program>]: what the command prints is the program's text input, and what that one prints the next one's (ps | grep wm, dmesg | grep SHELL | grep -c START)\n- <program> < <file>: the file, taken from the current directory, is the program's text input (grep wm < ram:ps.txt; sha256 < notes.txt); before the first |\n- faults: recent process faults\n- ps: tasks\n- quotas: task and endpoint quotas (used/limit)\n- budget <pid> <ms> <period ms>: CPU budget (0: no limit)\n- fg <id|name>: foreground; a name takes the program called so (or whose name holds it), several are listed by PID\n- kill <id>: terminate\n- logs <id>: buffered output\n- logger <text>: a line in the system log (dmesg shows it)\n- net [arp <ip>]: network card (MAC, link, counters); ARP query while the stack is stopped\n- ip [offload on|off]: address, gateway and DNS server, every card with its kind (WIRED, WI-FI) and DEFAULT, PREFERRED or DOWN; transmit checksum offload\n- netgrants, netrevoke <program>: flow grants of the network policy broker\n- netstat [-i]: the open sockets (protocol, ports, remote address, TCP state, bytes each way, the program), then the cards; -i: the cards alone\n- netpolicy [add <line> | remove <line>]: the network policy's lines; a change after you agree to it, kept on the disk\n- a running program's question about the network (NETWORK: ... ASKS TO REACH host:port): N no (the default), O once, S for this run, A always (a line of the policy); shown on the console it was started from, unanswered in 60 s refused (000-APP-0120)\n- mode [development|maintenance|remote-update|link-remote-update on|off [reason]]: the machine's modes, in which init runs the Effector agent's services, and the owner's permissions: remote-update, a release from the Effector server may be installed (with a mode on), link-remote-update, the link's console may switch it (data/mode.conf); on after you agree to it at this console, off at once\n- effector policy [show | allow <line> | deny <line>]: the owner's Effector policy (data/effector/policy, docs/effector/policy.md): a rule added or put in place of the one with its key, or taken out; the whole new policy must parse before it is written, an allow after you agree to it at this console\n- effector status: whether the Effector gateway runs, its policy loaded or not, and where it keeps its state (STATE: VOLATILE IN ram:system/effector_gw, gone at the next boot, on a live boot)\n- ping [-c count] [-i seconds] [-w seconds] [-f] [-s bytes] [-p hex] <host>: echo requests, 3 a second apart, each waiting 1 s for its reply (-c 0: until Esc); -f: the next at once, a dot for each one lost, 100 by default; -s: 0 to 1472 data bytes, -p: 1 to 16 bytes repeated over them (56 bytes with -p alone), each reply's data checked\n- nslookup <name> [server[:port]], fetch <host>[:port] [path]: network\n- https [-c] <host>[:port] [path] [name]: HTTPS GET, server certificate verified (-c: offer the device certificate)\n- tls cert: the device certificate (PEM)\n- ssh [-p port] [-t] [--dump file] user@host [command]: a terminal on another machine (the program sshc), logged in with the device key; the server known by data/ssh/known_hosts, a new one's fingerprint asked about (O once, A always, N no); with a command, its output here and its exit status; ~. closes, ~? lists the escapes. ssh --key: the device's public key as a line for the server's authorized_keys\n- nn [status], nn models: the model service (nnd): its memory, workers, models, sessions and badges, and the badges the shell lent to programs that asked for it; nn load <path> <id>, nn unload <id>: a model on models: or under data/models/, its ID 64 hex digits; nn run <id> <file>: the file's rows (numbers apart by spaces or commas, one row a line) through it, each output row as a line; nn bench <id>: rows a second and the session's memory, for this machine only (262-APP-0112)\n- tpm [seal <text>]: the TPM (manufacturer, interface); seal: a check that the shell may not seal\n- passphrase: keystore's passphrase, which seals the device key where no TPM does, typed with no echo at a console or the shell's window (never in a script or for a program): while the boot waits for it, it opens the key; else it sets one (the one set: Enter alone the first time) or changes it, the new one typed twice, 8 to 128 bytes\n- release <file>: a release channel file or a boot manifest as the parser service reads it, shown only if its answer makes the file\n- update [status|kept|check|fetch|apply [tries]|rollback]: the updater (update.txt): the running slot and version, the boot record, what is staged, and the channel it holds; kept: the releases the block store keeps for it (version, pin, bytes, root); check reads the source's channel, fetch stages a newer release in the other slot (the shell waits for it), apply and rollback boot the other slot on trial after you agree (tries 1 to 9, 3 by default)\n- install [N]: on a live boot, the disks of this machine; N: MIND Core written onto disk N, erasing it, once its words are typed back at this console (never from the link or SSH), and asked again for a disk with partitions\n- heap\n- clear\n- keymap [us|ru] [--switch both|ctrl-shift|alt-shift|caps|none]: keyboard layout and layout switch\n- voice on [--wav file] [seconds], voice off, voice listen: voice control (F12: speak, Esc: cancel; asks before stopping a service or rebooting); voice enable [--wav file] [seconds], voice disable: on at each start of the shell, kept in data/voice.conf\n- screen [second [keep|stretch]]: the desk's screens, their names, sizes and places; second: the second screen a display driver offers and how the first is shown on it while no program draws the desk: keep, in its own shape, centred; stretch, filling it. screen place <name> right-of|left-of|below|above <other> [start|end]: where a screen stands against another on the desk wm draws over them all, the edge they share at its start (top or left) or end. Both kept in data/displays.txt and set again at the shell's start. screen modes: the first screen's modes the firmware lists, the one in use and why; screen mode <width>x<height>|auto: the one it starts in from the next start, a listed one or the loader's own choice, kept in data/displays.txt for the loader (a program's client is asked)\n- screenshot [-d seconds] [file]: the screen as a BMP (data/media/screen-NNN.bmp, ram: when data/ cannot be written); -d: that many seconds later, the shell going on; PrintScreen or Ctrl+Alt+F6: one at once, whatever is in front\n- reboot [-f] [--off], poweroff [-f], shutdown [-f]: write cached files to the disks, stop the services (not with -f) and restart the machine; --off, poweroff and shutdown turn it off (ACPI S5 on x86, PSCI on aarch64)\n- check [group …], kbench [group …] [--quick], bench [group …] [--quick]: a self-test, the kernel's and the components' performance, each a table; the full log on log: (also in wm's menu, Tests and performance)\n- msh <file> [args], msh -c \"code\", msh --check <file>: scripts (docs/msh.md); let, if, for, while, fn and try work at the prompt too; autorun.msh at the boot volume's root runs once at start, then wm where data/wm.conf says desktop = on (wm's Settings, Screen page)\n- stop\nCTRL+ALT+F5 OR SHELL IN WM'S MENU (A RIGHT CLICK ON THE DESKTOP, ALT+P): ANOTHER WINDOW OF THE SHELL EACH TIME (SHELL, SHELL 2…), EACH A SESSION OF ITS OWN; IT TAKES EVERY COMMAND BUT FG (REBOOT, POWEROFF AND STOP ASK FIRST); PROGRAMS STARTED THERE OPEN IN WINDOWS (PS: CONSOLE=5 AND ON). CONSOLE IN WM IS A TERMINAL FOR PROGRAMS WITH WHAT WM HOLDS, NOT A SECOND SHELL: THE SHELL ALONE HOLDS THE OPERATOR'S AUTHORITY.\nCTRL+Z: SHELL, KEEP RUNNING. ESC: EXIT FOREGROUND APP. CTRL+ALT+F1…F4: CONSOLES 1-4, EACH WITH ITS OWN LINE, HISTORY AND PROGRAMS (THE SERIAL LINE IS CONSOLE 1).\nKEYS: ←/→ HOME/END DEL EDIT THE LINE, ↑/↓ HISTORY, TAB COMPLETES A COMMAND, A PROGRAM OR A PATH (AGAIN: THE CHOICES), ESC CLEARS, SHIFT+PGUP/PGDN SCROLL, CTRL+L CLEARS THE SCREEN, CTRL+SHIFT OR ALT+SHIFT: EN/RU.\n";
 
 // Words the shell completes with Tab besides program names.
 const BOOT_LOG_LINES: usize = 24;
@@ -163,7 +164,7 @@ fn window_number(window: usize) -> String { if window == 0 { String::new() } els
 const OWNERS: usize = 32;
 
 // A console the shell keeps aside while another is active (issue 155): its text, input line, history and programs.
-struct Session { term: Console, line: InputLine, history: History<32>, prompt_at: Position, focused: Option<u64>, line_start: bool, console: Option<u64>, msh: Interpreter, cwd: String }
+struct Session { term: Console, line: InputLine, history: History<32>, focused: Option<u64>, line_start: bool, console: Option<u64>, msh: Interpreter, cwd: String }
 
 // A session in memory of its own: one is 9 KB (mostly its history), and the shell's stack is 64 KB.
 struct Parked { _pages: Pages, session: *mut Session }
@@ -182,7 +183,7 @@ impl Drop for Parked { fn drop(&mut self) { unsafe { core::ptr::drop_in_place(se
 
 // The fields up to `console` are the active console's; `activate` swaps another one in.
 struct Shell {
-    term: Console, line: InputLine, history: History<32>, prompt_at: Position, own: u64, focused: Option<u64>, line_start: bool,
+    term: Console, line: InputLine, history: History<32>, own: u64, focused: Option<u64>, line_start: bool,
     console: Option<u64>, // console program running in the shell
     names: alloc::vec::Vec<String>, // program names for completion (000-APP-0250)
     voice: voicectl::Voice,
@@ -196,6 +197,8 @@ struct Shell {
     unasked: bool, // while a line from the link's client or an SSH session runs (800-APP-0102, 112-APP-0136): no question in the shell's window
     console_link: bool, // while a line of the link's console runs (800-APP-0108): a script's questions answered yes
     domain: Option<u16>, // the memory domain `run -d` starts the next program in (312-APP-0134)
+    package: Option<mapp::Launch>, // the package that the next start of `mindvm` is for (105000-APP-0370)
+    linux: u8, // `linux` starts the next program under linuxrt, 2 with its list of capabilities (000-LNK-0064)
     owners: [(u64, u8); OWNERS], next_owner: usize, // which console started which program (for ps), the latest 32
     fronts: [Option<(u64, u8)>; 4], // programs a program in front started in its place, and their console (issue 160)
     serial: Option<Uart>, // the serial line, for notes that are not a console's
@@ -205,6 +208,7 @@ struct Shell {
     log_next: Option<u64>, // the next system log record shown above the prompt, until the first key (211-PRT-0004)
     beat: (u64, u64), // until then: the line of the `UP n S` heartbeat above the prompt, and the second it shows
     redirecting: bool, // a command's output goes into a file (`>`, 000-APP-0074): no prompt meanwhile
+    captured: bool, // a script keeps what a command prints (`capture`): that is all it gets (259-APP-0298)
     piped: Option<alloc::vec::Vec<u8>>, // what the command before `|` printed, for the next program started (000-APP-0074)
     feed: Option<(mind::io::Writer, alloc::vec::Vec<u8>, usize)>, // that program's text input: its writer, the bytes and how many went
     safe: safe::Safe, // what the boot's log said of a safe start (000-APP-0086)
@@ -229,6 +233,12 @@ fn pid_arg(args: &[u8]) -> Option<u64> {
     (pid != 0).then_some(pid)
 }
 
+// A `linux` program cannot start (000-LNK-0064): the kernel has no runtimes, or the disk has no linuxrt. The shell's own
+// codes, as nnclients::NO_BADGE is.
+const NO_LINUXRT: usize = usize::MAX - 0x1200;
+const LINUXRT_MISSING: usize = usize::MAX - 0x1201;
+const LINUX_ARGS: usize = usize::MAX - 0x1202; // the runtime's words and the program's pass ARGS_MAX
+
 // Text for a failed start of a program or service.
 fn error_text(error: Error, service: bool) -> &'static str {
     if let Error::Other(code) = error { if let Some(text) = domainrun::text(code) { return text; } }
@@ -237,6 +247,9 @@ fn error_text(error: Error, service: bool) -> &'static str {
         Error::Other(ERR_LIMIT) => "TASK LIMIT REACHED (QUOTA)",
         Error::Other(ERR_IO) => "CANNOT READ THE PROGRAM: ITS DISK DOES NOT ANSWER (UNPLUGGED?)",
         Error::Other(ERR_FOCUS) => "A WINDOW MANAGER STARTS FROM A CONSOLE (CTRL+ALT+F1…F4), NOT FROM THE SHELL'S WINDOW",
+        Error::Other(NO_LINUXRT) => "LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT",
+        Error::Other(LINUX_ARGS) => "ARGUMENTS TOO LONG",
+        Error::Other(LINUXRT_MISSING) => "LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT.",
         Error::Other(nnclients::NO_BADGE) => "EVERY CLIENT OF THE MODEL SERVICE IS IN USE OR NOT RETIRED YET (32): TRY WHEN ONE HAS ENDED",
         Error::NotFound if service => "SERVICE NOT AVAILABLE ON THIS MACHINE",
         Error::NotFound => "UNKNOWN PROGRAM. TYPE LIST TO SEE PROGRAMS.",
@@ -279,7 +292,6 @@ impl Shell {
         core::mem::swap(&mut self.term, &mut session.term);
         core::mem::swap(&mut self.line, &mut session.line);
         core::mem::swap(&mut self.history, &mut session.history);
-        core::mem::swap(&mut self.prompt_at, &mut session.prompt_at);
         core::mem::swap(&mut self.focused, &mut session.focused);
         core::mem::swap(&mut self.line_start, &mut session.line_start);
         core::mem::swap(&mut self.console, &mut session.console);
@@ -297,7 +309,7 @@ impl Shell {
     fn show(&mut self, index: usize) {
         if index == self.shown || index >= CONSOLES { return; }
         if !self.is_open(index) {
-            let session = self.term.sibling().and_then(|term| Parked::new(Session { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }));
+            let session = self.term.sibling().and_then(|term| Parked::new(Session { term, line: InputLine::new(), history: History::new(), focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }));
             let Some(session) = session else { let _ = writeln!(self.term, "\nERROR: NO MEMORY FOR CONSOLE {}", index + 1); return self.prompt(); };
             self.parked[index] = Some(session);
             for i in 0..CONSOLES { if self.activate(i) { self.term.label = LABELS[i]; } }
@@ -333,7 +345,7 @@ impl Shell {
         let title = alloc::format!("shell{}", window_number(at));
         let window = mind::windowed::Window::open(Endpoint(SLOT_WINDOWS), SCOPE_RECEIVE, mind::window::Kind::Text, self.room, (80, 25), &title).ok_or(commands::Error::Unavailable)?;
         let term = mind::tui::Terminal::in_window(window.surface(), self.room).and_then(|term| Console::in_window(term, self.room.0)).ok_or(commands::Error::NoMemory)?;
-        let session = Parked::new(Session { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }).ok_or(commands::Error::NoMemory)?;
+        let session = Parked::new(Session { term, line: InputLine::new(), history: History::new(), focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }).ok_or(commands::Error::NoMemory)?;
         let id = window.id();
         self.parked[WINDOW + at] = Some(session);
         self.windows[at] = Some(window);
@@ -665,7 +677,7 @@ impl Shell {
             self.term.tee = false;
             Ok(core::mem::replace(&mut self.term.capture, outer).unwrap_or_default())
         } else { Err(commands::Error::Declined) };
-        self.prompt();
+        if self.console.is_none() { self.prompt(); } // a package that still runs there (105000-APP-0370) brings it at its end
         self.activate(back);
         result
     }
@@ -694,6 +706,7 @@ impl Shell {
                 if flowctl::waits_on(self, session) && flowctl::key(self, key) {} else if secretctl::waits_on(self, session) && secretctl::key(self, key) {} else if passctl::waits_on(self, session) && passctl::key(self, key) {} else if self.focused.is_none() { self.key(key); }
             }
         }
+        self.term.fit();
         let cursor = (self.focused.is_none() && self.console.is_none()).then(|| self.cursor());
         self.term.render(cursor);
         self.activate(back);
@@ -710,7 +723,7 @@ impl Shell {
     // A line on the serial line that belongs to no console (which console is shown).
     fn note(&mut self, text: core::fmt::Arguments) {
         let Some(uart) = &self.serial else { return };
-        let mut line = mind::util::FixedBuf::<96>::new();
+        let mut line = mind::util::FixedBuf::<128>::new();
         let _ = write!(line, "\r\n[SHELL] {}\r\n", text);
         for &byte in line.as_bytes() { uart.write(byte); }
     }
@@ -818,7 +831,7 @@ impl Shell {
         self.term.put_str(core::str::from_utf8(line.as_bytes()).unwrap_or(""));
         let prompt = self.prompt_text();
         self.term.put_str(&prompt);
-        self.prompt_at = self.term.position();
+        self.term.mark();
     }
 
     // `MIND> `, with the current directory when it is not the boot disk's root (`MIND diag> `, 000-APP-0066).
@@ -832,7 +845,7 @@ impl Shell {
         if passctl::waits_on(self, self.active) { return; } // keystore's passphrase is typed here (308-APP-0130)
         let prompt = self.prompt_text();
         let _ = write!(self.term, "{}", prompt);
-        self.prompt_at = self.term.position();
+        self.term.mark();
         if !self.line.is_empty() { self.redraw_input(true); }
     }
 
@@ -929,8 +942,11 @@ impl Shell {
 
     // A program's arguments with their paths taken from the current directory (see `start_with`).
     fn program_args(&self, args: &str, file_first: bool) -> String {
-        if self.cwd.is_empty() { return String::from(args); }
         args.split(' ').enumerate().map(|(i, word)| {
+            // `a.rs:12:5` (257-APP-0320) is no volume's when there is such a file; `/` keeps the next reader from taking it for one.
+            let placed = mind::path::place(word).filter(|&(file, ..)| i == 0 && file_first && mind::path::relative(file)).map(|(file, ..)| (self.path(file), &word[file.len()..]));
+            if let Some((file, place)) = placed.filter(|(file, _)| mind::fs::metadata(file).is_ok()) { return alloc::format!("{}{}{}", if file.contains(['/', ':']) { "" } else { "/" }, file, place); }
+            if self.cwd.is_empty() { return String::from(word); }
             if !mind::path::relative(word) { return String::from(word); }
             let full = self.path(word);
             if (i == 0 && file_first) || mind::fs::metadata(&full).is_ok() { full } else { String::from(word) }
@@ -940,6 +956,8 @@ impl Shell {
     // `start`, lending `extra` (slot in the program, capability here) too.
     fn start_with(&mut self, name: &[u8], args: &[u8], service: bool, extra: &[(usize, usize)], front: bool) -> Result<u64, Error> {
         let domain = self.domain.take();
+        let package = self.package.take();
+        let alone = package.as_ref().is_some_and(|p| p.alone); // the package's own directory alone, to read
         if service && domain.is_some() { return Err(Error::Other(domainrun::SERVICE)); }
         if service {
             if !args.is_empty() { return Err(Error::Invalid); }
@@ -952,11 +970,14 @@ impl Shell {
         let needs = loader::inspect(Endpoint::LOADER, name)?.map_err(failed)?;
         // The arguments from the current directory (000-APP-0066): a program has none of its own, so a word that names
         // a file or directory there, and the first word of one that asks for its file (`edit new.txt`), go as full paths.
-        let resolved = self.program_args(args, needs.file && !needs.files);
+        // A package's line has its paths already (mapp::launch).
+        let resolved = if package.is_some() { String::from(args) } else { self.program_args(args, needs.file && !needs.files) };
         let args = resolved.as_str();
         if args.len() > ARGS_MAX { return Err(Error::Invalid); }
         // Requests `needs` has no field for (loader.wit 1.2): the network (issue 102), the authority client (issue 081).
         let requests = loader::inspect_requests(Endpoint::LOADER, name)?.map_err(failed)?;
+        // The second word (loader.wit 1.13, 100005-KRN-0416), said on the serial line when a program asks in it.
+        let more = loader::inspect_more_requests(Endpoint::LOADER, name)?.map_err(failed)?;
         let authority = requests & mind::process::REQUEST_AUTHORITY != 0;
         // A window manager gets the window broker's manager client, a program in a window a plain client (issue 157).
         let window_manager = requests & mind::process::REQUEST_WINDOW_MANAGER != 0;
@@ -979,7 +1000,7 @@ impl Shell {
         // the shell's commands, and not beside the plain client, which takes the same slot.
         let secret_line = requests & mind::process::REQUEST_SECRET_LINE != 0 && mind::process::console_run(requests, args) && self.script.is_none() && !commands;
         // The block store client (300-KRN-0001), where the store runs.
-        let blockstore = requests & mind::process::REQUEST_BLOCKSTORE != 0 && mind::dev::cap_info(SLOT_BLOCKSTORE).0 != 0 && granted("blockstore");
+        let blockstore = requests & mind::process::REQUEST_BLOCKSTORE != 0 && package.as_ref().is_none_or(|p| p.store) && mind::dev::cap_info(SLOT_BLOCKSTORE).0 != 0 && granted("blockstore");
         // A program that asks only to read gets the client with the get badge alone, in the same slot (300-KRN-0024).
         let blockstore_read = !blockstore && requests & mind::process::REQUEST_BLOCKSTORE_READ != 0 && mind::dev::cap_info(SLOT_BLOCKSTORE_READ).0 != 0 && granted("blockstore");
         // `run -d` (312-APP-0134): a memory domain's client in place of the one above, minted after the others are lent.
@@ -999,10 +1020,11 @@ impl Shell {
         // A network card's counters (000-APP-0049, ABI 10): a copy of the shell's card client with BADGE_COUNTERS, which
         // only reads the card; it reaches nothing on the network, so a script's `network` covers it.
         let counters = requests & mind::process::REQUEST_NET_COUNTERS != 0 && mind::dev::cap_info(SLOT_NET).0 != 0 && granted("network");
-        let (needs, authority, window_manager, display) = (loader::Needs { sysinfo: needs.sysinfo && granted("sysinfo"), file: needs.file && (granted("file") || granted("files")),
-            lifecycle: needs.lifecycle && granted("lifecycle"), log: needs.log && granted("log"), files: needs.files && granted("files"), ..needs },
+        let (needs, authority, window_manager, display) = (loader::Needs { sysinfo: needs.sysinfo && granted("sysinfo"), file: (needs.file || alone) && (granted("file") || granted("files")),
+            lifecycle: needs.lifecycle && granted("lifecycle"), log: needs.log && granted("log"), files: needs.files && !alone && granted("files"), ..needs },
             authority && granted("authority"), window_manager && granted("window-manager"), display && granted("display"));
-        let network_wanted = requests & mind::process::REQUEST_NETWORK != 0 && granted("network");
+        // `mindvm` gives a package no network yet, so it gets none for one (105000-APP-0370).
+        let network_wanted = requests & mind::process::REQUEST_NETWORK != 0 && package.is_none() && granted("network");
         // The TLS service's client (351-APP-0017), lent only with a flow grant: without a flow it reaches nothing.
         let tls = network_wanted && requests & mind::process::REQUEST_TLS != 0 && mind::dev::cap_info(SLOT_TLS).0 != 0 && granted("tls");
         // The SSH service's client (351-APP-0084), lent as the TLS client is: it reads files over the program's own flow.
@@ -1024,6 +1046,16 @@ impl Shell {
         // The updater's reading client (100003-KRN-0291): status, metadata and kept alone, nothing it changes, so nothing is
         // asked; a script names it as `update-read`.
         let update_read = requests & mind::process::REQUEST_UPDATE_READ != 0 && mind::dev::cap_info(SLOT_UPDATE_READ).0 != 0 && granted("update-read");
+        // Effector's bench lines (more::BENCH, 100005-APP-0213): a copy of the shell's bench client of effector_gw, with
+        // nothing asked, as the gateway hands a line on only under the owner's `bench on`; a script names it `bench`.
+        let bench_asked = mind::process::more::BENCH.in_word(more);
+        let bench_refused = if !bench_asked { None } else if help { Some("NOT LENT FOR --HELP") } else if !granted("bench") { Some("NOT IN THE SCRIPT'S WORDS") }
+                            else if mind::dev::cap_info(SLOT_BENCH).0 == 0 { Some("NO BENCH CLIENT HERE") } else { None };
+        // The microphone (more::MICROPHONE, 205-KRN-0429): audio_gw's client that captures sound. As for the camera, starting
+        // the program is the user's request and a script must have declared it; the compositor's mark shows an open capture.
+        let microphone_asked = mind::process::more::MICROPHONE.in_word(more);
+        let microphone_refused = if !microphone_asked { None } else if help { Some("NOT LENT FOR --HELP") } else if !granted("microphone") { Some("NOT IN THE SCRIPT'S WORDS") }
+                                 else if mind::dev::cap_info(SLOT_MICROPHONE).0 == 0 { Some("NO MICROPHONE CLIENT HERE") } else { None };
         // The clipboard's client (000-APP-0032), lent below: as decided before any question takes `self`.
         let clip_wanted = requests & mind::process::REQUEST_CLIPBOARD != 0 && granted("clipboard");
         // The camera for a program that asks for it: starting it is the user's request, so nothing more is asked (the
@@ -1042,7 +1074,7 @@ impl Shell {
         let scoped = needs.file && !needs.files;
         let mut marked = None;
         let lent_dir = if scoped {
-            let path = args.split_whitespace().next().unwrap_or("");
+            let path = package.as_ref().map_or_else(|| args.split_whitespace().next().unwrap_or(""), |p| p.path.as_str());
             let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
             Some(mind::fs::Dir::root(volume).and_then(|root| {
                 let mut named = None;
@@ -1052,7 +1084,22 @@ impl Shell {
             }).map_err(Error::from)?)
         } else { None };
         let session = loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args))?.map_err(failed)?;
-        if let Some(Err(error)) = lent_dir.map(|dir| dir.scope(true, SCOPE_RECEIVE)) {
+        // `linux <path>`: the session's program under linuxrt (000-LNK-0064); the loader refuses it where there is none.
+        let linux = core::mem::take(&mut self.linux);
+        let under = if linux == 0 { Ok(()) } else {
+            match loader::linux(Endpoint::LOADER, session, linux == 2) {
+                Ok(Err(loader::Error::Invalid)) => Err(Error::Other(if cfg!(target_arch = "x86_64") { LINUX_ARGS } else { NO_LINUXRT })),
+                Ok(Err(loader::Error::NotFound)) => Err(Error::Other(LINUXRT_MISSING)),
+                Ok(answer) => answer.map_err(failed),
+                Err(error) => Err(error.into()),
+            }
+        };
+        if let Err(error) = under {
+            // `not-found` with the session still there is the runtime's; without it, the session's.
+            let live = matches!(loader::abort(Endpoint::LOADER, session), Ok(Ok(())));
+            return Err(if error == Error::Other(LINUXRT_MISSING) && !live { failed(loader::Error::NotFound) } else { error });
+        }
+        if let Some(Err(error)) = lent_dir.map(|dir| dir.scope(!alone, SCOPE_RECEIVE)) {
             let _ = loader::abort(Endpoint::LOADER, session);
             return Err(Error::from(error));
         }
@@ -1062,7 +1109,8 @@ impl Shell {
                       (needs.lifecycle, SLOT_LIFECYCLE, SLOT_INIT), (window, SLOT_WINDOW, SLOT_WINDOWS), (window_manager, SLOT_WINDOW, SLOT_WINDOW_MANAGER),
                       (display, SLOT_DISPLAY, SLOT_DISPLAY), (gpio, SLOT_GPIO, SLOT_GPIO), (camera, SLOT_CAMERA, SLOT_CAMERA), (blockstore && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE),
                       (blockstore_read && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE_READ), (firmware, SLOT_FIRMWARE, SLOT_FIRMWARE), (parse, SLOT_PARSE, SLOT_PARSE),
-                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER), (update_read, SLOT_UPDATE_READ, SLOT_UPDATE_READ)];
+                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER), (update_read, SLOT_UPDATE_READ, SLOT_UPDATE_READ),
+                      (microphone_asked && microphone_refused.is_none(), SLOT_MICROPHONE, SLOT_MICROPHONE)];
         let lent = wanted.iter().filter(|w| w.0).map(|&(_, slot, cap)| (slot, cap)).chain(extra.iter().copied())
             .try_for_each(|(slot, cap)| match lend(slot, cap) { Ok(Ok(())) => Ok(()), Err(error) | Ok(Err(error)) => Err(error) });
         if scoped { let _ = mind::ipc::drop_cap(SCOPE_RECEIVE); } // the loader holds its copy now
@@ -1144,6 +1192,8 @@ impl Shell {
         }
         // The battery after them, where there is room: a window manager without it asks the shell (shell.wit 1.4).
         if battery { let _ = lend(SLOT_BATTERY, SLOT_BATTERY); }
+        // The bench client: without it the program takes its commands from its own console alone.
+        let bench_refused = if bench_asked && bench_refused.is_none() && !matches!(lend(SLOT_BENCH, SLOT_BENCH), Ok(Ok(()))) { Some("NO GRANT LEFT FOR IT") } else { bench_refused };
         // `nnd`'s client: the shell keeps the copy until the program has ended, and refuses the start when no badge is
         // free (docs/nn/runtime.md section 1). Without `nnd`'s answer to `retire-all` yet, the program runs without it.
         let nn = if !nn { None } else {
@@ -1162,6 +1212,12 @@ impl Shell {
         };
         if let Some((badge, copy)) = nn { self.nn.lent(badge, pid, copy); }
         if let Some(badge) = network { net::bind(badge, pid); }
+        // A worker of its own it has from the loader (more::WORKER, 000-KRN-0448): nothing is lent for it.
+        if more & !mind::process::more::WORKER.0 != 0 {
+            let microphone = if microphone_asked { microphone_refused.unwrap_or("MICROPHONE LENT") } else { "" };
+            let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else if microphone_asked { "" } else { "NOTHING KNOWN HERE" };
+            self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}{}{}", name.to_ascii_uppercase(), pid, more, said, if said.is_empty() || microphone.is_empty() { "" } else { ", " }, microphone));
+        }
         // A window manager with the shell's commands: its Settings set the clock at once (000-APP-0060). PIDs are never
         // reused, so an ended one names no other program.
         if window_manager && commands {
@@ -1206,14 +1262,17 @@ impl Shell {
         let task = list[..count].iter().find(|t| t.pid == pid);
         let file = name.rsplit(|&b| b == b'/').next().unwrap_or(name);
         let stem = if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(b".elf") { &file[..file.len() - 4] } else { file };
-        // The shell's notice, not the program's output: on the screen while that goes into a file (000-APP-0074).
-        let held = if self.redirecting { self.term.capture.take() } else { None };
-        let _ = write!(self.term, "STARTED PID={} NAME=", pid);
-        match task { Some(t) => { let _ = write!(self.term, "{}", label(&t.name)); } None => for &b in stem { self.term.print_char(b.to_ascii_lowercase()); } }
         // Started from the shell's window in a window of its own: the window's session goes on (211-APP-0040).
         let windowed = self.windowed.take() == Some(pid);
-        let _ = writeln!(self.term, " {}", if windowed { "IN A WINDOW" } else if background { "BACKGROUND" } else { "FOREGROUND" });
-        if self.redirecting { self.term.capture = held; }
+        // The shell's notice, not the program's output: on the screen while that goes into a file (000-APP-0074), and
+        // nowhere while a script captures it.
+        if !self.captured {
+            let held = if self.redirecting { self.term.capture.take() } else { None };
+            let _ = write!(self.term, "STARTED PID={} NAME=", pid);
+            match task { Some(t) => { let _ = write!(self.term, "{}", label(&t.name)); } None => for &b in stem { self.term.print_char(b.to_ascii_lowercase()); } }
+            let _ = writeln!(self.term, " {}", if windowed { "IN A WINDOW" } else if background { "BACKGROUND" } else { "FOREGROUND" });
+            if self.redirecting { self.term.capture = held; }
+        }
         self.owners[self.next_owner] = (pid, self.active as u8);
         self.next_owner = (self.next_owner + 1) % OWNERS;
         if background || windowed { return; }
@@ -1257,6 +1316,24 @@ impl Shell {
             Ok(Err(error)) => { let _ = writeln!(self.term, "ERROR: KEYSTORE: {:?}", error); }
             Err(_) => self.report("KEYSTORE DOES NOT ANSWER"),
         }
+    }
+
+    // `run PATH.mapp …` (105000-APP-0370): the package in `mindvm`, with what the line names alone.
+    fn run_package(&mut self, name: &[u8], args: &[u8], background: bool) {
+        let (Ok(name), Ok(args)) = (core::str::from_utf8(name), core::str::from_utf8(args)) else { return self.report("NOT UTF-8") };
+        let path = self.path(name);
+        let mut head = [0u8; mapp::MAGIC.len()];
+        match mind::fs::File::open(&path).and_then(|file| file.read_at(0, &mut head)) {
+            Ok(got) if &head[..got] == mapp::MAGIC => {}
+            Ok(_) => return self.report(&alloc::format!("{}: NOT A .MAPP PACKAGE", mind::path::shown(&path))),
+            Err(e) => return self.report(&alloc::format!("{}: {}", mind::path::shown(&path), files::text(e))),
+        }
+        let launch = mapp::launch(&path, args, |word| self.path(word));
+        mind::println!("[SHELL] {} {}", mind::path::shown(&path), launch.lent());
+        let line = launch.args.clone();
+        self.package = Some(launch);
+        self.run_program(b"mindvm", line.as_bytes(), background);
+        self.package = None;
     }
 
     fn run_program(&mut self, name: &[u8], args: &[u8], background: bool) {
@@ -1432,6 +1509,19 @@ impl Shell {
         if mind::process::asks_help(core::str::from_utf8(args).unwrap_or("")) && programs::is_command(cmd, HELP) { return programs::help(&mut self.term, cmd, HELP); }
         if is(b"msh") { return msh::command(self, args); }
         if msh::is_script(cmd) { return msh::command(self, line); }
+        // `linux [--caps] <path> [arguments] [&]`: a static-pie Linux x86_64 program under linuxrt (000-LNK-0064); not in
+        // COMMANDS, so `<` and `|` feed it as they feed a program of the disk's.
+        if is(b"linux") {
+            let (words, background) = if let Some(rest) = args.strip_suffix(b"&") { (rest.trim_ascii(), true) } else { (args, false) };
+            let (caps, words) = match words.strip_prefix(b"--caps") { Some(rest) if rest.first().is_none_or(u8::is_ascii_whitespace) => (true, rest.trim_ascii()), _ => (false, words) };
+            let split = words.iter().position(|b| b.is_ascii_whitespace()).unwrap_or(words.len());
+            let (name, program_args) = (&words[..split], words[split..].trim_ascii());
+            if name.is_empty() { return self.report("USAGE: LINUX [--CAPS] <PATH> [ARGUMENTS] [&]"); }
+            self.linux = 1 + caps as u8;
+            self.run_program(name, program_args, background);
+            self.linux = 0;
+            return;
+        }
         if is(b"run") || is(b"boot") {
             let (words, background) = if is(b"boot") {
                 if !args.is_empty() { return self.report("BOOT TAKES NO ARGUMENTS"); }
@@ -1450,9 +1540,9 @@ impl Shell {
             if name.contains(&b'/') && name.len() > PROGRAM_PATH_MAX { return self.report("PROGRAM PATH TOO LONG (63 BYTES AT MOST)"); }
             if !name.contains(&b'/') && name.len() > NAME_MAX { return self.report("PROGRAM NAME TOO LONG"); }
             if program_args.len() > ARGS_MAX { return self.report("ARGUMENTS TOO LONG"); }
-            if self.help_instead(name, program_args) { return; }
             self.domain = domain;
-            self.run_program(name, program_args, background);
+            if mapp::named(name) { self.run_package(name, program_args, background); }
+            else if !self.help_instead(name, program_args) { self.run_program(name, program_args, background); }
             self.domain = None;
         } else if is(b"cd") || is(b"pwd") {
             // The current directory (000-APP-0066): paths that name no volume start there.
@@ -1475,7 +1565,8 @@ impl Shell {
         } else if is(b"ls") {
             let path = self.path(core::str::from_utf8(args).unwrap_or(""));
             files::ls(&mut self.term, path.as_bytes());
-        } else if is(b"cat") || is(b"mkdir") || is(b"rm") || is(b"mv") || is(b"write") {
+        } else if is(b"cat") || is(b"mkdir") || is(b"rm") || is(b"mv") || (is(b"write") && args.iter().any(u8::is_ascii_whitespace)) {
+            // `write` without a text is the program of that name, the editor of documents (258-APP-0339).
             if args.is_empty() { return self.report("EXPECTED A PATH"); }
             // The paths taken from the current directory: write's first word, every word of the others.
             let text = core::str::from_utf8(args).unwrap_or("");
@@ -1726,6 +1817,8 @@ impl Shell {
                 Ok(pid) => self.started(pid, b"sshc", false),
                 Err(error) => self.report(error_text(error, false)),
             }
+        } else if mapp::named(cmd) {
+            self.run_package(cmd, args, false); // `PATH.mapp …` is `run PATH.mapp …`
         } else if cmd.len() <= NAME_MAX && cmd.is_ascii() && !BOOT_SERVICES.iter().chain(SERVICE_INSTANCES.iter()).any(|s| s.as_bytes().eq_ignore_ascii_case(cmd)) {
             // Any other word runs the program of that name in the foreground: `say hello`, `listen 3`.
             if self.help_instead(cmd, args) { return; }
@@ -1739,7 +1832,7 @@ impl Shell {
         }
     }
 
-    fn cursor(&self) -> Position { self.term.offset(self.prompt_at, self.line.cursor_chars()) }
+    fn cursor(&self) -> Position { self.term.offset(self.term.marked(), self.line.cursor_chars()) }
 
     // Redraws the input line after the prompt; `uart` also redraws it on the terminal (VT100: CR, prompt, line,
     // erase to the end, cursor back).
@@ -1747,7 +1840,7 @@ impl Shell {
         let mut copy = [0u8; 256];
         let text = self.line.as_str(); let len = text.len(); copy[..len].copy_from_slice(text.as_bytes());
         let text = core::str::from_utf8(&copy[..len]).unwrap_or("");
-        self.term.truncate(self.prompt_at);
+        self.term.unmark();
         self.term.put_str(text);
         if uart {
             let prompt = self.prompt_text();
@@ -1801,7 +1894,7 @@ impl Shell {
                 let _ = write!(self.term, "\n{}\n", names.join("  "));
                 let prompt = self.prompt_text();
                 let _ = write!(self.term, "{}", prompt);
-                self.prompt_at = self.term.position();
+                self.term.mark();
                 self.redraw_input(true);
             }
         }
@@ -1818,7 +1911,7 @@ impl Shell {
         if self.voice_key(key) { return; }
         if key.shift() && matches!(key.code(), Code::PageUp | Code::PageDown) { self.term.scroll(key.code() == Code::PageUp); return; }
         self.term.unscroll();
-        if key.is_ctrl('l') { self.term.clear(); let prompt = self.prompt_text(); let _ = write!(self.term, "{}", prompt); self.prompt_at = self.term.position(); self.redraw_input(true); return; }
+        if key.is_ctrl('l') { self.term.clear(); let prompt = self.prompt_text(); let _ = write!(self.term, "{}", prompt); self.term.mark(); self.redraw_input(true); return; }
         // The system clipboard on the line (000-APP-0032): Ctrl+V or Shift+Insert pastes its first line, Ctrl+Insert copies the line.
         if key.is_ctrl('v') || (key.code() == Code::Insert && key.shift()) { self.paste_line(); return; }
         if key.code() == Code::Insert && key.ctrl() { self.copy_line(); return; }
@@ -1907,14 +2000,15 @@ fn starts() -> u32 {
 // The shell's state on the heap: the commands and scripts it runs need the 64 KiB stack (issue 094).
 #[inline(never)]
 fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box<Shell> {
-    alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, own, focused: None, line_start: true,
+    alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), own, focused: None, line_start: true,
                             console: None,
                             names: alloc::vec::Vec::new(), voice: voicectl::Voice::default(),
-                            parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
-                            msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
+                            parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, package: None, linux: 0, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
+                            msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, captured: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
 
 mind::entry!(main);
+// Its stack is 256 KiB (linker.ld).
 fn main(info: &'static BootInfo) {
     let mut start = start::Start::new(mind::time::uptime_ms() as u64);
     programs::boot_slot(info.boot_slot.slot);

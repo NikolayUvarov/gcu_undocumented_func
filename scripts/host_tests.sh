@@ -20,7 +20,7 @@ rustc --edition=2021 --test tests/tts_host.rs -o "$OUT/tts-tests"
 # Every tests/*_host.rs, but those built on a line of their own (flags, a crate, an order): a new test needs no line
 # here, so tracks that add tests do not meet in this file (000-KRN-0238). They compile side by side, MIND_HOST_JOBS at
 # once (8 by default), the first failure stopping the rest, and run one after another in name order (000-KRN-0405).
-OWN_LINES=" aquarium blockstore gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
+OWN_LINES=" aquarium blockstore bt_h4 gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
 tests=()
 for file in tests/*_host.rs; do
     test=$(basename "$file" _host.rs)
@@ -37,6 +37,7 @@ if crates; then
 # The WPA2-PSK library uses RustCrypto crates, so Cargo builds its tests and the station's (550-NET-0016, 0017).
 cargo test --quiet --manifest-path wpa/Cargo.toml --target-dir "$OUT/wpa-target"
 cargo test --quiet --manifest-path dot11/Cargo.toml --target-dir "$OUT/wpa-target" # the station (550-NET-0017)
+cargo test --quiet --lib --manifest-path aic8800/Cargo.toml --target-dir "$OUT/wpa-target" # the AIC8800 as a wlanfm 1.1 radio, the WPA2 exchange on the host (205-DRV-0141)
 cargo test --quiet --manifest-path apppkg/Cargo.toml --target-dir "$OUT/wpa-target" # signed application packages (750-UPD-0019)
 cargo test --quiet --manifest-path improve/proto/Cargo.toml --target-dir "$OUT/improve-proto-target" # MIND Hub's protocol and its vectors (100003-APP-0145)
 (cd improve/proto && cargo build --quiet --release --target x86_64-unknown-none --target-dir "$OUT/improve-proto-target") # and still no_std, as MIND Core's programs link it
@@ -56,7 +57,7 @@ cargo test --quiet --manifest-path nnpkg/Cargo.toml --target-dir "$OUT/nnpkg-tar
 cargo test --quiet --manifest-path tests/network_budget/Cargo.toml --target-dir "$OUT/network-budget-target" # the deadlines (550-NET-0031) and a listening port's backlog (110-NET-0052, tests/listen_host.rs)
 cargo test --quiet --manifest-path tests/tls_exporter/Cargo.toml --target-dir "$OUT/tls-exporter-target" # the TLS service's exporter against OpenSSL's (111-NET-0073)
 cargo test --quiet --manifest-path tests/nts/Cargo.toml --target-dir "$OUT/nts-target" # timed's NTS: AES-SIV against RFC 5297, NTS-KE, the fields, the parsers fuzzed (111-NET-0075)
-cargo test --quiet --manifest-path bt_host/Cargo.toml --target-dir "$OUT/bt-host-target" # the Bluetooth host stack: links, L2CAP, pairing, SDP, AVDTP, SBC, HID, LE (700-BLT-0005 to 0009)
+cargo test --quiet --manifest-path bt_host/Cargo.toml --target-dir "$OUT/bt-host-target" # the Bluetooth host stack: links, L2CAP, pairing, SDP, AVDTP, SBC, HID, LE (700-BLT-0005 to 0009); tests/bt_h4_host.rs, the UART transport (100004-BLT-0016)
 cargo test --quiet --manifest-path linkproto/Cargo.toml --target-dir "$OUT/linkproto-target" # the link protocol (800-LNK-0001)
 cargo test --quiet --manifest-path tools/mindlink/Cargo.toml --target-dir "$OUT/linkproto-target" # its Linux end and effector485, over a pty and TCP (800-LNK-0004, 0011)
 cargo test --quiet --manifest-path tools/httpd/Cargo.toml --target-dir "$OUT/httpd-target" # the release server: the layout, ranges, limits, the log (110-NET-0066)
@@ -65,13 +66,15 @@ cargo test --quiet --manifest-path tools/mindhub/Cargo.toml --target-dir "$OUT/h
 cargo test --quiet --manifest-path improve/host/Cargo.toml --target-dir "$OUT/httpd-target" # improve on a host: every command against a hub on loopback (100003-APP-0150)
 cargo test --quiet --manifest-path tools/msgd/Cargo.toml --target-dir "$OUT/httpd-target" # the micro-messenger server: store crash-cuts, limits, Ed25519 sessions, SSE and TLS (950-COM-0002)
 cargo test --quiet --manifest-path tools/mbuildd/Cargo.toml --target-dir "$OUT/httpd-target" # the target build & 351 release server: version transition, HMAC auth, confinement and TLS (650-DEV-0014)
+cargo test --quiet --manifest-path tools/mrc/Cargo.toml --target-dir "$OUT/mrc-target" # Stage 4 deterministic native Rust-subset compiler & static-PIE ELF64 linker host CLI (650-DEV-0022)
+(cd mrc && cargo build --quiet --release --no-default-features --target x86_64-unknown-none --target-dir "$OUT/mrc-target") # and still no_std, as MIND Core's mrc.elf links it
 # The multi-device firmware's logic: frames between the boards, credits, control commands, the LED (800-LNK-0005).
 cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/tests/host_test.c devices/rp2-link/src/bridge.c devices/rp2-link/src/control.c devices/rp2-link/src/led.c
 "$OUT/rp2-link-tests"
 # The SSH client against OpenSSH's server, which its tests start on 127.0.0.1 (351-NET-0026): needs openssh-server.
 cargo test --quiet --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target"
 # The server's role against OpenSSH's client (ssh, scp, sftp), and its fuzz target (112-NET-0071).
-cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys
+cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys --test line
 fi
 if files; then
 # wm's aquarium crosses 10 000 segments and eight hours of its clock: optimized, its checks of overflow and assertions
@@ -97,6 +100,7 @@ rustc --edition=2021 -O -C debug-assertions=on --test tests/vector_host.rs -o "$
 rustc --edition=2021 -O --test tests/voice_host.rs -o "$OUT/voice-tests"
 "$OUT/voice-tests"
 python3 tests/idl_test.py
+python3 tests/check_a53_test.py # the Cortex-A53 erratum 843419 found in an aarch64 program, and the option that parts it (000-KRN-0454)
 python3 tests/land_test.py # the landing queue's requests, plan and candidate (AGENTS.md, section 4)
 python3 tests/link_update_test.py # an update through the link: what goes over the cable, the log followed (351-KRN-0141)
 python3 tests/kernel_budget_test.py

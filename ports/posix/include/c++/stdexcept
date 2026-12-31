@@ -1,0 +1,144 @@
+#ifndef _MIND_POSIX_CXX_STDEXCEPT
+#define _MIND_POSIX_CXX_STDEXCEPT
+
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <string>
+
+namespace std {
+
+namespace __eh_detail {
+class __ref_msg {
+    struct _Hdr {
+        unsigned int refs;
+        char data[1];
+    };
+    _Hdr *_p = nullptr;
+
+    void _release() noexcept {
+        if (_p && __atomic_sub_fetch(&_p->refs, 1U, __ATOMIC_ACQ_REL) == 0U) {
+            ::free(_p);
+        }
+        _p = nullptr;
+    }
+public:
+    constexpr __ref_msg() noexcept = default;
+    explicit __ref_msg(const char *s, size_t n) noexcept {
+        if (!s) {
+            s = "";
+            n = 0;
+        }
+        auto *h = static_cast<_Hdr *>(::malloc(sizeof(unsigned int) + n + 1));
+        if (h) {
+            h->refs = 1U;
+            if (n > 0) ::memcpy(h->data, s, n);
+            h->data[n] = '\0';
+            _p = h;
+        }
+    }
+    explicit __ref_msg(const char *s) noexcept : __ref_msg(s, s ? ::strlen(s) : 0) {}
+    explicit __ref_msg(const string &s) noexcept : __ref_msg(s.data(), s.size()) {}
+
+    __ref_msg(const __ref_msg &o) noexcept : _p(o._p) {
+        if (_p) __atomic_add_fetch(&_p->refs, 1U, __ATOMIC_RELAXED);
+    }
+    __ref_msg(__ref_msg &&o) noexcept : _p(o._p) { o._p = nullptr; }
+    __ref_msg &operator=(const __ref_msg &o) noexcept {
+        if (this != &o) {
+            _release();
+            _p = o._p;
+            if (_p) __atomic_add_fetch(&_p->refs, 1U, __ATOMIC_RELAXED);
+        }
+        return *this;
+    }
+    __ref_msg &operator=(__ref_msg &&o) noexcept {
+        if (this != &o) {
+            _release();
+            _p = o._p;
+            o._p = nullptr;
+        }
+        return *this;
+    }
+    ~__ref_msg() noexcept { _release(); }
+
+    const char *c_str(const char *fallback) const noexcept {
+        return _p ? _p->data : fallback;
+    }
+};
+} // namespace __eh_detail
+
+class logic_error : public exception {
+    __eh_detail::__ref_msg _msg;
+public:
+    explicit logic_error(const string &s) : _msg(s) {}
+    explicit logic_error(const char *s) : _msg(s) {}
+    logic_error(const logic_error &) noexcept = default;
+    logic_error &operator=(const logic_error &) noexcept = default;
+    ~logic_error() noexcept override = default;
+    const char *what() const noexcept override { return _msg.c_str("std::logic_error"); }
+};
+
+class invalid_argument : public logic_error {
+public:
+    explicit invalid_argument(const string &s) : logic_error(s) {}
+    explicit invalid_argument(const char *s) : logic_error(s) {}
+    ~invalid_argument() noexcept override = default;
+};
+
+class domain_error : public logic_error {
+public:
+    explicit domain_error(const string &s) : logic_error(s) {}
+    explicit domain_error(const char *s) : logic_error(s) {}
+    ~domain_error() noexcept override = default;
+};
+
+class length_error : public logic_error {
+public:
+    explicit length_error(const string &s) : logic_error(s) {}
+    explicit length_error(const char *s) : logic_error(s) {}
+    ~length_error() noexcept override = default;
+};
+
+class out_of_range : public logic_error {
+public:
+    explicit out_of_range(const string &s) : logic_error(s) {}
+    explicit out_of_range(const char *s) : logic_error(s) {}
+    ~out_of_range() noexcept override = default;
+};
+
+class runtime_error : public exception {
+    __eh_detail::__ref_msg _msg;
+public:
+    explicit runtime_error(const string &s) : _msg(s) {}
+    explicit runtime_error(const char *s) : _msg(s) {}
+    runtime_error(const runtime_error &) noexcept = default;
+    runtime_error &operator=(const runtime_error &) noexcept = default;
+    ~runtime_error() noexcept override = default;
+    const char *what() const noexcept override { return _msg.c_str("std::runtime_error"); }
+};
+
+class range_error : public runtime_error {
+public:
+    explicit range_error(const string &s) : runtime_error(s) {}
+    explicit range_error(const char *s) : runtime_error(s) {}
+    ~range_error() noexcept override = default;
+};
+
+class overflow_error : public runtime_error {
+public:
+    explicit overflow_error(const string &s) : runtime_error(s) {}
+    explicit overflow_error(const char *s) : runtime_error(s) {}
+    ~overflow_error() noexcept override = default;
+};
+
+class underflow_error : public runtime_error {
+public:
+    explicit underflow_error(const string &s) : runtime_error(s) {}
+    explicit underflow_error(const char *s) : runtime_error(s) {}
+    ~underflow_error() noexcept override = default;
+};
+
+} // namespace std
+
+#endif

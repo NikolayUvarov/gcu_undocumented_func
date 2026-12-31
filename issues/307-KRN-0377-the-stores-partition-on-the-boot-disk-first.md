@@ -1,6 +1,6 @@
 # 307-KRN-0377 — The store's partition on the boot volume's disk first: a second MIND disk no longer costs a board its store
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-13: made on `claude/307-KRN-0377-store-on-the-boot-disk`) · **Blocked by:** — · **Roadmap:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-4.11, MC-9.3, MC-12.1
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (in `main` since 2026-12-16; the Zero 3's run left) · **Blocked by:** — · **Roadmap:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-4.11, MC-9.3, MC-12.1
 
 ## Problem
 

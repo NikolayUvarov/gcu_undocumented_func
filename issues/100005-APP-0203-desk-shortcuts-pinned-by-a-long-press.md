@@ -29,6 +29,18 @@ On a phone the programs a person uses most should be one tap away on the desk, n
 - A QEMU check with `virtio-tablet` standing in for the panel (it is no phone, MC-12.1): a program pinned by a hold, started from the desk, removed; the shortcut kept after `wm` starts again.
 - The phone: MOB's or the maintainer's run, recorded apart.
 
+## Progress
+
+- **2026-12-16: items 1 to 5, in `wm/src/shortcuts.rs`, `wm/src/desk.rs` and `wm/src/main.rs`, on the launcher of [100005-APP-0197](100005-APP-0197-wms-touch-mode.md).**
+  - The gesture: a program held 500 ms still in the launcher is pinned when the finger lifts and is not started; a move past 16 pixels, a scroll or a relayout (a turn) cancels the hold; a group is not pinned.
+  - No duplicates: the launcher closes and the desk says "X is on the desk already".
+  - What is kept: `shortcuts = label: command, …` (or `none`) in `data/wm.conf`, refused whole if a label or command holds `, : ; # =` or a control character, at most 24. A start looks the command up in the catalogue as it is then, by command first and then by label, so a program that moved keeps its shortcut; a missing one says "X is not among the programs now: hold its shortcut to remove it".
+  - Removal: holding a shortcut opens an offer, Remove or Keep (the default); it acts on the press.
+  - Where they are kept: saved at once; where `data/wm.conf` cannot be written, the line is logged `NOT SAVED` and the desk says once that the shortcuts last for this session only.
+  - Layout: tiles from the desk's top left, each at least 72 pixels in each direction, drawn only on the desk's own cells, so windows cover them; the launcher's icon stays free.
+  - Not done: the safe rectangle (item 6) waits for display 1.9 on `main` ([100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md)).
+  - Evidence: QEMU (TCG, x86-64, in this session's container), 2026-12-16, the `tablet` suite's touch check with QEMU's VirtIO tablet (it is no phone, MC-12.1): holding fm in the launcher pinned it without starting it (`[WM] SHORTCUTS fm: fm; SAVED`), its tile started fm, the next `wm` read `shortcuts = fm: fm` back, holding the tile offered removal and Remove took it off (`[WM] SHORTCUTS none; SAVED`). Host tests: `tests/wm_host.rs`, 76 tests, pass. The shortcuts' turn with the panel and the safe rectangle are not tested yet.
+
 ## Related
 
 - [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) (the launcher), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md).

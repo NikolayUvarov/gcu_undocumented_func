@@ -1,0 +1,37 @@
+# 264-NET-0118 — More sockets and TLS sessions, with a reserve that a program cannot take from the services — done
+
+**Type:** `netpolicy`, `netstack`, `tls` (`socket.wit` 2.16.0, `tls.wit` 1.8.0) · **Owner:** `NET` (executed with `DEV` / Antigravity) · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Constitution:** MC-5.2, MC-11.6, MC-12.3
+
+**Asked by:** DEV, 2026-12-11, part 2 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-NET.md`
+
+## Problem
+
+- `netstack` holds `SOCKETS = 32` for all its clients together, and `tls` holds `SESSIONS = 16`.
+- A browser opens several HTTPS connections at once, to several origins. It would run out of sessions, or take the sockets that `timed`, `effector` and `sshd` need.
+
+## Plan
+
+1. **Raise both bounds,** within the services' memory quotas.
+2. **Keep a reserve.** A client that is not a boot service holds at most its own share, and a part of each pool stays for the boot services (MC-5.2).
+3. **Refuse plainly.** A refusal at the bound is an explicit error that names the bound, not a stall. The bounds and the reserve are written in `docs/`.
+
+## Acceptance criteria
+
+- [x] A QEMU test in which one program opens connections until it is refused. The `timed` and `effector` checks then still connect.
+- [x] The network and TLS suites pass.
+
+## Resolution
+
+- **Raised bounds and unstealable boot-service reserves (`libmind/src/network.rs`, `netpolicy/src/main.rs`, `netstack/src/main.rs`, `tls/src/main.rs`, `idl/socket.wit` 2.16.0, `idl/tls.wit` 1.8.0):**
+  - `netpolicy` partitions grant badges into `1..=0xFEFF` for applications and `0xFF00..=0xFFFD` (`BADGE_BOOT_FIRST..=BADGE_GRANT_LAST`) minted exclusively when `init` (PID 1) prepares one of `BOOT_SERVICES` (`timed`, `effector`, `sshd`, `updater`, `httpd`, `unred`), and raises `netpolicy`'s grant table to `64`.
+  - `SOCKET_BOUNDS` raises `netstack` to **64** sockets with **16** reserved for boot services (at most **48** across all applications, **24** per application client, **32** per boot service). Closing TCP sockets are capped at `CLOSING_MAX = 16` (aborting the oldest closing handle above that bound) so worst-case `smoltcp` buffer occupancy (80 × 136 KiB) fits inside `libmind`'s 12 MiB arena pool and 16 MiB service quota (`MC-5.2`, `MC-12.3`).
+  - `TLS_BOUNDS` raises `tls` to **48** sessions with **12** reserved for boot services (at most **36** across all applications, **20** per application client, **24** per boot service). `tls` caches parsed `Arc<RootCertStore>` by `(length, SHA-256)` so concurrent sessions share one root store within the 16 MiB service quota while noticing `tlsroots.pem` updates immediately, and identifies boot clients via `tls` badge (`0` or `BADGE_TLS_LISTEN`) or a `netstack`-verified boot grant badge (`timed` NTS-KE).
+  - Plain refusals: hitting per-client, application-pool (reserve), or total bounds immediately returns `Error::Limit` and logs a plain line naming the bound (`CLIENT REACHED 24/20 …`, `BOOT-SERVICE RESERVE HELD …`, or `POOL FULL …`) and `MC-5.2`.
+- **Documentation:** Updated [docs/network/policy.md](../docs/network/policy.md) (v0.10), [docs/network/services.md](../docs/network/services.md) (v0.3), and [docs/profile/README.md](../docs/profile/README.md).
+- **Evidence (host and QEMU configurations; not a formal proof, `MC-12.1`, `MC-12.2`):**
+  - Host tests (`scripts/host_tests.sh`, `tests/netpolicy_host.rs`, `tests/idl_fuzz_host.rs`): verified `PoolBounds::admit` per-application, application-pool reserve, per-boot, and total pool admission and refusal cases, plus boot badge partitioning.
+  - QEMU `x86_64` and `aarch64` (`tests/qemu_smoke.py --suites net,tls` on `x86_64`, `--suites net,tls,effector,link` on `aarch64`, 4 CPUs): `socket_and_tls_reserve_check` verified that applications open 24 sockets / 20 TLS sessions per client and stop at 48/64 sockets and 36/48 TLS sessions with immediate `Limit` errors and `MC-5.2` log lines, while both `timed` (NTS-KE TLS + authenticated NTP UDP) and `effector` (TLS 1.3 heartbeats) connect concurrently through the reserved slots.
+
+## Related
+
+- [264-NET-0117](264-NET-0117-resolve-under-a-browse-grant.done).

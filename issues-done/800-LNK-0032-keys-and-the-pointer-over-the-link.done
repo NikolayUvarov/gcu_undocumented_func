@@ -67,7 +67,7 @@
   - `[LINK] INPUT: N EVENTS FROM THE MASTER` is logged.
 - **The QEMU `link` suite, x86 and aarch64,** on `main` 435e47ff merged: PASS, with no SKIP.
 
-**Split off:** the master's pointer commands, [800-LNK-0035](../issues/800-LNK-0035-the-pointer-over-the-link.md).
+**Split off:** the master's pointer commands, [800-LNK-0035](800-LNK-0035-the-pointer-over-the-link.done).
 
 ## Acceptance criteria
 

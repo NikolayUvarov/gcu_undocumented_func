@@ -62,7 +62,7 @@ A network's PMK opens all its traffic, other stations' too, for anyone who recor
 
 ## Related
 
-[550-NET-0016](../issues-done/550-NET-0016-wpa2-psk-library.done), [550-NET-0017](../issues-done/550-NET-0017-the-stations-logic.done), [550-NET-0018](550-NET-0018-the-station-service.done), [351-NET-0005](../issues-done/351-NET-0005-persistent-device-key.done), [351-NET-0006](../issues/351-NET-0006-device-key-sealed-by-a-tpm.md), [550-APP-0033](../issues/550-APP-0033-wifi-setup-program.md).
+[550-NET-0016](../issues-done/550-NET-0016-wpa2-psk-library.done), [550-NET-0017](../issues-done/550-NET-0017-the-stations-logic.done), [550-NET-0018](550-NET-0018-the-station-service.done), [351-NET-0005](../issues-done/351-NET-0005-persistent-device-key.done), [351-NET-0006](351-NET-0006-device-key-sealed-by-a-tpm.done), [550-APP-0033](../issues/550-APP-0033-wifi-setup-program.md).
 
 ## Progress (2026-10-20): the MacBook Pro
 

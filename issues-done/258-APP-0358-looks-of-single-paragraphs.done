@@ -1,0 +1,72 @@
+# 258-APP-0358 — Single paragraphs in `write` have room, lines and indents of their own — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has indents, the height of lines and room between paragraphs. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) gave them to whole kinds, [258-APP-0357](258-APP-0357-letters-and-sizes-of-words.done) gave words looks of their own.
+
+## Problem
+
+A paragraph looks as its kind does. What it says itself in a `.docx` or `.odt` file (room, lines, indents), and what its style has if that is not the one of its kind, stays in the file and is not shown. In a survey of 1949 real files room or lines were said by the paragraphs themselves for 30 % of the text, and indents for 12 %.
+
+## Plan
+
+- A paragraph has a look of its own beside its kind: only what differs from the kind's. It follows the kind in the rest.
+- It is read from what a paragraph says in `.docx` and `.odt` files and from styles that are not the kind's, and written back there into the paragraph alone.
+- In Markdown it stands in the braces before the block, in a web page in its `style`.
+- A dialog for the paragraphs selected, with the fields of "How each kind looks", and keys for indents.
+- Pages on the screen and in a PDF take it; so does the paper's ruler in the graphical view, if it proves useful.
+
+## Acceptance criteria
+
+- Any of these looks written into any of the formats are read back the same, or it is told what is not kept.
+- The same for the files of other programs that are at hand; paragraphs that nobody touched keep their bytes, and the parts stay valid by the schema.
+- As many pages as LibreOffice makes, or nearer to it than before, for the sample of 430 real files.
+- QEMU: a paragraph set in and spaced by the dialog, saved in each format and opened again.
+
+## Resolution
+
+**For the user:** Shift+F6, or "Room, lines, indents" in the menu Paragraph, sets the paragraph at the cursor or all that are selected; Alt+I and Alt+O set them in and out by 12.5 mm. The line above the keys says what a paragraph has of its own. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `Paragraph.own` (`write/src/doc.rs`) holds what a paragraph says beside its kind, in the form the table of kinds has. `Styles::manner` puts both together for the pages and the PDF.
+- In Markdown it is `{above=12pt line=150% left=10mm}` before the block, in a page of ours `data-write` beside the `style` that a browser takes ([docs/write/format.md](../docs/write/format.md), section 2; [docs/write/web.md](../docs/write/web.md)).
+- `write/src/office/own.rs` (new) turns what a style of a `.docx` or `.odt` file has otherwise than the kind's into the paragraph's own when the file is read, and says it beside the style when it is written ([docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), section 2). The letters, sizes and colours of such a style become those of the words.
+- `write/src/usual.rs` lifts what more than half of a kind's paragraphs say into the kind when a file becomes another one.
+- The form in which documents not saved are kept has another number (10): records of the form before are not read.
+
+**Mended on the way:**
+
+- A paragraph that is a heading by itself, not by the style of headings, began a page if that style does: `0450.docx` had 130 pages here and has 46 in LibreOffice. A paragraph can say now that it begins no page though its kind does (`{new-page=no}`), and "Begins a page" in the menu Paragraph sets it for such a kind too. One whose own style begins pages, and not its kind, begins one.
+- The end of a column in a `.docx` file without columns is that of a page, as the standard has it.
+- Whether a list is loose was written as the list had it, though the room of its paragraphs says the same in a file. Both are settled first now, and the paragraphs stay where they are.
+- An alignment of a table's cell was given to what stands deeper in the cell too, which files do not do.
+- The writer of `.docx` files found what it had written before by a text made of each paragraph's looks. It compares the looks themselves now: with what paragraphs say of themselves added, a text of 3 MB took 1.2 to 1.3 s to write, and takes 0.9 to 1.0 s, as before.
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_places.rs`** (new, 6 tests in `write_screen_host`): the dialog, the keys, recording, the pages, and each kind of file. The random documents of all other tests have such paragraphs too.
+- **Host tests** as CI compiles them: `write_screen_host` 111, `write_host` 20, `write_docx_host` 18, `write_odt_host` 17, `write_changes_host` 17, `write_web_host` 11, `write_desk_host` 9, `write_comments_host` 7, `write_pdf_host` 6, those of `read`, `calc`, `edit`, `fm` and the spelling. With more random documents: 1200 rounds of keys, 5000 documents through `.docx` and `.odt` each, and 20 000 with comments; and the 652 examples of CommonMark.
+- **Files of other programs:** paragraphs got other room, lines and indents in 1969 `.docx` files (5907 of 5913 changes without a loss; the other six are in two files with a damaged part, which are not saved) and 362 `.odt` files (1086 of 1086). The parts of the `.docx` files are valid by ECMA-376's schema where the originals are. 1969 `.docx` files opened and saved are as they were.
+- **Beside LibreOffice 24.2.7:** as many pages for 338 of 430 real files; it was 329. Of the 35 with more than three pages 10 are within a tenth of its number, and it was 11 ("Known limits").
+- **PDF:** 2008 Markdown, 1973 `.docx` and 362 `.odt` files, each checked by qpdf and PyMuPDF. All open and have all words in their order. In four `.docx` files one large letter now stands out of the top margin: three are initials in a line of an exact height, which the file asks for.
+- **14 000 random documents as PDF:** one of the first 10 886 is wrong, and the run ends there ("Known limits").
+- **Time** with a text of 3 MB: as before within what one run differs from another.
+- **QEMU** (TCG, 4 CPUs): `write_room_check` (new, in the `edit` suite), `write_check` and the other thirteen checks of `write`. All pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and "host tests"; AArch64 in QEMU; a real machine. The files were not opened in Word.
+
+**Known limits:**
+
+- Items of lists and notes have no indents of their own; those of a file stay in it.
+- Not looked at in a file: "no room between paragraphs of one style" outside of lists (24 of 1973 files), what a style of tables says of the paragraphs in it, and the named style of a note's paragraph.
+- In an `.odt` file with recorded changes a paragraph's look may not be kept: 6 of 12 000 random documents. `write` tells it before the save.
+- Room, lines and indents are not recorded as changes.
+- A paragraph set in by more than a very narrow page has room for goes over its right margin (one of 10 886 random documents, on A6 with 33 mm of text). It is mended in [258-APP-0359](258-APP-0359-widths-of-table-columns.done).
+- There are no tab stops and no ruler. Columns of a table are as wide as their words need, whatever the file says; that is what most of the longer files differ by from LibreOffice's pages.
+
+## Related
+
+- [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/pages.md](../docs/write/pages.md)
+- [knowledge/59](../knowledge/59-docx-files-changed-in-place.md): how styles make a text look

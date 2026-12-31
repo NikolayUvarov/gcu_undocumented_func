@@ -100,9 +100,11 @@ USER_CRATES=(
     "virtio_net:virtio_net:virtio_net.elf"
     "rtl8168:rtl8168:rtl8168.elf"
     "sun8i_emac:sun8i_emac:sun8i_emac.elf"
+    "aic8800:aic8800:aic8800.elf"
     "a733_gmac:a733_gmac:a733_gmac.elf"
     "sunxi_display:sunxi_display:sunxi_display.elf"
     "sunxi_ir:sunxi_ir:sunxi_ir.elf"
+    "sunxi_ths:sunxi_ths:sunxi_ths.elf"
     "sunxi_i2c:sunxi_i2c:sunxi_i2c.elf"
     "axp_pmic:axp_pmic:axp_pmic.elf"
     "sunxi_spi:sunxi_spi:sunxi_spi.elf"
@@ -131,6 +133,7 @@ USER_CRATES=(
     "get:get:get.elf"
     "mgit:mgit:mgit.elf"
     "mbuild:mbuild:mbuild.elf"
+    "mrc:mrc:mrc.elf"
     "telnet:telnet:telnet.elf"
     "sshc:sshc:sshc.elf"
     "windows:windows:windows.elf"
@@ -139,6 +142,8 @@ USER_CRATES=(
     "netbench:netbench:netbench.elf"
     "memtest:memtest:memtest.elf"
     "memtest:memstack:memstack.elf"
+    "memtest:memlazy:memlazy.elf"
+    "memtest:udprobe:udprobe.elf"
     "bench:bench:bench.elf"
     "bench:check:check.elf"
     "bench:kbench:kbench.elf"
@@ -147,6 +152,7 @@ USER_CRATES=(
     "httpd:httpd:httpd.elf"
     "sshd:sshd:sshd.elf"
     "unred:unred:unred.elf"
+    "a733_npu:a733_npu:a733_npu.elf"
     "clipboard:clipboard:clipboard.elf"
     "display:display:display.elf"
     "ssh_service:ssh:ssh.elf"
@@ -162,6 +168,7 @@ USER_CRATES=(
     "ask:ask:ask.elf"
     "agent:agent:agent.elf"
     "uptime:uptime:uptime.elf"
+    "linuxrt:linuxrt:linuxrt.elf"
     "monitor:top:top.elf"
     "monitor:memmap:memmap.elf"
     "monitor:load:load.elf"
@@ -188,12 +195,24 @@ USER_CRATES=(
     "wifi:wifi:wifi.elf"
     "recovery:recovery:recovery.elf"
     "camera:camera:camera.elf"
+    "pixwin:pixwin:pixwin.elf"
+    "play:play:play.elf"
+    "rec:rec:rec.elf"
+    "read:read:read.elf"
+    "gallery:gallery:gallery.elf"
+    "calc:calc:calc.elf"
+    "write:write:write.elf"
+    "panelgrid:panelgrid:panelgrid.elf"
+    "skeleton:skeleton:skeleton.elf"
+    "lend:lend:lend.elf"
+    "faces:faces:faces.elf"
     "improve/app:improve:improve.elf"
     "msg:msg:msg.elf"
     "mail:mail:mail.elf"
     "tgtxt:tgtxt:tgtxt.elf"
     "www:www:www.elf"
     "mindvm:mindvm:mindvm.elf"
+    "mindc:mindc:mindc.elf"
     "mast:mast:mast.elf"
     "msgd:msgd:msgd.elf"
     "efivar:efivar:efivar.elf"
@@ -225,6 +244,7 @@ echo ">>> [2/2] Staging EFI/ELF files..."
 STEP="staging artifacts"
 mkdir -p "$BUILD_SCRIPT_DIR/usb_root/EFI/BOOT"
 
+STAGED=() # every program; the kernel keeps its symbols, which tools/nitrogen_probe reads
 for entry in "${USER_CRATES[@]}"; do
     crate_dir=${entry%%:*}
     rest=${entry#*:}
@@ -236,7 +256,9 @@ for entry in "${USER_CRATES[@]}"; do
     float="$BUILD_SCRIPT_DIR/$crate_dir/target/x86_64-mind-float/release/$bin_name"
     if [ -f "$float" ] && { [ ! -f "$built" ] || [ "$float" -nt "$built" ]; }; then built=$float; fi
     cp "$built" "$BUILD_SCRIPT_DIR/usb_root/$out_name"
+    [ "$crate_dir" = kernel ] || STAGED+=("$BUILD_SCRIPT_DIR/usb_root/$out_name")
 done
+strip_symbols "$BUILD_SCRIPT_DIR" "${STAGED[@]}"
 cp "$BUILD_SCRIPT_DIR/bootloader/target/x86_64-unknown-uefi/release/bootloader.efi" "$BUILD_SCRIPT_DIR/usb_root/EFI/BOOT/BOOTX64.EFI"
 # Licences travel with the image: tts.elf, hear.elf and voice.elf embed third-party dictionaries, the text programs the MIND Mono
 # font, tls.elf and keystore.elf BSD and ISC licensed crypto crates (THIRD_PARTY.md). The voice recognizer reads its

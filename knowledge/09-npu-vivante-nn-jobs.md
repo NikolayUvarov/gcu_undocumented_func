@@ -31,7 +31,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
 - **The y strides.** The descriptor's y strides are the byte distance between channels, not rows per plane. The builder writes whole planes (`Core::y_strides_in_bytes`). With Mesa's values every channel lands one row after the one before.
 - **Rounding.** A half step rounds to even with Mesa's rounding field. The CPU simulation must round the same way to be byte-exact.
 - **No TP unit,** so stride 2 needs its input reshuffled on the CPU.
-- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. The core subtracts 128 from each input, and each channel's bias carries the correction at half its value (boot 9). Corrected 2026-12-16 after boot 12: **channel 1's bias starts at byte 6**, six bytes after channel 0's, not at +4 or +8. 256 there made channel 1 exact, and 512 gave input + 128. The earlier readings were the edges of that field: 256 at +4 sat below it, and 1 at +8 was its bit 16, which saturated it. With kernel type 4 and both biases placed, both channels came back exact. That bytes 4–5 are the upper bits of a 48-bit bias for type 4 is a guess. How the coefficient stream encodes 16-bit weight values is still open. Boot 13 (2026-12-17): with the header's `bit16` flag set, every job hung, with the weights' two bytes low first, high first or as planes. So the flag changes the stream's format beyond the byte order. Boot 14: the flag over the unchanged 8-bit stream hung too, and so did streams of one byte-coder value a weight; the flag's format is unknown, and no open source we read gives it. **int16 activations with 8-bit weights work:** the affine came back exact against its simulation and 0.00250 from float64 (bound 0.01). Half-float convolutions are not in the NN cores per the hwdb.
+- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. The core subtracts 128 from each input, and each channel's bias carries the correction. Channel 1's bias starts six bytes after channel 0's: biases are 48 bits with kernel type 4 (boots 12 and 15). **16-bit weights work** (corrected 2026-12-17, boot 15): the header's `bit16` flag, and each value as its low byte in 8 raw bits followed by its high byte coded as Mesa's byte coder codes a byte (`job::coefficients16`, the form read from ACUITY's int16 compile). The int16 affine came back exact against its simulation: 0.00010 from float64 with 16-bit weights, 0.00250 with 8-bit ones (bound 0.01). Half-float convolutions are not in the NN cores per the hwdb.
 
 ## Provenance: where the layout facts came from
 
@@ -40,7 +40,13 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
    - The 1024-point graph (ACUITY 6.30.22, `--dtype float`) writes `CL_KICKER` (0x00920) twice, `PS_INST_ADDR` and shader uniforms (0x36000 on). It writes no `PS_NN_INST_ADDR` or `PS_TP_INST_ADDR`.
    - So ACUITY ran our FP16 graph on the shader cores. It holds no NN descriptor and settled nothing.
    - Nothing from ACUITY is in the repository.
-3. **The board experiments** settled the strides and the rounding.
+3. **ACUITY's int16 compile of our own models, facts only,** under the maintainer's word of 2026-12-17 («Да») for a new compile.
+   - Settings: `dynamic_fixed_point` int16 for VIP9000NANODI_PID0X1000003B; the SDK image unpacked and run in a user namespace without real root.
+   - This time the graph ran on the NN cores. It gave the descriptor's int16 fields, the six-byte biases and the stream's form.
+   - The method: one-channel 1×1 probes with chosen int16 weights. Their raw low bytes showed up in the streams, and a small model of the coding was fitted until it reproduced a stream bit for bit.
+   - The binaries' format is 0x00020000, newer than TIM-VX's MIT parser; that parser's declarations still located the parts.
+   - Its streams mostly use zero-run coding (run-length size 4). MIND writes the plain form (size 0), which ACUITY also emits and the board ran exact.
+4. **The board experiments** settled the strides and the rounding.
 
 ## Negative results, so nobody repeats them
 
@@ -65,5 +71,5 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
   - That read as a hung Ubuntu shutdown. In fact MIND had booted, and its own network answered; its Effector agent was online for the whole hour.
   - A power cycle then lost that boot's ring.
   - Ask the MIND agent first (`collect_logs ring`), and look at the cable daemon's received-byte count.
-- **16-bit weights as two bytes each through the 8-bit coder** (boot 13, 2026-12-17). With the header's `bit16` flag set, every byte order hung the core until the deadline, with kernel type 4 or 0. Clearing the flag gave 8-bit readings of the same bytes. Do not repeat the three orders. Boot 14: one value a weight (lengths up to 15, the kernel count as one value or two bytes) hung as well, and so did the flag over the plain 8-bit stream. The next step needs the format, not another guess at the coding.
+- **16-bit weights as two bytes each through the 8-bit coder** (boot 13, 2026-12-17). With the header's `bit16` flag set, every byte order hung the core until the deadline, with kernel type 4 or 0. Clearing the flag gave 8-bit readings of the same bytes. Do not repeat the three orders. Boot 14: one value a weight (lengths up to 15, the kernel count as one value or two bytes) hung as well, and so did the flag over the plain 8-bit stream. Corrected 2026-12-17: the format came from ACUITY's int16 compile instead (a raw low byte and a coded high byte, run-length size 0). Read the format; don't guess the coding.
 - **Mesa's own pooling value (first pixel, 3) hung** with a 1×1 job on this core (boot 8).

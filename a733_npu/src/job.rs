@@ -111,17 +111,17 @@ impl Bits<'_> {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Code { part0: u8, part1: u8, part2: u8, len: u8 }
+struct Code { part0: u8, part1: u8, part2: u16, len: u8 }
 
-fn huffman(sym: u8, value: u8, bits: u8) -> Code {
+fn huffman(sym: u8, value: u16, bits: u8) -> Code {
     let c = |part0, part1, part2, len| Code { part0, part1, part2, len };
     match sym {
-        0 => c((value & 1) << 2, 0, value >> 1, bits.wrapping_sub(1)),
-        1 => c(1 | ((value & 1) << 2), 0, value >> 1, bits.wrapping_sub(1)),
+        0 => c(((value & 1) << 2) as u8, 0, value >> 1, bits.wrapping_sub(1)),
+        1 => c(1 | ((value & 1) << 2) as u8, 0, value >> 1, bits.wrapping_sub(1)),
         2 => c(7, 0, value, bits),
         3 => c(3, 0, value, bits),
         4 => c(6, 0, value, bits),
-        5 => c(2, 1 | ((value & 1) << 1), value >> 1, bits.wrapping_sub(1)),
+        5 => c(2, 1 | ((value & 1) << 1) as u8, value >> 1, bits.wrapping_sub(1)),
         6 => c(2, 2, value, bits),
         7 => c(2, 0, value, bits),
         _ => Code::default(),
@@ -129,7 +129,7 @@ fn huffman(sym: u8, value: u8, bits: u8) -> Code {
 }
 
 // The v8 Huffman encoder in Mesa's non-ZRL mode (this core is not customer 0x99).
-struct Encoder<'a> { map: [u8; 9], code: [Code; 6], read: usize, bits: Bits<'a>, start: usize }
+struct Encoder<'a> { map: [u8; 16], code: [Code; 6], read: usize, bits: Bits<'a>, start: usize }
 impl Encoder<'_> {
     fn emit_pair(&mut self) -> Result<(), Refused> {
         let i = (self.read - 2) % 6;
@@ -145,7 +145,7 @@ impl Encoder<'_> {
         }
         Ok(())
     }
-    fn byte(&mut self, byte: u8) -> Result<(), Refused> {
+    fn code_of(&self, byte: u8) -> Code {
         let sign = byte >> 7;
         let mut value = if sign != 0 { byte ^ 0xff } else { byte };
         let msb = log2(value as u32) as u8;
@@ -154,10 +154,20 @@ impl Encoder<'_> {
         let mut sym = self.map[bits as usize];
         if bits == 0 { bits = 1; }
         if sym == 255 { sym = self.map[7]; value = byte; bits = 8; } else { value = (value << 1) | sign; }
-        self.code[self.read % 6] = huffman(sym, value, bits);
+        huffman(sym, value as u16, bits)
+    }
+    fn push(&mut self, code: Code) -> Result<(), Refused> {
+        self.code[self.read % 6] = code;
         self.read += 1;
         if self.read & 1 == 0 { self.emit_pair()?; }
         Ok(())
+    }
+    fn byte(&mut self, byte: u8) -> Result<(), Refused> { let c = self.code_of(byte); self.push(c) }
+    // A 16-bit value as ACUITY's int16 streams carry it (178-DRV-0154): its high byte coded as a byte, its low byte as 8 raw
+    // bits ahead of the high byte's own bits.
+    fn word(&mut self, v: i16) -> Result<(), Refused> {
+        let c = self.code_of((v >> 8) as u8);
+        self.push(Code { part2: (v as u8) as u16 | c.part2 << 8, len: c.len + 8, ..c })
     }
     fn reset(&mut self) { self.start = self.bits.word; self.bits.buffer = 0; self.bits.held = 0; self.read = 0; self.code = [Code::default(); 6]; }
     // Remaining pairs and bits out, padded to 512 bits; the stream's length in bits before the padding.
@@ -203,7 +213,7 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
     out[0] = 1 << 4; // version 1
     out[20..24].copy_from_slice(&packed.to_le_bytes());
     let (header, body) = out.split_at_mut(HEADER_BYTES);
-    let mut map = [255u8; 9];
+    let mut map = [255u8; 16];
     for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
     let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
     let cores = c.out_ch.min(core.nn_cores);
@@ -256,6 +266,85 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
         at += 4;
     }
     Ok(HEADER_BYTES + at)
+}
+
+/// Bytes Mesa would reserve for a stream of 16-bit weights: two a weight, six a bias.
+pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
+    let cores = c.out_ch.min(core.nn_cores);
+    (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
+}
+
+/// A coefficient stream of 16-bit weights in the form ACUITY 6.30.22 writes for this core without zero-run coding (its
+/// header's run-length size 0), as read from its int16 compiles of 2026-12-17 (facts only, 178-DRV-0154): the header's
+/// bit16 flag set; each core's kernel count, then its weights in Mesa's order and blocks of nine, each value its low byte
+/// as 8 raw bits and then its high byte (v >> 8) as Mesa's byte coder codes a byte; the symbol map from the high bytes'
+/// bit lengths; each bias plus the core's 128 x sum(w) as six bytes. Weights `weights[oc * kernel_size + i]`, zero point
+/// 0, not depthwise. `out` zeroed; returns the bytes the SRAM cache takes.
+pub fn coefficients16(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], out: &mut [u8]) -> Result<usize, Refused> {
+    let ks = c.kernel_size();
+    if c.depthwise || weights.len() != (c.out_ch * ks) as usize || bias.len() != c.out_ch as usize { return Err(Refused::Weights); }
+    if out.len() < coefficient_room16(core, c) { return Err(Refused::Room); }
+    // Mesa's histogram and sorting network, over the high bytes.
+    let mut histogram = [0usize; 9];
+    for &w in weights {
+        let hi = (w >> 8) as u8;
+        let v = if hi >> 7 != 0 { hi ^ 0xff } else { hi };
+        histogram[if v == 0 { 0 } else { log2(v as u32) as usize + 1 }] += 1;
+    }
+    let mut symbols = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    const NETWORK: [(usize, usize); 19] = [(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6)];
+    for (a, b) in NETWORK { if histogram[symbols[a] as usize] < histogram[symbols[b] as usize] { symbols.swap(a, b); } }
+    let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
+    out[0] = 1 << 4 | 1 << 1; // version 1, bit16; run-length size 0
+    out[20..24].copy_from_slice(&packed.to_le_bytes());
+    let (header, body) = out.split_at_mut(HEADER_BYTES);
+    let mut map = [255u8; 16];
+    for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
+    let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
+    let cores = c.out_ch.min(core.nn_cores);
+    let superblocks = tiling(core, c).2;
+    let full = div_up(c.out_ch, core.nn_cores * superblocks);
+    let mut first = [0u32; 64];
+    for (s, slot) in first.iter_mut().enumerate().take(superblocks as usize) { *slot = s as u32 * full * cores; }
+    let blocks = div_up(ks, 9);
+    for core_index in 0..cores {
+        let kernels = c.out_ch / cores + u32::from(core_index < c.out_ch % cores);
+        e.reset();
+        e.word(kernels as i16)?;
+        for s in 0..superblocks {
+            let in_block = if s == superblocks - 1 {
+                let remaining = c.out_ch - cores * (superblocks - 1) * full;
+                remaining / cores + u32::from(core_index < remaining % cores)
+            } else { full };
+            for b in 0..blocks { for kernel in 0..in_block {
+                let oc = first[s as usize] + kernel;
+                for k in 0..9 { let i = b * 9 + k; e.word(if i < ks { weights[(oc * ks + i) as usize] } else { 0 })?; }
+            } }
+            first[s as usize] += in_block;
+        }
+        let bits = e.flush()?;
+        header[28 + 4 * core_index as usize..32 + 4 * core_index as usize].copy_from_slice(&bits.to_le_bytes());
+    }
+    let mut at = e.bits.word * 4;
+    for oc in 0..c.out_ch {
+        let sum = (0..ks).fold(0i64, |acc, i| acc + weights[(oc * ks + i) as usize] as i64);
+        let b = bias[oc as usize] + 128 * sum;
+        e.bits.out.get_mut(at..at + 6).ok_or(Refused::Room)?.copy_from_slice(&b.to_le_bytes()[..6]);
+        at += 6;
+    }
+    Ok(HEADER_BYTES + at)
+}
+
+/// An 8-bit stream's biases (`coefficients`' last 4 x out_ch bytes before `end`) rewritten as the six-byte entries an
+/// int16 job reads (sign-extended); returns the new end.
+pub fn widen_biases(out: &mut [u8], end: usize, out_ch: u32) -> Result<usize, Refused> {
+    let n = out_ch as usize;
+    if end < HEADER_BYTES + 4 * n || out.len() < end + 2 * n { return Err(Refused::Room); }
+    let start = end - 4 * n;
+    let mut b = [0i32; 64];
+    for (i, slot) in b.iter_mut().enumerate().take(n) { *slot = i32::from_le_bytes(core::array::from_fn(|k| out[start + 4 * i + k])); }
+    for (i, &v) in b.iter().enumerate().take(n) { out[start + 6 * i..start + 6 * i + 6].copy_from_slice(&(v as i64).to_le_bytes()[..6]); }
+    Ok(end + 2 * n)
 }
 
 pub const DESCRIPTOR_WORDS: usize = 34;

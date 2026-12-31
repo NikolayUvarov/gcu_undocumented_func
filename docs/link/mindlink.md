@@ -72,6 +72,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 | `console` | lines from standard input to the other end's console, its output back; Ctrl-D ends |
 | `key <chord>... [--pace <ms>]` | presses keys on the other end's machine, as its keyboard would (800-LNK-0032): QEMU's `sendkey` names joined by `-` (`ctrl-alt-f6`, `alt-0`, `shift-a`, `ret`), a chord every `--pace` ms (default 20). MIND Core: the input capability `init` gives `link` |
 | `type <text> [--pace <ms>]` | types the text there as the US keys give it, a character every `--pace` ms; a character no US key gives goes as itself. `--pace 0` sends as many as a frame holds at once |
+| `pointer <step>... [--pace <ms>]` | moves and presses the pointer there as a mouse would (800-LNK-0035), an event every `--pace` ms (default 20). Steps: `at X Y`, a place in percent of the screen; `move DX DY`, a mouse's counts, right and down positive; `click`, `double`, `down` and `up`, each with `left` (the default), `right` or `middle` after it; `wheel N`, positive towards the user; `across N`, the horizontal wheel. `down … up` with moves between them drags; steps that leave a button held are refused. Example: `pointer at 50 25 click` |
 | `sniff [<seconds>]` | the line's raw bytes in hex as they come (default 10 s): on an RS-485 pair, listen on one converter while the other sends, to check the wiring and the rate |
 | `board <line>` | one line to a [multi-device](multi-device.md) board's control port (`type …`, `key …`, `move …`, `status`), and its answer |
 | `serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>] [--note <text>]` | the slave: files in `<dir>` and its directories, the log read from `<file>`, a console running `<command>` through `/bin/sh -c`. Without `--console` there is no console. `--run` lets the master start programs in `<dir>`, as the user who serves: as good as a shell for whoever holds the cable. A program put over the link gets its owner's execute bit when it is run. `--banner` writes `<text>` (`\n` a line's end) to the line once, before the first answer, outside frames, as a board's boot lines come before its `link` answers (800-LNK-0039's tests; since 100004-LNK-0052 effector485 takes text after an answer as the machine's restart). POLL is answered with this host's uptime, the protocol's additions of 2026-11-29. `--note` gives `<text>` after this end's name in its hello, as `link` gives on a live boot (the additions of 2026-12-11); the name and the note must fit in 64 bytes |
@@ -112,6 +113,14 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   3. it stops the NPU again (178-KRN-0341).
 
   Without the word, no boot touches the NPU. That read was seen once on that board, after a warm reboot with the firmware's clocks.
+
+  `npu-job` gives the NPU to the service `a733_npu` instead (178-KRN-0341 part B):
+
+  1. `init` powers the NPU, releases its resets and starts its clocks, by the same checked list;
+  2. it lends `a733_npu` the NPU's registers, its interrupt (SPI 65) and a 64 KiB memory pool below 4 GiB;
+  3. it stops the NPU again before the service restarts, and quarantines it if the stop does not take.
+
+  `npu-identity` steps aside when `npu-job` is set. The NPU runs with its own MMU off, so `a733_npu` can make it reach any memory: with this word the service is in the trusted computing base for memory. The word is off by default.
 - **What it does is what `init` grants it** (MC-2.3):
   - always files in `data/link/`, the log, and programs, from `data/link/` and built-in ones by name. On a live boot, whose boot volume is read-only, `init` places that directory in `ram:link/` and says so with the word `files=ram:link` (205-KRN-0346). `link` then serves and starts programs from there, and says the files are gone at the next boot: in its log, `[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) …`, and in its hello's note (205-LNK-0058);
   - the shell's lines with the shell's client;
@@ -119,6 +128,7 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   - keys with the input capability;
   - `firmware/` with the scope of `data/firmware/`;
   - the network, the Wi-Fi station and the system monitor, lent to the programs it starts, with the policy broker's, the station's and the monitor's clients.
+  - for a program that fetches, as `get` (000-LNK-0067): the parser, and TLS with the program's own flow, never as the device, once `init` gives `link` those clients. A program that asks for the user's files gets `link`'s own directory and nothing beside it: `mindlink PORT run get -o FILE https://…` saves `data/link/FILE` (on a live boot, `-o ram:FILE`). What `link` cannot lend it logs by name before a flow is asked for.
 
   A request whose client `init` did not grant is refused DENIED, and the log names the client missing (`[LINK] REBOOT REFUSED: INIT GAVE LINK NO LIFECYCLE CLIENT`). Once started, `link` logs what it holds: `[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT: …`.
 - **Files on a volume it cannot write** (100004-LNK-0053): where `init` could not make `data/link/`, as on a read-only card, and so granted `link` no client for it, a read there is NOT_FOUND and a change READ_ONLY, the protocol's code since its additions of 2026-11-29. So is a change on a read-only volume. The log says why: `[LINK] A CHANGE TO data/link/ REFUSED: THE VOLUME IS READ-ONLY`, or `… NO data/link/ FROM INIT, …`. A name the volume does not allow is still DENIED, and IO is left for a disk that fails.

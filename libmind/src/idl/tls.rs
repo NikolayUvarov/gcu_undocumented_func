@@ -19,7 +19,8 @@
 //! `BADGE_TLS_LISTEN` (750-NET-0124, the Effector agent's) may listen and is still refused `client-certificate`. No server
 //! call waits for a peer, so a slow one holds up no other session: a handshake goes on as `served`, `send` and
 //! `receive` are called, and one not done within 10 s of its accept fails. TLS 1.3 alone, no resumption, no client
-//! certificate asked for. The service holds 16 sessions, 8 of one client.
+//! certificate asked for. The service holds 48 sessions, 12 reserved for boot services and the operator (20 of one
+//! application client, 24 of a boot service; 264-NET-0118, MC-5.2; 16 and 8 before).
 //!
 //! 1.4 (111-NET-0073) adds what NTS-KE (RFC 8915) needs: `connect-alpn`, a client session that offers one application
 //! protocol (RFC 7301) and is refused when the server does not agree on it, and `export`, the keying material RFC 8446
@@ -35,6 +36,17 @@
 //! server holds up no other session, its owner's included. `send`, `receive` and `export` answer `again` until the
 //! handshake is done. The `connect` calls of 1.x are gone: a 1.x client is refused (a client of another major).
 //! `libmind`'s `mind::tls` keeps the waiting shape for a program that wants it, on the program's side.
+//!
+//! 2.1 (000-NET-0142): nor does `send` wait for a peer that takes nothing. 2.0 did, for up to 5 s, all other sessions
+//! with it, and then failed. What TCP does not take at once stays in the session, up to 4 KiB and one record more, and
+//! goes out by itself; with more held, `send` answers `again`, and how long that may go on is the client's to say.
+//!
+//! 2.2 (104000-NET-0123): the proxy-only mode. When the lent flow's grant has a proxy (socket.wit 2.15 `grant-proxy`),
+//! `start` and its kin connect to that proxy and ask it for a tunnel (`CONNECT name:port`), and the handshake runs through
+//! it, within the same `timeout-ms`. The server is taken by `name`; `address` is not used, and may be 0, as `resolve`
+//! gives it there (socket.wit 2.18). What is checked of the server does not change: the proxy learns the name and the port,
+//! not what TLS carries. A proxy that will not connect is `denied`, with its status line in the log; one whose answer is no
+//! HTTP is `handshake`, and one that closes before it ends `closed`. The server role is as before. No call changes.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -44,7 +56,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:tls";
-pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+pub const VERSION: (u8, u8, u8) = (2, 2, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `certificate`: the server certificate is not valid for the name or not trusted;
@@ -153,7 +165,8 @@ pub fn connected(endpoint: Endpoint, session: u32) -> Result<core::result::Resul
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// Encrypts and sends `data`; returns how many bytes were taken.
+/// Encrypts and sends `data`; returns how many bytes were taken: all, or `again` while the session holds more than
+/// 4 KiB that TCP has not taken (2.1).
 pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::result::Result<u32, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
@@ -185,7 +198,9 @@ pub fn receive(endpoint: Endpoint, session: u32, length: u32, out: &mut [u8]) ->
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<4096>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
 }
 
-/// Sends close_notify, closes the connection and frees the session and the lent flow.
+/// Sends close_notify, closes the connection and frees the session and the lent flow. What the session still holds
+/// goes out first, for 10 s at most (2.1): the answer waits for it, unless the session was accepted, and nothing
+/// waits after a `send` answered `again`: its client gave up.
 pub fn close(endpoint: Endpoint, session: u32) -> Result<core::result::Result<(), Error>> {
     let words = [6 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -269,8 +284,8 @@ pub fn listen(endpoint: Endpoint, session: u32, port: u16, backlog: u8) -> Resul
 }
 
 /// The oldest connection the listening session holds, as a new session of the same client whose handshake as the
-/// server has started (1.3). It waits for no peer: `again` when no connection waits; `limit` when the client holds
-/// 8 sessions or the service 16, the connection left waiting.
+/// server has started (1.3). It waits for no peer: `again` when no connection waits; `limit` when the client or pool
+/// is at its session bound, the connection left waiting.
 pub fn accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<Accepted, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {

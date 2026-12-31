@@ -480,51 +480,64 @@ impl<I: Io> Transport<I> {
     }
 }
 
+/// The server's first key exchange in steps, as the client's packets come (265-NET-0114).
+#[cfg(feature = "server")]
+#[derive(Default)]
+pub struct Accept { phase: u8, strict: bool, i_c: Vec<u8>, i_s: Vec<u8>, opening: Option<ChaChaPoly> }
+
 #[cfg(feature = "server")]
 impl<I: Io> Transport<I> {
-    /// The server's side (112-NET-0071): the version exchange and the key exchange, curve25519-sha256 with the host key
-    /// `host` signs for (its exchange hash, 32 bytes, alone), strict when the client asks for it. The session
-    /// identifier is the exchange hash; `host_key` holds the SHA-256 of the host key blob.
-    pub fn accept(mut io: I, host: &mut dyn crate::Keys, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<Self, Error> {
-        let mut ours = Vec::from(VERSION);
-        ours.extend_from_slice(b"\r\n");
-        io.send(&ours)?;
+    /// The server's side (112-NET-0071), its version line sent at once.
+    pub fn serve(io: I) -> Result<(Self, Accept), Error> {
         let mut t = Transport::new(io);
         t.serving = true;
-        let theirs = t.version()?;
-        let i_s = kexinit(Some(STRICT_S), random)?;
-        t.seal(&i_s, random)?;
+        let mut ours = Vec::from(VERSION);
+        ours.extend_from_slice(b"\r\n");
+        t.io.send(&ours)?;
+        Ok((t, Accept::default()))
+    }
 
-        // The client's KEXINIT, its first packet when the exchange is strict.
-        let i_c = t.receive()?;
-        let strict = offer(&i_c, STRICT_C)?;
-        let init = loop {
-            let p = t.receive()?;
-            match p.first() {
-                Some(&KEX_ECDH_INIT) => break p,
-                Some(&IGNORE) | Some(&DEBUG) if !strict => continue,
+    /// Takes the exchange as far as the received bytes allow: curve25519-sha256 with the host key `host` signs for (its
+    /// exchange hash, 32 bytes, alone), strict when the client asks for it. The session identifier is the exchange hash;
+    /// `host_key` holds the SHA-256 of the host key blob. True: the keys are in use both ways.
+    pub fn accept(&mut self, a: &mut Accept, host: &mut dyn crate::Keys, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<bool, Error> {
+        loop {
+            let packet = match a.phase {
+                0 => self.version(),
+                1..=3 => self.receive(),
+                _ => return Ok(true),
+            };
+            let p = match packet { Ok(p) => p, Err(Error::Again) => return Ok(false), Err(e) => return Err(e) };
+            match (a.phase, p.first()) {
+                (0, _) => {
+                    (self.v_c, self.v_s) = (p, VERSION.to_vec());
+                    a.i_s = kexinit(Some(STRICT_S), random)?;
+                    self.seal(&a.i_s, random)?;
+                }
+                // The client's KEXINIT, its first packet when the exchange is strict.
+                (1, _) => { a.strict = offer(&p, STRICT_C)?; a.i_c = p; }
+                (_, Some(&IGNORE) | Some(&DEBUG)) if !a.strict => continue,
+                (2, Some(&KEX_ECDH_INIT)) => {
+                    self.strict = a.strict;
+                    let (mut k, h) = self.answer(&p, &a.i_c, &a.i_s, host, random)?;
+                    self.session_id = h;
+                    let sent = self.seal(&[NEWKEYS], random);
+                    self.sealing = Some(ChaChaPoly::new(&derive(&k.data, &h, b'D', &h)));
+                    if a.strict { self.seq_out = 0; }
+                    // The client's keys, taken with its NEWKEYS.
+                    a.opening = Some(ChaChaPoly::new(&derive(&k.data, &h, b'C', &h)));
+                    k.data.fill(0);
+                    sent?;
+                }
+                (3, Some(&NEWKEYS)) => {
+                    self.opening = a.opening.take();
+                    if a.strict { self.seq_in = 0; }
+                    (self.sent, self.received, self.since) = (0, 0, self.now());
+                }
                 _ => return Err(Error::Protocol),
             }
-        };
-        (t.v_c, t.v_s, t.strict) = (theirs, VERSION.to_vec(), strict);
-        let (mut k, h) = t.answer(&init, &i_c, &i_s, host, random)?;
-        t.session_id = h;
-        t.seal(&[NEWKEYS], random)?;
-        t.sealing = Some(ChaChaPoly::new(&derive(&k.data, &h, b'D', &h)));
-        if strict { t.seq_out = 0; }
-        let newkeys = loop {
-            let p = t.receive()?;
-            match p.first() {
-                Some(&IGNORE) | Some(&DEBUG) if !strict => continue,
-                _ => break p,
-            }
-        };
-        if newkeys.first() != Some(&NEWKEYS) { k.data.fill(0); return Err(Error::Protocol); }
-        t.opening = Some(ChaChaPoly::new(&derive(&k.data, &h, b'C', &h)));
-        if strict { t.seq_in = 0; }
-        k.data.fill(0);
-        (t.sent, t.received) = (0, 0);
-        Ok(t)
+            a.phase += 1;
+        }
     }
 
     /// The next packet, as `next`, in the server's role: a key exchange after the first is signed with `host`.

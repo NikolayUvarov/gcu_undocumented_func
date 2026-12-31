@@ -247,6 +247,18 @@ def gpt_copy(source, out, names, linux_sectors=8192):
     return linux_first, linux_sectors
 
 
+def expired_reports(work, disk, log_first):
+    """000-KRN-0423: the log partition of a machine at its boot 154, its current hardware reports first in the directory,
+    46 expired ones after them on later pages of the listing; the names of both."""
+    names = [f"hw{n:04}.txt" for n in (*range(106, 155), *range(60, 106))]
+    fixture = work / "log-fixture"
+    fixture.mkdir()
+    for name in ("boot0154.log", "hw12.txt", *names):
+        (fixture / name).write_text(f"{name}\n")
+    subprocess.run(["mcopy", "-i", f"{disk}@@{log_first * 512}", *(str(fixture / name) for name in ("boot0154.log", "hw12.txt", *names)), "::"], check=True, env=MTOOLS_ENV)
+    return names[:49], names[49:]
+
+
 def gpt_log_check(args, work):
     """211-KRN-0256: the stick's partitions on a GPT disk, as MIND Core's beside Ubuntu's: init gives vfs_server a window
     for the boot partition and for the one GPT names MIND LOG, which vfs_server mounts as log: and this boot's log is
@@ -258,6 +270,7 @@ def gpt_log_check(args, work):
     for name in ("MIND LOG", "MIND DATA"):
         disk = work / f"gpt-{name.replace(' ', '-').lower()}.img"
         linux_first, linux_count = gpt_copy(args.image, disk, ("MIND CORE", name, "MIND STORE"))
+        reports = expired_reports(work, disk, log_first) if name == "MIND LOG" else None
         before = disk.read_bytes()
         vm = VM(args, qemu_path(disk, args.qemu), usb=True, snapshot=False)
         try:
@@ -275,6 +288,7 @@ def gpt_log_check(args, work):
                 require(vm.command("sync"), "OK")
                 require(vm.command(f"cat log:{log}", raw=True), "THE SYSTEM LOG OF ONE BOOT")
                 saved = saved_line(vm, log, "GPT-LOG-PARTITION-CHECK")
+                require(vm.command("dmesg -s init", raw=True), f"[INIT] {len(reports[1])} HARDWARE REPORTS PAST THE LAST 50 BOOTS REMOVED, 0 NOT")
                 require(vm.command("sync"), "OK")
                 time.sleep(3)  # the journal's last save, flushed
             else:
@@ -291,7 +305,12 @@ def gpt_log_check(args, work):
         if name == "MIND LOG":
             read = subprocess.run(["mtype", "-i", f"{disk}@@{log_first * 512}", f"::{log}"], check=True, capture_output=True, env=MTOOLS_ENV).stdout
             require(read.decode(errors="replace"), "GPT-LOG-PARTITION-CHECK")
-            shown.append(f"named MIND LOG: window 3, log: mounted, {log} written and read on the host")
+            assert log == "boot0155.log", log
+            listed = subprocess.run(["mdir", "-b", "-i", f"{disk}@@{log_first * 512}", "::"], check=True, capture_output=True, text=True, env=MTOOLS_ENV).stdout.lower()
+            left = set(re.findall(r"hw\d{4}\.txt|hw12\.txt", listed))
+            assert left == {*reports[0], "hw12.txt", "hw0155.txt"}, (sorted(left), reports)
+            shown.append(f"named MIND LOG: window 3, log: mounted, {log} written and read on the host, the {len(reports[1])} expired hardware "
+                         f"reports behind {len(reports[0])} current ones gone (000-KRN-0423)")
         else:
             span = slice(log_first * 512, (log_first + log_count) * 512)
             assert now[span] == before[span], f"{name}: the partition not named MIND LOG was written"
@@ -317,7 +336,8 @@ def slots_check(args, work):
     channel = body + release_tool.signature_lines(body, [release_tool.TEST_RELEASE_SEED])
     image = work / "slots.img"
     pack(slots(payloads, args.arch, channel, release_tool.test_keys_file()), image, find_qemu_img(os.environ.get("QEMU_IMG")), args.arch)
-    vm = VM(args, qemu_path(image, args.qemu), usb=True, snapshot=False)
+    x86 = args.arch == "x86_64"
+    vm = VM(args, qemu_path(image, args.qemu), usb=True, snapshot=False, extra=("-no-shutdown",) if x86 else ())
     try:
         require(vm.log.replace("\r", ""), "BOOT: SLOT A LOADED\n")
         require(vm.service_logs("vfs_server", "UPDATE ZONE"), "[VFS] UPDATE ZONE: MIND/B AND THE BOOT RECORDS, FOR THE UPDATER'S BADGE")
@@ -349,12 +369,33 @@ def slots_check(args, work):
         require(output, f"READ MIND/A/kernel.elf {size}/{size} BYTES MAGIC=7F454C46")
         vm.command(f"kill {pid}")
         assert "PANIC" not in vm.log, vm.log[-2000:]
+        if x86:
+            vm.hmp("system_powerdown")
+            deadline = time.monotonic() + 90
+            while vm.qmp("query-status")["status"] != "shutdown":
+                assert time.monotonic() < deadline, vm.log[-3000:]
+                time.sleep(.5)
     finally:
         vm.close()
         log = Path(tempfile.gettempdir()) / f"mind-core-usb-slots{'' if args.arch == 'x86_64' else '-' + args.arch}.log"
         log.write_text(vm.log)
+    if x86:
+        powered_off(image)
     print(f"PASS ({args.arch}): the image packed with slots boots from slot A; the update zone is slot B; the updater reads "
           "the running version from the release channel kept in slot A; its applications run from slot A; files reads slot A's kernel whole", flush=True)
+
+
+def powered_off(image):
+    """100005-KRN-0459, after the power button: init writes the volumes a second time just before vfs_server stops, so the
+    saved log holds the stops of the services before it, loader's the last of them, and both FAT volumes are clean."""
+    entries, _ = partitions(image)
+    for _, _, first, count in entries[:2]:
+        fsck_volume(image, first, count)
+    saved = subprocess.run(["mtype", "-i", f"{image}@@{entries[1][2] * 512}", "::boot0001.log"], check=True, capture_output=True, env=MTOOLS_ENV).stdout.decode(errors="replace")
+    require(saved, "[INIT] TURNING OFF THE MACHINE")
+    require(saved, "[INIT] STOPPED loader PID=")
+    print("PASS (x86_64): the power button (100005-KRN-0459): the saved log holds the stops of the services before "
+          "vfs_server's, and the boot and log volumes are clean", flush=True)
 
 
 def saved_line(vm, name, text):

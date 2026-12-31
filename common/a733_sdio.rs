@@ -1,11 +1,43 @@
-// A733 radio wiring only. This binding never changes clocks, rails, pins or card state (205-DRV-0141).
+// A733 radio wiring, and the setup init makes for it as Linux leaves it; never the rails (205-DRV-0141).
 use crate::{a733_mmc, fdt::{Node, Tree}, nodes};
 
 pub const BASE: u64 = 0x0402_1000;
+/// The card clock at divider 0: the 24 MHz oscillator with M and N of 1.
+pub const CARD_HZ: u64 = 24_000_000;
+/// SMHC1's module clock and its bus gate and reset in the CCU; PG's mux, drive and pull; PM's mux and data in R_PIO.
+pub const CLOCK: usize = 0xD10;
+/// MSI-lite1, SDC1's bus bridge (the tree's `mmc_msi_lite`): its gate (bit 0) and its AHB and MBUS resets (bits 16, 17).
+pub const MSI_LITE1: usize = 0x59C;
+pub const GATE: usize = 0xD1C;
+pub const PG_MUX: usize = 0x380;
+pub const PG_DRIVE: usize = 0x3A0;
+pub const PG_PULL: usize = 0x3B0;
+pub use crate::a733_rails::{PM_DATA, PM_MUX, REG_ON_HIGH_MS, REG_ON_LOW_MS, R_PIO_SLOT, WLAN_REG_ON};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block { Ccu, Pins, RPins }
+/// One masked write, read back under `mask`, then a pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Write { pub block: Block, pub offset: usize, pub mask: u32, pub value: u32, pub settle_ms: usize }
+const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
+/// Linux's state for the radio (read on this board, 2026-12-16): MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
+/// drive 1; then PM1 output, low 50 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
+pub const SETUP: [Write; 10] = [
+    w(Block::Ccu, MSI_LITE1, 0x0003_0001, 0x0003_0001, 1),
+    w(Block::Ccu, CLOCK, !0, 0, 0),
+    w(Block::Ccu, GATE, 0x0001_0001, 0x0001_0001, 1),
+    w(Block::Ccu, CLOCK, !0, 0x8000_0000, 1),
+    w(Block::Pins, PG_MUX, 0x00FF_FFFF, 0x0022_2222, 0),
+    w(Block::Pins, PG_DRIVE, 0x00FF_FFFF, 0x0000_0001, 0),
+    w(Block::Pins, PG_PULL, 0xFFF, 0x555, 0),
+    w(Block::RPins, PM_MUX, 0xF0, 0x10, 0),
+    w(Block::RPins, PM_DATA, WLAN_REG_ON, 0, REG_ON_LOW_MS),
+    w(Block::RPins, PM_DATA, WLAN_REG_ON, WLAN_REG_ON, REG_ON_HIGH_MS),
+];
 const VOLTS: [u32; 2] = [1_800_000; 2];
 const RAILS: &[u8] = b"axp8191-bldo5\0axp8191-cldo1\0";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding { pub sdc1: usize, pub ccu: usize, pub pins: usize, pub r_pio: usize }
 
 fn only<'a>(n: &Node<'a>, key: &str) -> Option<&'a [u8]> {

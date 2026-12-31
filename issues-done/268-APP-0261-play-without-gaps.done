@@ -1,0 +1,42 @@
+# 268-APP-0261 — `play` goes from one file to the next with no gap — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-11.11, MC-12.1
+
+## Problem
+
+`play` let its queue run dry at the end of each file, and only then read the next one whole and opened it. An album whose tracks run into one another was cut at every track, and the resampler began and ended each file against silence. [268](../issues/268-an-audio-player.md) asks for gapless playback.
+
+## Plan
+
+- **One stream over the files** (`play/src/stream.rs`, no system calls). A file of the same rate goes on through the same resampler, as if both were one file. At another rate the sound so far is made to its end first, and the next file begins at the very next output frame.
+- **The next file read ahead.** In the last 30 s of a file the next one is read, 128 KiB at a time between the writes, and opened. It is taken from the list as it stands: when R, S or a key changes what comes next, another file is read, or what is queued is made again.
+- **The screen follows the ear.** The log, the list and the place kept move to the next file when its first frame has played, not when it is decoded.
+- **Memory.** Two files are held only when they fit in 152 MiB together (160 MiB, the largest file, less a second decoder's 8). Otherwise the next one is read after the first has ended, with a gap, as before.
+
+What a format says about its own ends is already left out by the decoders: LAME's delay and padding, and the granule positions of Ogg.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: a tone cut in three files gives the very samples of the uncut one, at the device's rate and resampled up and down; files of different rates follow with no frame between.
+- `play_check` of the `audio` suite on x86-64: in the capture no silence between files that follow, and a tone cut in two files heard as one.
+- `play` builds for x86-64 and AArch64 with no warnings.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `play/src/stream.rs`, `main.rs` (the next file, the playing) and `queue.rs` (`after`).
+
+**The checks** (x86-64, this track's container, 2026-12-23):
+- `tests/play_host.rs`: 23 tests pass, four of them new. `play` builds for both architectures with no warnings.
+- **`play_check`** passes on AC'97 and HD Audio (4 CPUs, local QEMU, TCG):
+  - between the FLAC, the 96 kHz WAV and the Vorbis, and between the 8 kHz WAV, the MP3 and the Opus, at most one frame in a row of the 44.1 kHz capture was near zero;
+  - a tone cut in two files kept its phase within 0.001 rad and its level within 2 % over the join, with no underrun. The same measure, given that capture with one frame taken out or doubled at the join, refuses it.
+
+**Known limits:**
+- A gap stays before and after a file that is refused, and between two files that do not fit in memory together.
+- Opening a long Ogg file reads all its pages. On the build host 20 minutes of Vorbis (21 MB) took 60 ms and of Opus (16 MB) 45 ms, against the 400 ms queued. A much longer file on a slower machine may outlast the queue: that is a gap, counted as an underrun.
+- A new rate's filter took 22 to 73 ms in QEMU, within the queue.
+- A change of what comes next in the last 0.4 s of a file makes the queued sound again, which may be heard.
+
+**Not checked:** AArch64 in QEMU, a real machine, and two large files that do not fit together.
+
+**Left in [268](../issues/268-an-audio-player.md):** ReplayGain, MP3's covers, chained Ogg streams, AAC and ALAC.

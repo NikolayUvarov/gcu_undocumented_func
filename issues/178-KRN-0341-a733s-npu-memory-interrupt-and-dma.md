@@ -1,6 +1,6 @@
 # 178-KRN-0341 — A733's NPU: its registers, its interrupt and its DMA, granted safely
 
-**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md); DRV's NPU boundary (`issues/requests-DRV.md`) · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
+**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** in progress (2026-12-30: the pool is reclaimed and the service restarts, shown on the board; open: a test that a grant outside its own is refused) · **Blocked by:** — · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -23,11 +23,57 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 
 ## Acceptance criteria
 
-- [ ] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board.
+- [x] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board. ((b): [aarch64/README.md](../docs/profile/aarch64/README.md) and [tcb.md](../docs/profile/aarch64/tcb.md), with part B.)
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
-- [ ] The pool is reclaimed when the driver ends (a test on the board).
+- [x] The pool is reclaimed when the driver ends (a test on the board; met 2026-12-30, below).
+- [x] On the A733, SPI 65 is lent to `a733_npu`, which waits on it instead of polling, and a job's end is seen as an interrupt: MOB's board run on a branch with `main` of round 246 or later, recorded with its build. (Moved from [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done), criterion 3, on 2026-12-19; met 2026-12-19, below.)
 
 ## Progress
+
+**2026-12-30, the pool reclaimed and the service started again, on the A733.** Before this branch each restart or end of `a733_npu` after READY left the pool retained and the service stopped: init had dropped the platform privilege by then (MC-3.12), and stopping the NPU needed its clock and domain registers. KRN reviewed the change and accepted it (`DRV/2026-12-30T1139Z-KRN-the-restart-after-ready-and-the-microphone.md` on `internal-dev-messages`).
+
+- **The change.** `a733_npu::halt` stops the DMA through the one page init retains: the identity is checked before any write, then the core's isolated reset (two clean passes within ten), every module idle, the MMU and the interrupts off. Its clocks and its domain stay on. Host tests on a register model: 10 of 10.
+- **The fault, shown first** (image U, bench tree 98337e3b2 on `main` 87ea347ca, 11:22 UTC; ring SHA-256 `fd94ac5c94f9471941b917b62a052330fc8e67da965a1bc06cf79c17768bf1f2`): the first start passed its check, and every restart ended with `A733 NPU NOT STOPPED: Io(Rights)`.
+- **The fix** (image V, bench tree c02abeaa9: the same with this branch's 7bd1c3c40, 12:30 UTC; ring SHA-256 `bb8bd33a142745feec4ba3a0ef24682511d994d8ca5d8d977d2c22e07cb3e5b0`). `test` ran the whole board check at each start:
+
+  | Step | What followed |
+  |---|---|
+  | First start | the check complete, 13 of 13 shapes |
+  | `svc restart` when idle | `DMA STOPPED THROUGH ITS RETAINED PAGE`, a new PID, the check complete 2.4 s later |
+  | `svc restart` twice, the second 0.7 s into the check | the same |
+  | `kill` 0.7 s into the check | init stopped the DMA and started it again by itself; the check complete |
+
+  The frame pool's free bytes (3,897,718,296) and the DMA region's use (5,984,256) were the same before the first restart and after each: nothing was retained. `NOT STOPPED` never came.
+- **What the service held** at each start: its endpoint, a page of 4096 bytes, line 32 (SPI 65 is bound behind it), a DMA region of 65,536 bytes and its log. That no other grant is accepted was not tested, so the second criterion stays open.
+- **The suites, on LEG9 at b619af98f:** the x86-64 build and `services` on 4 CPUs, the aarch64 build, "aarch64: boot and fault containment" and "aarch64: programs, shell and four CPUs": all passed. QEMU has no such NPU, so they show that the rest is as it was.
+- **Limits.** One board, warm starts, the firmware's clocks. A restart that meets a hung core was not tried; its model test expects `NOT STOPPED` and the pool retained.
+
+
+**2026-12-23, KRN's review recorded, and the handoff renumbered.** KRN's decision of 2026-12-20 (`MOB/2026-12-20T1525Z-KRN-NET-review-of-0341-part-b-and-0400.md` on `internal-dev-messages`, section 1; a review of the source and the records, MC-12.2):
+- **Part B is accepted,** with its image after those `main` took meanwhile.
+- **The number is 55, not the review's 54.** After the review, round 254 landed `msgd` as handoff 54 (950-KRN-0425). By the review's own rule, the next number above both the handoff and the ABI in `main` (54 and 49, at 7e106f7e1), `a733_npu` is handoff 55: 70 images, `BootInfo` 1672 bytes, `ABI_AT_THE_HANDOFF` 49. It comes after `msgd` and last before the shell.
+- **The code of part B is otherwise as reviewed.** The board runs below are of the builds they name, with the earlier number (MC-12.1): this merge has not run on the board.
+
+**2026-12-19, the board runs on the A733** (Orange Pi 4 Pro, warm reboot from Ubuntu, the firmware's clocks; logs: MIND's ring through Effector's `collect_logs`, the effector485 cable being off the board):
+
+- **Boot 17, criterion met:**
+  - bench `claude/205-MOB-0023-a733-npu-bench-1219` 110382b03: this branch at 997d6b738, the service branch at 8f69102f0, and bench-only lines (`test client=1`, the test client, the window's packager);
+  - ISO `dfe226f2…`;
+  - ring SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`;
+  - lock held 17:38:16–17:42:16 UTC.
+  - With `npu-job`, init powered the NPU and lent `a733_npu` its page, its pool and **SPI 65**. The service logged `LINE BOUND`.
+  - The job's end woke the service through the line. The same job, 20 times each way, submit to event: **with the line, least 41 µs, median 186 µs, most 2535 µs; polled 1 ms, least 1013 µs, median 1014 µs, most 2439 µs.**
+  - The 16-bit probe ended in 38 µs, and the test client's job through `mind:npu 1.0` in 511 µs.
+  - The forced 20 ms deadline still reset the core (21 ms), and the job after it was identical.
+  - Results unchanged: first job PASS; 13 of 13 shapes exact; int16 affine 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64; client PASS.
+- **Boot 16, two attempts:**
+  - **15:14 UTC** (main's packager: `agent off`, no time servers): MIND's agent never connected, and the board needed a power cycle.
+  - **17:32 UTC** (the window's live policy and time servers, bench only; ring `d833fb30…`):
+    - init lent the line, but the service logged `POLLED: NO LINE`;
+    - its `Endpoint::create`, for the endpoint it binds the line to, was refused, because a service's quota holds no endpoint by default;
+    - 997d6b738 gives `a733_npu` one endpoint.
+- **Restore:** after each boot, the original p3 image, its tail, the GPT and the EFI files were verified, UOVNEXT was clear, and the four demo services were active.
+- **Scope:** these are tests on one board and configuration (MC-12.1, 12.2), not proofs.
 
 **2026-12-16, MOB's board runs** (`KRN/2026-12-16T1108Z-MOB-…` and `KRN/2026-12-16T1145Z-MOB-…`):
 
@@ -39,7 +85,7 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - **Part B**, init's grants to `a733_npu` with `npu-job`, on the bench branch at 1b82ded1d, de68d0af5 and 823e40e05.
   - **Reviewed by KRN and accepted in shape. Delegated to MOB**, as 205-KRN-0352 was; MOB makes it and lands it with the service.
   - **Its DMA contract is (b) of the plan:** a bounded pool of 20 KiB below 4 GiB that the kernel owns. The NPU runs with its MMU off, so the addresses in its command stream are physical, and `a733_npu` can make the NPU reach any memory. With `npu-job`, `a733_npu` is therefore in the TCB for memory, and `docs/profile` says so in the same commit; no isolation is claimed.
-  - **SPI 65 cannot be lent yet:** a node's line above SPI 15 is [205-KRN-0398](205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.md). Until then the service polls, and init lends no line.
+  - **SPI 65 could not be lent then:** a node's line above SPI 15 is [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done). **Since round 246 (2026-12-17) the kernel in `main` lends it.** The bench branch was cut before that, so its build still polls. Once `main` is merged there, init's `PLATFORM_NODE_IRQ` for the NPU's node gives the line, and the service waits on it (the last criterion above).
 - **The first job** ran on the board, polled, at 11:41 UTC on 823e40e05:
   - it reached its event within 2.4 ms;
   - a command stream that does not end was reset at its 20 ms deadline;

@@ -336,7 +336,9 @@ fn failure(e: gateway::Error) -> session::Failure {
     }
 }
 
-/// vfs_server's PID as init lists it; 0 when init does not say.
+/// vfs_server's PID as init lists it; 0 when init does not say. Not inlined: the list takes 7 KiB of the stack, twice, and
+/// `main`'s frame lies under everything the agent does.
+#[inline(never)]
 fn vfs_pid() -> u64 {
     match init::list(Endpoint(SLOT_LIFECYCLE)) {
         Ok(Ok(list)) => list.as_slice().iter().find(|s| s.name.as_str() == "vfs_server" && s.running).map_or(0, |s| s.pid),
@@ -571,10 +573,17 @@ impl Agent {
         LAST_UNTIL.store(now() + LAST_MS, Relaxed);
         LAST.store(true, Relaxed);
         // No heartbeat of the worker's after this one (801-EFF-0039).
-        if !beat::session::stop() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
+        if !beat::session::stop() { self.end_beat_on_the_way(); }
         let outcome = self.heartbeat(true, None);
         mind::println!("EFFECTOR: init STOPS IT ({:?}): SHUTTING_DOWN SENT ({:?}), ENDING", reason, outcome);
         mind::process::exit_with(0)
+    }
+
+    // A request of the heartbeat worker's is on the way as the session's `shutting_down` goes: the worker ends first, so
+    // that none of its follows (801-EFF-0039).
+    fn end_beat_on_the_way(&mut self) {
+        if self.pool.end_beat() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST"); }
+        else { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY AND THE WORKER COULD NOT BE ENDED"); }
     }
 
     /// The body as `parse.json` reads it, checked by `check`.
@@ -641,7 +650,7 @@ impl Agent {
             update: wire::fallback(&self.fallback), volatile: self.volatile,
             native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
                                    trial_pending: self.update.is_some() || self.journal_gate.held() },
-            direct: offer.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
+            direct: offer.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate, session: o.session }) };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -817,17 +826,17 @@ impl Agent {
         let outcome = match self.request(Method::Get, "/api/commands/poll", &query, None) {
             None => Outcome::Retry,
             Some(200) => match self.answer(|v| wire::commands(v).map(|c| (c.count, c.activation_required, c.list.map(|d| d.map(|d| (String::from(d.command.id), String::from(d.command.agent_id), String::from(d.command.action), String::from(d.command.program), String::from(d.command.payload), d.command.expires_unix, String::from(d.initiator), String::from(d.reason),
-                    String::from(d.operation), d.direct.map(|x| (String::from(x.peer), String::from(x.key_sha256), String::from(x.certificate_sha256))))))))) {
+                    String::from(d.operation), d.direct.map(|x| (String::from(x.peer), String::from(x.key_sha256), String::from(x.certificate_sha256), x.minutes, x.ops)))))))) {
                 Ok((count, activation, list)) => {
                     if activation && !self.activation_noted { mind::println!("EFFECTOR: THE SERVER WAITS FOR THE OWNER TO ACTIVATE THIS AGENT"); self.activation_noted = true; }
                     self.activated = !activation;
                     took_command = count > 0;
                     for (id, agent_id, action, program, payload, expires_unix, initiator, reason, operation, direct) in list.iter().take(count).flatten() {
                         let command = session::Command { id, agent_id, action, program, payload, expires_unix: *expires_unix };
-                        // A direct_v1 command's `direct` object, for its run (750-EFF-0046).
-                        if action == "direct_v1" {
-                            self.direct_pending = direct.as_ref().map(|(peer, key, certificate)| direct_op::Pending { id: id.clone(), operation: operation.clone(),
-                                peer: peer.clone(), key_sha256: key.clone(), certificate_sha256: certificate.clone() });
+                        // A direct_v1 or direct_session_v1 command's `direct` object, for its run (750-EFF-0046, 0050).
+                        if action == "direct_v1" || action == "direct_session_v1" {
+                            self.direct_pending = direct.as_ref().map(|(peer, key, certificate, minutes, ops)| direct_op::Pending { id: id.clone(), operation: operation.clone(),
+                                peer: peer.clone(), key_sha256: key.clone(), certificate_sha256: certificate.clone(), minutes: *minutes, ops: *ops });
                         }
                         // With the journal not written, nothing is stored: each command is answered at once (801-EFF-0032).
                         if session.journal_failed() { self.unjournaled(id, action, payload, initiator, reason); continue; }
@@ -1010,7 +1019,7 @@ impl Agent {
             busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
             native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() },
             // The offer stays in the worker's heartbeats too: a direct operation holds the session (750-EFF-0046).
-            direct: self.direct_cached.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
+            direct: self.direct_cached.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate, session: o.session }) };
         if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
     }
 
@@ -1049,6 +1058,8 @@ impl Agent {
             "update_agent" => self.update_agent(command, admitted, &o),
             "reboot" => self.native_reboot(id, program, initiator, reason),
             "direct_v1" => self.direct_operation(id, payload, &o),
+            // A LAN session (750-EFF-0050): many local operations for N minutes under one admission.
+            "direct_session_v1" => self.direct_session(id, initiator, reason),
             "collect_logs" => self.collect_logs(id, payload, &o),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
@@ -1415,7 +1426,7 @@ impl Agent {
     fn last_heartbeat(&mut self) {
         // The connection may have closed while the agent worked (an update's staging takes minutes on a slow machine):
         // a failed try drops it, and the next opens a new one.
-        if !beat::session::quiet() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
+        if !beat::session::quiet() { self.end_beat_on_the_way(); }
         let mut outcome = Outcome::Retry;
         for _ in 0..3 {
             outcome = self.heartbeat(true, None);

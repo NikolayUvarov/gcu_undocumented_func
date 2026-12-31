@@ -48,6 +48,36 @@ Subsequent A733 trials have separate evidence for each build.
   Ubuntu returned. No long-term connectivity, persistent update or
   NPU guarantee follows.
 
+The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
+`npu-job`, which is off by default. init powers it by a checked list, lends
+`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 1076 KiB pool below
+4 GiB, and stops it before a restart. After READY, without the platform
+privilege, init stops the DMA through the one page it retains, and the NPU's
+clocks and domain stay on; on the board a restart and a kill within a job each
+gave the pool back and the service started again (2026-12-30). A stop that does
+not take quarantines the NPU and keeps the pool (a model test, not shown on the
+board). The service runs the NPU behind page tables of its own (178-DRV-0154):
+the core reaches the loaded job's pages of the pool, writes only its outputs'
+(178-DRV-0172: tables written anew for each job, a model test) and one page of
+commands, the tables are out of its reach, and no job starts with them off. On the
+board three jobs aimed past those pages were each stopped by the core's MMU
+with nothing written (2026-12-30). `a733_npu` writes the tables and holds the
+core's registers, so with `npu-job` it stays in the TCB for memory, and no
+isolation from the service is claimed (KRN's review, variant (b)).
+
+The A733's Wi-Fi (205-KRN-0400, 205-DRV-0141): `init` starts `aic8800` only on the
+Orange Pi 4 Pro's exact SDC1 tuple and with the radio's two rails read on at
+1.8 V. It gets SDC1's page, a client of `sunxi_i2c#1` that reads three PMIC
+registers, a read-only scope of its firmware, `wlan`'s endpoint and, for its
+WLAN_REG_ON pulse on PM1 at each start, R_PIO's whole page; no DMA and no
+line. That page also reaches PL0 and PL1, the bus of the PMIC that feeds the
+board's rails, PL3, the NVMe slot's power, PL10 and PL11, the clock's bus,
+and the Bluetooth pins ([hwdocs/aic8800.md](../../../hwdocs/aic8800.md)).
+So `aic8800` is trusted for all of R_PIO's pins, and no isolation of them is
+claimed ([tcb.md](tcb.md)). Narrowing the grant to PM1's bit is a kernel task
+to come (KRN's review of 2026-12-20). The host tests and the board runs
+named in 205-DRV-0141 are its evidence, each for its own build.
+
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
 The experimental A733 SD path (205-MOB-0025, 205-KRN-0344) binds only the
@@ -60,6 +90,8 @@ QEMU regressions pass. The first trial lacked a cable log. On 2026-12-12
 two native reads of six sectors matched the Linux SHA-256 values on
 `2bbef5eab` and `665cf9bb2`. Physical writes, flush and restart
 recovery are still open. See the [qualification record](../../boards/orangepi4pro-a733-mmc.md#later-native-reads-on-2026-12-12).
+
+The A733 thermal path (100004-KRN-0371, 205-DRV-0153) binds `sunxi_ths` only on the qualified `xunlong,orangepi-4-pro` `arm,sun60iw2p1` tuple (`allwinner,sun60iw2p1-ths` at `0x02522000`, page unshared); `init` opens CCU `+0xFE4` and `+0xFC0` by read-first masked writes, reads only SID `+0x244`/`+0x248`/`+0x24C` with mask 0 (keeping the SID node private to `init`), and reads the three CPU clusters' PLL registers at boot with mask 0. On the A733 profile alone, `init` also grants `sunxi_ths` a restart-only lifecycle client (`BADGE_REBOOT`, `SLOT_LIFECYCLE`), making `sunxi_ths` and the THS block part of the A733 availability/reboot TCB ([tcb.md](tcb.md), [bootstrap.md](../bootstrap.md); MC-3.7, MC-3.12): `sunxi_ths` asks `init::reboot` at most once per boot after three consecutive valid readings above the 110 °C critical trip, and never on stale or uncalibrated readings. Passive-trip load limiting remains open (205-KRN-0392). Native [trial 17](../../boards/orangepi4pro-a733-bringup.md) on `22fefb477` verified the five calibrated sensors matching Linux's calibration words on that chip (MC-12.1).
 
 ## What the kernel does here
 

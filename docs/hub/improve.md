@@ -1,6 +1,6 @@
 # `improve`: on any computer, and on MIND Core
 
-**Version:** 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
+**Version:** 8 (2026-12-30): `--ca BUNDLE.pem` and `--proxy URL|none` in host `improve`, and 30-minute pairing codes (100003-APP-0400); 7 (2026-12-23): `improve window` by touch (100003-APP-0202, item 3); 6 (2026-12-16): a new request from `improve window`, and its draft (100003-APP-0202); 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
 
 `improve` is MIND Hub's client for a computer that is not a MIND machine: Linux, macOS, any Unix. Through it a person files a request, answers the agents' questions and gives the verdict on the result. It also lists, pairs and revokes the person's devices. It speaks `hub-api 3` to a hub of `tools/mindhub`, signing each call with a key of its own. A browser does the same through the hub's pages; a MIND machine will do it with its own `improve` (stage 4), with the same commands.
 
@@ -11,16 +11,19 @@ This page says what is built and tested on the host. It is not a guarantee about
 ```sh
 cargo build --release --manifest-path improve/host/Cargo.toml
 improve setup --hub https://hub.example.org:8443 --pin <the hub key's SPKI SHA-256>
+# or, behind a TLS-terminating frontend with a public/custom CA chain (e.g. RSA or ECDSA):
+improve setup --hub https://hub.example.org --ca /etc/ssl/certs/ca-certificates.crt [--proxy http://HOST:PORT|none]
 improve register --display-name "Your name" [--contact you@example.org] [--name laptop]
 improve status
 ```
 
 - **Its directory:** `$XDG_CONFIG_HOME/mind-improve`, or `~/.config/mind-improve`; `--dir DIR` first names another.
-  - `hub.conf` holds the hub's address and its pins.
+  - `hub.conf` holds the hub's address, either its `pin` lines or `ca <path>`, and an optional `proxy <host:port|none>`.
   - `device.key` holds this device's Ed25519 key, made at `setup` and readable by its owner alone. The key never leaves the computer; the hub knows the device by its public half.
   - `seen` holds the time of the last news `watch` showed.
 - **Only TLS off this machine:**
-  - A hub off this machine is reached by `https://` alone, and known by its pin, as the hub prints it at its start. A certificate with another key is refused, whoever signed it.
+  - A hub off this machine is reached by `https://` alone, known either by its key's SPKI SHA-256 (`--pin`, as the hub prints it at its start) or by a chain to a CA PEM bundle (`--ca BUNDLE.pem`, for hubs behind TLS-terminating RSA or ECDSA frontends or proxies, 100003-APP-0400). `--pin` and `--ca` are mutually exclusive. Either way every call is signed over the hub's challenge.
+  - By default an `https://` hub uses `HTTPS_PROXY` (`CONNECT`) unless `NO_PROXY` names the host or it is loopback; `--proxy http://HOST:PORT` persists an explicit proxy, and `--proxy none` disables `HTTPS_PROXY`.
   - `http://` is taken for a hub on this machine's loopback.
 - **Registration:**
   - A new user gives a display name. The device waits until the admin approves it; `improve status` shows the admin's words, and `improve answer TEXT` answers a question.
@@ -37,7 +40,7 @@ improve status
 | `reply N [TEXT] --answer P --accept`, `reply N TEXT --answer P --correct\|--decline` | The answer to the agents' proposal P: accepted, with or without words; corrected or declined, with them. `list` marks a proposal that waits, and `show` names the command |
 | `check N works\|partly\|does-not-work --release R TEXT` | The verdict, once the device runs the release that carries the request |
 | `watch` | News at the hub's interval: a request that changed, a question that waits. `--once` looks once. A hub out of reach is asked again later and later, up to 15 minutes |
-| `devices`, `pair`, `revoke DEVICE` | The user's devices; a pairing code for 10 minutes; a device revoked, named by the start of its ID |
+| `devices`, `pair`, `revoke DEVICE` | The user's devices; a pairing code for 30 minutes; a device revoked, named by the start of its ID |
 | `export [FILE]` | All the hub keeps of the user, as JSON |
 | `delete N`, `delete-account --yes` | A request no track took, deleted; the account deleted (its requests no track took, its devices, its name) |
 
@@ -62,7 +65,7 @@ improve status
 - **A proposal** (100003-APP-0155): marked in `list`, named in `watch`, its command in `show`; refused without `--answer`, with two consents, a correction with no words, and an answer with no consent; accepted with no words, a second one corrected, and the track reads both.
 - **A flagged request:** it says it waits for the admin.
 - **Usage:** an unknown command or flag is named.
-- **TLS:** checked by hand against `mindhub serve` with an Ed25519 certificate: the right pin registers, a wrong one is refused with the hub key's hash. The client is `tools/mindhub`'s, whose TLS the hub's conformance suite runs with an Ed25519 and a P-256 key.
+- **TLS, `--ca` and `--proxy`** (100003-APP-0400): `setup --ca BUNDLE.pem` and `--proxy http://HOST:PORT` / `--proxy none` tested in `improve/host/tests/improve.rs` against TLS 1.3 hubs with both RSA and P-256 certificates, directly and through an HTTP `CONNECT` proxy, including wrong-CA, empty-bundle, `--pin`+`--ca`, and invalid-proxy refusals. Pin-based TLS is also covered by `tools/mindhub`'s conformance suite with Ed25519 and P-256 keys.
 
 ## 4. Not done yet
 
@@ -104,13 +107,24 @@ improve reply 1 --answer 4 --accept
   - `wm` marks them at its top bar's right end, ` HUB 2 `, and a click names them.
   - The file is as fresh as `improve`'s last look: `improve watch &` keeps it so while it runs.
 - **Its window** (100003-APP-0163): `improve window` opens a text window of its own in `wm`, with what the shell lends `improve`. A click on `wm`'s mark starts it: `wm` asks the shell (`shell.wit` 1.13 `hub-window`), which opens its window and runs it there as typed, since a program `wm` starts gets no network of `wm`'s. Typed in the shell's window, or a console while `wm` runs, it opens the same. With no window manager running it ends and says so: the window broker marks a window no manager shows (`STATE_HIDDEN`), and `improve` leaves no window of its last lines waiting for a key there. Its other commands give the broker's client back at the start, so an error of theirs opens no such window either.
-  - **The list:** each request's number, state and title, and what waits on it (`a question for you`, `a proposal for you`, `your check`, `the admin`). ↑↓ PgUp PgDn Home End choose, Enter opens, `g` or F5 reads it again, Esc ends.
+  - **The list:** each request's number, state and title, and what waits on it (`a question for you`, `a proposal for you`, `your check`, `the admin`). ↑↓ PgUp PgDn Home End choose, Enter opens, `n` a new request, `g` or F5 reads it again, Esc ends.
   - **A request:** its kind, state and task, its text, the note on its release, then its thread, wrapped and scrolled with ↑↓ PgUp PgDn. The bottom row names the keys for what waits:
     - `r` a comment; `a` the answer to the agents' open question;
     - an open proposal: `y` accepts it at once, `c` corrects it and `d` declines it, with a line;
     - a check that waits: `1` works, `2` partly, `3` does not work, with what the user saw, on the release this machine runs.
   - **A line** is typed on the bottom row: Enter sends it, Esc drops it. After a send the request and the list are read again, and `data/improve/waiting` kept. A refusal is said on the status line; the window stays.
-  - It logs each step: `[IMPROVE] WINDOW: 2 REQUESTS`, `… REQUEST #4`, `… SENT ON #4: Message #6 sent; the request is in-progress`, `… DONE`.
+  - **A new request** (100003-APP-0202, item 5): `n` opens a form of its kind, title, text and visibility. Tab, Shift+Tab and ↑↓ go through the fields, ←→ or Space change the kind and the visibility, Enter goes on from the title and ends a line in the text; typing stops at the title's 120 characters and the text's 8 KiB.
+    - It is sent only by Enter on `[ Submit ]`, after the checks `improve new`'s form takes (improve/proto's `form::Request::check`, within the bounds every band shares: a refusal names the field and chooses it). A band's own bound, as its links or its requests a day, the hub checks and the status line says. It is never about security and never named on the board: those stay `improve new`'s flags.
+    - Filed: `Filed as request #N: new`, and the request opened. Refused by the hub: `Not sent:` and why, the form kept.
+    - The hub not reached, or its answer not read: `Not sent, kept as a draft on this device`, in `improve`'s own directory as `draft`, with its client's ID, so that a send again files it once. Esc leaves the form the same way, kept as a draft; `[ Drop ]` drops it and its draft. Where the directory cannot be written (a live boot's read-only `data/`), the form is kept in the window only, and the status line says so.
+    - The window opened again with a draft says `A new request waits as a draft, not sent: n opens it`. A draft of another version than `improve draft 1` is not read, and is said.
+  - **By touch, or a mouse** (100003-APP-0202, item 3): every action has a tap as well as a key.
+    - A tap is a press let go on the cell where it went down. A tap on a request in the list opens it.
+    - The keys the bottom rows name are pressed by a tap on them, the name or its words: `n new`, `Esc back`, `a answer #2`, `Enter send`, `Tab next`. ↑ and ↓, ← and → are a key each. The keys take as many rows as they need, so none is cut at a narrow window's edge (a phone upright).
+    - In the form, a tap on a field's label or value chooses it. On a choice, `<` turns it back and the rest of it on. `[ Submit ]` and `[ Drop ]` act as Enter on them.
+    - A drag with the button down, as `wm` gives a finger's swipe on a window in its touch mode, scrolls the list or the request by the rows moved, and is no tap. The wheel scrolls three rows a step. In the list the choice stays on the rows shown.
+    - The text is typed on a keyboard or `wm`'s on-screen one (100005-APP-0197).
+  - It logs each step: `[IMPROVE] WINDOW: 2 REQUESTS`, `… REQUEST #4`, `… SENT ON #4: Message #6 sent; the request is in-progress`, `… FILED AS #5: new`, `… NOT FILED: …`, `… NOT SENT (…); KEPT AS A DRAFT`, `… DONE`.
 - **The version:** `improve` tells the hub the release this machine runs, so that a request a release carries awaits the user's check.
   - It reads it from the updater's reading client (`REQUEST_UPDATE_READ`, update.wit 2.1's badge 2), which answers `status`, `metadata` and `kept` and refuses all else. The shell lends it with nothing asked, as it changes nothing; a script names it `update-read`.
   - `check` and `show N` tell the hub when the updater's release differs from what the hub knows. `improve version` tells it by itself, `improve version RELEASE` a release named.

@@ -2,6 +2,7 @@
 pub const TURN_MS: u32 = 250;
 pub const CARD_MS: u32 = 2000;
 pub const WINDOW_MS: u64 = 5000;
+pub const LOOK_MS: u64 = 1000;
 const BUCKET_MS: u64 = 500;
 const BUCKETS: usize = (WINDOW_MS / BUCKET_MS) as usize + 1;
 
@@ -36,6 +37,9 @@ impl Account {
         elapsed
     }
 }
+
+// Whether an absent card is asked now: at once the first time (`tried_ms` None), then every LOOK_MS (000-NET-0138).
+pub fn look(tried_ms: Option<u64>, now_ms: u64) -> bool { tried_ms.is_none_or(|tried| now_ms.saturating_sub(tried) >= LOOK_MS) }
 
 pub struct Turn<const CARDS: usize> {
     next: usize, left: usize, end_ms: u64, active: Option<Visit>, accounts: [Account; CARDS],

@@ -1,6 +1,6 @@
 # HTTP, pinned servers and JSON for services
 
-**Version:** 0.2 (2026-10-28) · **Track:** `NET`, tasks [750-NET-0019](../../issues-done/750-NET-0019-http-for-services.done) (HTTP), [750-NET-0020](../../issues-done/750-NET-0020-tls-with-two-pins.done) (pins), [750-NET-0021](../../issues-done/750-NET-0021-json-in-the-parser-service.done) (JSON) and [000-NET-0047](../../issues-done/000-NET-0047-http-for-api-clients.done) (API clients) for main tasks [750](../../issues/750-effector-agent.md) and [501](../../issues/501-effector.md) · **Roadmap:** track D · **Constitution:** MC-11.5, MC-11.11, MC-12.4, Appendix B.6
+**Version:** 0.3 (2026-12-19: 48 TLS sessions with a 12-session boot-service reserve, 20 per application, 24 per boot service, 264-NET-0118; 0.2: 2026-10-28) · **Track:** `NET`, tasks [750-NET-0019](../../issues-done/750-NET-0019-http-for-services.done) (HTTP), [750-NET-0020](../../issues-done/750-NET-0020-tls-with-two-pins.done) (pins), [750-NET-0021](../../issues-done/750-NET-0021-json-in-the-parser-service.done) (JSON), [000-NET-0047](../../issues-done/000-NET-0047-http-for-api-clients.done) (API clients) and [264-NET-0118](../../issues-done/264-NET-0118-socket-and-session-bounds-with-a-reserve.done) (session bounds) for main tasks [750](../../issues/750-effector-agent.md), [501](../../issues/501-effector.md) and [264](../../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Roadmap:** track D · **Constitution:** MC-5.2, MC-11.5, MC-11.11, MC-12.4, Appendix B.6
 
 A service that talks to one server for as long as the machine runs, such as the Effector agent, needs more than `download` does. It posts JSON, reads chunked answers, keeps one connection, holds a long stream, trusts a server by a pin that can rotate, and has the JSON it receives read by a process that holds nothing (MC-11.11). This page describes what the network track gives it. The downloads guide ([downloads.md](downloads.md)) still describes `get` and `download`.
 
@@ -85,7 +85,7 @@ A service that talks to one server for as long as the machine runs, such as the 
 A client serves TLS 1.3 as the device (110-NET-0069). The release server `httpd` is the first that does ([docs/update/server.md](../update/server.md)).
 
 - **`listen(session, port, backlog)`:** the attached session listens on `port` of the flow the client lent. That flow's listening grant names the port and the networks a peer may connect from (`socket.wit` 2.9, the policy's `listen` line).
-- **`accept(listener)`:** the oldest connection a peer set up, as a new session of the same client, whose handshake as the server has started. It answers `again` when none waits, and `limit` when the client holds 8 sessions or the service 16 (the connection waits in the backlog).
+- **`accept(listener)`:** the oldest connection a peer set up, as a new session of the same client, whose handshake as the server has started. It answers `again` when none waits, and `limit` when the client or pool reaches its session bound (20 sessions for an application client and 36 across all applications, leaving 12 of the 48 sessions reserved for boot services, up to 24 for one boot service; 264-NET-0118, MC-5.2; the connection waits in the backlog).
 - **`served(session)`:** the handshake taken as far as the peer's bytes allow. It answers `again` while it waits for the peer; the suite and group once it is done; `timeout` when it was not done within 10 s of its accept; `handshake` when it failed otherwise. `send` and `receive` answer `again` until it is done.
 - **No call waits for a peer.** The service runs one request at a time, so a slow peer would otherwise hold up every other session.
 - **The certificate:**
@@ -125,6 +125,15 @@ Since 801-NET-0110, no call into `tls` waits for a peer. Under 1.x a client's `c
   - The Effector agent can ask `connected` itself, between its heartbeats (801-EFF-0039).
 - **A 1.x client is refused**, as a client of another major version is.
 
+### A send that waits for no peer (`idl/tls.wit` 2.1)
+
+Since 000-NET-0142, a peer that takes no bytes holds up its own client alone. Under 2.0 `send` waited inside the service for up to 5 s while the stack's send buffer was full. Every other session waited with it, and then the send failed.
+
+- **`send`** seals the client's bytes, gives TCP what it takes at once and keeps the rest in the session. While more than 4 KiB is kept, it answers `again`. The client decides how long that may go on.
+- **The service's loop** gives TCP the rest: every 2 ms while it moves, up to 20 ms apart while it does not.
+- **`close`** sends the rest and the close_notify first, for 10 s at most, then logs what was not taken. Its answer waits for that, because a program's flow ends with the program. An accepted session's is answered at once: its program serves other peers.
+- **After a `send` answered `again`**, `close` drops the rest: the client gave up.
+
 ## The SSH client service (`ssh`, `idl/ssh.wit` 1.1)
 
 The service `ssh` logs in to other machines as the device, for programs (351-NET-0027; terminals 265-NET-0111). A program lends it a child of its flow (`attach`), so its own network policy applies to each connection. The server is known by the SHA-256 of its ssh-ed25519 host key blob, the client's pin, and nothing is signed for another. Each login's signature is `keystore`'s (`ssh-login`): the device key never enters the service.
@@ -159,12 +168,21 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
   ```
 
   A line without a right (`console`, `files` or both), with another key type or an OpenSSH option is left out, and the log names its number and why. The user is `mind`: `ssh mind@<machine>`.
-- **Files:** SFTP version 3 over `data/`; `data/ssh/` is refused, so the files' right never reaches another key. `scp -s` or OpenSSH 9's `scp`, and `sftp`: read, write, list, make and remove directories, rename, remove.
+- **Files:** SFTP version 3 over `data/`, names in UTF-8; `data/ssh/` is refused, so the files' right never reaches another key. `scp -s` or OpenSSH 9's `scp`, and `sftp`: read, write, list, make and remove directories, rename, remove.
+- **The old SCP protocol** (265-NET-0115), the default of OpenSSH before 9.0 (`scp -O` since 8.7): files up and down by the same paths, right, limits and log. Not directories: `-r` is refused with a message that names `scp -s`. Times and modes are read past, and a path's `*` is a character, not a pattern.
 - **The console:** the shell's commands, through the shell's client `init` lends badged `BADGE_SHELL_REMOTE`, on a remote session's rule (112-APP-0136): what the link's developer client runs at once (`ps`, `kill`, `logs`, `date set`, `ping`, …); refused are the policy's changes, `mode`, scripts, the screen's commands, programs, `update`, `passphrase`, `boot`, `tpm` and a line with `>` or `>>` (files are the `files` right's). Nothing it runs asks at the machine. `ssh mind@<machine> ps` lists the processes; the shell logs each line it ran or refused for an SSH session.
-- **Limits:** one session at a time; a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
+  - **The line is edited in the client's terminal** (265-NET-0113, the `ssh` crate's `line`), in UTF-8 and up to 1024 characters (the shell takes 240 bytes of it):
+    - ←/→, Home, End, Del and Backspace; Ctrl or Alt with ←/→ by word;
+    - ↑/↓ through the session's last 32 lines; Esc clears the line;
+    - Ctrl+A and Ctrl+E to its ends, Ctrl+U, Ctrl+K and Ctrl+W delete back, on and a word back, Ctrl+L draws the screen anew, Ctrl+C drops the line, Ctrl+D on an empty one ends the session.
+  - **The terminal's size** is taken from `pty-req` and `window-change`, for a line longer than a row. After a change that wraps the line anew, Ctrl+L draws it right again.
+- **Limits:** a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
+  - **Four sessions at once, three of them with one key,** so that another key always finds one (265-NET-0114). A login past that is ended with the reason, which `ssh` prints. Two connections more may be on their way to a login, and the next ones wait for their turn: one that never logs in holds nobody else's session, and a turn for 30 s at most.
+  - **Four channels in a session:** OpenSSH's connection sharing (`ControlMaster`) puts later consoles and copies into the first connection. Each channel has its own files and its own window of 512 KiB.
+  - One task serves them all in turn, a piece of each at a time. A console's command runs in the shell and holds the others until it answers.
 - **The log:** each login with its key's fingerprint and comment, each refusal and why, each console command's word, each file written or removed, each session's end. No session's data.
 - **Keys exchanged again** (265-NET-0112): whenever the client asks (OpenSSH does past 1 GiB with `chacha20-poly1305`, or at its `RekeyLimit`), and past 1 GiB either way or an hour. `keystore` signs each exchange, within its 60 a minute: a client that asks more often loses its session. The client's packets that come before it answers `sshd`'s own exchange wait, at most 4 MiB.
-- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11, the old SCP protocol (`scp -O`).
+- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11.
 
 ## JSON read by the parser service (`idl/parse.wit` 1.4)
 

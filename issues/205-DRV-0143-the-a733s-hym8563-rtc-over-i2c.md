@@ -1,6 +1,6 @@
 # 205-DRV-0143 — the A733's HYM8563 RTC over I2C
 
-**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-13, RTC seed and warm restart observed on 2787405d717d, awaiting review) · **Blocked by:** 100004-KRN-0366 and 205-KRN-0360 · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-30: in `main`; the time read after three warm restarts on the board; the date's progression in the chip under MIND and a calendar write are open) · **Blocked by:** 100004-KRN-0366 and 205-KRN-0360 · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -126,3 +126,11 @@ replacement was used on this boot. The clock then advanced in RAM.
 This covers a warm restart only. The RTC grant is read-only. Calendar
 writes and retention across loss of power have not been exercised.
 The branch is awaiting review before landing.
+
+### Warm restarts from Ubuntu into `main`, 2026-12-30
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- Ubuntu set the chip from its own NTP time and restarted into MIND. On image M (bench tree `b8db2e7d1`: `main` 87ea347ca with 100005-DRV-0162 and 205-DRV-0163; manifest `0fb2ec6d4697b430`; the ring's SHA-256 `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418`) `rtc` read day 9860, second 35859 (09:57:39 UTC) at 6.5 s; on image S (bench tree `28f6e304e`: M with 205-KRN-0449's part of `init` and bench-only lines in the loader and `rtc`; manifest `203baa443ddeb75b`; the ring's SHA-256 `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28`) second 37616 (10:26:56 UTC) at 6.3 s. Four time servers then corrected the clock by +0.20 s and -0.36 s.
+- So the chip keeps the time over a warm restart, to within its one-second reading.
+- **Not shown:** a loss of power (the board has no cell, and the chip then sets its low-voltage flag), a write from MIND (the grant is read-only), and a second read of the chip later in the same boot. `rtc` reads it once and counts in memory from there.

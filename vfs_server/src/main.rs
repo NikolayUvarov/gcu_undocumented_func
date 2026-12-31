@@ -12,6 +12,7 @@
 extern crate alloc;
 mod disk;
 mod fat;
+mod handles;
 mod install;
 mod installer;
 mod cadence;
@@ -23,6 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use disk::{Disk, Io, Shared};
 use fat::{Node, Volume};
+use handles::Handles;
 use journal::Journal;
 use zone::{Zone, PRIVATE, RECORD};
 use mind::abi::*;
@@ -49,15 +51,18 @@ struct Scope { badge: u16, volume: usize, node: Node, name: String, zone: Zone, 
 
 // `inactive`: the slot the updater may fill, None on a system booted from its volume's root.
 // `live`: on a live boot, the installer's disks (352-KRN-0269).
-struct Server { volumes: Vec<Mounted>, handles: Vec<Option<Handle>>, scopes: Vec<Option<Scope>>, next_badge: u16, journal: Option<(usize, Journal)>, inactive: Option<&'static str>, live: Option<installer::Live> }
+struct Server { volumes: Vec<Mounted>, handles: Handles<Handle>, scopes: Vec<Option<Scope>>, next_badge: u16, journal: Option<(usize, Journal)>, inactive: Option<&'static str>, live: Option<installer::Live> }
 
 const SCOPES: usize = 64; // the loader's programs' own directories (000-KRN-0170) beside the launchers' scopes
 const FILL_WINDOW: usize = 64 << 20; // `fill` maps the lent object this much at a time, within the shared-mapping limit
 const SCOPE_UNUSED_MS: u64 = 60_000; // a scope nobody took up ends after a minute
 // Badges of scoped clients start here (below: applications 0, the user 1).
 const SCOPE_BADGE_FIRST: u16 = 0x100;
+const INIT_PID: u64 = 1; // the kernel's first task: the kernel names the sender of a request
 // The label of the boot disk's log partition, which every computer can read and write (211-PRT-0006).
 const LOG_LABEL: &str = "MIND LOG";
+// A data partition or disk for large signed application packages off the 504 MiB FAT16 boot volume (264-UPD-0058).
+const APPS_LABEL: &str = "MIND APPS";
 
 fn error(e: fat::Error) -> Error {
     match e {
@@ -98,18 +103,31 @@ impl Server {
         if let Some(node) = saved { self.refresh(index, node); }
     }
 
+    // A volume held in the middle of a change says why, once (100005-KRN-0465).
+    fn tell_doubts(&mut self) {
+        for m in self.volumes.iter_mut() {
+            let Some((sector, what)) = m.volume.take_doubt() else { continue };
+            mind::println!("[VFS] FAT{} AT LBA {}: FAT SECTOR {} READ WRONG: {}. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START", m.volume.bits(), m.volume.start(), sector, what);
+        }
+    }
+
+    // The log saved, every volume written and closed to changes; the log's file is not written after it either.
+    fn settle(&mut self) -> Result<(), Error> {
+        self.save_journal(true);
+        self.journal = None;
+        let mut result = Ok(());
+        for v in self.volumes.iter_mut() { if let Err(e) = v.volume.settle() { result = result.and(Err(error(e))); } }
+        result
+    }
+
     fn get(&self, id: u32, sender: u64, badge: u16) -> Result<&Handle, Error> {
-        match self.handles.get(id as usize) { Some(Some(h)) if h.owner == sender && h.badge == badge => Ok(h), _ => Err(Error::Invalid) }
+        self.handles.get(id).filter(|h| h.owner == sender && h.badge == badge).ok_or(Error::Invalid)
     }
 
     fn add(&mut self, handle: Handle) -> Result<u32, Error> {
-        if !self.handles.iter().any(Option::is_none) {
-            // Handles of dead clients are freed when the table is full.
-            for slot in self.handles.iter_mut() { if slot.as_ref().is_some_and(|h| !mind::process::alive(h.owner)) { *slot = None; } }
-        }
-        let id = self.handles.iter().position(Option::is_none).ok_or(Error::Handles)?;
-        self.handles[id] = Some(handle);
-        Ok(id as u32)
+        // Handles of dead clients are freed when the table is full.
+        if self.handles.full() { self.handles.close_all(|h| !mind::process::alive(h.owner)); }
+        self.handles.add(handle).ok_or(Error::Handles)
     }
 
     // From directory node `node` (zone `zone`) along `parts`; `create` makes missing directories where allowed.
@@ -149,7 +167,7 @@ impl Server {
 
     // After a change to a file, other handles of the same entry see its new size and clusters.
     fn refresh(&mut self, volume: usize, node: Node) {
-        for h in self.handles.iter_mut().flatten() { if h.volume == volume && node.entry.is_some() && h.node.entry == node.entry { h.node = node; } }
+        for h in self.handles.iter_mut() { if h.volume == volume && node.entry.is_some() && h.node.entry == node.entry { h.node = node; } }
     }
 
     fn scope_of(&self, badge: u16) -> Option<usize> {
@@ -334,9 +352,7 @@ impl Server {
                         if self.scopes[index].as_ref().is_some_and(|s| s.volume == volume && entry.node.cluster >= 2 && s.node.cluster == entry.node.cluster) { self.end_scope(index); }
                     }
                     // Handles of the removed entry are closed: its clusters may be reused.
-                    for slot in self.handles.iter_mut() {
-                        if slot.as_ref().is_some_and(|h| h.volume == volume && (h.node.entry == entry.node.entry || (entry.node.cluster >= 2 && h.node.cluster == entry.node.cluster))) { *slot = None; }
-                    }
+                    self.handles.close_all(|h| h.volume == volume && (h.node.entry == entry.node.entry || (entry.node.cluster >= 2 && h.node.cluster == entry.node.cluster)));
                     // Only directory entries and the FAT changed, which no close flushes: a pulled disk keeps the removal (000-KRN-0212).
                     self.volumes[volume].volume.flush().map_err(error)
                 })();
@@ -352,7 +368,7 @@ impl Server {
                     let v = &mut self.volumes[volume].volume;
                     let old = v.find(&source, name).map_err(error)?.node;
                     let moved = v.rename(&source, name, &destination, new_name).map_err(error)?;
-                    for h in self.handles.iter_mut().flatten() { if h.volume == volume && old.entry.is_some() && h.node.entry == old.entry { h.node = moved; h.name = String::from(new_name); } }
+                    for h in self.handles.iter_mut() { if h.volume == volume && old.entry.is_some() && h.node.entry == old.entry { h.node = moved; h.name = String::from(new_name); } }
                     // As a removal: a pulled disk keeps the new name, not the old file's removal alone (000-KRN-0212).
                     self.volumes[volume].volume.flush().map_err(error)
                 })();
@@ -413,12 +429,12 @@ impl Server {
                     let label = label.as_str();
                     if !label.bytes().all(|b| b.is_ascii_graphic() || b == b' ') { return Err(Error::Name); }
                     // Handles below the root and scopes on the volume end; root handles stay valid (clients cache them).
-                    for slot in self.handles.iter_mut() { if slot.as_ref().is_some_and(|h| h.volume == volume && h.node.entry.is_some()) { *slot = None; } }
+                    self.handles.close_all(|h| h.volume == volume && h.node.entry.is_some());
                     for index in 0..self.scopes.len() { if self.scopes[index].as_ref().is_some_and(|s| s.volume == volume) { self.end_scope(index); } }
                     let label = if label.trim().is_empty() { "MIND RAM" } else { label };
                     self.volumes[volume].volume.reformat(label, now()).map_err(error)?;
                     let root = self.volumes[volume].volume.root();
-                    for h in self.handles.iter_mut().flatten().filter(|h| h.volume == volume) { h.node = root; }
+                    for h in self.handles.iter_mut().filter(|h| h.volume == volume) { h.node = root; }
                     mind::println!("[VFS] FORMATTED RAM: AS {} (FAT{})", self.volumes[volume].volume.label(), self.volumes[volume].volume.bits());
                     Ok(())
                 })();
@@ -432,6 +448,10 @@ impl Server {
                     None => Err(Error::NotFound),
                 };
                 vfs::reply_adopt(call, result)
+            }
+            Request::Settle => {
+                let result = if sender == INIT_PID { self.settle() } else { Err(Error::Denied) };
+                vfs::reply_settle(call, result)
             }
             Request::Fill { file, offset, target } => {
                 // The lent object is mapped a window at a time (a child capability of each part), so vfs_server never
@@ -473,7 +493,7 @@ impl Server {
                 // Closing a file opened for writing flushes its volume.
                 let result = self.get(handle, sender, badge).map(|h| (h.volume, h.zone == Zone::Writable && !h.node.is_dir()));
                 let result = result.and_then(|(volume, wrote)| {
-                    self.handles[handle as usize] = None;
+                    self.handles.close(handle);
                     if wrote { self.volumes[volume].volume.flush().map_err(error) } else { Ok(()) }
                 });
                 vfs::reply_close(call, result)
@@ -499,7 +519,9 @@ fn checked_if_dirty(volume: &mut Volume<Shared>) {
     if !volume.left_dirty() { return; }
     let (bits, start) = (volume.bits(), volume.start());
     mind::println!("[VFS] FAT{} AT LBA {} WAS LEFT DIRTY: CHECKING", bits, start);
-    match volume.check_at_mount() {
+    let report = volume.check_at_mount();
+    if let Ok(Some((kept, gone))) = report.as_ref().map(|r| r.renamed.as_ref()) { mind::println!("[VFS] LBA {}: A RENAME CUT SHORT, ONE FILE UNDER TWO NAMES: {} KEPT, {} DROPPED", start, kept, gone); }
+    match report {
         Ok(r) => mind::println!("[VFS] CHECK OF LBA {}: {} FILES, {} DIRECTORIES, {} LOST CLUSTERS, {} CROSS-LINKED, {} BAD CHAINS, {} BAD ENTRIES, {} SIZES{}{}",
                                 start, r.files, r.directories, r.lost, r.cross_linked, r.bad_chains, r.bad_entries, r.sizes, if r.first.is_empty() { "" } else { "; FIRST: " }, r.first),
         Err(e) => mind::println!("[VFS] CHECK OF LBA {}: NOT FINISHED ({:?})", start, e),
@@ -616,14 +638,17 @@ fn main(info: &'static BootInfo) {
                            if volume.writable() { " (DEVICE WRITABLE)" } else { " (READ-ONLY DEVICE)" });
             mind::println!("[VFS] THE BOOT VOLUME: {}, AND THE MANIFEST THE BOOTLOADER VERIFIED", describe(&info.boot_volume));
             volumes.push(Mounted { name: "", volume });
-            // The log partition on the same disk, by its label (211-KRN-0019): one its table lists, or another window.
+            // The log and application partitions on the same disk, by their labels (211-KRN-0019, 264-UPD-0058).
             let others: Vec<u32> = if found.whole { fat::fat_starts(&mut found.disk.clone()).into_iter().flatten().collect() } else { found.starts.clone() };
             for other in others.into_iter().filter(|&other| other != start) {
-                let Ok(log) = Volume::mount_at(found.disk.clone(), other) else { continue };
-                if !log.label().eq_ignore_ascii_case(LOG_LABEL) { continue; }
-                mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS LOG: ({} KB){}", log.bits(), other, log.total_bytes() / 1024, if log.writable() { "" } else { " (READ-ONLY DEVICE)" });
-                volumes.push(Mounted { name: "log", volume: log });
-                break;
+                let Ok(extra) = Volume::mount_at(found.disk.clone(), other) else { continue };
+                if extra.label().eq_ignore_ascii_case(LOG_LABEL) && !volumes.iter().any(|m| m.name == "log") {
+                    mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS LOG: ({} KB){}", extra.bits(), other, extra.total_bytes() / 1024, if extra.writable() { "" } else { " (READ-ONLY DEVICE)" });
+                    volumes.push(Mounted { name: "log", volume: extra });
+                } else if extra.label().eq_ignore_ascii_case(APPS_LABEL) && !volumes.iter().any(|m| m.name == "apps") {
+                    mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS APPS: ({} MB){}", extra.bits(), other, extra.total_bytes() >> 20, if extra.writable() { "" } else { " (READ-ONLY DEVICE)" });
+                    volumes.push(Mounted { name: "apps", volume: extra });
+                }
             }
             // What was read so far, the manifest's sectors among them, tells this medium from another (000-KRN-0079).
             found.disk.mounted();
@@ -644,6 +669,24 @@ fn main(info: &'static BootInfo) {
         mind::println!("[VFS] MOUNTED FAT{} FROM {} AS MODELS: ({} MB, READ-ONLY)", volume.bits(), device_name(volume.disk.kind()), volume.total_bytes() >> 20);
         volumes.push(Mounted { name: "models", volume });
         break;
+    }
+    // A volume labelled MIND APPS on another drive holds large signed application packages off the boot volume (264-UPD-0058).
+    if !volumes.iter().any(|m| m.name == "apps") {
+        for found in disks.iter().enumerate().filter(|&(index, _)| Some(index) != boot_disk).map(|(_, found)| found) {
+            let mounted = if found.whole {
+                Volume::mount(found.disk.clone()).ok().filter(|v| v.label().eq_ignore_ascii_case(APPS_LABEL))
+                    .or_else(|| found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label().eq_ignore_ascii_case(APPS_LABEL)))
+            } else {
+                found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label().eq_ignore_ascii_case(APPS_LABEL))
+            };
+            let Some(mut volume) = mounted else { continue };
+            volume.disk.mounted();
+            checked_if_dirty(&mut volume);
+            mind::println!("[VFS] MOUNTED FAT{} FROM {} AS APPS: ({} MB){}", volume.bits(), device_name(volume.disk.kind()), volume.total_bytes() >> 20,
+                           if volume.writable() { "" } else { " (READ-ONLY DEVICE)" });
+            volumes.push(Mounted { name: "apps", volume });
+            break;
+        }
     }
     // On a live boot the installer keeps every whole disk but the boot volume's, the RAM disks left out (352-KRN-0269).
     let live = (info.boot_volume.kind == VOLUME_ELTORITO).then(|| volumes.iter().find(|m| m.name.is_empty()).map(|m| m.volume.disk.clone())).flatten().map(|source| {
@@ -676,7 +719,7 @@ fn main(info: &'static BootInfo) {
         Some(slot) if !volumes.is_empty() => mind::println!("[VFS] UPDATE ZONE: MIND/{} AND THE BOOT RECORDS, FOR THE UPDATER'S BADGE", slot),
         _ => mind::println!("[VFS] NO UPDATE ZONE: THE SYSTEM DID NOT BOOT FROM A SLOT"),
     }
-    let mut server = Server { volumes, handles: (0..HANDLES).map(|_| None).collect(), scopes: (0..SCOPES).map(|_| None).collect(), next_badge: SCOPE_BADGE_FIRST, journal, inactive, live };
+    let mut server = Server { volumes, handles: Handles::new(HANDLES), scopes: (0..SCOPES).map(|_| None).collect(), next_badge: SCOPE_BADGE_FIRST, journal, inactive, live };
     // The private copy of each request (MC-2.11); the data of a write is decoded in place from it.
     let mut scratch: Box<[u8; vfs::REQUEST_MAX]> = alloc::vec![0u8; vfs::REQUEST_MAX].into_boxed_slice().try_into().unwrap();
     loop {
@@ -686,6 +729,7 @@ fn main(info: &'static BootInfo) {
             None => Endpoint::SERVICE.recv(RECEIVED),
         };
         server.save_journal(false);
+        server.tell_doubts();
         let Ok(request) = request else { continue };
         let _ = if request.badge == BADGE_INSTALL {
             match inst::decode(&request, RECEIVED) {
@@ -698,5 +742,6 @@ fn main(info: &'static BootInfo) {
                 Err(reason) => if request.is_call { wire::reject(reason) } else { Ok(()) },
             }
         };
+        server.tell_doubts();
     }
 }

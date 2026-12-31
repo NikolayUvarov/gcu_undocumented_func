@@ -15,91 +15,123 @@ pub fn size(data: &[u8]) -> Option<(usize, usize)> {
     Some((be(16), be(20)))
 }
 
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
+/// Which of what is left, above and at the corner is nearest to left + above - corner.
+pub fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let p = a as i16 + b as i16 - c as i16;
     let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
     if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
 }
 
+/// A picture's parts: how its rows are made, the palette and what is transparent of it, and its compressed data where it
+/// lies in the file.
+pub struct Png<'a> { pub width: usize, pub height: usize, pub depth: u8, pub colour: u8, pub interlaced: bool, pub palette: &'a [u8], pub alpha: &'a [u8], pub packed: Vec<&'a [u8]> }
+
+impl<'a> Png<'a> {
+    /// Refuses pictures wider or taller than `limit` pixels.
+    pub fn open(data: &'a [u8], limit: usize) -> Result<Self, Error> {
+        let (width, height) = size(data).ok_or("not a PNG")?;
+        if data.len() < 33 { return Err("a PNG cut short"); }
+        if width == 0 || height == 0 || width > limit || height > limit { return Err("too large a PNG"); }
+        let (depth, colour, interlaced) = (data[24], data[25], data[28] != 0);
+        if colour > 6 || matches!(colour, 1 | 5) { return Err("a PNG of an unknown colour type"); }
+        if !matches!((colour, depth), (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16)) { return Err("a PNG of an unknown bit depth"); }
+        let mut png = Self { width, height, depth, colour, interlaced, palette: &[], alpha: &[], packed: Vec::new() };
+        // The chunks: the palette, its transparency, and the compressed data joined.
+        let mut at = 8;
+        while at + 12 <= data.len() {
+            let len = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+            let kind = &data[at + 4..at + 8];
+            let body = data.get(at + 8..at + 8 + len).ok_or("a chunk cut short")?;
+            match kind { b"PLTE" => png.palette = body, b"tRNS" => png.alpha = body, b"IDAT" => png.packed.push(body), b"IEND" => break, _ => {} }
+            at += 12 + len;
+        }
+        if colour == 3 && png.palette.is_empty() { return Err("a palette PNG without its palette"); }
+        Ok(png)
+    }
+
+    /// The samples of a pixel.
+    pub fn channels(&self) -> usize { match self.colour { 2 => 3, 4 => 2, 6 => 4, _ => 1 } }
+
+    /// The rows as they are stored, without their filters.
+    pub fn rows(&self, row: &mut dyn FnMut(usize, &[u8])) -> Result<(), Error> {
+        if self.interlaced { return Err("an interlaced PNG"); }
+        let bits = self.channels() * self.depth as usize;
+        let stride = (self.width * bits).div_ceil(8);
+        let step = bits.div_ceil(8); // bytes to the same byte of the pixel to the left
+        let (mut previous, mut current, mut y) = (vec![0u8; stride], Vec::with_capacity(stride + 1), 0);
+        let mut bad = None;
+        inflate::zlib_parts(&self.packed, &mut |piece| {
+            for &byte in piece {
+                if y >= self.height { return false; }
+                current.push(byte);
+                if current.len() < stride + 1 { continue; }
+                let filter = current[0];
+                let line = &mut current[1..];
+                for i in 0..stride {
+                    let (a, b, c) = (if i >= step { line[i - step] } else { 0 }, previous[i], if i >= step { previous[i - step] } else { 0 });
+                    line[i] = match filter {
+                        0 => line[i], 1 => line[i].wrapping_add(a), 2 => line[i].wrapping_add(b),
+                        3 => line[i].wrapping_add(((a as u16 + b as u16) / 2) as u8), 4 => line[i].wrapping_add(paeth(a, b, c)),
+                        _ => { bad = Some("a row of an unknown filter"); return false; }
+                    };
+                }
+                row(y, line);
+                previous.copy_from_slice(line);
+                current.clear();
+                y += 1;
+            }
+            y < self.height
+        })?;
+        if let Some(error) = bad { return Err(error); }
+        if y < self.height { return Err("the picture's data ends early"); }
+        Ok(())
+    }
+
+    /// The one colour that is clear in a picture without alpha, by the values of its samples.
+    pub fn key(&self) -> Option<[u16; 3]> {
+        let one = |k: usize| self.alpha.get(2 * k..2 * k + 2).map(|two| u16::from_be_bytes([two[0], two[1]]) & (u16::MAX >> (16 - self.depth as u32)));
+        match self.colour { 0 => one(0).map(|v| [v, v, v]), 2 => Some([one(0)?, one(1)?, one(2)?]), _ => None }
+    }
+
+    /// The colours and the alpha of a stored row's pixels, all of them told in 8 bits.
+    pub fn pixels<'r>(&'r self, line: &'r [u8]) -> impl Iterator<Item = [u8; 4]> + 'r {
+        let (channels, depth) = (self.channels(), self.depth as usize);
+        let few = move |x: usize, k: usize| { let bit = (x * channels + k) * depth; line[bit / 8] >> (8 - depth - bit % 8) & ((1 << depth) - 1) };
+        // A sample's value scaled to 8 bits; of a palette its number.
+        let sample = move |x: usize, k: usize| -> u8 {
+            match depth {
+                16 => line[(x * channels + k) * 2],
+                8 => line[x * channels + k],
+                _ if self.colour == 3 => few(x, k),
+                d => (few(x, k) as u32 * 255 / ((1 << d) - 1)) as u8,
+            }
+        };
+        let key = self.key();
+        let is_clear = move |x: usize| key.is_some_and(|key| (0..channels).all(|k| key[k] == match depth { 16 => u16::from_be_bytes([line[(x * channels + k) * 2], line[(x * channels + k) * 2 + 1]]), 8 => line[x * channels + k] as u16, _ => few(x, k) as u16 }));
+        let alpha = move |x: usize| if is_clear(x) { 0 } else { 255 };
+        (0..self.width).map(move |x| match self.colour {
+            0 => { let v = sample(x, 0); [v, v, v, alpha(x)] }
+            2 => [sample(x, 0), sample(x, 1), sample(x, 2), alpha(x)],
+            3 => {
+                let i = sample(x, 0) as usize;
+                let c = self.palette.get(i * 3..i * 3 + 3).unwrap_or(&[0, 0, 0]);
+                [c[0], c[1], c[2], self.alpha.get(i).copied().unwrap_or(255)]
+            }
+            4 => { let v = sample(x, 0); [v, v, v, sample(x, 1)] }
+            _ => [sample(x, 0), sample(x, 1), sample(x, 2), sample(x, 3)],
+        })
+    }
+}
+
 /// Decodes `data`, handing each row (its number, its pixels) to `row`; alpha is laid over `under`. Refuses pictures
 /// wider or taller than `limit` pixels.
 pub fn decode(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
-    let (width, height) = size(data).ok_or("not a PNG")?;
-    if data.len() < 33 { return Err("a PNG cut short"); }
-    if width == 0 || height == 0 || width > limit || height > limit { return Err("too large a PNG"); }
-    let (depth, colour, interlace) = (data[24], data[25], data[28]);
-    if interlace != 0 { return Err("an interlaced PNG"); }
-    let channels = match colour { 0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4, _ => return Err("a PNG of an unknown colour type") };
-    if !matches!((colour, depth), (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16)) { return Err("a PNG of an unknown bit depth"); }
-    // The chunks: the palette, its transparency, and the compressed data joined.
-    let (mut palette, mut alpha, mut compressed): (&[u8], &[u8], Vec<&[u8]>) = (&[], &[], Vec::new());
-    let mut at = 8;
-    while at + 12 <= data.len() {
-        let len = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
-        let kind = &data[at + 4..at + 8];
-        let body = data.get(at + 8..at + 8 + len).ok_or("a chunk cut short")?;
-        match kind { b"PLTE" => palette = body, b"tRNS" => alpha = body, b"IDAT" => compressed.push(body), b"IEND" => break, _ => {} }
-        at += 12 + len;
-    }
-    if colour == 3 && palette.is_empty() { return Err("a palette PNG without its palette"); }
-    let bits = channels * depth as usize;
-    let stride = (width * bits).div_ceil(8);
-    let step = bits.div_ceil(8); // bytes to the same byte of the pixel to the left
-    let (mut previous, mut current) = (vec![0u8; stride], Vec::with_capacity(stride + 1));
-    let mut pixels = vec![0u32; width];
-    let mut y = 0;
-    let blend = |c: u32, a: u32, shift: u32| ((c * a + ((under >> shift) & 0xFF) * (255 - a)) / 255) << shift;
-    let mut bad = None;
-    inflate::zlib_parts(&compressed, &mut |piece| {
-        for &byte in piece {
-            if y >= height { return false; }
-            current.push(byte);
-            if current.len() < stride + 1 { continue; }
-            let filter = current[0];
-            let line = &mut current[1..];
-            for i in 0..stride {
-                let (a, b, c) = (if i >= step { line[i - step] } else { 0 }, previous[i], if i >= step { previous[i - step] } else { 0 });
-                line[i] = match filter {
-                    0 => line[i], 1 => line[i].wrapping_add(a), 2 => line[i].wrapping_add(b),
-                    3 => line[i].wrapping_add(((a as u16 + b as u16) / 2) as u8), 4 => line[i].wrapping_add(paeth(a, b, c)),
-                    _ => { bad = Some("a row of an unknown filter"); return false; }
-                };
-            }
-            // A sample's value scaled to 8 bits.
-            let sample = |x: usize, k: usize| -> u32 {
-                match depth {
-                    16 => line[(x * channels + k) * 2] as u32,
-                    8 => line[x * channels + k] as u32,
-                    d => {
-                        let d = d as usize;
-                        let bit = (x * channels + k) * d;
-                        let v = (line[bit / 8] >> (8 - d - bit % 8)) as u32 & ((1 << d) - 1);
-                        if colour == 3 { v } else { v * 255 / ((1 << d) - 1) }
-                    }
-                }
-            };
-            for (x, p) in pixels.iter_mut().enumerate() {
-                let (r, g, b, a) = match colour {
-                    0 => { let v = sample(x, 0); (v, v, v, 255) }
-                    2 => (sample(x, 0), sample(x, 1), sample(x, 2), 255),
-                    3 => {
-                        let i = sample(x, 0) as usize;
-                        let c = palette.get(i * 3..i * 3 + 3).unwrap_or(&[0, 0, 0]);
-                        (c[0] as u32, c[1] as u32, c[2] as u32, alpha.get(i).copied().unwrap_or(255) as u32)
-                    }
-                    4 => { let v = sample(x, 0); (v, v, v, sample(x, 1)) }
-                    _ => (sample(x, 0), sample(x, 1), sample(x, 2), sample(x, 3)),
-                };
-                *p = blend(r, a, 16) | blend(g, a, 8) | blend(b, a, 0);
-            }
-            row(y, &pixels);
-            previous.copy_from_slice(line);
-            current.clear();
-            y += 1;
-        }
-        y < height
+    let png = Png::open(data, limit)?;
+    let blend = |c: u8, a: u8, shift: u32| ((c as u32 * a as u32 + ((under >> shift) & 0xFF) * (255 - a as u32)) / 255) << shift;
+    let mut pixels = vec![0u32; png.width];
+    png.rows(&mut |y, line| {
+        for (p, [r, g, b, a]) in pixels.iter_mut().zip(png.pixels(line)) { *p = blend(r, a, 16) | blend(g, a, 8) | blend(b, a, 0); }
+        row(y, &pixels);
     })?;
-    if let Some(error) = bad { return Err(error); }
-    if y < height { return Err("the picture's data ends early"); }
-    Ok((width, height))
+    Ok((png.width, png.height))
 }

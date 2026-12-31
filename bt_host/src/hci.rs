@@ -8,6 +8,7 @@ pub const SET_EVENT_MASK: u16 = 0x0C01;
 pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
 pub const READ_LOCAL_VERSION: u16 = 0x1001;
 pub const READ_BD_ADDR: u16 = 0x1009;
+pub const READ_LOCAL_NAME: u16 = 0x0C14;
 pub const INQUIRY: u16 = 0x0401;
 pub const LE_SET_EVENT_MASK: u16 = 0x2001;
 pub const LE_SET_SCAN_PARAMETERS: u16 = 0x200B;
@@ -142,6 +143,24 @@ impl Version {
         let w = |i: usize| u16::from_le_bytes([ret[i], ret[i + 1]]);
         Some(Self { hci: ret[1], hci_rev: w(2), lmp: ret[4], manufacturer: w(5), lmp_subver: w(7) })
     }
+}
+
+/// A version number's Core Specification (Assigned Numbers, 2.1), for the log.
+pub fn core_version(n: u8) -> &'static str {
+    const NAMES: [&str; 15] = ["1.0B", "1.1", "1.2", "2.0", "2.1", "3.0", "4.0", "4.1", "4.2", "5.0", "5.1", "5.2", "5.3", "5.4", "6.0"];
+    NAMES.get(n as usize).copied().unwrap_or("LATER")
+}
+
+/// A company identifier's name for the controllers met (Assigned Numbers, 7.1), for the log.
+pub fn manufacturer(id: u16) -> &'static str {
+    match id { 2 => "INTEL", 15 => "BROADCOM", 29 => "QUALCOMM", 70 => "MEDIATEK", 93 => "REALTEK", _ => "OTHER" }
+}
+
+/// Read Local Name's answer: the name up to its first NUL (248 bytes at most).
+pub fn local_name(ret: &[u8]) -> Option<&[u8]> {
+    if ret.len() < 2 || ret[0] != 0 { return None; }
+    let name = &ret[1..ret.len().min(249)];
+    Some(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
 }
 
 /// Read BD_ADDR's answer: the address as written, most significant byte first.

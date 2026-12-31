@@ -1,0 +1,26 @@
+/dts-v1/;
+
+/* Minimal identity for the timer experiment. The loader supplies the memory map. */
+/ {
+    model = "MIND RAM timer on Xiaomi Mi Max 3";
+    compatible = "qcom,sdm636-mtp", "qcom,sdm636", "qcom,mtp";
+    qcom,msm-id = <0x159 0>;
+    qcom,board-id = <32 0>;
+    qcom,pmic-id = <0x1001b 0x101011a 0 0>, <0x1001b 0x201011a 0 0>;
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    chosen {
+        bootargs = "";
+    };
+
+    memory {
+        device_type = "memory";
+        reg = <0 0 0 0>;
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+};

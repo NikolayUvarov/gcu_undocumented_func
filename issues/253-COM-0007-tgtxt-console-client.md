@@ -1,6 +1,6 @@
 # 253-COM-0007 — The MIND Core console Telegram Bot API client, `tgtxt`, `tests/telegram_bot_stub.py` and guides
 
-**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** `KRN` gate group registration for `tgtxt` (`ci_local.sh` / `ci.yml`); live maintainer bot exchange ([253](253-telegram-and-whatsapp-text-client.md), MC-12.1) · **Main task:** [253](253-telegram-and-whatsapp-text-client.md), stage 1 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20) · **Blocked by:** live maintainer bot exchange ([253](253-telegram-and-whatsapp-text-client.md), MC-12.1) · **Main task:** [253](253-telegram-and-whatsapp-text-client.md), stage 1 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -21,13 +21,14 @@ MIND Core needs a console Telegram Bot API client `tgtxt` ([253](253-telegram-an
 - [x] `tgtxt` builds cleanly in `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), leaving the working tree clean.
 - [x] `tgtxt --help` and `help tgtxt` state exit statuses, isolated parser usage (`MC-11.11`), and the Stage 1 Bot API non-E2EE disclaimer (`MC-12.3`).
 - [x] QEMU suite `tgtxt` passes on `x86_64` and `aarch64` against `tests/telegram_bot_stub.py`: raw argv `--token` refused (`MC-10.3`), ungranted host refused (`MC-11.6`), untrusted cert/pin refused, `setup` + `getMe`, `read` persisting `update_offset` and known `chats` across invocations (rendering Cyrillic UTF-8, `<U+1F600>` emoji code, photo placeholder and numbered inline button), HTTP 429 `retry_after` backoff on `send`, piped stdin `send`, `edit`, multipart `doc` upload and `get-file` download verified by SHA-256, long-polling `wait` woken by async update, and zero token leaks in logs.
-- [ ] `tgtxt` suite registered in `ci_local.sh` / `ci.yml` by `KRN` and tested against `api.telegram.org` with a live maintainer bot ([253](253-telegram-and-whatsapp-text-client.md), `MC-12.1`).
+- [x] `tgtxt` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
+- [ ] Tested against `api.telegram.org` with a live maintainer bot ([253](253-telegram-and-whatsapp-text-client.md), `MC-12.1`).
 
 ## Progress (2026-12-11)
 
 - Implemented `tgtxt/` (`tgtxt/src/{cli,main}.rs`, `tgtxt/Cargo.toml`, `tgtxt/Cargo.lock`, `tgtxt/.cargo/config.toml`, `tgtxt/linker.ld`), `tests/telegram_bot_stub.py`, `docs/communications/tgtxt.md` and `docs/communications/tgtxt_RU.md`, and wired `"tgtxt:tgtxt:tgtxt.elf"` into `02_build.sh`.
 - Verified `tests/telegram_host.rs` and QEMU `--suites tgtxt` on both `x86_64` and `aarch64` (`PASS: tgtxt`, isolated `parse` session, 429 retry, SHA-256 upload/download round-trip, 0 token leaks).
-- **Remaining:** `KRN` CI gate group registration and named live bot exchange (`MC-12.1`).
+- **Remaining:** named live bot exchange (`MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
 
 ## Related
 

@@ -1,6 +1,8 @@
 # 213 — An AMD Ryzen PC: the maintainer's Ryzen 9 5900HX machine
 
-**Type:** main task, porting · **Owner:** `PRT` (kernel session), with `KRN` and `DRV` · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** main task, porting · **Owner:** `PRT` (kernel session), with `KRN` and `DRV` · **Priority:** P1 · **Status:** parked — platform retired (2026-12-20, the maintainer: the Ryzen machine is no longer available) · **Blocked by:** — · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+
+> **Platform retired (2026-12-20).** At the maintainer's word («ryzen исключить надо из прогонов, той платформы у нас больше нет»), this Ryzen 9 5900HX machine is no longer available and is excluded from all future hardware and Effector runs. Evidence recorded on it through 2026-12-14 stands for those tested builds and configurations only (`MC-12.1`); open tasks that waited solely for a Ryzen hardware run move their remaining generic checks to QEMU/host models or other available x86 machines under [174](174-full-use-of-pc-hardware.md).
 
 ## Problem
 

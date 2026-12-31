@@ -87,3 +87,264 @@ The phone has no serial line. Its stock tree reserves `ramoops` (0xE0000000, 4 M
 **The way back to Android:** write the stock `boot.img` and `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM (MD5-checked from Xiaomi's CDN) to `boot_a` and `vendor_boot_a`. Nothing else is changed.
 
 U-Boot is GPL-2.0: see THIRD_PARTY.md. Evidence holds per configuration (MC-12.1): a QEMU run says nothing about the phone's SPMI arbiter, SD host or bootloader.
+
+## Updating an enrolled POCO through Effector (100005-MOB-0081)
+
+Use this path for a phone that already has the paired SD loader, a confirmed
+MIND A/B slot, a working Effector connection and the owner's maintenance,
+remote-update, log ring and update apply permissions. The command operates
+only on the enrolled MIND endpoint. Neither entering FASTBOOT nor writing
+boot_a is part of a slot update. Initial enrollment and replacing U-Boot
+are separate procedures.
+
+Prepare the signed stable ARM64 ZIP with `scripts/release.py bundle` from
+the phone build, keeping USB networking in init. First check that exact
+build with its slot verifier and trial/fallback tests. A Wi-Fi build also
+needs the phone's existing private radio provisioning. Never send that
+provisioning or an agent configuration in the ZIP. The test root keys are
+public and suitable only for the development bench.
+
+Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
+(A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
+The default action checks the bundle locally. Only --apply requests an upgrade.
+Keep the signed `timestamps/stable` from the preceding release in the
+publication tree alongside its key chain before running `release.publish`.
+An empty tree restarts the counter at 1, even with a new release number.
+When the updater's boot log reports a saved stable counter, the client
+rejects a lower one before sending the ZIP and again on the route recheck.
+The saved USB receipt can supply that boot line. A missing line leaves
+the handset to enforce its own counter. Offline checks have no phone log.
+
+Before uploading it compares the ZIP size with Effector's available_bytes.
+An unavailable counter or insufficient space stops the update before upload.
+The server may still refuse a concurrent write with HTTP 507. Inspect storage
+before retrying. This tool never deletes artifacts. Resuming a submitted
+operation needs no free space check and never uploads the bundle again.
+
+```sh
+tool=tools/jr510_uboot/effector_update.py
+python3 -B "$tool" "$BUNDLE" --version "$VERSION"
+python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
+  --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
+```
+
+To check an enrolled phone before building the next release, omit the ZIP.
+Supply the proposed version, the current slot and a path. The command
+requests a fresh ring through Effector, without uploading a bundle or
+submitting an update. It does not reserve a route or check future storage.
+
+```sh
+python3 -B "$tool" --preflight --via usb --version "$VERSION" \
+  --agent "$POCO_AGENT" --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT"
+```
+
+With either explicit path, the tool checks the boot, route and source slot
+again after upload, even if every heartbeat arrived. A lost lease, disabled
+card or changed link invalidates earlier route evidence. A new selection
+must follow the recovery. A refusal after upload leaves the artifact on
+the server. No update request follows that refusal.
+
+If the source ring fails with `io` or `journal`, the tool requests one
+health check on the same idle boot. It can name the failed journal step
+without copying the agent's status text. For example,
+`REWRITE/OpenNew/NotFound` and `REWRITE/OpenNew/Io` differ in the
+reported error. `RECOVERY/Journal(Conflict)` means that the previous
+history did not match. Preserve both histories and inspect locally.
+A diagnostic is never permission to resume an upload. Even a healthy answer leaves
+the failed check unresolved. The tool never restarts the phone to recover.
+
+After a verified upload with `--via wifi`, an idle handset can miss a
+heartbeat. The tool allows 75 seconds for a readiness check, polling at
+three-second intervals. After a delay it rechecks the route and confirmed
+slot from a fresh journal on the same boot. A busy agent, active operation,
+changed boot or invalid journal stops submission. This never repeats the
+upload or the update request.
+
+For a wired trial keep the paired USB Ethernet relay supervised across
+disconnect and USB enumeration. On WSL reattach the selected port after
+the reboot and verify the MIND product and the enrolled serial before
+opening the new tty. The verified cable path still needs the PC's connection
+to the Effector server. For a wireless run first check that the same agent
+answers with the cable unplugged. The server's HTTPS label alone cannot
+identify the handset interface.
+
+The old agent can miss heartbeats while writing the inactive slot. Track
+the operation until its reply after reboot. If the operator client stops,
+use the same arguments, including the original slot, with
+`--resume OPERATION_ID` in place of `--apply`. If necessary recover
+the ID from the server's operation list. Resume reads the existing result
+and requests a fresh ring log. It cannot install a second time. A missing
+boot record leaves verification incomplete. Inspect the journal before
+considering another update. The trial heartbeat deadline on the enrolled
+bench is 600 seconds.
+
+After `--apply` or `--resume` confirms a trial, keep the ID printed as
+`Confirmed boot ring operation` in the private bench log. It refers to
+the collection after the reboot. The update operation ID printed by
+`Following` is used only to resume tracking that update.
+
+If the initial slot messages have rolled out of the live ring during a long
+USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb` or
+`--preflight --via usb`. Give the
+completed Effector ring collection from the same confirmed trial boot.
+The tool checks both artifacts against their server receipts, matches the
+persistent boot ID to the endpoint, and requires the preceding version,
+confirmation and fallback. A fresh USB link-up and card 0 selection must
+both appear in the current ring. No previous route is carried forward.
+A changed boot ID, a conflicting slot record or a missing artifact stops
+the operation. Wi-Fi and post-update confirmation still require live evidence.
+
+### Keep the cable connected across a POCO update
+
+On a Linux host with libslirp 4.7 and zlib development files, run this
+once in a private directory. Use an unprivileged account that can open
+the phone's ACM port. The serial file contains the paired USB serial on
+one line. Keep it outside the checkout.
+
+```sh
+src=tools/jr510_uboot
+cc -std=c11 -O2 "$src/usb-net.c" $(pkg-config --cflags --libs slirp zlib) -o "$PRIVATE/poco-net"
+python3 -B "$src/sd_relay.py" "$PRIVATE/poco-net" 0 < "$PRIVATE/serial"
+```
+
+On WSL, add `--wsl-busid "$BUSID"` to the Python command for the
+previously shared USB port. The helper uses `usbipd.exe state` and
+requests attachment only for the specified port and Windows device ID
+including the serial. It never shares a port or detaches another client.
+Before starting the relay it checks the exact Linux serial and the MIND
+product name as well as the vendor and product IDs. FASTBOOT may have
+the same numeric IDs. It is never used for the Ethernet relay.
+
+Leave this process in the foreground while running the updater in
+another terminal. The relay forwards DHCP, gateway ARP and HTTPS to the
+bench server's fixed address. TLS terminates on the phone. No API key
+is needed by the relay. A zero duration keeps the current session alive.
+After disconnect the supervisor waits up to 120 seconds for a matching
+phone (145 with WSL reattachment). Five consecutive failed or short
+runs stop retries. A relay exiting successfully after at least 60 seconds
+resets this counter. That threshold measures local process lifetime only.
+The requested session deadline and device identity checks still apply.
+After a long absence restart it, then resume the existing server
+operation if still pending. Only one relay should own the port.
+
+For a Windows-owned COM port under WSL use the same unprivileged
+binary with the following supervisor. Set `BUS` to the physical
+bus ID reported for the paired phone by `usbipd.exe state`.
+
+```sh
+python3 -IB "$src/windows_relay.py" "$PRIVATE/poco-net" "$BUS" < "$PRIVATE/serial"
+```
+
+Keep `windows_acm.ps1` beside the Python entry point. Windows must
+own the device. The script checks the enrolled serial, bus, USB
+VID/PID and the Windows port. It does not bind a device or request
+elevation. The filter's `--local-stream` argument is internal to
+this supervisor and requires a connected Unix stream on stdin.
+A timeout cannot establish a new connection. Three consecutive
+unavailable inventories end the active bridge. A confirmed loss
+ends it immediately and a different identity stops the supervisor.
+Five short sessions or 120 seconds without a match stop retries.
+
+### Check which path carried the trial
+
+Add `--via usb` or `--via wifi` to the updater command and keep the same
+option when resuming. Without the option the command verifies the
+installation only. Selecting a path checks observations. It does not
+change the interface or choose a network. In normal use leave the
+USB relay connected.
+
+For an isolated wireless trial prepare the station and its saved network
+on the handset first. Check that the same endpoint answers without the
+cable, then leave the relay detached through confirmation. The Wi-Fi
+check rejects a panel-only or passive package. It requires the station's
+peer and key confirmations, a DHCP lease with a gateway, default card 2
+and an inactive USB link. A USB connection or other default card during
+the trial invalidates the wireless result. Both modes check the route
+before upload, at the trial heartbeat and at the end of the fresh ring.
+Resume cannot reconstruct the original pre-upload check. The log does
+not identify every individual packet. Missing evidence leaves the path
+unverified, even after a successful installation. Never submit again
+just to recover a missing observation.
+
+### Independent POCO receiver record
+
+Use `python3 -B tools/jr510_uboot/poco_power.py RECORD --firmware BUILD --board UNIT`
+to check an offline observation from one board and firmware build. The
+tool has no radio access. It cannot validate the source of readings,
+authorise sending, install a record, or open the driver's transmit path.
+Use only with explicit owner approval for the separate physical trial.
+
+Keep the private JSON record outside the repository. Use these fields.
+
+| Key | Value |
+| --- | --- |
+| date | Measurement day as YYYY-MM-DD |
+| firmware, board, receiver | Local labels, no user or radio addresses |
+| distance_cm | Positive integer, fixed placement for the whole measurement |
+| country, mhz | UZ and 2447 |
+| samples | Object keyed by the strings 5 and 2 for the two dBm caps |
+
+Each entry in samples contains `pdev_half_dbm`, `vdev_dbm`,
+`start_dbm`, `stats_half_dbm` and `rssi_dbm`. Use observed values.
+Use whole dBm for the VDEV setter and START, half dBm for the PDEV setter
+and statistic. The old `vdev_half_dbm` record is refused. Take new readings
+using the actual command units. Both series must track their exact caps. The RSSI
+array contains one integer dBm value per distinct test frame, 50 per
+cap. Never pad an incomplete series. Use the same receiver and fixed
+antenna geometry throughout. Record no packet payloads or addresses.
+A drop of 1.5 through 4.5 dB in the median at the lower cap returns 0,
+an out-of-tolerance difference 1 and invalid input 2. An RSSI difference
+does not establish the absolute radiated power.
+
+### Preserve the POCO link transitions across log rollover (100005-MOB-0045)
+
+With the USB relay active, run a bounded foreground observation on one boot.
+
+```sh
+python3 -B tools/jr510_uboot/poco_link.py "$PRIVATE_DIR/links.jsonl" \
+  --agent "$POCO_AGENT" --key "$API_KEY_FILE" --count 4 --interval 900
+```
+
+The enrolled agent must be ready and idle. This submits normal ring
+collections to Effector, so the server receives each full ring. Only the
+hash, covered milliseconds, overlap, gap flag and a fixed vocabulary of
+events and counts are saved locally. A gap means the earliest missing
+event cannot be dated. Records from two different boots must stay separate.
+The observer neither alters USB priority nor sends an update. It cannot
+establish the path of a given TCP session or authorize a trial.
+
+The observer keeps the combined send count when replaying A122 or B123
+evidence. With 100005-NET-0132 it records taken, refused, unanswered and
+link-down sends separately. A card2-minute row covers the last minute.
+A card2-lease-ended row covers the lifetime of the lease and includes
+the elapsed seconds and link state. It omits the address. Do not add
+overlapping counts or infer whether the server revoked the lease.
+
+For 100005-MOB-0045 each observation also counts new Effector link
+failures by direction in `effector_failures`. An `effector-failure`
+event retains only its time, direction and a known cause. This covers
+all routes. Compare with the default route events separately. Add
+counts only over continuous coverage. A gap leaves the totals unknown.
+The `wcn-minute` rows report radio outcomes and the `card2-tcp-repeat`
+rows report repeated TCP segments and the sum of idle milliseconds.
+The producers have independent minute boundaries. A radio frame with
+no observed ACK cannot establish packet loss at the peer.
+
+
+## POCO C40 USB ID on the development host
+
+Use [poco_otg.py](poco_otg.py) with Python 3, `fdtget` and `fdtoverlay`
+from device-tree-compiler. Use the comma-separated overlay indices alone,
+without any other boot arguments. The example replays the 12 December
+probe on the owner's RGFRUXM images.
+
+```sh
+python3 -B tools/jr510_uboot/poco_otg.py board "$ROM/images" 6,14,17
+python3 -B tools/jr510_uboot/poco_otg.py monitor "$PRIVATE_DIR/passive.txt"
+python3 -B tools/jr510_uboot/poco_otg.py observer "$PRIVATE_DIR/ring.log" --boot "$BOOT_ID"
+```
+
+The board check verifies both image hashes and applies all three overlays
+in a temporary directory. It reports how the stock PHY and charger manager
+refer to the ID input. No check switches the port or supplies power.
+For the monitor input and limits see [the board note](../../docs/boards/poco-c40-usb-id.md).

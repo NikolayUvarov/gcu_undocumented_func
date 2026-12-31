@@ -1,0 +1,43 @@
+# 310-DEV-0019 — `mbuildd` names the block store's layout in the manifests it signs — done
+
+**Type:** feature · **Owner:** DEV · **Priority:** P0 · **Status:** done (2026-12-28) · **Blocked by:** none · **Roadmap:** §4 (351), §7 (650) · **Constitution:** MC-9.3, MC-12.4
+
+## Problem
+
+From [310-UPD-0066](../issues/310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md) on (for [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md), `MC-9.3`, `MC-12.4`), every signed boot manifest names the block store layout (`store <n>`) read by that build's programs, extracted from `pub const LAYOUT: u16 = <n>;` in `blockstore/src/store.rs`. The updater refuses any unattended apply when the staged manifest names a different layout or omits the `store <n>` line.
+
+`tools/mbuildd` ([650-DEV-0014](650-DEV-0014-remote-target-build-and-trial-update.done)) signs its own `MIND-MANIFEST 1` files in `tools/mbuildd/src/release_sign.rs` (`sign_volume` and `publish_volume`) and did not emit `store <n>`. Once `310-UPD-0066` lands, manifests signed by `mbuildd` without `store <n>` would be treated as a layout change by `updater`. Because today's bootloader and `libmind::release::Manifest` already accept up to 8 printable-ASCII `key value` header lines (and `mbuildd` emitted 6 before, 7 with `store <n>`), `mbuildd` can emit `store <n>` and land on `main` ahead of `310-UPD-0066`.
+
+## Plan
+
+1. Add `read_store_layout(work_dir: &Path) -> Result<u16, String>` in `tools/mbuildd/src/release_sign.rs` to read `blockstore/src/store.rs` from the built tree and extract `<n>` from `pub const LAYOUT: u16 = <n>;` (ignoring trailing whitespace and line comments, and failing the build if the file or declaration is missing, malformed, overflowing `u16`, or conflicting).
+2. Update `sign_volume` and `publish_volume` in `tools/mbuildd/src/release_sign.rs` to take `store_layout: u16` and emit `store <store_layout>` immediately after `version <version>` and before the `file ` lines.
+3. Call `read_store_layout(&work_dir)?` in `tools/mbuildd/src/builder.rs` (`execute_job`) and pass `store_layout` to `publish_volume`.
+4. Add unit and integration tests in `tools/mbuildd/tests/mbuildd_server.rs`, update `mbuild_check` in `tests/qemu_smoke.py` and the bilingual `mbuild` guides ([docs/tools/mbuild.md](../docs/tools/mbuild.md), [docs/tools/mbuild_RU.md](../docs/tools/mbuild_RU.md)), and verify host tests plus QEMU `--suites mbuild` via Effector.
+
+## Acceptance criteria
+
+- [x] `read_store_layout` returns `Ok(4)` on the repository root and returns `Err` when `blockstore/src/store.rs` is missing or lacks a valid `pub const LAYOUT: u16 = <n>;` declaration (never producing a manifest without `store <n>`).
+- [x] `sign_volume` and `publish_volume` emit `store <n>` immediately after `version <version>` and before the first `file ` line, with `MANIFEST.SIG` verifying over the exact manifest bytes and `scripts/release.py check` passing.
+- [x] `cargo test --manifest-path tools/mbuildd/Cargo.toml` passes on the host, and QEMU `mbuild_check` (`--suites mbuild`) builds via `mbuildd`, publishes the `store 4` manifest, and applies and confirms the trial slot cleanly.
+
+## Resolution
+
+- **Manifest store-layout extraction & signing (`tools/mbuildd/src/release_sign.rs`, `tools/mbuildd/src/builder.rs`, commit `f8e748a490eb3e7e0842a73213240a9f11117d88`):**
+  - Added `pub fn read_store_layout(work_dir: &Path) -> Result<u16, String>` reading `blockstore/src/store.rs` (rejecting symlinks along `blockstore/src/store.rs` per `MC-11.5`), extracting `<n>` from `pub const LAYOUT: u16 = <n>;` while ignoring trailing whitespace and `//` line comments, and returning `Err` on missing files, missing declarations, non-decimal/malformed values, `u16` overflow, or conflicting declarations.
+  - Updated `sign_volume` and `publish_volume` to accept `store_layout: u16` and write `store <store_layout>` immediately after `version <version>` (7 header lines total, matching `scripts/sign_manifest.py` in `310-UPD-0066`).
+  - Wired `let store_layout = read_store_layout(&work_dir)?;` into `execute_job` in `tools/mbuildd/src/builder.rs` before `publish_volume`.
+- **Tests & Documentation (`tools/mbuildd/tests/mbuildd_server.rs`, `tests/qemu_smoke.py`, [docs/tools/mbuild.md](../docs/tools/mbuild.md), [docs/tools/mbuild_RU.md](../docs/tools/mbuild_RU.md)):**
+  - Added unit and end-to-end HTTPS tests covering `read_store_layout` on the real repository root (`Ok(4)`) and negative cases, `sign_volume`/`publish_volume` `store 4` header placement + strict Ed25519 `MANIFEST.SIG` + `scripts/release.py check` verification, and job failure when `blockstore/src/store.rs` is deleted from the built tree.
+  - Updated `mbuild_check` in `tests/qemu_smoke.py` to seed `blockstore/src/store.rs` in its test repository from the real `LAYOUT` constant and assert `version 6` followed by `store 4` in `releases/6/<arch>/MANIFEST`.
+  - Updated bilingual guides [docs/tools/mbuild.md](../docs/tools/mbuild.md) and [docs/tools/mbuild_RU.md](../docs/tools/mbuild_RU.md) to version 1.1.
+- **Verification evidence (`MC-12.1`, `MC-12.2`):**
+  - Local `LEG9` host run: `cargo test --manifest-path tools/mbuildd/Cargo.toml` (6/6 passed in 0.44 s), `tests/request_note_host.rs` (6/6), `tests/mbuild_host.rs` (4/4), `tests/manifest_test.py` (8/8).
+  - Remote `acc-1` (`acc-1_e9f12f8b0550`) through Effector (Ubuntu 22.04, QEMU 8.2.2 from qemu.org, OVMF/AAVMF 2022.02, TCG) on commit `f8e748a490eb3e7e0842a73213240a9f11117d88`:
+    - `mbuildd` Cargo tests (6/6), `tests/mbuild_host.rs` (4/4), `tests/request_note_host.rs` (6/6): **PASS** (`50 s`);
+    - `scripts/ci_local.sh --only host --group "=build (x86)"` (`2631 s`) + `x86_64` QEMU `tests/qemu_smoke.py --suites mbuild`: **PASS** (`2730 s` total);
+    - `ARCH=aarch64 ./02_build.sh` + `scripts/mind_idl.py --check` + `aarch64` QEMU `tests/qemu_smoke.py --arch aarch64 --suites mbuild`: **PASS** (`2176 s` total).
+
+## Related
+
+[310-UPD-0066](../issues/310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md), [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md), [650-DEV-0014](650-DEV-0014-remote-target-build-and-trial-update.done), [351](../issues/351-self-update.md), [650](../issues/650-building-on-the-target.md).

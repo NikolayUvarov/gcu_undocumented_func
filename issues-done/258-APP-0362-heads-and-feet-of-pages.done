@@ -1,0 +1,60 @@
+# 258-APP-0362 — Heads and feet of pages in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](258-wysiwyg-document-editor.done), whose plan has the page laid out as it will look. A letter's address at the top, a report's name and its page numbers are parts of that look.
+
+## Problem
+
+A page of `write` has its number in the middle of the lower margin, and nothing else can stand in a margin. What a file of another program has there stays in the file and is not shown; `write` says so when it opens it. Of 1973 real `.docx` files 294 have words in the heads or feet of their pages, 174 the page's number and 52 a picture; of 362 `.odt` files 46 have words there. Lists of contents, the other thing the pages do not show, are in 46 and 8.
+
+## Plan
+
+- A document has a head and a foot for its pages: paragraphs like the others, with tab stops, pictures and tables, that stand in the margin above or below the text of each page. The first page and those of even numbers may have their own.
+- Among their words may stand the page's number and how many pages there are.
+- They are edited in both views: on the pages where they stand, in the text view after the notes. The steps back, the search, the spelling and the recorded changes are those of the rest of the text.
+- A head that is higher than its margin moves the text down. How far the head and the foot are from the sheet's edge is said with the paper.
+- **This part:** the document, its Markdown file, the pages on the screen and the PDF. `.docx` and `.odt` files, which have them in parts of their own, are the next two parts; until then they stay in those files as they are, and `write` says what a copy will not have.
+
+## Acceptance criteria
+
+- What is set is on every page it is for, and on no other: checked in random documents, with the numbers.
+- A Markdown file with heads and feet is read back as it was written; without them nothing changes in a file or in its PDF.
+- QEMU: a head and a foot typed on the page, the page's number in it, another first page, saved and opened again, and a PDF.
+
+## Resolution
+
+**For the user:** the menu Insert has "Head of the pages" and "Foot of the pages", which lead to those of the page the cursor is on and make them if there are none, "The page's number" and "How many pages there are", and "Heads and feet: which pages, where", which gives the first page and the even ones their own and says how far they stand from the paper's edges. A press on one leads into it. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/ends.rs` (new): a head or a foot is a stretch of paragraphs with a container of its own, as a note is, for all pages, the first or the even ones. So all that is done to paragraphs is done to them: the steps back, the search, the spelling, recorded changes, tables and pictures.
+- `write/src/pages/margins.rs` (new): how high each is, what it takes from the text's room if it is higher than its margin, and what of them a page has. The numbers are put among the words as the page is laid out; how many pages there are is "…" on the screen until they are counted, and a PDF counts them first.
+- **In a Markdown file** they are notes of certain names (`[^page-head]: …`) and `[#]{.page-number}`, in a text of `write`'s own format only; the distances are `ends=` in its first lines ([docs/write/format.md](../docs/write/format.md)). A note of such a name in a text of another program stays a note.
+- **Each page's number in the middle of its lower margin** stays where a page has no foot and none of its heads and feet says it.
+- **Faults found on the way and mended,** all older than this task: in an `.odt` file with recorded changes that was saved twice, a list tied across a change could go on from itself, and its numbers were others; and a file that had to be written anew as a whole could lose the end of a change ([knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md)).
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_ends.rs`** (new, in `write_screen_host`): random documents with heads and feet on the pages of the screen, 3000 rounds. Each page has what it is to have, with its number and the count, in its margins and nowhere else; and what is typed in one is on its pages at once.
+- **Random documents have heads, feet and numbers of pages now** in all the tests of `write`, and random keys and changes make them, take them off and move them: 40 000 rounds of changes with their steps back, 20 000 documents through Markdown, 9000 rounds of changes whose pages are those made anew, 6000 PDF files whose words are read back, 10 000 documents through `.docx` and `.odt` each (which leave them out and say so), 2000 rounds of keys. They found two faults, a cursor that stood in a head that was gone, and those of `.odt` above.
+- **Files without heads and feet are as before:** the PDF files of 2008 Markdown, 362 `.odt` and 1972 of 1973 `.docx` files are the same byte for byte as those of the program before. The one that is not (1463) has lines with tabs that [258-APP-0361](258-APP-0361-tab-stops.done) mended last.
+- **QEMU** (TCG, 4 CPUs): `write_ends_check` (new, in the `edit` suite), `write_check` and the other seventeen checks of `write` pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+The seventeen host tests that this touches, as CI compiles them, pass at the same commit (2026-12-27).
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+
+- `.docx` and `.odt` files keep their heads and feet as they are, and they are not shown yet. A copy as such a file or as a web page is without them, and `write` says so before it makes one. The next two parts are about these files.
+- A head or a foot is as high as two fifths of the paper at the most. What goes beyond, or a row of a table in it that is higher, is not seen.
+- What is made with the menu is not recorded as a change, and that is told. What is typed in a head is.
+- They have no notes and no comments.
+
+**Correction (2026-12-27):** the message of commit `1365e52d4` cites MC-9.1 and MC-9.4 by mistake; those are about boot and rollback. The clauses this task serves are the ones in its header above.
+
+## Related
+
+- [docs/write/pages.md](../docs/write/pages.md), [docs/write/format.md](../docs/write/format.md), [docs/tools/README.md](../docs/tools/README.md)

@@ -96,4 +96,4 @@ Done (2026-11-20). The fix is October's (the progress of 2026-10-13); DRV's runs
 - **The maintainer at the machine** (2026-11-19/20): the shell's screen is seen.
 - **The QEMU display suite** passes on its three adapters in every gate.
 
-For that machine and build only (MC-12.1). Of the two monitors connected, the second stays empty. That is DRV's [213-DRV-0074](../issues/213-DRV-0074-the-ryzens-second-monitor.md), and [213-KRN-0262](../issues/213-KRN-0262-the-loaders-lines-in-the-system-log.md)'s lines will say how many outputs the firmware gives.
+For that machine and build only (MC-12.1). Of the two monitors connected, the second stays empty. That is DRV's [213-DRV-0074](213-DRV-0074-the-ryzens-second-monitor.done), and [213-KRN-0262](../issues/213-KRN-0262-the-loaders-lines-in-the-system-log.md)'s lines will say how many outputs the firmware gives.

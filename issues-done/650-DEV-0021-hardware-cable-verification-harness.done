@@ -1,0 +1,41 @@
+# 650-DEV-0021 — Zero-side-effect `effector485` hardware verification harness for `mgit`, `msg` + `msgd`, and `mast` — done
+
+**Type:** hardware verification harness & host suite (`scripts/hardware/verify_dev_com_cable.py`, `tests/hardware_cable_harness_host.rs`) · **Owner:** `DEV` & `COM` (`agy/650-DEV-0001-mbp-hardware-verify`) · **Priority:** P1 · **Status:** done (2026-12-29) · **Blocked by:** — · **Main task:** [650](../issues/650-building-on-the-target.md) stage 1, [950](../issues/950-our-own-micro-messenger.md), [254](../issues/254-mastodon-text-client.md) · **Constitution:** MC-3.1, MC-6.6, MC-10.2, MC-10.3, MC-11.6, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+Three completed `DEV` and `COM` target programs remain open solely on their bare-metal `MC-12.1` execution checks (`un-rizen_2a8b108d5593` was decommissioned on 2026-12-20, [docs/effector.md](../docs/effector.md) v1.6):
+
+1. **[650-DEV-0001](650-DEV-0001-mini-git.done) (`mgit`):** shallow HTTPS Smart Git clone and Git blob SHA-1 verification on real hardware against the public repository;
+2. **[950-COM-0003](950-COM-0003-msg-console-client.done) (`msg` + `tools/msgd`):** `mmp/2` E2EE message + `<= 256 KiB` file exchange over TLS 1.3 with `[delivered]`/`[read]` marks and zero plaintext on `msgd`;
+3. **[254-COM-0013](../issues/254-COM-0013-mast-client.md) (`mast`):** read-only live Mastodon test-account verification.
+
+On `2026-12-29` (`05:09–05:10 UTC`), live read-only Effector inspection of MacBook Pro A1398 `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`) confirmed that the machine is online and healthy on release `202612130732` (source commit `e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A confirmed, uptime `1,371,223 s`, 39 services running, `mgit.elf`, `msg.elf`, `msgd.elf` and `mast.elf` all present in the booted release), while over HTTPS Effector arbitrary shell commands are denied by `MC-3.1` design ([docs/effector.md](../docs/effector.md) §1.4) and no local `effector485` RS-485 daemon is currently attached on `LEG9` (`127.0.0.1:8485` offline). Per [docs/link/effector485.md](../docs/link/effector485.md) (*"Local, by design: A session elsewhere that needs a run on the cable asks the `LNK` track on `internal-dev-messages`"*), `LNK` (or the maintainer when the cable is attached) needs a single self-contained, zero-side-effect harness script to execute the checks and emit an `MC-12.1` evidence report.
+
+## Plan
+
+1. **Harness `scripts/hardware/verify_dev_com_cable.py` (Python 3 stdlib only):**
+   - Bypass ambient `HTTP(S)_PROXY` for local/LAN `effector485` calls, verify the target endpoint is online in `link` mode and idle, acquire an `effector485` terminal reservation (`POST /api/v1/terminal-reservations`, renewed automatically, never printing the PIN `MC-10.3`), and release it unconditionally in `finally:`.
+   - Query `hello`, `log` (`from=0`), and read-only `shell` diagnostics (`free`, `ip`, `netpolicy`) to capture configuration, `ram:` free bytes, and booted release/commit (`MC-12.1`).
+   - Support both `"MIND Core link"` (switching to Console 2 via `ctrl-alt-f2` so Console 1's `wm` stays untouched, staging `.msh` wrappers in `data/link/_dev_com_hw/`, answering `mgit` runtime `socket::ask` questions with `key names=o` `Choice::Once` so `system/netpolicy/netpolicy.txt` is never written on disk, cleaning up `ram:` / `data/link/` trees, and restoring Console 1 via `ctrl-alt-f1`) and `"mindlink serve"` (`--run`).
+   - Run `650-DEV-0001` (`mgit clone --depth 1` + `mgit verify` + full checkout deletion), optional `950-COM-0003` (`tools/msgd` on an ephemeral TLS 1.3 SAN certificate + SPKI pin, `mmp/2` E2EE text + `12,345`-byte `<= 256 KiB` file exchange, `[delivered]`/`[read]` marks, saved-file SHA-256 verification, and full-directory zero-plaintext scan of `msgd`'s store and `audit.log`), and optional `254-COM-0013` (`mast login --token-file` with immediate token file deletion, read-only `me` + `timeline local --limit 3`, and `logout` `/oauth/revoke`).
+2. **Automated host suite `tests/hardware_cable_harness_host.rs` (auto-discovered by `scripts/host_tests.sh`):**
+   - Test end-to-end execution against real `effector485 daemon` + `mindlink pty serve --run`, `tests/git_smart_stub.py`, real `tools/msgd` + `mmp/2` E2EE client, and `tests/mastodon_stub.py`.
+   - Test the bare-metal `"MIND Core link"` Console-2 + `Choice::Once` (`'o'`) flow-question state machine, `--mgit-dest auto` selection (`8 MiB` `ram:` -> `data/link/mgit_hw`), secret/PIN redaction, scratch cleanup, and Console-1 + lease restoration.
+3. **Issue & `LNK/` handoff updates:**
+   - Record the live `2026-12-29` `mind_353abc18de2dbd0e` observations and exact cable command lines in [650-DEV-0001](650-DEV-0001-mini-git.done) and [950-COM-0003](950-COM-0003-msg-console-client.done), keeping both issues open per `MC-12.1` and `MC-12.3` until the physical cable run completes.
+
+## Acceptance criteria
+
+- [x] `scripts/hardware/verify_dev_com_cable.py` reserves and releases the `effector485` lease cleanly, leaves zero persistent files or policy edits on the target, redacts OAuth/invite tokens and reservation PINs (`MC-10.3`), and emits a deterministic JSON `MC-12.1` evidence report with SHA-256 digests.
+- [x] `tests/hardware_cable_harness_host.rs` compiles cleanly with `#![deny(warnings)]` and passes both the real `effector485` + `mindlink serve --run` + `tools/msgd` TLS 1.3 E2EE integration test and the `"MIND Core link"` Console-2 + `Choice::Once` state-machine test locally and under `scripts/host_tests.sh`.
+- [x] [650-DEV-0001](650-DEV-0001-mini-git.done) and [950-COM-0003](950-COM-0003-msg-console-client.done) stay open honestly (`MC-12.1`, `MC-12.3`) with the `2026-12-29` `mind_353abc18de2dbd0e` Effector evidence and exact `verify_dev_com_cable.py` instructions recorded.
+
+## Resolution
+
+- Added `scripts/hardware/verify_dev_com_cable.py` and `tests/hardware_cable_harness_host.rs` (auto-run by `scripts/host_tests.sh --part files` without modifying `KRN`-owned CI scripts).
+- Recorded live `2026-12-29` native Effector `health_check` (`20261229050955.409728301_003243`, `"healthy: up 1371223 s, 39 services running"`) and `collect_logs` `ring` (`20261229051008.093120117_003244`, `ring.log` `358,022` B, SHA-256 `3b4a08b16214414730311199a3fda9c5741645d205a067283afbaed77ec1bb45`) observations on `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`, MacBook Pro A1398, booted release `202612130732` at `e1dca78729d1`) in [650-DEV-0001](650-DEV-0001-mini-git.done) and [950-COM-0003](950-COM-0003-msg-console-client.done), noting `ram:` (`8,306,176` B) vs `boot` (`/`, `433,045,504` B free) and `e1dca78729d1` `mgit.elf`'s `48 MiB` `PackStore` bound so the cable run succeeds without rebooting the machine.
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [950](../issues/950-our-own-micro-messenger.md), [950-COM-0003](950-COM-0003-msg-console-client.done), [950-COM-0014](950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](950-COM-0016-mmp2-e2ee-small-files.done), [254-COM-0013](../issues/254-COM-0013-mast-client.md), [docs/link/effector485.md](../docs/link/effector485.md).

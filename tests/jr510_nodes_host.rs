@@ -272,3 +272,80 @@ fn the_dwc2_is_halted_by_its_soft_reset_and_a_gated_one_never_written() {
     assert_eq!(halted(0x4F54_330A, None), (false, vec![(0x10, 1)]), "a reset that never ends");
     for gated in [0, u32::MAX, 0x5533_330A] { assert_eq!(halted(gated, Some(0)), (false, vec![]), "{:08X}", gated); }
 }
+
+#[path = "../common/jr510_gauge.rs"] mod gauge;
+
+fn gauge_tree(root: &str, count: usize, status: &str, speed: u32, line: u32) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", root).cells("#address-cells", &[2]).cells("#size-cells", &[2]).cells("interrupt-parent", &[1]);
+    w.begin("interrupt-controller@30800000").text("compatible", "arm,gic-v3")
+        .prop("interrupt-controller", &[]).cells("#interrupt-cells", &[3]).cells("phandle", &[1])
+        .cells("reg", &[0,0x30800000,0,0x10000, 0,0x30840000,0,0x100000]).end();
+    for _ in 0..count {
+        w.begin("i2c@30706000").text("compatible", "jlq,jr510-i2c6").text("status", status).prop("mind,clock-ready", &[])
+            .cells("reg", &[0,0x30706000,0,0x1000]).cells("interrupts", &[0,line,4]).cells("clock-frequency", &[speed]).end();
+    }
+    w.end(); w.finish()
+}
+
+fn gauge_table(tree: &fdt::Tree) -> nodes::Nodes {
+    let mut table = nodes::Nodes::new();
+    fdt::devices(tree, |d| {
+        table.add(d.compatible, if d.more { abi::NODE_MORE } else { 0 }, &d.regs[..d.reg_count], &d.lines[..d.line_count]);
+    });
+    table
+}
+
+#[test]
+fn gauge_detects_only_the_enrolled_bus_on_frost() {
+    for (board, count, state, expected) in [
+        (ROOT, 1, "okay", Some(0)), (ROOT, 0, "okay", None),
+        (ROOT, 1, "disabled", None), ("jlq,jr510", 1, "okay", None),
+    ] {
+        let blob = gauge_tree(board, count, state, 100_000, 54);
+        let t = fdt::Tree::open(&blob).unwrap();
+        assert_eq!(gauge::discover(&t, gauge_table(&t).as_bytes()), Ok(expected));
+    }
+}
+
+#[test]
+fn gauge_rejects_ambiguous_or_inconsistent_handoffs() {
+    for (count, status, speed, irq) in [(2,"okay",100_000,54), (1,"ok",100_000,54), (1,"okay",400_000,54), (1,"okay",100_000,36)] {
+        let blob = gauge_tree(ROOT, count, status, speed, irq);
+        let t = fdt::Tree::open(&blob).unwrap();
+        assert!(gauge::discover(&t, gauge_table(&t).as_bytes()).is_err());
+    }
+    let blob = gauge_tree(ROOT, 1, "okay", 100_000, 54);
+    let t = fdt::Tree::open(&blob).unwrap();
+    for (addr, line, flags) in [(0x30706000,54,abi::NODE_MORE), (0x30706000,54,abi::NODE_CONSOLE),
+                              (0x30706000,36,0), (0x34100000,54,0), (0x34458000,54,0)] {
+        let mut table = nodes::Nodes::new();
+        table.add(b"jlq,jr510-i2c6", flags, &[(addr,4096)], &[line]);
+        assert!(gauge::discover(&t, table.as_bytes()).is_err());
+    }
+    assert!(gauge::discover(&t, &[]).is_err());
+    assert!(gauge::discover(&t, nodes::Nodes::new().as_bytes()).is_err());
+}
+
+#[test]
+fn gauge_rejects_a_shared_page_shared_irq_and_incomplete_platform_table() {
+    let blob = gauge_tree(ROOT, 1, "okay", 100_000, 54);
+    let t = fdt::Tree::open(&blob).unwrap();
+    for (addr, irq) in [(0x30705fff, 53), (0x30706fff, 53), (0x30707000, 54)] {
+        let mut table = gauge_table(&t);
+        table.add(b"other", 0, &[(addr, 2)], &[irq]);
+        assert!(gauge::discover(&t, table.as_bytes()).is_err());
+    }
+    let mut table = gauge_table(&t);
+    for _ in 0..abi::PLATFORM_NODES_MAX { table.add(b"other", 0, &[(0x30707000, 4)], &[]); }
+    assert!(gauge::discover(&t, table.as_bytes()).is_err());
+}
+
+#[test]
+fn gauge_requires_the_loader_clock_witness() {
+    let mut blob = gauge_tree(ROOT, 1, "okay", 100_000, 54);
+    let start = blob.windows(16).position(|s| s == b"mind,clock-ready").unwrap();
+    blob[start] = b'x';
+    let t = fdt::Tree::open(&blob).unwrap();
+    assert!(gauge::discover(&t, gauge_table(&t).as_bytes()).is_err());
+}

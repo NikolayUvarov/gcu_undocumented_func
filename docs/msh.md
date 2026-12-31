@@ -111,14 +111,14 @@ after an error**:
 
 - **Built in:** `print(…)`, `len`, `str`, `int` (an `err` when not a number), `type`, `lines`, `words`,
   `split(text, sep)`, `join(list, sep)`, `trim`, `upper`, `lower`, `replace(text, from, to)`, `contains` (a string,
-  a list, or a record's field), `starts_with`, `ends_with`, `match(text, pattern)` (the patterns of `grep`: `.` `*`
+  a list, or a record's field), `starts_with`, `ends_with`, `match(text, pattern)` (a simple pattern: `.` `*`
   `[a-z]` `^` `$`), `push(list, item)` (a new list), `range(a, b)`, `keys(record)`, `ok`, `err`, `fail`, `is_ok`,
   `is_err`, `unwrap`.
 - **From the shell:**
 
 | Function | Returns |
 |---|---|
-| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen; or `err(reason)` |
+| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen, without the shell's own line that a program started; or `err(reason)` |
 | `ps()` | `ok([{pid, name, state, cpu, service, focus, console}, …])` |
 | `services()` | `ok([name, …])`: the services running |
 | `files(dir)` | `ok([{name, size, dir}, …])` |
@@ -140,7 +140,7 @@ after an error**:
   Without its word a command fails: `ping needs requires: network in the script`.
 - **Programs a script starts** get, of what they ask for, only what the script declared (`sysinfo`, `file`, `files`,
   `log`, `lifecycle`, `network`, `authority`, `display`, `window-manager`, `gpio`, `camera`, `blockstore`, `firmware`,
-  `parse`, `tls`, `battery`, `wifi`, `ssh`, `nn`, `recover`, `clipboard`, `update-read`); they run without the rest. `nn` is the model service's client, badged for that start alone (262-APP-0112). `update-read` is the updater's reading client, which answers its state and nothing that changes it (100003-APP-0151). `tls` and `ssh` go with `network`: a program gets the
+  `parse`, `tls`, `battery`, `wifi`, `ssh`, `nn`, `recover`, `clipboard`, `update-read`, `bench`, `microphone`); they run without the rest. `microphone` is the audio gateway's client that captures sound, for a program that asks for it in the second word (`more::MICROPHONE`: `listen`, `hear`, `rec`, `camera -a`, `check`; 205-KRN-0429). `bench` is Effector's bench client, for a program that asks for it in the second word of its requests (`more::BENCH`, panelgrid; 100005-APP-0213). `nn` is the model service's client, badged for that start alone (262-APP-0112). `update-read` is the updater's reading client, which answers its state and nothing that changes it (100003-APP-0151). `tls` and `ssh` go with `network`: a program gets the
   TLS client or the SSH service's only with a flow grant, and its TLS client cannot offer the device certificate (351-APP-0083). A program asking for `camera` or `firmware` still gets it only if the user says yes when the shell asks.
 - **A script from outside the boot disk** (`ram:`, a USB disk) asks once before it runs:
   `SCRIPT ram:w.msh REQUIRES files. ALLOW? (Y/N)`.

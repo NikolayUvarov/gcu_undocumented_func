@@ -54,3 +54,14 @@ ensure_toolchain() {
     echo ">>> The pinned toolchain $channel $what: installing it once, before the parallel build..."
     rustup toolchain install --no-self-update "$channel" --profile minimal "${add[@]}" || { echo "!!! rustup could not install the pinned toolchain $channel (rust-toolchain.toml)" >&2; return 1; }
 }
+
+# strip_symbols ROOT FILE...: takes the symbols out of the programs of an image; nothing in the system reads them, and
+# target/ keeps the files with theirs, for the address of a fault (000-KRN-0466). The pinned toolchain's own tool, so the
+# image does not depend on the host's binutils. The parts that are loaded stay byte for byte.
+strip_symbols() {
+    local root=$1 sysroot host tool; shift
+    sysroot=$(cd "$root" && rustc --print sysroot) && host=$(cd "$root" && rustc -vV | sed -n 's/^host: //p') || return 1
+    tool="$sysroot/lib/rustlib/$host/bin/rust-objcopy"
+    [ -x "$tool" ] || { echo "!!! the pinned toolchain has no $tool, which takes the symbols out of the programs" >&2; return 1; }
+    printf '%s\0' "$@" | LD_LIBRARY_PATH="$sysroot/lib" xargs -0 -n 8 -P "$(build_jobs)" sh -c 'tool=$0; for file; do "$tool" --strip-all "$file" || exit 255; done' "$tool"
+}

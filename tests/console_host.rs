@@ -53,6 +53,39 @@ fn output_messages() {
 }
 
 #[test]
+fn output_not_taken_is_said_where_it_is_missing() {
+    // 000-LNK-0069: a launcher that takes nothing for a while loses bytes, and is told how many before the next it takes.
+    let lost = output::Lost::new();
+    let taken = std::cell::RefCell::new(String::new());
+    let all = |bytes: &[u8]| { taken.borrow_mut().push_str(std::str::from_utf8(bytes).unwrap()); bytes.len() };
+    lost.send(b"one\n", all);
+    lost.send(b"", all);
+    assert_eq!(*taken.borrow(), "one\n", "nothing lost, nothing said");
+    // At the end of a program that lost nothing there is nothing to send, so nothing to wait for.
+    lost.send(b"", |bytes| { assert!(bytes.is_empty()); 0 });
+    // Four of the ten bytes got through; the next piece and its mark did not at all.
+    lost.send(b"0123456789", |bytes| { all(&bytes[..4]); 4 });
+    lost.send(b"gone\n", |_| 0);
+    // The mark comes before the piece that is taken, once.
+    lost.send(b"two\n", all);
+    lost.send(b"three\n", all);
+    assert_eq!(*taken.borrow(), "one\n0123\n[11 BYTES OF OUTPUT LOST HERE: NOT TAKEN]\ntwo\nthree\n");
+    // At a program's end an empty piece carries the mark; what the mark itself loses stays counted.
+    taken.borrow_mut().clear();
+    lost.send(b"last words\n", |_| 0);
+    lost.send(b"", |bytes| { all(&bytes[..10]); 10 });
+    lost.send(b"", all);
+    lost.send(b"", all);
+    assert_eq!(*taken.borrow(), "\n[11 BYTES\n[11 BYTES OF OUTPUT LOST HERE: NOT TAKEN]\n");
+    // The longest count fits its line.
+    let huge = output::Lost::new();
+    huge.count(usize::MAX);
+    taken.borrow_mut().clear();
+    huge.send(b"", all);
+    assert_eq!(*taken.borrow(), format!("\n[{} BYTES OF OUTPUT LOST HERE: NOT TAKEN]\n", usize::MAX));
+}
+
+#[test]
 fn what_programs_print() {
     let mut screen = Screen::new();
     // Cut anywhere, a Cyrillic character included; the unfinished line shows last.
@@ -179,6 +212,10 @@ fn a_help_key_after_a_command_says_what_it_does() {
     // Not a help key alone: the command as before.
     assert_eq!(parse("ls -h docs"), Command::Builtin { name: "ls", args: "-h docs" });
     assert_eq!(parse("date set -h"), Command::Shell("date"));
+    // `write` with a text writes it, without one it is the editor of documents (258-APP-0339).
+    assert_eq!(parse("write data/a.txt some words"), Command::Builtin { name: "write", args: "data/a.txt some words" });
+    assert_eq!(parse("write data/a.md"), Command::Run { name: "write", args: "data/a.md" });
+    assert_eq!(parse("write"), Command::Run { name: "write", args: "" });
     // Each of console's commands has its line, and the shell's commands are the shell's to explain.
     for name in screen::BUILTINS.iter().chain(["list", "clear", "cls", "exit", "quit", "run", "help", "?"].iter()) {
         let line = screen::line_of(name).unwrap_or_else(|| panic!("{}", name));

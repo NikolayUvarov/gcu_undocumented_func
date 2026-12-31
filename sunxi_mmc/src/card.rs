@@ -1,9 +1,9 @@
 //! The SD memory card behind the controller (a `Slot`: the Allwinner one of host.rs, or an SDHCI one of sdhci.rs, 100005-DRV-0146),
 //! after the SD Physical Layer Simplified Specification: identified and set up again from the state U-Boot left (CMD0,
 //! CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, ACMD6, CMD16, CMD6), then read and written in 512-byte sectors (CMD17/18,
-//! CMD24/25, with the controller's own CMD12 after several). Its registers are decoded here: the OCR, the CID, the CSD
-//! and the capacity. No `mind`, as host.rs.
-use crate::host::{Bus, Clock, Command, Data, Fault, Host, Response, What};
+//! CMD24/25, with a CMD12 after several; a write is done once CMD13 says so, 100005-DRV-0162). Its registers are decoded
+//! here: the OCR, the CID, the CSD and the capacity. No `mind`, as host.rs.
+use crate::host::{Bus, Clock, Command, Data, Fault, Host, Response, Stage, What, BUSY_NS, SPIN_NS};
 
 /// The card clock's speeds the set-up asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,8 +26,12 @@ pub trait Slot {
     fn speed(&mut self, speed: Speed) -> Result<(), Fault>;
     /// Four data lines, or one.
     fn width(&mut self, four: bool);
-    /// One command, its data and its end: the response's words.
+    /// One command, its data and its end: the response's words. After `auto_stop` word 1 is the status CMD12 got, or 0
+    /// where the host does not know it.
     fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault>;
+    /// The register that may hold the status the controller's own CMD12 got, after a write of several blocks: for the log
+    /// alone, as no source says that it does (100005-DRV-0162).
+    fn stop_word(&mut self) -> Option<u32> { None }
     /// The monotonic clock in ns.
     fn now_ns(&mut self) -> u64;
     /// Lets at least `ns` pass.
@@ -55,6 +59,7 @@ impl<B: Bus, C: Clock> Slot for Host<B, C> {
     }
     fn width(&mut self, four: bool) { Host::width(self, four) }
     fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> { Host::command(self, command, data) }
+    fn stop_word(&mut self) -> Option<u32> { self.stop_word.take() }
     fn now_ns(&mut self) -> u64 { self.clock.now_ns() }
     fn pause(&mut self, ns: u64) { Host::pause(self, ns) }
     fn high_speed_allowed(&self) -> bool { !self.conservative_sdr() }
@@ -66,7 +71,13 @@ pub const R1_ERRORS: u32 = 0xE438_0000;
 /// For data: not OUT_OF_RANGE, which a card may say after several blocks that end at its last one; the driver never
 /// asks past the card (`address`).
 pub const R1_DATA_ERRORS: u32 = R1_ERRORS & !(1 << 31);
+/// Their names for the log.
+pub const R1_NAMES: [(u32, &str); 7] = [(1 << 31, "OUT OF RANGE"), (1 << 30, "AN ADDRESS ERROR"), (1 << 29, "A BLOCK LENGTH ERROR"), (1 << 26, "A WRITE PROTECTION VIOLATION"),
+    (1 << 21, "ITS ECC FAILED"), (1 << 20, "A CONTROLLER ERROR"), (1 << 19, "A GENERAL ERROR")];
 pub const R1_LOCKED: u32 = 1 << 25;
+/// CURRENT_STATE (bits 12:9) and READY_FOR_DATA (bit 8), and both of a card that waits for its next transfer (`tran`).
+pub const R1_WAITING: u32 = 0xF << 9 | 1 << 8;
+pub const R1_TRAN: u32 = 4 << 9 | 1 << 8;
 pub const R1_APP_CMD: u32 = 1 << 5;
 /// OCR: initialisation done; high capacity (block addressing).
 pub const OCR_READY: u32 = 1 << 31;
@@ -232,13 +243,13 @@ fn app<S: Slot>(host: &mut S, address: u32) -> Result<u32, Fault> {
 }
 
 // A response whose R1 has none of the error bits `errors`.
-fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
+pub fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
     let [status, ..] = result?;
     if status & errors != 0 { return Err(Fault { what: What::Status, index: 0, arg: 0, rint: 0, status: 0, response: status, raw: 0 }); }
     Ok(status)
 }
 
-fn status_ok(result: Result<[u32; 4], Fault>) -> Result<u32, Fault> { status_in(result, R1_ERRORS) }
+pub fn status_ok(result: Result<[u32; 4], Fault>) -> Result<u32, Fault> { status_in(result, R1_ERRORS) }
 
 // CMD6's query, asked again while the function says busy (bit 273), then its switch, each with its 64-byte status:
 // group 1's function 1 supported (bit 401), then selected (bits 379:376).
@@ -263,22 +274,52 @@ fn address(card: &Card, lba: u64, count: usize) -> Result<u32, Error> {
     u32::try_from(address).map_err(|_| Error::Range)
 }
 
-/// `count` sectors from `lba` into `out`: CMD17, or CMD18 with the controller's CMD12.
+// A transfer's statuses: its own command's, and CMD12's where the host gives it (word 1).
+fn transferred(words: [u32; 4], command: &Command) -> Result<(), Fault> {
+    status_in(Ok(words), R1_DATA_ERRORS).map_err(|f| stated(f, command))?;
+    let stop = Command::new(12, 0, Response::Busy);
+    status_in(Ok([words[1], 0, 0, 0]), R1_DATA_ERRORS).map(drop).map_err(|f| stated(f, &stop))
+}
+
+// After a write: CMD13 until the card waits for its next transfer. An error it met while programming shows only here;
+// a status clears the bits it reports, so those of every one are kept.
+fn programmed<S: Slot>(host: &mut S, card: &Card) -> Result<(), Fault> {
+    let command = Command::new(13, (card.rca as u32) << 16, Response::Short);
+    let start = host.now_ns();
+    let mut seen = 0;
+    loop {
+        let waited = host.now_ns().saturating_sub(start);
+        let [status, ..] = host.command(&command, Data::None)?;
+        seen |= status & R1_DATA_ERRORS;
+        let waiting = status & R1_WAITING == R1_TRAN;
+        if seen != 0 && (waiting || waited >= BUSY_NS) { return status_in(Ok([seen | status, 0, 0, 0]), R1_DATA_ERRORS).map(drop).map_err(|f| stated(f, &command)); }
+        if waiting { return Ok(()); }
+        if waited >= BUSY_NS { return Err(Fault { what: What::Deadline(Stage::Busy), index: 13, arg: command.arg, rint: 0, status: 0, response: status, raw: 0 }); }
+        if waited >= SPIN_NS { host.pause(1_000_000); }
+    }
+}
+
+/// `count` sectors from `lba` into `out`: CMD17, or CMD18 with a CMD12.
 pub fn read<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, out: &mut [u8]) -> Result<(), Error> {
     let arg = address(card, lba, count)?;
     if out.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;
     let command = Command { index: if several { 18 } else { 17 }, arg, response: Response::Short, auto_stop: several };
-    status_in(host.command(&command, Data::Read { block: 512, out: &mut out[..count * 512] }), R1_DATA_ERRORS).map(drop).map_err(|f| Error::Fault(stated(f, &command)))
+    let words = host.command(&command, Data::Read { block: 512, out: &mut out[..count * 512] }).map_err(Error::Fault)?;
+    transferred(words, &command).map_err(Error::Fault)
 }
 
-/// `count` sectors to `lba` from `data`: CMD24, or CMD25 with the controller's CMD12; done once DAT0 is no longer busy.
+/// `count` sectors to `lba` from `data`: CMD24, or CMD25 with a CMD12; done once DAT0 is no longer busy and the card's
+/// status after it (CMD13) has no error (100005-DRV-0162).
 pub fn write<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, data: &[u8]) -> Result<(), Error> {
     let arg = address(card, lba, count)?;
     if data.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;
     let command = Command { index: if several { 25 } else { 24 }, arg, response: Response::Short, auto_stop: several };
-    status_in(host.command(&command, Data::Write { block: 512, data: &data[..count * 512] }), R1_DATA_ERRORS).map(drop).map_err(|f| Error::Fault(stated(f, &command)))
+    let words = host.command(&command, Data::Write { block: 512, data: &data[..count * 512] }).map_err(Error::Fault)?;
+    // CMD13 even after an error, so that what it reports is not taken for the next command's.
+    let after = programmed(host, card);
+    transferred(words, &command).and(after).map_err(Error::Fault)
 }
 
 // A status fault names its command.

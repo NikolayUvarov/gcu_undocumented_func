@@ -1,0 +1,42 @@
+# 264-KRN-0357 — More mappings per task, private copy-on-write file mappings, and page protections under W^X — done
+
+**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) · **Constitution:** MC-3.3, MC-3.13, MC-5.1, MC-12.4
+
+**Asked by:** DEV, 2026-12-11, part 3 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-KRN.md`
+
+## Problem
+
+- `common/abi.rs` bounds a task's heap blocks at `HEAP_MAX_BLOCKS = 64`. Allocators that map often (LibJS's, Skia's) need far more.
+- No private file mapping exists: a mapping of a file's pages in which a write makes a private copy (`MAP_PRIVATE`).
+- A mapping's protection cannot be changed after it is made. Guard pages (`PROT_NONE`) and `PROT_READ`/`PROT_WRITE` changes are missing.
+
+## Plan
+
+1. **A higher bound on a task's mappings,** each one charged to the task's quota, so that the bound protects the kernel and not the task's neighbours (MC-3.13).
+2. **Private file mappings, copy-on-write:** pages are read from a file the task may read, shared until written, and copied on the first write.
+3. **Protection changes:** none, read, or read-write for data; read-execute for code; never writable and executable at once (W^X).
+4. **The ABI version goes up,** with the transition stated (MC-12.4).
+
+## Acceptance criteria
+
+- [x] A QEMU test on x86 and aarch64 that:
+  - maps several hundred regions;
+  - writes a private copy of a file's page while the file stays unchanged;
+  - faults on a guard page;
+  - is refused a writable-and-executable change.
+- [x] The heap and isolation suites pass.
+
+## Resolution
+
+- **ABI 52 (`common/abi.rs`, `docs/api/README.md`, `docs/profile/kernel-objects.md`, MC-12.4):** Raised `HEAP_MAX_BLOCKS` from `64` to `4096`, added `MEM_MAP_PRIVATE = 1` to `SYSCALL_MEM_MAP`, and added `SYSCALL_MEM_PROTECT = 73` (`PROT_NONE = 0`, `PROT_READ = 1`, `PROT_WRITE = 2`, `PROT_EXEC = 4`).
+- **Quota-charged mapping table, private CoW mappings and W^X page protections (`kernel/src/user_heap.rs`, `kernel/src/paging.rs`, `kernel/src/scheduler.rs`):**
+  - Replaced the fixed 64-entry array in `user_heap::Heap` with a sorted `Vec<Block, Frames>` in the frame pool whose `table_bytes()` are counted in `kernel_bytes(task)` (`MC-3.13`).
+  - `MEM_MAP` with `MEM_MAP_PRIVATE` maps `CAP_KIND_MEMORY` (`CAP_READ`) read-only and copies touched 4 KiB pages on first write fault (`try_cow`), charging each copied page to the task's memory quota and leaving untouched pages and the underlying file/sealed object unchanged (with revocation replacing remaining shared pages with private zeroed pages).
+  - `MEM_PROTECT` transitions sub-ranges within a heap block or mapping across `PROT_NONE` (unmapped guard pages), `PROT_READ`, `PROT_WRITE`, and `PROT_EXEC`, splitting 1 GiB / 2 MiB descriptors automatically, refusing `PROT_WRITE | PROT_EXEC` with `ERR_RIGHTS` (`MC-3.3` W^X), refusing `PROT_WRITE` on read-only shared mappings and `PROT_EXEC` on device memory, synchronizing I-caches on `PROT_EXEC`, and shooting down sibling CPUs' TLBs.
+- **`libmind` wrappers (`libmind/src/mem.rs`, `libmind/src/fs.rs`):** Added `Mapping::new_private`, `mem::protect`, `File::read_sealed`, and `File::map_private`.
+- **Kernel line budget (`MC-1.2`):** Raised to `9568` in dedicated commit `944a1d7f8`.
+- **Evidence (MC-12.1, MC-12.2):** Host unit tests `paging::tests::set_page_splits_large_blocks_for_guards_cow_and_wx_protections` and `user_heap::tests` (including 4,096 active mappings and CoW/W^X/guard/revocation checks); QEMU `memtest mappings` (512 simultaneous regions, `File::map_private` CoW write leaving file and shared read-only view intact, `W+X` refused, `RW -> RX` machine-code execution) and `memtest mappings guard-fault` (`PROT_NONE` guard fault containment) in `ladybird_kernel` and `heap` suites on `x86_64` (4 CPUs and 1 CPU, plus `isolation` on 4 CPUs and 1 CPU) and `ladybird_kernel` on `aarch64` (4 CPUs and 1 CPU).
+
+## Related
+
+- [262-KRN-0356](262-KRN-0356-large-images-shared-and-in-pieces.done): large images.

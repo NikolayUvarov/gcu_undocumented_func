@@ -1,6 +1,6 @@
 # 100005-EFF-0049 — panelgrid's controls through Effector: bench lines
 
-**Type:** gateway, session, IDL (`effector.wit` 2.4) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-17) · **Blocked by:** a `BADGE_BENCH` client lent to panelgrid (KRN for `init`'s mintable client of `effector_gw` to the shell, APP for the shell's lending and panelgrid's use; asked 2026-12-17) · **Main task:** [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) · **Constitution:** MC-3.11, MC-6.6, MC-7.1, MC-12.3
+**Type:** gateway, session, IDL (`effector.wit` 2.4) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-17) · **Blocked by:** a `BADGE_BENCH` client lent to panelgrid: APP for the shell's lending and panelgrid's polling of `bench-take` (100005-APP-0213's next step). [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), `init`'s client of `effector_gw` to the shell in `SLOT_BENCH` (ABI 49), and panelgrid itself landed in `main` 5b5eded3d (2026-12-17). There, panelgrid does not use `SLOT_BENCH` yet · **Main task:** [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) · **Constitution:** MC-3.11, MC-6.6, MC-7.1, MC-12.3
 
 **Asked by:** the maintainer through MOB, `issues/requests-EFF.md` "Panelgrid bench controls" (2026-12-16); `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md`; APP's answer `ALL/2026-12-16T2058Z-APP-panelgrid-command-line-and-the-whole-screen-in-wm.md`.
 

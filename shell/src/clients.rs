@@ -4,7 +4,7 @@
 //! there, what changes the machine or reaches beyond it: process control, the network on the shell's badge, a task's
 //! logs, address space and capabilities, a line in the system log in the shell's name; a script by its file (`fm`'s
 //! Enter, 000-APP-0067), which runs there; a command whose output goes into a file (`>`, 000-APP-0074). Nothing that acts on the shell's own screen, no code typed for `msh -c`, no
-//! statement and no program. The link's client in developer mode (800-APP-0102, for 800-LNK-0015) has no one at the
+//! statement and no program but a portable package that `mindvm` runs there (`fm`'s Enter, 105000-APP-0370). The link's client in developer mode (800-APP-0102, for 800-LNK-0015) has no one at the
 //! shell's window to agree: it gets at once what reads and, by the maintainer's choice of 2026-10-22, what changes the
 //! machine, but never a change of the network policy (800-NET-0038), the machine's modes or a script. In the owner's
 //! `link-console` mode (`init.wit` 1.8, 800-APP-0108) the link's line is the console's: scripts by their file and the
@@ -79,6 +79,8 @@ pub fn taken_by(line: &str, client: Client) -> Taken {
         // not `-c` code or options.
         "msh" if !matches!(client, Client::Link | Client::Remote) && !args.is_empty() && !args.starts_with('-') && args.split_whitespace().count() == 1 => asked,
         "msh" => Taken::Refused,
+        // A portable package by its file, in `mindvm` in the shell's window once the user agrees (`fm`'s Enter, 105000-APP-0370).
+        "run" if client == Client::Program && crate::mapp::from_program(args) => Taken::Asked,
         // The owner's leave for the cable to switch remote-update (751-KRN-0185): taken here, and run only while init
         // reports link-remote-update (modectl.rs); every other mode refused.
         "mode" if client == Client::LinkConsole && remote_update_switch(args) => Taken::Now,

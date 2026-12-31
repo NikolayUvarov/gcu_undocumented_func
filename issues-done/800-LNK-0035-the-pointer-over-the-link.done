@@ -1,0 +1,46 @@
+# 800-LNK-0035 — The pointer over the link: the master's commands for moves, buttons and the wheel — done
+
+**Type:** tool · **Owner:** `LNK` · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-12.1
+
+**Split from** [800-LNK-0032](800-LNK-0032-keys-and-the-pointer-over-the-link.done), whose keys are done.
+
+## Problem
+
+- **What exists.** `link` posts the input words the master sends in an `INPUT` frame, with the input capability `init` gives it. A pointer word goes the same way: the kernel gives it to the focused program that asked for the pointer, as a mouse's (KRN's answer of 2026-10-30, 800-KRN-0191).
+- **What is missing.** The master has no command that builds pointer words: `mindlink key`/`type` and `effector485`'s `key`/`type` give keys only.
+- **Who needs it.** Checks in `wm` that need the mouse (APP's issues), on a machine no one is at.
+
+## What was made
+
+`mindlink pointer <step>…` and `effector485`'s operation `pointer` with `steps`, both from `tools/mindlink/src/pointer.rs`:
+
+- `at X Y`: a place in percent of the screen, so that a click needs no knowledge of where the pointer is;
+- `move DX DY`: a mouse's counts. A move longer than one event holds (255) goes as several in a straight line;
+- `click`, `double`, `down`, `up`, each for the left, right or middle button. Moves between `down` and `up` drag;
+- `wheel N` and `across N`.
+
+Each event goes in a frame of its own, `--pace` ms apart (20 by default). Steps that would leave a button held are refused before anything is sent, and a cancelled drag lets its button go: nobody at that machine would.
+
+## Acceptance criteria
+
+- [x] Host tests of the pointer words (`tools/mindlink/src/pointer.rs`, 7).
+- [x] The QEMU `link` suite on x86 and aarch64: a move, a drag with the right button held and the wheel over the link reach a program (2026-12-30, 4 CPUs).
+- [x] On the MacBook Pro: a click over the cable in `wm`, with its effect on the screen (2026-12-30, below).
+
+**Not covered:** if the line fails in the middle of a drag, the button stays held until the next pointer event.
+
+## Related
+
+[800-LNK-0032](800-LNK-0032-keys-and-the-pointer-over-the-link.done), [000-KRN-0108](../issues/000-KRN-0108-tests-on-a-real-machine-through-effector.md).
+
+## Resolution
+
+- **The commands** are `tools/mindlink/src/pointer.rs`, used by `mindlink pointer` and by `effector485`'s operation `pointer`; [docs/link/mindlink.md](../docs/link/mindlink.md) and [docs/link/effector485.md](../docs/link/effector485.md) describe them, in both languages. `link` and the protocol did not change.
+- **On the MacBook Pro** (2026-12-30, 20:19 to 20:22 UTC; release 202612130732, a desk of 2880×1800; the Windows `effector485` on COM17 at 460800 baud), each step seen on a screenshot taken through the Effector server:
+  - `wm` typed over the cable;
+  - `at 60 40 click right`: the programs' menu opened with its corner under the pointer;
+  - `at 63 47 click`: its Clocks submenu opened;
+  - `at 77.7 49 click`: `clock --text` started in a window, in `ps` as PID 138;
+  - `at 15 2.8 down at 20 10 at 30 25 at 40 40 up`: the window moved with the pointer, from the corner to the middle;
+  - `at 73 40.2 click`: its close button ended the program, gone from `ps`.
+- That machine's release is older than this branch: `link` already posted what an `INPUT` frame carries.

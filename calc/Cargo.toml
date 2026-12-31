@@ -1,0 +1,18 @@
+[package]
+name = "calc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+libmind = { path = "../libmind", features = ["alloc"] }
+libm = "=0.2.16"
+
+[profile.release]
+panic = "abort"
+# Two thirds of the code that 3 makes, and about as fast (000-APP-0368).
+opt-level = "s"
+lto = true
+codegen-units = 1
+# `cargo rustc --release --bin NAME -- -C strip=none` makes the same code with its symbols (000-APP-0368).
+strip = "symbols"

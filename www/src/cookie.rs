@@ -46,7 +46,10 @@ pub struct Cookie {
     pub same_site: SameSite,
     pub expires_unix: Option<u64>,
     pub persistent: bool,
+    pub creation_seq: u64,
 }
+
+pub const COOKIE_STORE_HEADER: &str = "# mind-www-cookies v2";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CookieOutcome {
@@ -61,6 +64,7 @@ pub enum CookieOutcome {
 pub struct CookieJar {
     allowed_hosts: Vec<String>,
     cookies: Vec<Cookie>,
+    next_seq: u64,
 }
 
 impl CookieJar {
@@ -139,6 +143,7 @@ impl CookieJar {
         let mut http_only = false;
         let mut same_site = SameSite::Lax;
         let mut max_age: Option<i64> = None;
+        let mut expires_attr: Option<u64> = None;
 
         for attr in parts {
             let trimmed = attr.trim();
@@ -153,10 +158,11 @@ impl CookieJar {
                 "secure" => secure = true,
                 "httponly" => http_only = true,
                 "domain" => {
+                    // RFC 6265 §5.2.3: ignore empty attribute-value; strip at most ONE leading '.'.
                     if let Some(d) = v_opt {
-                        let clean = d.trim_start_matches('.').to_ascii_lowercase();
-                        if !clean.is_empty() {
-                            domain_attr = Some(clean);
+                        if !d.is_empty() {
+                            let stripped = d.strip_prefix('.').unwrap_or(d).to_ascii_lowercase();
+                            domain_attr = Some(stripped);
                         }
                     }
                 }
@@ -173,6 +179,13 @@ impl CookieJar {
                             max_age = Some(ma);
                         } else {
                             return CookieOutcome::Rejected("invalid Max-Age");
+                        }
+                    }
+                }
+                "expires" => {
+                    if let Some(exp_s) = v_opt {
+                        if let Some(ts) = parse_cookie_date(exp_s) {
+                            expires_attr = Some(ts);
                         }
                     }
                 }
@@ -202,8 +215,13 @@ impl CookieJar {
         let (host_only, domain) = match domain_attr {
             None => (true, host.clone()),
             Some(d) => {
-                // Reject setting cookies on single-label TLDs (`com`, `org`) unless exact single-label host, or on non-matching domains.
-                if (d != host && (!d.contains('.') || is_ipv4_literal(&host))) || !domain_matches(&host, &d) {
+                // Reject empty, leading/trailing dot, single-label TLD (`com`, `org`), IPv4 suffix, or non-matching domain.
+                if d.is_empty()
+                    || d.starts_with('.')
+                    || d.ends_with('.')
+                    || (d != host && (!d.contains('.') || is_ipv4_literal(&host)))
+                    || !domain_matches(&host, &d)
+                {
                     return CookieOutcome::Rejected("Domain attribute does not match origin host");
                 }
                 (false, d)
@@ -212,24 +230,38 @@ impl CookieJar {
 
         let path = path_attr.unwrap_or_else(|| default_cookie_path(request_path));
 
-        // Remove any existing cookie with identical `(name, domain, path)`.
+        // Preserve original creation_seq when updating an existing `(name, domain, path)` cookie (RFC 6265 §5.3 step 11).
+        let inherited_seq = self
+            .cookies
+            .iter()
+            .find(|c| c.name == name && c.domain == domain && c.path == path)
+            .map(|c| c.creation_seq);
         self.cookies
             .retain(|c| !(c.name == name && c.domain == domain && c.path == path));
 
-        if let Some(ma) = max_age {
+        // RFC 6265 §5.3 step 3: Max-Age takes precedence over Expires.
+        let (persistent, expires_unix) = if let Some(ma) = max_age {
             if ma <= 0 {
                 return CookieOutcome::Deleted(String::from(name));
             }
-        }
-
-        let (persistent, expires_unix) = match max_age {
-            Some(ma) => (true, Some(now_unix.saturating_add(ma as u64))),
-            None => (false, None),
+            (true, Some(now_unix.saturating_add(ma as u64)))
+        } else if let Some(exp_ts) = expires_attr {
+            if exp_ts <= now_unix {
+                return CookieOutcome::Deleted(String::from(name));
+            }
+            (true, Some(exp_ts))
+        } else {
+            (false, None)
         };
 
         if self.cookies.len() >= MAX_COOKIES {
             self.cookies.remove(0);
         }
+        let creation_seq = inherited_seq.unwrap_or_else(|| {
+            let s = self.next_seq;
+            self.next_seq += 1;
+            s
+        });
         self.cookies.push(Cookie {
             name: String::from(name),
             value: String::from(val),
@@ -241,6 +273,7 @@ impl CookieJar {
             same_site,
             expires_unix,
             persistent,
+            creation_seq,
         });
         CookieOutcome::Stored(String::from(name))
     }
@@ -300,8 +333,8 @@ impl CookieJar {
         if matched.is_empty() {
             return None;
         }
-        // RFC 6265 §5.4: cookies with longer paths are listed before cookies with shorter paths.
-        matched.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        // RFC 6265 §5.4: longer paths first, then earlier creation-times first.
+        matched.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.creation_seq.cmp(&b.creation_seq)));
 
         let mut hdr = String::new();
         for (idx, c) in matched.iter().enumerate() {
@@ -315,9 +348,9 @@ impl CookieJar {
         Some(hdr)
     }
 
-    /// Serializes allowed hosts and non-expired persistent cookies for `SLOT_OWN` `cookies.txt`.
+    /// Serializes allowed hosts and non-expired persistent cookies for `SLOT_OWN` `cookies` (`data/apps/www/cookies`).
     pub fn encode_persistent(&self, now_unix: u64) -> String {
-        let mut out = String::new();
+        let mut out = format!("{COOKIE_STORE_HEADER}\n");
         for h in &self.allowed_hosts {
             out.push_str(&format!("allow\t{h}\n"));
         }
@@ -345,9 +378,21 @@ impl CookieJar {
         out
     }
 
-    pub fn decode_persistent(text: &str, now_unix: u64) -> Self {
+    /// Decodes a `COOKIE_STORE_HEADER` cookie store file, explicitly refusing unversioned/older files (`MC-12.4`).
+    pub fn decode_persistent_checked(text: &str, now_unix: u64) -> Result<Self, &'static str> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::new());
+        }
+        let mut lines = text.lines();
+        let Some(first) = lines.next() else {
+            return Ok(Self::new());
+        };
+        if first.trim() != COOKIE_STORE_HEADER {
+            return Err("refusing older/unversioned www cookie file (expected '# mind-www-cookies v2', MC-12.4)");
+        }
         let mut jar = Self::new();
-        for line in text.lines() {
+        for line in lines {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts.first().copied() {
                 Some("allow") if parts.len() >= 2 => {
@@ -363,6 +408,8 @@ impl CookieJar {
                     if !valid_cookie_token(name) || !valid_cookie_value(value) {
                         continue;
                     }
+                    let seq = jar.next_seq;
+                    jar.next_seq += 1;
                     jar.cookies.push(Cookie {
                         name: name.to_string(),
                         value: value.to_string(),
@@ -374,12 +421,17 @@ impl CookieJar {
                         same_site: SameSite::parse(parts[8]),
                         expires_unix: Some(exp),
                         persistent: true,
+                        creation_seq: seq,
                     });
                 }
                 _ => {}
             }
         }
-        jar
+        Ok(jar)
+    }
+
+    pub fn decode_persistent(text: &str, now_unix: u64) -> Self {
+        Self::decode_persistent_checked(text, now_unix).unwrap_or_default()
     }
 }
 
@@ -461,4 +513,148 @@ pub fn path_matches(request_path: &str, cookie_path: &str) -> bool {
         }
     }
     false
+}
+
+fn is_cookie_delimiter(b: u8) -> bool {
+    b == 0x09
+        || (0x20..=0x2F).contains(&b)
+        || (0x3B..=0x40).contains(&b)
+        || (0x5B..=0x60).contains(&b)
+        || (0x7B..=0x7E).contains(&b)
+}
+
+/// RFC 6265 §5.1.1 flexible `cookie-date` parser returning seconds since 1970-01-01T00:00:00Z (or `0` for valid dates
+/// between 1601 and 1970 so past `Expires` dates trigger immediate cookie deletion).
+pub fn parse_cookie_date(raw: &str) -> Option<u64> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut time_field: Option<(u32, u32, u32)> = None;
+    let mut day_of_month: Option<u32> = None;
+    let mut month: Option<u32> = None;
+    let mut year: Option<u32> = None;
+
+    while i < bytes.len() {
+        while i < bytes.len() && is_cookie_delimiter(bytes[i]) {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && !is_cookie_delimiter(bytes[i]) {
+            i += 1;
+        }
+        let tok = &raw[start..i];
+
+        if time_field.is_none() {
+            if let Some(hms) = parse_hms_token(tok) {
+                time_field = Some(hms);
+                continue;
+            }
+        }
+        if day_of_month.is_none() {
+            if let Some(d) = parse_leading_digits(tok, 1, 2) {
+                day_of_month = Some(d);
+                continue;
+            }
+        }
+        if month.is_none() && tok.len() >= 3 {
+            let m = match &tok.as_bytes()[..3] {
+                p if p.eq_ignore_ascii_case(b"jan") => Some(1),
+                p if p.eq_ignore_ascii_case(b"feb") => Some(2),
+                p if p.eq_ignore_ascii_case(b"mar") => Some(3),
+                p if p.eq_ignore_ascii_case(b"apr") => Some(4),
+                p if p.eq_ignore_ascii_case(b"may") => Some(5),
+                p if p.eq_ignore_ascii_case(b"jun") => Some(6),
+                p if p.eq_ignore_ascii_case(b"jul") => Some(7),
+                p if p.eq_ignore_ascii_case(b"aug") => Some(8),
+                p if p.eq_ignore_ascii_case(b"sep") => Some(9),
+                p if p.eq_ignore_ascii_case(b"oct") => Some(10),
+                p if p.eq_ignore_ascii_case(b"nov") => Some(11),
+                p if p.eq_ignore_ascii_case(b"dec") => Some(12),
+                _ => None,
+            };
+            if m.is_some() {
+                month = m;
+                continue;
+            }
+        }
+        if year.is_none() {
+            if let Some(y) = parse_leading_digits(tok, 2, 4) {
+                let norm_y = if (70..=99).contains(&y) && tok.bytes().take_while(u8::is_ascii_digit).count() <= 2 {
+                    1900 + y
+                } else if y <= 69 && tok.bytes().take_while(u8::is_ascii_digit).count() <= 2 {
+                    2000 + y
+                } else {
+                    y
+                };
+                year = Some(norm_y);
+            }
+        }
+    }
+
+    let (hh, mm, ss) = time_field?;
+    let dom = day_of_month?;
+    let mon = month?;
+    let yr = year?;
+    if yr < 1601 || !(1..=31).contains(&dom) || hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    let max_dom = match mon {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => return None,
+    };
+    if dom > max_dom {
+        return None;
+    }
+    if yr < 1970 {
+        return Some(0);
+    }
+    let days = days_from_civil(yr as i64, mon, dom)?;
+    Some((days as u64) * 86_400 + (hh as u64) * 3600 + (mm as u64) * 60 + (ss as u64))
+}
+
+fn parse_hms_token(tok: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = tok.split(':');
+    let h_s = parts.next()?;
+    let m_s = parts.next()?;
+    let rest_s = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(1..=2).contains(&h_s.len()) || !h_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !(1..=2).contains(&m_s.len()) || !m_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let s_digits = rest_s.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=2).contains(&s_digits) {
+        return None;
+    }
+    Some((h_s.parse().ok()?, m_s.parse().ok()?, rest_s[..s_digits].parse().ok()?))
+}
+
+fn parse_leading_digits(tok: &str, min_d: usize, max_d: usize) -> Option<u32> {
+    let d = tok.bytes().take_while(u8::is_ascii_digit).count();
+    if !(min_d..=max_d).contains(&d) {
+        return None;
+    }
+    tok[..d].parse().ok()
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    let yr = y - if m <= 2 { 1 } else { 0 };
+    let era = if yr >= 0 { yr } else { yr - 399 } / 400;
+    let yoe = (yr - era * 400) as u32;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    (days >= 0).then_some(days)
 }

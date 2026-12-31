@@ -441,6 +441,8 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
+#include "gauge_clock.h"
+
 void mind_touch_fixup(void *blob);
 bool mind_usb_host_ready(void);
 
@@ -490,6 +492,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	}
 	/* ssi1 and the GPIO block for the touch panel, once mind_touch's set-up held (mind_touch.c). */
 	mind_touch_fixup(blob);
+	if (!mind_gauge_fixup(blob))
+		printf("MIND: I2C6 unavailable, no battery reader\n");
 	return 0;
 }
 

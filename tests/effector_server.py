@@ -97,6 +97,12 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def process_request_thread(self, request, address):
         try:
+            # A connection that hangs before its TLS handshake, once (801-EFF-0039): counted as its wait starts.
+            with self.fixture.lock:
+                stall, self.fixture.stall_next = self.fixture.stall_next, 0.0
+                self.fixture.stalled += bool(stall)
+            if stall:
+                self.fixture.stopped.wait(stall)
             request.settimeout(5)
             with self.tls_context.wrap_socket(request, server_side=True) as secure:
                 super().process_request_thread(secure, address)
@@ -361,6 +367,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
                 fixture.agents[agent] = data
                 fixture.beats.append(data)
+                fixture.beats_total += 1
                 # The native reboot (contract 1.6, the server's task 114): an accepted reboot is completed by a running
                 # heartbeat of the same agent naming another boot ID.
                 boot = data.get("boot_id")
@@ -382,8 +389,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     command = fixture.commands.get(command_id) if identifier(command_id) else None
                     fixture.direct_checks.append(command_id)
                     offered = command is not None and "direct" in fixture.agents.get(command["agent_id"], {})
-                    active = command is not None and command["action"] == "direct_v1" and command["status"] == "sent" and offered and command_id not in fixture.revoked
+                    active = command is not None and command["action"] in ("direct_v1", "direct_session_v1") and command["status"] == "sent" and offered and command_id not in fixture.revoked
                     self._reply(200, {"status": "ok", "direct_active": command_id if active else ""})
+                    return
+                # A LAN session's acceptance (750-EFF-0050, the server's task 121): its end kept, the command still sent.
+                if data.get("status") == "accepted" and "direct_session" in data:
+                    command = fixture.commands.get(command_id) if identifier(command_id) else None
+                    expires = (data["direct_session"] or {}).get("expires_at") if isinstance(data["direct_session"], dict) else None
+                    if command is None or command["action"] != "direct_session_v1" or not isinstance(expires, str):
+                        raise ValueError("an acceptance needs a session command and its expires_at")
+                    fixture.sessions_accepted[command_id] = expires
+                    fixture.changed.notify_all()
+                    self._reply(200, {"status": "ok"})
+                    return
+                # A LAN session's events (750-EFF-0050): kept under its command, never a final ACK.
+                if "direct_events" in data:
+                    command = fixture.commands.get(command_id) if identifier(command_id) else None
+                    events = data["direct_events"]
+                    if command is None or command["action"] != "direct_session_v1" or not isinstance(events, list) or len(events) > 64:
+                        raise ValueError("direct_events need a session command and a list")
+                    fixture.direct_events.setdefault(command_id, []).extend(events)
+                    fixture.changed.notify_all()
+                    self._reply(200, {"status": "ok"})
                     return
                 if not identifier(command_id) or not isinstance(raw, str):
                     raise ValueError("command_id and string result required")
@@ -518,7 +545,9 @@ class EffectorFixture:
         self.deployment_results = []
         self.telemetry = collections.deque()
         self.beats = collections.deque(maxlen=MAX_REQUESTS)
-        self.direct_checks, self.revoked = [], set()
+        self.beats_total = 0  # heartbeats in all, so a test finds the new ones however many the deque dropped
+        self.stall_next, self.stalled = 0.0, 0  # the next connection's wait before its handshake; such waits begun
+        self.direct_checks, self.revoked, self.direct_events, self.sessions_accepted = [], set(), {}, {}
         self.activated = True
         self.down_until = 0.0
         self.delayed = 0  # requests a `delay` fault has held, counted as each one starts its wait
@@ -580,6 +609,13 @@ class EffectorFixture:
             self.commands[command_id]["direct"] = dict(direct)
         return command_id
 
+    def queue_session(self, agent, direct, command_id=None):
+        """A direct_session_v1 command (750-EFF-0050): the `direct` object with the session's `minutes` and `ops`."""
+        command_id = self.queue(agent, "direct_session_v1", {"timeout_seconds": 3600}, command_id=command_id)
+        with self.changed:
+            self.commands[command_id]["direct"] = dict(direct)
+        return command_id
+
     def revoke_direct(self, command_id):
         with self.lock:
             self.revoked.add(command_id)
@@ -612,9 +648,9 @@ class EffectorFixture:
             return copy.deepcopy(self.results.get(command_id))
 
     def publish(self, data, *, command_id=None, package_id=None, bundle=False):
-        limit = BUNDLE_LIMIT if bundle and command_id is not None else FILE_LIMIT
+        limit = BUNDLE_LIMIT if bundle else FILE_LIMIT
         if (command_id is None) == (package_id is None) or not isinstance(data, bytes) or len(data) > limit:
-            raise ValueError("one fixture file id and at most 1 MiB (a command's bundle: 64 MiB) required")
+            raise ValueError("one fixture file id and at most 1 MiB (a bundle or large package: 64 MiB) required")
         name = command_id if command_id is not None else package_id
         if not (identifier(name) if command_id is not None else package_identifier(name)):
             raise ValueError("invalid fixture file id")
@@ -631,6 +667,20 @@ class EffectorFixture:
             raise ValueError("fixture outage limit")
         with self.lock:
             self.down_until = time.monotonic() + seconds
+
+    def beats_since(self, total):
+        """The heartbeats after the first `total` (a `beats_total` read earlier), in order."""
+        with self.lock:
+            beats, new = list(self.beats), self.beats_total - total
+        return beats[max(0, len(beats) - new):] if new > 0 else []
+
+    def stall_handshake(self, seconds):
+        """The next new connection waits `seconds` before its TLS handshake, as a server that takes the connection and
+        then hangs (801-EFF-0039)."""
+        if not 0 < seconds <= 30:
+            raise ValueError("fixture stall limit")
+        with self.lock:
+            self.stall_next = float(seconds)
 
     def inject(self, route, kind, value=None):
         kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download", "slow_download"}

@@ -2,7 +2,8 @@
 //! window manager lends one to the programs it starts) shows itself in a window instead of on a screen of its own:
 //! `mind::tui::Terminal::open` draws into a text window, `pixels` gives a framebuffer in a pixel window. From then on
 //! `mind::input` reads the keys the manager queues in the surface, and `mind::time::sleep` waits on the window's wake
-//! endpoint, so a key ends it early as it does on a screen. A window the manager closes ends the program. A pixel
+//! endpoint, so a key ends it early as it does on a screen. A window the manager closes ends the program, unless it
+//! takes the close itself (`closes_itself`). A pixel
 //! window has room for the screen's pixels and takes the size of its frame as a text window does (`pixels_resized`,
 //! issue u009). A program in a window that ends with a nonzero status leaves its last lines on view until a key
 //! (`ended`, 211-APP-0039).
@@ -12,7 +13,7 @@ use crate::ipc::Endpoint;
 use crate::mem::{Mapping, Pages};
 use crate::tui::ended::{self, Tail};
 use crate::tui::{Cell, Grid, DARK};
-use crate::window::{Kind, Surface, MAX_PIXELS, STATE_CLOSE};
+use crate::window::{fit_pixels, Kind, Surface, STATE_CLOSE};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
@@ -39,6 +40,9 @@ static NAME_LEN: AtomicUsize = AtomicUsize::new(0);
 const ENDED_ROOM: (usize, usize) = (160, 64);
 // While `ended` waits, a closed window ends the wait, not the program.
 static ENDING: AtomicBool = AtomicBool::new(false);
+// The program takes the closes of its window itself (`closes_itself`); one it has not learned of yet (`closing`).
+static CLOSES_ITSELF: AtomicBool = AtomicBool::new(false);
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// The launcher lent a broker client and no window is open yet.
 pub fn requested() -> bool { !active() && crate::dev::cap_info(SLOT_WINDOW).0 == CAP_KIND_ENDPOINT }
@@ -67,8 +71,9 @@ pub fn open(kind: Kind, capacity: (usize, usize), size: (usize, usize), title: &
     let (base, len) = (mapping.as_ptr::<u8>(), mapping.len());
     let surface = unsafe { Surface::new(base, len) };
     core::mem::forget(mapping); // mapped for the rest of the program
-    surface.set_title(title);
+    // The title last (000-KRN-0446): a manager that reads the title and then the size has the program's size with it.
     surface.set_size(size.0.min(capacity.0).max(1), size.1.min(capacity.1).max(1));
+    surface.set_title(title);
     if let Ok(waker) = Endpoint::create() {
         if matches!(api::wake(BROKER, id, waker.0), Ok(Ok(()))) { WAKER.store(waker.0, Ordering::Release); }
     }
@@ -84,8 +89,10 @@ pub fn open(kind: Kind, capacity: (usize, usize), size: (usize, usize), title: &
 /// manager may give it another size: the program takes it with `pixels_resized` in its loop (while a size it was
 /// asked for is not taken, its waits end at once, as a text program's do until it draws).
 pub fn pixels(info: &'static BootInfo, width: usize, height: usize, title: &str) -> &'static BootInfo {
-    let (width, height) = (width.clamp(1, MAX_PIXELS.0), height.clamp(1, MAX_PIXELS.1));
-    let room = (info.width.clamp(width, MAX_PIXELS.0), info.height.clamp(height, MAX_PIXELS.1));
+    let (width, height) = fit_pixels(width, height);
+    // Room for the screen within the bound (window.wit 2.1), or for the size asked when the screen's shape is not it.
+    let room = fit_pixels(info.width.max(width), info.height.max(height));
+    let room = if room.0 >= width && room.1 >= height { room } else { (width, height) };
     let Some((surface, room)) = open_pixels(room, (width, height), title) else { return info };
     ROOM.store((room.0 | room.1 << 16) as u32, Ordering::Release);
     let mut copy = *info;
@@ -121,9 +128,13 @@ pub fn pixels_resized() -> Option<BootInfo> {
     Some(copy)
 }
 
-// What the manager asked for since the last look: a closed window ends the program, a new size is kept for `resize`.
+// What the manager asked for since the last look: a closed window ends the program, or is kept for `closing`; a new size
+// is kept for `resize`.
 fn look(surface: &Surface) {
-    if surface.state() == STATE_CLOSE && !ENDING.load(Ordering::Acquire) { crate::println!("[WINDOW] CLOSED"); crate::process::exit(); }
+    if surface.state() == STATE_CLOSE && !ENDING.load(Ordering::Acquire) {
+        if !CLOSES_ITSELF.load(Ordering::Acquire) { crate::println!("[WINDOW] CLOSED"); crate::process::exit(); }
+        if surface.take_close() { CLOSING.store(true, Ordering::Release); }
+    }
     if let Some((width, height)) = surface.wanted() { RESIZE.store((width.min(0xFFFF) | height.min(0xFFFF) << 16) as u32, Ordering::Release); }
 }
 
@@ -143,12 +154,27 @@ pub fn resize() -> Option<(usize, usize)> {
     (v != 0).then_some(((v & 0xFFFF) as usize, (v >> 16) as usize))
 }
 
+/// From now on a close of the window does not end the program (window.wit 2.2, 000-KRN-0447): `closing` tells of it, and
+/// the program ends by itself or says that it `stays`. For a program with something to lose.
+pub fn closes_itself() { CLOSES_ITSELF.store(true, Ordering::Release); }
+
+/// The manager closed the window since the last call: true once a close. The program asks its question in the window,
+/// which stays on view; then it ends, or `stays`. A close while it asks is told again.
+pub fn closing() -> bool {
+    if let Some(surface) = surface() { look(&surface); }
+    CLOSING.swap(false, Ordering::AcqRel)
+}
+
+/// The program goes on after a close: its window is an open one again.
+pub fn stays() { if let Some(surface) = surface() { surface.stay(); } }
+
 /// A pixel window says it may have changed (a text window says so when `Terminal::present` draws).
 pub fn flush() {
     if PIXELS.load(Ordering::Relaxed) == 1 { if let Some(surface) = surface() { surface.changed(None); } }
 }
 
-/// Sleeps up to `ms`, ending early when the manager queues input, asks for another size or closes the window; returns
+/// Sleeps up to `ms`, ending early when the manager queues input, asks for another size or closes the window (until
+/// `closing` told of it); returns
 /// the time slept. Draws in a pixel window are published first.
 pub fn wait(ms: usize) -> usize {
     let start = crate::time::monotonic_ns(); // not the tick's uptime, so a wait is never short (000-KRN-0065)
@@ -158,7 +184,7 @@ pub fn wait(ms: usize) -> usize {
     loop {
         look(&surface);
         let elapsed = (crate::time::monotonic_ns().saturating_sub(start) / 1_000_000) as usize;
-        if surface.queued() > 0 || resize_pending() || elapsed >= ms || surface.state() == STATE_CLOSE { return elapsed; }
+        if surface.queued() > 0 || resize_pending() || CLOSING.load(Ordering::Acquire) || elapsed >= ms || surface.state() == STATE_CLOSE { return elapsed; }
         let slice = (ms - elapsed).min(SLICE_MS).max(1);
         if waker == 0 { crate::sys::call(SYSCALL_WAIT, slice, 0); continue; }
         match Endpoint(waker).recv_timeout(RECEIVE, slice as u32) {
@@ -261,8 +287,8 @@ impl Window {
         let _ = crate::ipc::drop_cap(receive); // the mapping keeps the memory
         let Some(mapping) = mapping else { let _ = api::remove(broker, id); return None };
         let surface = unsafe { Surface::new(mapping.as_ptr::<u8>(), mapping.len()) };
-        surface.set_title(title);
         surface.set_size(size.0.min(capacity.0).max(1), size.1.min(capacity.1).max(1));
+        surface.set_title(title); // last, as in `open` (000-KRN-0446)
         Some(Self { broker, id, surface, mapping: Some(mapping) })
     }
     pub fn surface(&self) -> Surface { self.surface }

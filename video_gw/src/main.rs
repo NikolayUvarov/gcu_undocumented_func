@@ -28,6 +28,15 @@ const USB: Endpoint = Endpoint(SLOT_DEV1); // usb_host's client for video class 
 const MARK_MS: usize = 500; // the mark's heartbeat while a stream is open (the compositor keeps it 1.5 s)
 const PUMP_MS: u32 = 5; // a camera's packets are taken this often while its stream is open (a tick, in practice)
 const USB_BUFFER: usize = 512 * 1024;
+/// The phases of the gateway's loop timed for a stream's log (205-DRV-0157): the compositor's mark, the pumps, the
+/// waiting reads, the receive's wait, a request's handling.
+const PHASES: usize = 5;
+const PHASE_NAMES: [&str; PHASES] = ["MARK", "PUMPS", "READS", "WAIT", "REQUEST"];
+const MARK: usize = 0;
+const PUMPS: usize = 1;
+const READS: usize = 2;
+const WAIT: usize = 3;
+const REQUEST: usize = 4;
 const LOOK_MS: usize = 2000; // a missing camera is looked for again at most this often
 const WIDEST: u16 = 640; // the size a camera is offered at: its largest YUY2 frame up to this width
 const FIRST_MS: u64 = 5000; // the wait for a camera's first good frame, and later for the next one
@@ -43,18 +52,21 @@ const BULK_ROUND_NS: u64 = 20_000_000; // a bulk camera's transfers are taken th
 // name, what `cameras` says it gives, and its modes as `modes` lists them (158-DRV-0083), each with the probe's indexes.
 // `settle`: a bulk camera's stop after its stream closed, and its settling (158-DRV-0082); `halt_ms`: its last clear-halt's
 // time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again).
-struct Camera { streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
+struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
 
 // A camera's open stream: the camera (its streaming handle), the frame size it sends, the frames assembled from its
 // packets (or bulk transfers), and counts for the log.
 struct Live {
     camera: u32, size: uvc::FrameSize, assembler: uvc::Assembler, bulk: Option<uvc::Bulk>, endpoint: u8, setting: u8, interval_ns: u64,
-    packets: u64, bytes: u64, damaged: u64, header: [u8; 12], header_len: usize, given: u32, good_ns: u64, opened_ns: u64,
+    packets: u64, bytes: u64, damaged: u64, header: [u8; 12], header_len: usize, bits: (u8, u8), given: u32, good_ns: u64, opened_ns: u64,
     // Its camera went (or usb_host restarted): no more packets are asked for, and its reader gets not-found.
     gone: bool,
-    // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6), its transfers taken without waiting; else read
+    // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6, on EHCI 1.7), its transfers taken without waiting; else read
     // by waiting transfers (EHCI). Its pumps, and the longest time between two, for the log (158-DRV-0082).
     streamed: bool, pumps: u64, pumped_ns: u64, longest_gap_ns: u64,
+    // Where the gateway's loop spent its longest turns while the stream was open, by phase (Phase), and the most bytes
+    // one pump took from usb_host's queue (USB_BUFFER at most): where a gap between pumps comes from (205-DRV-0157).
+    phases: [u64; PHASES], most_taken: usize,
     // The frame being converted for its reader: a copy, since a pump meanwhile may end the next one (158-DRV-0083).
     copy: Vec<u8>,
     // The time its probe and commit took, which a camera reset a moment before answers late (158-DRV-0082).
@@ -82,8 +94,19 @@ impl Source {
 
 // `opened`: what `opened` answers its owner (video.wit 1.1). `answers`, `answered_ns`, `apart_ns`: the reads answered, the
 // last one's time, and the longest time between two: a picture that froze shows there (158-DRV-0082).
-struct Stream { owner: u64, width: usize, height: usize, rate: u8, start_ns: u64, sequence: u32, frame: Pages, last: Option<idl::Frame>, source: Source, opened: idl::Opened,
-    answers: u32, answered_ns: u64, apart_ns: u64 }
+// `readers`: the owner first, then its followers (video.wit 1.3); `made`: the frame in `frame`'s pixels, given to each once.
+struct Stream { owner: u64, width: usize, height: usize, rate: u8, start_ns: u64, sequence: u32, frame: Pages, made: Option<idl::Frame>, source: Source, opened: idl::Opened,
+    readers: Vec<Reader> }
+
+// One program's place in a stream: the last frame it was given (`last`, numbered `seen`), and its reads for the log.
+struct Reader { pid: u64, seen: u32, last: Option<idl::Frame>, answers: u32, answered_ns: u64, apart_ns: u64 }
+
+impl Reader { fn new(pid: u64) -> Self { Reader { pid, seen: 0, last: None, answers: 0, answered_ns: 0, apart_ns: 0 } } }
+
+// The stream `pid` reads and its place among the readers (0: its owner).
+fn seat(streams: &[Stream], pid: u64) -> Option<(usize, usize)> {
+    streams.iter().enumerate().find_map(|(i, s)| s.readers.iter().position(|r| r.pid == pid).map(|r| (i, r)))
+}
 
 struct Usb { host: Option<Host>, cameras: Vec<Camera>, looked: usize }
 
@@ -101,6 +124,12 @@ const WAIT_MS: u64 = 2000; // a wait longer than this ends: the open finishes th
 
 impl Stream {
     fn period(&self) -> u64 { 1_000_000_000 / self.rate as u64 }
+    // The frame made last, when reader `r` has not had it.
+    fn unseen(&self, r: usize) -> Option<idl::Frame> {
+        let torn = matches!(&self.source, Source::Camera(live) if live.torn || live.gone);
+        self.made.filter(|f| choices::at_once(Some(f.sequence), self.readers[r].seen, torn))
+    }
+
     fn key(&self) -> Key { match &self.source { Source::Pattern(n) => Key::Pattern(*n), Source::Camera(live) => Key::Camera(live.camera) } }
 
     fn due(&self) -> (u32, u64) {
@@ -134,6 +163,7 @@ fn pump(host: &mut Host, live: &mut Live) -> mind::Result<usize> {
             live.packets += 1; live.bytes += packet.len() as u64;
             if damaged { live.damaged += 1; }
             if live.header_len == 0 && packet.len() >= 2 { live.header_len = packet.len().min(12); live.header[..live.header_len].copy_from_slice(&packet[..live.header_len]); }
+            if packet.len() >= 2 { live.bits = (live.bits.0 | packet[1], live.bits.1 & packet[1]); }
             if live.assembler.feed(packet, damaged) == Some(true) { good = true; }
         })?
     };
@@ -148,6 +178,7 @@ fn pump(host: &mut Host, live: &mut Live) -> mind::Result<usize> {
         if live.good_ns == 0 { mind::println!("[VIDEO] FIRST FRAME AFTER {} MS: {} PACKETS, {} BYTES", (mind::time::monotonic_ns() - live.opened_ns) / 1_000_000, live.packets, live.bytes); }
         live.good_ns = mind::time::monotonic_ns();
     }
+    live.most_taken = live.most_taken.max(written);
     Ok(written)
 }
 
@@ -191,7 +222,19 @@ fn timing(live: &Live) -> String {
 }
 
 // A stream's reads for the log: how many were answered and the longest time between two (158-DRV-0082).
-fn answered(s: &Stream) -> String { format!(" ({} READS ANSWERED, AT MOST {} MS APART)", s.answers, s.apart_ns / 1_000_000) }
+fn answered(r: &Reader) -> String { format!(" ({} READS ANSWERED, AT MOST {} MS APART)", r.answers, r.apart_ns / 1_000_000) }
+
+// What a closed stream's line says of its reads, and how many followers end with it (video.wit 1.3).
+fn ended(s: &Stream) -> String {
+    let left = s.readers.len() - 1;
+    format!("{}{}", answered(&s.readers[0]), if left == 0 { String::new() } else { format!(", {} FOLLOWING IT TOLD", left) })
+}
+
+// Reader `r` of stream `s`, a follower, leaves it: said with what it was given.
+fn leave(s: &mut Stream, r: usize, how: &str) {
+    let gone = s.readers.remove(r);
+    mind::println!("[VIDEO] PID {} {} FOLLOWING PID {}{}", gone.pid, how, s.owner, answered(&gone));
+}
 
 // What a camera stream got, for the log: why frames broke and how they ended, the packets, and the camera's error codes
 // are said a line each, since a log record holds 200 bytes (158-DRV-0082); the frames' counts are given.
@@ -200,6 +243,7 @@ fn report(live: &Live) -> String {
     mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE; ENDED BY EOF {}, BY FID {}",
         c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.by_eof, c.by_fid);
     mind::println!("[VIDEO]   {} PACKETS OF {} BYTES, {} DAMAGED, FIRST HEADER {:02X?}", live.packets, live.bytes, live.damaged, &live.header[..live.header_len]);
+    if live.bits.0 != 0 { mind::println!("[VIDEO]   ITS HEADERS' BITS: {:02X} IN ANY, {:02X} IN ALL", live.bits.0, live.bits.1); }
     let asked: u32 = live.codes.iter().sum();
     if asked > 0 {
         let codes: Vec<String> = live.codes.iter().zip(ERROR_CODES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{} {}", n, name)).collect();
@@ -245,7 +289,7 @@ impl Usb {
             log_formats(&described);
             let modes = camera_modes(&described, info.speed);
             log_modes(&modes);
-            self.cameras.push(Camera { streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
+            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
             self.cameras.sort_by_key(|c| c.streaming);
             let order: Vec<String> = self.cameras.iter().enumerate().map(|(n, c)| format!("{} \"{}\"", n, c.name)).collect();
             mind::println!("[VIDEO] CAMERAS: {}", order.join(", "));
@@ -287,14 +331,17 @@ impl Usb {
         Ok(self.cameras.iter().any(|c| c.settle.next.is_some()))
     }
 
-    // A camera is gone (unplugged), or with None every one (usb_host restarted): they are looked for again.
+    // A camera is gone (unplugged), or with None every one (usb_host restarted): they are looked for again. The one's
+    // interfaces are given back, or one still there, whose request failed once, is never found again (205-DRV-0168).
     fn lost(&mut self, streaming: Option<u32>) {
-        self.cameras.retain(|c| {
+        let Usb { host, cameras, looked } = self;
+        cameras.retain(|c| {
             let gone = streaming.is_none_or(|s| s == c.streaming);
             if gone { mind::println!("[VIDEO] CAMERA \"{}\" GONE", c.name); }
+            if let (true, Some(_), Some(host)) = (gone, streaming, host.as_mut()) { let _ = host.release(c.streaming); let _ = host.release(c.control); }
             !gone
         });
-        self.looked = 0;
+        *looked = 0;
     }
 }
 
@@ -444,7 +491,7 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         return Err(idl::Error::NoMemory);
     };
     Ok(Live { camera: camera.streaming, assembler, bulk, size, endpoint, setting, interval_ns: answer.interval().max(1) as u64 * 100,
-        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, copy: Vec::new(), probe_ms,
+        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, bits: (0, 0xFF), given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), probe_ms,
         mjpeg, decoded: 0, dropped: 0, decode_ns: 0, longest_decode_ns: 0, decoded_ns: 0, why: "", torn: false, interface: number, codes: [0; 10], asked_at: 0 })
 }
 
@@ -459,7 +506,21 @@ fn stop(usb: &mut Usb, live: &Live) -> String {
         } else if let Err(e) = host.select(live.camera, 0) { usb.lost(if host_gone(e) { None } else { Some(live.camera) }); }
     }
     mind::println!("{}", timing(live));
+    mind::println!("{}", phases(live));
     report(live)
+}
+
+// The loop's longest turn in each phase while the stream was open, and the most one pump took (205-DRV-0157).
+fn phases(live: &Live) -> String {
+    let mut text = String::from("[VIDEO]   THE LOOP'S LONGEST:");
+    for (k, name) in PHASE_NAMES.iter().enumerate() { text.push_str(&format!(" {} {} MS,", name, live.phases[k] / 1_000_000)); }
+    text.push_str(&format!(" THE MOST ONE PUMP TOOK {} KIB OF {}", live.most_taken / 1024, USB_BUFFER / 1024));
+    text
+}
+
+// A turn of `phase` that took `ns`, kept as each open camera stream's longest.
+fn note(streams: &mut [Stream], phase: usize, ns: u64) {
+    for s in streams.iter_mut() { if let Source::Camera(live) = &mut s.source { live.phases[phase] = live.phases[phase].max(ns); } }
 }
 
 // Every camera stream's packets are taken, but `except`'s and those whose camera went: between requests, so
@@ -542,11 +603,20 @@ fn open_stream(streams: &mut Vec<Stream>, usb: &mut Usb, sender: u64, camera: u8
             };
             mind::println!("[VIDEO] PID {} OPENED {} {}x{} AT {}/S{}; MODE {}", sender, what, width, height, rate, if streams.is_empty() { String::new() } else { format!(", BESIDE {} MORE", streams.len()) },
                 if opened.index == NO_MODE { String::from("NONE LISTED") } else { format!("{}{}", opened.index, if opened.scaled { ", SCALED" } else { "" }) });
-            streams.push(Stream { owner: sender, width: width as usize, height: height as usize, rate, start_ns: mind::time::monotonic_ns(), sequence: 0, frame, last: None, source, opened,
-                answers: 0, answered_ns: 0, apart_ns: 0 });
+            streams.push(Stream { owner: sender, width: width as usize, height: height as usize, rate, start_ns: mind::time::monotonic_ns(), sequence: 0, frame, made: None, source, opened,
+                readers: alloc::vec![Reader::new(sender)] });
             let _ = display::camera(DISPLAY);
             Ok(())
         }
+    }
+}
+
+// A program's earlier place, before it opens or follows another stream: its own stream is stopped, its following ended.
+fn depart(streams: &mut Vec<Stream>, usb: &mut Usb, mine: Option<(usize, usize)>) {
+    match mine {
+        None => {}
+        Some((i, 0)) => { if let Source::Camera(live) = &streams.swap_remove(i).source { let _ = stop(usb, live); } }
+        Some((i, r)) => leave(&mut streams[i], r, "STOPPED"),
     }
 }
 
@@ -575,7 +645,9 @@ fn next_pattern(streams: &mut [Stream], at: usize, usb: &mut Usb) -> idl::Frame 
     let (width, height) = (s.width, s.height);
     video::fill(choices::pattern_frame(n, sequence, s.rate), width, height, s.pixels());
     s.sequence = sequence;
-    idl::Frame { sequence, timestamp_us: due / 1000, width: width as u16, height: height as u16, bytes: 0 }
+    let frame = idl::Frame { sequence, timestamp_us: due / 1000, width: width as u16, height: height as u16, bytes: 0 };
+    s.made = Some(frame);
+    frame
 }
 
 // A read of `sender`'s camera stream deferred with its buffer `pixels` (the slot the request brought it in, which the next
@@ -598,29 +670,31 @@ fn finish_read(r: Reading, answer: Result<u32, idl::Error>) {
     let _ = mind::ipc::drop_cap(slot);
 }
 
-// Stream `s`'s picture of `frame` into a reader's buffer `out` (at most `capacity` bytes); its number.
-fn give(s: &mut Stream, out: &mut Mapping, capacity: u32, mut frame: idl::Frame) -> u32 {
+// Stream `s`'s picture of `frame` into reader `r`'s buffer `out` (at most `capacity` bytes); its number.
+fn give(s: &mut Stream, r: usize, out: &mut Mapping, capacity: u32, mut frame: idl::Frame) -> u32 {
     let bytes = (capacity as usize).min(out.len()).min(s.width * s.height * 4);
     out.as_mut_slice()[..bytes].copy_from_slice(&s.frame.as_mut_slice()[..bytes]);
     frame.bytes = bytes as u32;
-    s.last = Some(frame);
+    let r = &mut s.readers[r];
+    (r.last, r.seen) = (Some(frame), frame.sequence);
     let now = mind::time::monotonic_ns();
-    if s.answers > 0 { s.apart_ns = s.apart_ns.max(now - s.answered_ns); }
-    (s.answers, s.answered_ns) = (s.answers + 1, now);
+    if r.answers > 0 { r.apart_ns = r.apart_ns.max(now - r.answered_ns); }
+    (r.answers, r.answered_ns) = (r.answers + 1, now);
     frame.sequence
 }
 
-// A read answered now into `pixels`: the pattern's next frame, or the camera's (`ready`, when the poll already gave it;
-// else waited for here).
-fn read_into(streams: &mut [Stream], mine: Option<usize>, usb: &mut Usb, capacity: u32, pixels: usize, ready: Option<Result<idl::Frame, idl::Error>>) -> Result<u32, idl::Error> {
-    let Some(i) = mine else { return Err(idl::Error::NotOpen) };
+// A read answered now into `pixels`: a frame another reader had made, the pattern's next frame, or the camera's (`ready`,
+// when the poll already gave it; else waited for here).
+fn read_into(streams: &mut [Stream], mine: Option<(usize, usize)>, usb: &mut Usb, capacity: u32, pixels: usize, ready: Option<Result<idl::Frame, idl::Error>>) -> Result<u32, idl::Error> {
+    let Some((i, r)) = mine else { return Err(idl::Error::NotOpen) };
     let Ok(mut out) = Mapping::new(pixels) else { return Err(idl::Error::Invalid) };
     let next = match ready {
-        Some(r) => r,
+        Some(done) => done,
+        None if streams[i].unseen(r).is_some() => streams[i].unseen(r).ok_or(idl::Error::NotOpen),
         None if matches!(streams[i].source, Source::Pattern(_)) => Ok(next_pattern(streams, i, usb)),
         None => next_camera(streams, i, usb),
     };
-    next.map(|frame| give(&mut streams[i], &mut out, capacity, frame))
+    next.map(|frame| give(&mut streams[i], r, &mut out, capacity, frame))
 }
 
 // The next frame of camera stream `at` into its pixels, waited for here: when it is due and a newer picture came, or
@@ -665,8 +739,10 @@ fn poll_camera_at(streams: &mut [Stream], at: usize, usb: &mut Usb, (sequence, d
         match shown {
             Ok(()) => {
                 let (width, height) = (streams[at].width, streams[at].height);
-                streams[at].sequence = sequence;
-                return (Some(Ok(idl::Frame { sequence, timestamp_us: due / 1000, width: width as u16, height: height as u16, bytes: 0 })), taken);
+                let sequence = choices::number(sequence, streams[at].sequence);
+                let frame = idl::Frame { sequence, timestamp_us: due / 1000, width: width as u16, height: height as u16, bytes: 0 };
+                (streams[at].sequence, streams[at].made) = (sequence, Some(frame));
+                return (Some(Ok(frame)), taken);
             }
             Err(why) => {
                 let Source::Camera(live) = &mut streams[at].source else { return (Some(Err(idl::Error::NotOpen)), taken) };
@@ -758,10 +834,13 @@ fn main(_info: &'static BootInfo) {
         while let Some(i) = streams.iter().position(|s| !mind::process::alive(s.owner)) {
             let s = streams.swap_remove(i);
             let got = if let Source::Camera(live) = &s.source { stop(&mut usb, live) } else { String::new() };
-            mind::println!("[VIDEO] PID {} ENDED: STREAM CLOSED AFTER {} FRAMES{} {}", s.owner, s.sequence, answered(&s), got);
+            mind::println!("[VIDEO] PID {} ENDED: STREAM CLOSED AFTER {} FRAMES{} {}", s.owner, s.sequence, ended(&s), got);
         }
+        for s in streams.iter_mut() { while let Some(r) = s.readers.iter().skip(1).position(|r| !mind::process::alive(r.pid)) { leave(s, r + 1, "ENDED"); } }
         if !streams.is_empty() && mind::time::uptime_ms().wrapping_sub(marked) >= MARK_MS {
+            let at = mind::time::monotonic_ns();
             let _ = display::camera(DISPLAY);
+            note(&mut streams, MARK, mind::time::monotonic_ns() - at);
             marked = mind::time::uptime_ms();
         }
         // A closed bulk camera's next stop step, after its program's answer (158-DRV-0082).
@@ -777,33 +856,42 @@ fn main(_info: &'static BootInfo) {
             if result.is_ok() { marked = mind::time::uptime_ms(); }
             let _ = idl::reply_open(w.call, result);
         }
+        let at = mind::time::monotonic_ns();
         let live = pump_all(&mut streams, None, &mut usb);
+        note(&mut streams, PUMPS, mind::time::monotonic_ns() - at);
+        let at = mind::time::monotonic_ns();
         // Reads that waited for their frame, answered once it is there, the camera gone, or FIRST_MS without one.
         let mut j = 0;
         while j < readings.len() {
-            let at = streams.iter().position(|s| s.owner == readings[j].owner);
+            let at = seat(&streams, readings[j].owner);
             let done = match at {
                 None => Some(Err(idl::Error::NotOpen)),
-                Some(i) => poll_camera_at(&mut streams, i, &mut usb, readings[j].due).0,
+                Some((i, r)) if streams[i].unseen(r).is_some() => streams[i].unseen(r).map(Ok),
+                Some((i, _)) => poll_camera_at(&mut streams, i, &mut usb, readings[j].due).0,
             };
             match done {
                 None => j += 1,
                 Some(result) => {
                     let mut r = readings.swap_remove(j);
-                    let answer = result.map(|frame| at.map_or(0, |i| give(&mut streams[i], &mut r.out, r.capacity, frame)));
+                    let answer = result.map(|frame| at.map_or(0, |(i, seat)| give(&mut streams[i], seat, &mut r.out, r.capacity, frame)));
                     finish_read(r, answer);
                 }
             }
         }
+        note(&mut streams, READS, mind::time::monotonic_ns() - at);
         let wait = if stopping || !waiting.is_empty() || !readings.is_empty() { 1 } else if live { PUMP_MS } else if !streams.is_empty() { MARK_MS as u32 } else { 0 };
-        let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait) {
+        let at = mind::time::monotonic_ns();
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait);
+        note(&mut streams, WAIT, mind::time::monotonic_ns() - at);
+        let request = match received {
             Ok(request) => request,
             Err(mind::Error::Other(ERR_TIMEOUT)) => continue,
             Err(_) => continue,
         };
+        let handled = mind::time::monotonic_ns();
         let sender = request.sender;
         let (request, mut call) = match idl::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
-        let mine = streams.iter().position(|s| s.owner == sender);
+        let mine = seat(&streams, sender);
         let _ = match request {
             idl::Request::Cameras => {
                 usb.look();
@@ -834,7 +922,7 @@ fn main(_info: &'static BootInfo) {
                     (Ok(()), None) => idl::reply_open(call, Err(idl::Error::NotFound)),
                     (Ok(()), Some(key)) => {
                         // An earlier stream of the same owner is closed first (`held` and `streams` differ by the gone ones).
-                        if let Some(i) = mine { if let Source::Camera(live) = &streams.swap_remove(i).source { let _ = stop(&mut usb, live); } }
+                        depart(&mut streams, &mut usb, mine);
                         // A camera still stopping or settling: the open waits for it, its answer deferred, and the other
                         // programs are served meanwhile, so their pictures go on (158-DRV-0082).
                         let now = mind::time::monotonic_ns();
@@ -852,11 +940,12 @@ fn main(_info: &'static BootInfo) {
                 }
             }
             idl::Request::Read { capacity, pixels } => {
-                let camera_stream = mine.filter(|&i| matches!(streams[i].source, Source::Camera(_)));
+                // A frame another reader of the stream had made is given at once, by `read_into` (video.wit 1.3).
+                let camera_stream = mine.filter(|&(i, r)| matches!(streams[i].source, Source::Camera(_)) && streams[i].unseen(r).is_none());
                 // A camera read whose frame is not there yet waits with its answer deferred, its buffer in a slot of its
                 // own, so the gateway serves the other programs meanwhile (158-DRV-0082); else it is answered now.
-                let due = camera_stream.map(|i| streams[i].due());
-                let now_or_later = camera_stream.zip(due).map(|(i, due)| poll_camera_at(&mut streams, i, &mut usb, due).0);
+                let due = camera_stream.map(|(i, _)| streams[i].due());
+                let now_or_later = camera_stream.zip(due).map(|((i, _), due)| poll_camera_at(&mut streams, i, &mut usb, due).0);
                 match (due, now_or_later) {
                     (Some(due), Some(None)) if readings.len() < READINGS => match defer_read(sender, capacity, pixels, due) {
                         Some(reading) => { drop(call); readings.push(reading); Ok(()) }
@@ -872,7 +961,7 @@ fn main(_info: &'static BootInfo) {
                 }
             }
             idl::Request::Frame => {
-                let last = mine.ok_or(idl::Error::NotOpen).and_then(|i| streams[i].last.ok_or(idl::Error::NotOpen));
+                let last = mine.ok_or(idl::Error::NotOpen).and_then(|(i, r)| streams[i].readers[r].last.ok_or(idl::Error::NotOpen));
                 idl::reply_frame(call, last.as_ref().map_err(|e| *e))
             }
             idl::Request::Modes { camera } => {
@@ -886,18 +975,46 @@ fn main(_info: &'static BootInfo) {
                 idl::reply_modes(call, listed.as_deref().map_err(|e| *e))
             }
             idl::Request::Opened => {
-                let opened = mine.map(|i| streams[i].opened).ok_or(idl::Error::NotOpen);
+                let opened = mine.map(|(i, _)| streams[i].opened).ok_or(idl::Error::NotOpen);
                 idl::reply_opened(call, opened.as_ref().map_err(|e| *e))
             }
             idl::Request::Close => {
-                let result = if let Some(i) = mine {
+                let result = if let Some((i, r)) = mine.filter(|&(_, r)| r > 0) {
+                    leave(&mut streams[i], r, "STOPPED");
+                    Ok(())
+                } else if let Some((i, _)) = mine {
                     let s = streams.swap_remove(i);
                     let got = if let Source::Camera(live) = &s.source { stop(&mut usb, live) } else { String::new() };
-                    mind::println!("[VIDEO] PID {} CLOSED AFTER {} FRAMES{} {}", sender, s.sequence, answered(&s), got);
+                    mind::println!("[VIDEO] PID {} CLOSED AFTER {} FRAMES{} {}", sender, s.sequence, ended(&s), got);
                     Ok(())
                 } else { Err(idl::Error::NotOpen) };
                 idl::reply_close(call, result)
             }
+            idl::Request::Follow { camera } => {
+                usb.look();
+                let handles: Vec<u32> = usb.cameras.iter().map(|c| c.streaming).collect();
+                let key = choices::key(camera, &handles, patterns, LISTED);
+                let held: Vec<(Key, Vec<u64>)> = streams.iter().filter(|s| !s.source.gone()).map(|s| (s.key(), s.readers.iter().map(|r| r.pid).collect())).collect();
+                let result = match choices::follow(&held, sender, key) {
+                    Err(choices::Unfollowed::NotFound) => Err(idl::Error::NotFound),
+                    Err(choices::Unfollowed::NotOpen) => Err(idl::Error::NotOpen),
+                    Err(choices::Unfollowed::Own) => Err(idl::Error::Invalid),
+                    Err(choices::Unfollowed::Full) => Err(idl::Error::Busy),
+                    Ok(()) => {
+                        depart(&mut streams, &mut usb, mine);
+                        match streams.iter_mut().find(|s| !s.source.gone() && Some(s.key()) == key) {
+                            None => Err(idl::Error::NotOpen), // its camera went as the caller's earlier stream stopped
+                            Some(s) => {
+                                s.readers.push(Reader::new(sender));
+                                mind::println!("[VIDEO] PID {} FOLLOWS CAMERA {} OF PID {}: {}X{} AT {}/S, {} FOLLOWING", sender, camera, s.owner, s.width, s.height, s.rate, s.readers.len() - 1);
+                                Ok(idl::Followed { width: s.width as u16, height: s.height as u16, rate: s.rate, opened: s.opened })
+                            }
+                        }
+                    }
+                };
+                idl::reply_follow(call, result.as_ref().map_err(|e| *e))
+            }
         };
+        note(&mut streams, REQUEST, mind::time::monotonic_ns() - handled);
     }
 }

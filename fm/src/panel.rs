@@ -32,6 +32,25 @@ impl Entry {
     pub fn is_program(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("elf") }
     /// A script of the shell (`msh`, 000-APP-0067).
     pub fn is_script(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("msh") }
+    /// A portable package, which `mindvm` runs (105000-APP-0370).
+    pub fn is_package(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("mapp") }
+    /// A sound or a playlist `play` takes (268-APP-0259; `play/src/queue.rs` has the same names).
+    pub fn is_sound(&self) -> bool {
+        !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m4a", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
+    }
+    /// A text or a book `read` shows (266-APP-0274, 266-APP-0275, 266-APP-0278 to 266-APP-0280, 266-APP-0331).
+    pub fn is_text(&self) -> bool {
+        let ends = |with: &str| self.name.len() > with.len() && self.name.as_bytes()[self.name.len() - with.len()..].eq_ignore_ascii_case(with.as_bytes());
+        !self.dir && [".txt", ".fb2", ".fb2.zip", ".fbz", ".epub", ".docx", ".docm", ".dotx", ".doc", ".dot", ".pdf"].into_iter().any(ends)
+    }
+    /// A table `calc` opens (259-APP-0291, 259-APP-0297).
+    pub fn is_table(&self) -> bool { !self.dir && ["ods", "xlsx", "xlsm", "xltx", "xltm", "csv", "tsv"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
+    /// A document `write` opens (258-APP-0341); a `.md` file is as often a program's, and is viewed here.
+    pub fn is_document(&self) -> bool { !self.dir && ["odt", "ott"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
+    /// A document that F4 opens in `write` (258-APP-0342): Enter shows Word's in `read`, with their pictures.
+    pub fn is_edited(&self) -> bool { self.is_document() || !self.dir && ["docx", "docm", "dotx", "dotm"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
+    /// A picture or a video `gallery` shows (267-APP-0281, 267-APP-0283; `gallery/src/names.rs` has the same names).
+    pub fn is_picture(&self) -> bool { !self.dir && ["jpg", "jpeg", "png", "bmp", "avi"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
 }
 
 /// A FAT date and time as (year, month, day, hour, minute, second).
@@ -46,6 +65,9 @@ pub fn date_time(modified: u32) -> (String, String) {
     let (y, mo, d, h, mi, _) = fat_time(modified);
     (format!("{}-{:02}-{:02}", y, mo, d), format!("{:02}:{:02}", h, mi))
 }
+
+/// The least a full listing leaves for the names, before its other columns go.
+const NAME_MIN: usize = 10;
 
 /// Size with a unit for narrow columns: 999, 12K, 3.4M.
 pub fn short_size(bytes: u64) -> String {
@@ -305,8 +327,12 @@ impl Panel {
         match self.mode {
             Mode::Full => {
                 let (size_w, date_w, time_w) = (9, 10, 5);
-                let name_w = inner.w.saturating_sub(size_w + date_w + time_w + 3);
+                // The time goes, then the date and the size, where the names would have less than `NAME_MIN` (000-APP-0379).
+                let others = [0, size_w + 1, size_w + date_w + 2, size_w + date_w + time_w + 3];
+                let shown = (1..=4).rev().find(|&n| inner.w >= NAME_MIN + others[n - 1]).unwrap_or(1);
+                let name_w = inner.w - others[shown - 1];
                 let columns = [(inner.x, name_w, "Name"), (inner.x + name_w + 1, size_w, "Size"), (inner.x + name_w + size_w + 2, date_w, "Date"), (inner.x + name_w + size_w + date_w + 3, time_w, "Time")];
+                let columns = &columns[..shown];
                 for (i, &(x, w, title)) in columns.iter().enumerate() {
                     grid.text_centered(Rect::new(x, inner.y, w, 1), inner.y, title, theme.header);
                     if i > 0 { grid.vline(x - 1, inner.y, list_h + 1, Line::Single, theme.frame); grid.put(x - 1, sep, '┴', theme.frame); }
@@ -319,10 +345,8 @@ impl Panel {
                     let y = inner.y + 1 + row;
                     let size = if entry.is_up() { String::from("►UP--DIR◄") } else if entry.dir { String::from("►SUB-DIR◄") } else { format!("{}", entry.size) };
                     let (date, time) = date_time(entry.modified);
-                    grid.text_padded(columns[0].0, y, &entry.name, name_w, style);
-                    grid.text_padded(columns[1].0, y, "", size_w, style); grid.text_right(columns[1].0 + size_w, y, &size, style);
-                    grid.text_padded(columns[2].0, y, &date, date_w, style);
-                    grid.text_padded(columns[3].0, y, &time, time_w, style);
+                    for (&(x, w, _), text) in columns.iter().zip([entry.name.as_str(), "", &date, &time]) { grid.text_padded(x, y, text, w, style); }
+                    if let Some(&(x, w, _)) = columns.get(1) { grid.text_right(x + w, y, &size, style); }
                     for &(x, _, _) in &columns[1..] { grid.put(x - 1, y, '│', Style::new(theme.frame.fg, style.bg)); }
                 }
             }

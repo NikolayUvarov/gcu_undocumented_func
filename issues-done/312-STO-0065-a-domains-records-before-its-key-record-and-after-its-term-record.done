@@ -1,0 +1,33 @@
+# 312-STO-0065 — A domain's records between its term record and its key record, opened at a mount — done
+
+**Type:** bug (storage) · **Owner:** `STO` · **Priority:** P1 · **Status:** done (2026-12-21) · **Blocked by:** — · **Main task:** [312](312-the-minds-memory.done) · **Roadmap:** track B · **Constitution:** MC-4.4, MC-4.5, MC-4.11
+
+Found by the model test of [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md) (a mount from the kept index compared with a full pass).
+
+## Problem
+
+A mount meets the records in the order they lie on the medium. A domain's record met before the domain's key record waits, and is opened once the scan is done (308-STO-0023).
+
+A term record (312-STO-0050) takes room like any record, the first blank run that fits. So it may lie before its domain's key record: the domain made first, then sectors before its key record freed by a collection, then a term set. Its domain's records written after it can lie in between too.
+
+Before this fix (`blockstore/src/store.rs`, `record`):
+- the term record made the domain known, with no key yet;
+- a record of that domain met after it and before the key record did not wait: it was opened with no key, did not open, and was counted corrupt;
+- so a block there was not in the index after the mount: a get said `NotFound`;
+- the next collection's sweep freed it, as a corrupt record the index does not name. A name record or pin record there was lost in the same way.
+
+## Plan
+
+A domain a term record named and no key record yet is treated as one not yet met: its records wait for the key record. Once the scan is done, a record whose domain still has no key is corrupt, as before.
+
+## Acceptance criteria
+
+1. A host test lays out a term record, then a block of its domain, then the key record; a mount gives the block back, counts nothing corrupt, and a collection keeps it while a name retains it. The test fails without the fix (a get says `NotFound`, one record corrupt).
+2. The block store's host tests, and those of the crates that use `store.rs`, pass.
+
+## Resolution
+
+- **What changed:** in `record`, a domain whose slot holds neither a key record nor a tombstone counts as not met, so its records wait (`deferred`). The records that waited are opened with waiting off, so one whose domain still has no key is counted corrupt by `record` itself, as `mount_pass` counted it before.
+- **Tested:** `a_domains_records_between_its_term_record_and_its_key_record_are_opened_at_a_mount` in `tests/blockstore_host.rs`. Without the fix it fails (`(Err(NotFound), 1)`); with it, the 108 block-store host tests pass, and so do the host tests of `archive`, `assertion`, `car`, `checkpoint`, `index`, `journal`, `model_object`, `peer`, `storefs`, `vector` and `worktree` (host, x86_64 Linux container, 2026-12-21).
+- **Not tested:** no QEMU suite was run for this change alone. The scan's order of records is unchanged for a medium with no such layout.
+- **What it does not recover:** a medium mounted before the fix whose domain had records so placed counted them corrupt. A collection after that mount freed them, and what it freed is gone.

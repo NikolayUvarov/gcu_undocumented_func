@@ -2,7 +2,7 @@
 
 **Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 (long-term) · **Status:** open · **Blocked by:** stage by stage, below · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.3, MC-5.1, MC-5.2, MC-6.1, MC-10.1, MC-11.2, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
-**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a graphical browser beside the text one ([255](255-text-web-browser.md)), supporting only the latest RFCs and standards, with no legacy support and no backward compatibility.
+**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a graphical browser beside the text one ([255](../issues-done/255-text-web-browser.done)), supporting only the latest RFCs and standards, with no legacy support and no backward compatibility.
 
 ## Problem
 
@@ -81,10 +81,9 @@
 - Block, inline, flex and grid layout; scrolling, selection, links, find in page.
 - Images: PNG and JPEG from `libmind`, then WebP, AVIF and SVG.
 - **Text:**
-  - scalable fonts (an OpenType rasterizer, for example `fontdue` or `ab_glyph`, both `no_std` with `alloc`);
-  - shaping (`rustybuzz`);
+  - scalable fonts and shaping: for scripts from left to right in libmind since 2026-12-25 ([256-APP-0324](../issues-done/256-APP-0324-scalable-fonts-in-libmind.done)); left: Arabic, Hebrew and Indic scripts, variable fonts, WOFF2;
   - the bidirectional algorithm (UAX #9) and line breaking (UAX #14);
-  - fonts bundled under their licences (for example Noto) on the boot disk or the model disk.
+  - fonts bundled under their licences on the boot disk or the model disk: PT Serif and PT Mono are in the repository; other scripts need others, for example Noto.
 - *Acceptance:* the Web Platform Tests' reftests of a stated set of CSS and HTML directories, the pass count recorded; a stated set of real sites read correctly; a page's memory and time measured.
 
 **2. Scripts.**
@@ -110,4 +109,4 @@ Each stage's criteria above, in order. The main task is split into `APP` tasks p
 
 ## Related
 
-[255](255-text-web-browser.md) (the text browser: the HTML parser, URL, fetching and cookies shared); [650](650-building-on-the-target.md) (a POSIX layer and threads, which a ported engine might need instead). [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, kept outside the OS's own code: a road beside this one, not a part of it).
+[255](../issues-done/255-text-web-browser.done) (the text browser: the HTML parser, URL, fetching and cookies shared); [650](650-building-on-the-target.md) (a POSIX layer and threads, which a ported engine might need instead). [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, kept outside the OS's own code: a road beside this one, not a part of it).

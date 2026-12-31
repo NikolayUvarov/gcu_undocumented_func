@@ -12,7 +12,8 @@
 // tests/http_api_stub.py at URL (000-NET-0047): a JSON POST, a multipart upload, redirect chains, gzip and deflate
 // bodies and a bomb, 1000 Server-Sent Events, a chunked upload, Retry-After. One line per step. `webcheck listen:PORT`
 // asks the TLS service to listen on PORT as the device's server (tls.wit 1.3, 110-NET-0069), which a client it lends
-// without the right to the device certificate is refused.
+// without the right to the device certificate is refused. With --push N it posts N bytes to URL, closes the connection at
+// once and ends: what the services still hold of them has to arrive all the same (000-NET-0142).
 extern crate alloc;
 
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS};
@@ -353,9 +354,28 @@ fn api_retry(base: &Url, path: &'static str, parser: &mut mind::parse::Service) 
     mind::println!("WEBCHECK API {} {} RETRY-AFTER {:?}", &path[5..], status, retry);
 }
 
+// A POST of `bytes`, each four of them their own number, with the connection closed behind the last (000-NET-0142).
+#[inline(never)]
+fn pushed(mut link: Timed, url: &Url, bytes: usize) {
+    let started = now();
+    let head = alloc::format!("POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", url.path, url.host, bytes);
+    link.send(head.as_bytes()).unwrap_or_else(|e| fail(format_args!("PUSH HEAD: {:?}", e)));
+    mind::time::sleep(2000); // a check takes the network away meanwhile
+    let (mut piece, mut sent) = (Vec::with_capacity(4096), 0);
+    while sent < bytes {
+        piece.clear();
+        for word in sent / 4..(sent + 4096).min(bytes) / 4 { piece.extend_from_slice(&(word as u32).to_le_bytes()); }
+        link.send(&piece).unwrap_or_else(|e| fail(format_args!("PUSH AT BYTE {} AFTER {} MS: {:?}", sent, now() - started, e)));
+        sent += piece.len();
+    }
+    let ended = now();
+    drop(link);
+    mind::println!("WEBCHECK PUSHED {} BYTES IN {} MS, CLOSED IN {} MS", sent, ended - started, now() - ended);
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("webcheck — the network track's check of HTTP for services: a POST, requests on one connection, a long stream, pinned servers.\nUsage: webcheck URL [--post JSON] [--repeat N] [--stream] [--idle SECONDS] [--pin leaf|spki:HEX]... [--name NAME] [--json] [--client-cert] [--api]\n       webcheck listen:PORT");
+    mind::about!("webcheck — the network track's check of HTTP for services: a POST, requests on one connection, a long stream, pinned servers.\nUsage: webcheck URL [--post JSON] [--repeat N] [--stream] [--idle SECONDS] [--pin leaf|spki:HEX]... [--name NAME] [--json] [--client-cert] [--api] [--push BYTES]\n       webcheck listen:PORT");
     let mut words = mind::process::args_str().split_whitespace();
     let Some(url) = words.next() else { fail(format_args!("USAGE: webcheck URL [--post JSON] [--repeat N] [--stream] [--idle SECONDS]")) };
     if let Some(port) = url.strip_prefix("listen:") {
@@ -367,8 +387,39 @@ fn main(_info: &'static BootInfo) {
         mind::println!("WEBCHECK LISTEN {}: {:?}", port, result.map_err(|_| ()));
         return;
     }
+    // `webcheck fill:A.B.C.D:PORT:NAME:SECONDS` (264-NET-0118): opens TLS 1.3 sessions until refused at the bound,
+    // holds them open for SECONDS so boot-service reserve checks run meanwhile, then closes them.
+    if let Some(rest) = url.strip_prefix("fill:") {
+        let mut parts = rest.split(':');
+        let (Some(host), Some(port), Some(server_name), Some(seconds)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            fail(format_args!("fill:A.B.C.D:PORT:NAME:SECONDS"))
+        };
+        let (Some(address), Ok(port), Ok(seconds)) = (ipv4(host), port.parse::<u16>(), seconds.parse::<usize>()) else {
+            fail(format_args!("fill:A.B.C.D:PORT:NAME:SECONDS"))
+        };
+        let mut sessions = Vec::new();
+        let refused = loop {
+            if sessions.len() >= 64 { break tls::Error::Limit; }
+            let session = match tls::attach(TLS, SLOT_NETWORK) {
+                Ok(Ok(s)) => s,
+                Ok(Err(error)) => break error,
+                Err(_) => fail(format_args!("FILL ATTACH IPC")),
+            };
+            match tls::connect(TLS, session, server_name, address, port, false, 10_000) {
+                Ok(Ok(_)) => sessions.push(session),
+                Ok(Err(error)) => { let _ = tls::close(TLS, session); break error; }
+                Err(_) => { let _ = tls::close(TLS, session); fail(format_args!("FILL CONNECT IPC")); }
+            }
+        };
+        mind::println!("WEBCHECK FILL OPENED {} REFUSED {:?}", sessions.len(), refused);
+        for _ in 0..seconds { mind::time::sleep(1000); }
+        let closed = sessions.len();
+        for session in sessions { let _ = tls::close(TLS, session); }
+        mind::println!("WEBCHECK FILL CLOSED {}", closed);
+        return;
+    }
     let (mut post, mut repeat, mut stream, mut idle, mut as_json, mut client_certificate) = (None, 0u32, false, 15usize, false, false);
-    let (mut pins, mut name, mut api_checks) = (mind::idl::codec::List::<tls::Pin, 2>::default(), None, false);
+    let (mut pins, mut name, mut api_checks, mut push) = (mind::idl::codec::List::<tls::Pin, 2>::default(), None, false, None);
     while let Some(word) = words.next() {
         match word {
             "--pin" => {
@@ -388,6 +439,7 @@ fn main(_info: &'static BootInfo) {
             "--json" => as_json = true,
             "--client-cert" => client_certificate = true,
             "--api" => api_checks = true,
+            "--push" => push = words.next().and_then(|n| n.parse::<usize>().ok()),
             "--idle" => idle = words.next().and_then(|n| n.parse().ok()).unwrap_or(15),
             _ => fail(format_args!("UNKNOWN OPTION {}", word)),
         }
@@ -413,6 +465,7 @@ fn main(_info: &'static BootInfo) {
     } else {
         match socket::tcp_connect(STACK, address, url.port, 10_000) { Ok(Ok(s)) => Link::Tcp(s), other => fail(format_args!("CONNECT: {:?}", other.map_err(|_| ()))) }
     };
+    if let Some(bytes) = push { return pushed(Timed { link, idle_ms: 15_000 }, &url, bytes & !3); }
     let mut connection = Connection::new(Timed { link, idle_ms: 15_000 });
     let mut parser = mind::parse::Service(Endpoint(SLOT_PARSE));
     // A body is kept up to what the parser service's `json` takes (bytes<16384>), on the heap: a page of `json`'s answer

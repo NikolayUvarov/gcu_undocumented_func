@@ -14,6 +14,8 @@ extern crate alloc;
 #[path = "../usb_host/src/classes.rs"] mod classes;
 #[path = "../usb_host/src/ehci.rs"] mod ehci;
 #[path = "../usb_host/src/iso_ring.rs"] mod iso_ring;
+#[path = "../usb_host/src/spill.rs"] mod spill;
+#[path = "../usb_host/src/words.rs"] mod words;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
 use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 
@@ -126,11 +128,12 @@ enum Out { Ack, Nak, Stall }
 struct Control { setup: [u8; 8], answer: Option<Vec<u8>>, sent: usize, received: Vec<u8> }
 
 /// A device: descriptors, address and configuration, each endpoint's data toggle (true: DATA1), what its interrupt
-/// endpoint reports, what its bulk IN endpoint has and its bulk OUT one got, and the endpoints it stalls.
+/// endpoint reports, what its bulk IN endpoint has (`bulk_in`, or a camera's payloads, each ended by a short packet) and
+/// its bulk OUT one got, and the endpoints it stalls.
 struct Device {
     speed: Speed, descriptor: Vec<u8>, config: Vec<u8>, packets: HashMap<u8, usize>,
     address: u8, configured: u8, control: Option<Control>, toggles: HashMap<u8, bool>,
-    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
+    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, payloads: VecDeque<Vec<u8>>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
 }
@@ -164,7 +167,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), payloads: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -252,6 +255,10 @@ impl Device {
         } else if self.config_has(address, 3) {
             let Some(report) = self.reports.pop_front() else { return In::Nak };
             report
+        } else if let Some(payload) = self.payloads.front_mut() {
+            let data: Vec<u8> = payload.drain(..payload.len().min(packet)).collect();
+            if data.len() < packet { self.payloads.pop_front(); }
+            data
         } else {
             if self.bulk_in.is_empty() { return In::Nak; }
             let n = self.bulk_in.len().min(packet);
@@ -795,6 +802,162 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     nothing_wrong();
 }
 
+// 205-DRV-0169: a bulk camera's endpoint kept polled. What the driver holds of it, as `isochronous` gives it: each
+// transfer's bytes and whether it is an error.
+fn taken(bus: &mut ehci::Bus, qh: usize) -> Vec<(Vec<u8>, bool)> {
+    let mut out = vec![0; 60 * 1024];
+    let mut transfers = Vec::new();
+    loop {
+        let n = bus.hc.take_polled(qh, &mut out).expect("the endpoint is polled");
+        if n == 0 { return transfers; }
+        let mut at = 0;
+        while at < n {
+            let head = u16::from_le_bytes([out[at], out[at + 1]]);
+            let len = (head & 0x7FFF) as usize;
+            transfers.push((out[at + 2..at + 2 + len].to_vec(), head & 0x8000 != 0));
+            at += 2 + len;
+        }
+    }
+}
+// Payloads put together again from the transfers: a short one ends each.
+fn joined(transfers: &[(Vec<u8>, bool)]) -> Vec<Vec<u8>> {
+    let mut payloads = vec![Vec::new()];
+    for (bytes, error) in transfers {
+        assert!(!error, "a transfer in error");
+        payloads.last_mut().unwrap().extend_from_slice(bytes);
+        if bytes.len() < usb::BULK_STREAM_BYTES { payloads.push(Vec::new()); }
+    }
+    assert_eq!(payloads.pop(), Some(Vec::new()), "a payload without its end");
+    payloads
+}
+fn payload(seed: usize, length: usize) -> Vec<u8> { (0..length).map(|i| (i * 13 + i / 509 + seed * 31) as u8).collect() }
+fn camera(bus: &mut ehci::Bus) -> (usize, usize, usize) {
+    plug(2, Device::stick(Speed::High));
+    bus.scan();
+    let index = index_of(bus, 1);
+    (index, bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap())
+}
+
+#[test]
+fn a_bulk_camera_is_kept_polled_and_its_payloads_come_whole_and_in_order() {
+    let mut bus = bus(2, 0);
+    let (index, input, output) = camera(&mut bus);
+    // Data moved before leave the toggle at DATA1: the ring goes on from it.
+    on_port(2, |d| d.bulk_in.extend(std::iter::repeat(1u8).take(512)));
+    assert_eq!(bus.hc.bulk(input, true, 512), Ok(512));
+    assert!(on_port(2, |d| d.toggle(0x81)));
+    assert_eq!(bus.hc.start_polled(input), Ok(64));
+    assert_eq!(bus.hc.start_polled(input), Ok(64), "started again, it runs on");
+    assert!(bus.hc.polled(input) && bus.hc.polling() && !bus.hc.polled(output));
+    // Payloads shorter than a page, of whole pages (an empty transfer ends them), and of 65536 bytes as the GDZS cameras
+    // commit to: three times the ring's 64 pages in all, looked at every 2 ms.
+    let lengths = [12, 5000, 4096, 512, 8192, 65536, 4095, 65536, 4097, 0, 65536, 65536, 300_000, 65536, 100_000];
+    let sent: Vec<Vec<u8>> = lengths.iter().enumerate().map(|(k, &n)| payload(k, n)).collect();
+    on_port(2, |d| d.payloads.extend(sent.iter().cloned()));
+    let mut got = Vec::new();
+    for _ in 0..200 { run(2); got.extend(taken(&mut bus, input)); }
+    assert!(joined(&got) == sent, "the payloads differ");
+    nothing_wrong();
+    // While another endpoint's transfer is waited for (a NAKed one waits its whole time), the spill takes the camera's.
+    on_port(2, |d| d.payloads.extend((0..10).map(|k| payload(k, 65536))));
+    bus.hc.data(1024).fill(0x5A);
+    assert_eq!(bus.hc.bulk(output, false, 1024), Ok(1024));
+    assert_eq!(bus.control(index, 0x80, 0, 0, 0, 2), Ok(2));
+    let mut got = Vec::new();
+    for _ in 0..100 { run(2); got.extend(taken(&mut bus, input)); }
+    assert!(joined(&got) == (0..10).map(|k| payload(k, 65536)).collect::<Vec<_>>());
+    // Its end: the numbers, the descriptors free, and the endpoint read by waiting transfers with its toggle in step.
+    let s = bus.hc.stop_polled(input).expect("it was polled");
+    assert_eq!((s.bytes, s.errors, s.full, s.left), (sent.iter().map(Vec::len).sum::<usize>() as u64 + 655_360, 0, 0, 0));
+    assert!(bus.hc.stop_polled(input).is_none() && bus.hc.take_polled(input, &mut [0; 8]).is_none());
+    for _ in 0..3 {
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(7u8).take(700)));
+        assert_eq!(bus.hc.bulk(input, true, 4096), Ok(700));
+    }
+    nothing_wrong();
+}
+
+#[test]
+fn a_client_that_does_not_read_a_polled_camera_loses_nothing() {
+    // The spill's bound (1 MiB) and then the ring fill, the device waits, and all of it comes once the client reads.
+    let mut bus = bus(2, 0);
+    let (_, input, _) = camera(&mut bus);
+    assert_eq!(bus.hc.start_polled(input), Ok(64));
+    let sent: Vec<Vec<u8>> = (0..30).map(|k| payload(k, 65536)).collect();
+    on_port(2, |d| d.payloads.extend(sent.iter().cloned()));
+    for _ in 0..200 { run(2); bus.hc.pump(); }
+    assert!(on_port(2, |d| !d.payloads.is_empty()), "the device waits");
+    let mut got = Vec::new();
+    for _ in 0..200 { run(2); got.extend(taken(&mut bus, input)); }
+    assert!(joined(&got) == sent, "the payloads differ");
+    let s = bus.hc.stop_polled(input).unwrap();
+    assert!(s.full > 0 && s.spilled <= 1 << 20 && s.spilled > (1 << 20) - 4098, "{:?}", s);
+    nothing_wrong();
+}
+
+#[test]
+fn a_polled_camera_that_stalls_runs_again_once_its_halt_is_cleared() {
+    let mut bus = bus(2, 0);
+    let (index, input, _) = camera(&mut bus);
+    assert_eq!(bus.hc.start_polled(input), Ok(64));
+    // One packet first, so the toggle the halt resets is DATA1.
+    on_port(2, |d| d.payloads.push_back(payload(1, 100)));
+    run(4);
+    on_port(2, |d| { d.stalled.insert(0x81); d.payloads.push_back(payload(2, 9000)); });
+    run(4);
+    assert_eq!(taken(&mut bus, input), vec![(payload(1, 100), false), (Vec::new(), true)]);
+    assert_eq!(bus.hc.polled_halted(input), Some(6), "a stall as xHCI names it");
+    run(20);
+    assert_eq!(taken(&mut bus, input), vec![], "one error for one halt");
+    // What usb_host's `isochronous` does then: the halt cleared, and the ring armed anew from DATA0 with it.
+    assert_eq!(bus.control(index, 0x02, 1, 0, 0x81, 0), Ok(0));
+    assert_eq!(bus.hc.polled_halted(input), None);
+    run(10);
+    assert_eq!(joined(&taken(&mut bus, input)), vec![payload(2, 9000)]);
+    // A client's own CLEAR_FEATURE, and a SET_INTERFACE, in a running stream: both sides at DATA0 again.
+    for _ in 0..2 {
+        on_port(2, |d| d.payloads.push_back(payload(3, 100)));
+        run(4);
+        assert_eq!(joined(&taken(&mut bus, input)), vec![payload(3, 100)]);
+        assert_eq!(bus.control(index, 0x02, 1, 0, 0x81, 0), Ok(0));
+    }
+    on_port(2, |d| d.payloads.push_back(payload(4, 70_000)));
+    run(20);
+    assert_eq!(joined(&taken(&mut bus, input)), vec![payload(4, 70_000)]);
+    assert_eq!(bus.hc.stop_polled(input).unwrap().errors, 1);
+    nothing_wrong();
+    // A camera unplugged while polled: the ring goes with its queue head, and the next device finds everything free.
+    assert_eq!(bus.hc.start_polled(input), Ok(64));
+    unplug(2);
+    for _ in 0..4 { run(10); bus.hc.pump(); bus.scan(); }
+    assert!(!bus.hc.polling() && bus.pipe_of(index, 0x81).is_none());
+    let (_, input, _) = camera(&mut bus);
+    assert_eq!(bus.hc.start_polled(input), Ok(64));
+    on_port(2, |d| d.payloads.push_back(payload(5, 5000)));
+    run(10);
+    assert_eq!(joined(&taken(&mut bus, input)), vec![payload(5, 5000)]);
+}
+
+#[test]
+fn two_polled_cameras_and_a_wide_stream_share_the_region() {
+    // As on the A733's second EHCI, the companion's loan taken: a stream of 3x1024 bytes a microframe keeps its 64 frames
+    // beside two polled endpoints, in either order; a third is refused; what ended leaves nothing behind.
+    let mut bus = bus(2, 0);
+    assert!(bus.hc.lend_tail(160 * 1024).is_some());
+    let (_, first, second) = camera(&mut bus);
+    let wide = 0x0400 | (2 << 11);
+    for round in 0..40 {
+        if round % 2 == 0 { assert_eq!(bus.hc.start_iso(2, 3, wide, 1), Ok(64), "round {}", round); }
+        assert_eq!((bus.hc.start_polled(first), bus.hc.start_polled(second)), (Ok(64), Ok(64)), "round {}", round);
+        if round % 2 == 1 { assert_eq!(bus.hc.start_iso(2, 3, wide, 1), Ok(64), "round {}", round); }
+        assert_eq!(bus.hc.start_polled(63), Err("TWO ENDPOINTS ARE POLLED ALREADY"));
+        assert_eq!(bus.hc.lend_tail(4096), None);
+        assert!(bus.hc.stop_iso().is_some());
+        bus.hc.forget(first); // its client gone
+        assert!(bus.hc.stop_polled(second).is_some() && !bus.hc.polling());
+    }
+}
+
 #[test]
 fn full_and_low_speed_devices_go_to_the_companion() {
     // An Allwinner SoC's EHCI: one root port, an OHCI companion behind it.
@@ -854,6 +1017,18 @@ fn the_regions_tail_is_lent_to_the_companion() {
     assert_eq!(bus.hc.lend_tail(tail), Some((mind::usb::EHCI_DMA_BYTES - tail) & !0xFFF));
     assert_eq!(bus.hc.lend_tail(mind::usb::EHCI_DMA_BYTES - 0x20000), None);
     nothing_wrong();
+}
+
+// 205-DRV-0157: a high-bandwidth stream (3x1024 bytes a microframe, the 534D:2109 at its setting 3) keeps 64 frames of
+// iTDs (64 ms) after the companion's loan; the 16 of the old region fell behind 850 times in 10 s on the A733.
+#[test]
+fn a_high_bandwidth_stream_keeps_64_frames_beside_the_companion() {
+    let mut bus = bus(1, 1);
+    // About what the A733's OHCI borrows (usb_host/src/ohci.rs, DMA_BYTES): its data and a bulk buffer.
+    assert!(bus.hc.lend_tail(160 * 1024).is_some());
+    let packet = 0x0400 | (2 << 11); // 1024 bytes, three transactions a microframe
+    assert_eq!(bus.hc.start_iso(2, 3, packet, 1), Ok(64));
+    assert!(bus.hc.stop_iso().is_some());
 }
 
 #[test]
@@ -970,5 +1145,80 @@ fn a_receiver_behind_a_high_speed_hub_is_reached_by_split_transactions() {
     bus.hc.pump();
     bus.scan();
     assert_eq!(logged().iter().filter(|l| l.contains("DEVICE 2: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB 1 PORT 2")).count(), 2, "{:#?}", logged());
+    nothing_wrong();
+}
+
+fn modem_configuration() -> Vec<u8> {
+    let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
+    for i in 0..5 {
+        c.extend([9, 4, i, 0, 3, 0xff, 0xff, i, 0]);
+        c.extend([7, 5, 0x8b + i, 3, 16, 0, 8]);
+        c.extend([7, 5, 0x81 + i, 2, 0, 2, 0]);
+        c.extend([7, 5, 1 + i, 2, 0, 2, 0]);
+        if i == 2 {
+            c.extend([9, 4, i, 1, 1, 0xff, 0xff, 99, 0]);
+            c.extend([7, 5, 0x8a, 2, 0, 2, 0]);
+        }
+    }
+    c[2] = c.len() as u8;
+    c
+}
+
+#[test]
+fn modem_inventory_includes_fifth_interface_without_claiming_it() {
+    let mut ports = Vec::new();
+    ehci::quectel_ports(0x2c7c, 0x0125, &modem_configuration(), |p| ports.push(p));
+    assert_eq!(ports.len(), 5);
+    assert_eq!(ports[2], ehci::QuectelPort { number: 2, class: 255, subclass: 255, protocol: 2, bulk_in: 0x83, bulk_out: 3 });
+    assert_eq!((ports[4].number, ports[4].bulk_in, ports[4].bulk_out), (4, 0x85, 5));
+    assert!(!SERVED.contains(&0xff));
+}
+
+#[test]
+fn modem_inventory_rejects_short_packets_and_inconsistent_layouts_as_a_unit() {
+    let c = modem_configuration();
+    let fail = |_| panic!("unexpected port");
+    for len in 0..c.len() { ehci::quectel_ports(0x2c7c, 0x0125, &c[..len], fail); }
+    for (i, v) in [(1, 1), (4, 9), (9, 0), (9, 8), (13, 2), (18, 6), (27, 0x80),
+                   (34, 0x82), (41, 0), (c.len() - 7, 8)] {
+        let mut bad = c.clone();
+        bad[i] = v;
+        ehci::quectel_ports(0x2c7c, 0x0125, &bad, fail);
+    }
+    ehci::quectel_ports(0x2c7c, 0x0126, &c, fail);
+    ehci::quectel_ports(0x2c6c, 0x0125, &c, fail);
+}
+
+#[test]
+fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
+    let mut bus = bus(2, 0);
+    let mut modem = Device::new(Speed::High, 0x2c7c, 0x0125, [255, 0, 0], &[]);
+    // Bulk pairs observed on the H5. No string, interrupt or functional descriptors are needed here.
+    let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
+    for (number, input) in [0x81, 0x82, 0x84, 0x86, 0x88].into_iter().enumerate() {
+        let code = if number == 0 || number == 4 { 0xff } else { 0 };
+        let info = usb::Interface { vendor: 0x2c7c, product: 0x0125, number: number as u8,
+            class: 255, subclass: code, protocol: code, ..Default::default() };
+        assert!(!usb::claims(usb::BADGE_SERIAL, &info));
+        c.extend([9, 4, info.number, 0, 2, info.class, code, code, 0]);
+        c.extend([7, 5, input, 2, 0, 2, 0]);
+        c.extend([7, 5, info.number + 1, 2, 0, 2, 0]);
+    }
+    c[2] = c.len() as u8;
+    modem.config = c;
+    plug(1, modem);
+    bus.scan();
+    assert!(said("QUECTEL IF 2 FF/00/00 BULK IN 84 OUT 03"));
+    assert!(said("QUECTEL IF 4 FF/FF/FF BULK IN 88 OUT 05"));
+    let index = index_of(&bus, 1);
+    for ep in 1..=15 {
+        assert!(bus.pipe_of(index, ep).is_none() && bus.pipe_of(index, ep | 0x80).is_none());
+    }
+    on_port(1, |d| {
+        assert_eq!(d.configured, 1);
+        assert_eq!(d.requests.iter().map(|s| (s[0], s[1], s[3])).collect::<Vec<_>>(),
+            [(128, 6, 1), (0, 5, 0), (128, 6, 1), (128, 6, 2), (128, 6, 2), (0, 9, 0)]);
+        assert!(d.bulk_out.is_empty());
+    });
     nothing_wrong();
 }

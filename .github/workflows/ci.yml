@@ -75,14 +75,14 @@ jobs:
             # against their stubs on the host (000-KRN-0364)
             args: --suites msg,mail,tgtxt,www,mast,ask,agent
           - name: a developer's release through the Effector agent
-            args: --suites effector-update
+            args: --suites effector-update,package
           - name: network benchmark (user networking and tap)
             args: --suites netbench
             tap: true
           - name: services, storage, audio
             args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes
           - name: scheduling, isolation, heap
-            args: --suites busy,smp,isolation,heap
+            args: --suites busy,smp,isolation,heap,ladybird_kernel
           - name: keys, shell, tools
             args: --suites keys,shell,tools,bench,windows,tablet,usb,ehci,nnd,cameras
           - name: the window manager
@@ -94,7 +94,7 @@ jobs:
           - name: the cable with no words
             args: --suites cable
           - name: NVMe boot disk
-            args: --disk nvme --suites vfs,nvme2
+            args: --disk nvme --suites vfs,nvme2,nvmeagain
           # Every CPU the machine has, beyond the former 8 (issue 171).
           - name: 16 CPUs
             args: --cpus 16 --suites normal
@@ -102,7 +102,7 @@ jobs:
           - name: RAM above 4 GiB
             args: --memory 6G --suites normal,display,net,vfs,fill
           - name: one CPU
-            args: --cpus 1 --suites smp,isolation,heap,services
+            args: --cpus 1 --suites smp,isolation,heap,services,ladybird_kernel
           # A CPU with AVX: its state is saved per task with XSAVE (issue 153).
           - name: AVX state
             args: --cpu-model max --suites busy,smp
@@ -190,7 +190,7 @@ jobs:
             smoke: true
           - group: programs, shell and four CPUs
             # devicetree: virt without ACPI (210-KRN-0029); efivar: UEFI variables through AAVMF (351-KRN-0028); ehci: usb_host's EHCI on aarch64 (100004-DRV-0067)
-            suites: normal,shell,bench,smp,busy,usb,ehci,devicetree,efivar,nnd
+            suites: normal,shell,bench,smp,busy,usb,ehci,devicetree,efivar,nnd,ladybird_kernel
           - group: tools
             # the tools as virt shows them (000-APP-0137, 000-KRN-0240)
             suites: tools
@@ -201,7 +201,7 @@ jobs:
           - group: the communication clients and the agents
             suites: msg,mail,tgtxt,www,mast,ask,agent
           - group: a developer's release through the Effector agent
-            suites: effector-update
+            suites: effector-update,package
           - group: the updater and the modes
             # the signed volume's refusals, the key file's among them (351-UPD-0029)
             suites: updater,modes,bootkeys

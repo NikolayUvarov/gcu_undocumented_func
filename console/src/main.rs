@@ -23,7 +23,7 @@ use screen::{parse, Command, Kind, Screen};
 
 // The network only for its own `ping`: a flow grant the policy names for console, when the shell starts it. The camera
 // to pass on to camera (158-APP-0043). The shell's commands, to send it its own (211-APP-0044).
-mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_NETWORK | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_CLIPBOARD);
+mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_NETWORK | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_CLIPBOARD, more: more::MICROPHONE);
 
 const SCOPE: usize = 13; // a file client confined to one directory, for a program that asks for one file
 const HELP: &str = "Type a program and its arguments: uptime, df, find ram: -name *.txt, grep -i word docs/notes.txt, fm, …\n\
@@ -102,6 +102,7 @@ fn run(name: &str, args: &str, output: usize, cwd: &str) -> Result<Job, String> 
     let resolved = program_args(cwd, args, needs.file && !needs.files);
     let args = resolved.as_str();
     let requests = loader::inspect_requests(Endpoint::LOADER, name).map_err(lost)?.map_err(failed)?;
+    let more = loader::inspect_more_requests(Endpoint::LOADER, name).map_err(lost)?.map_err(failed)?;
     if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { return Err(format!("{}: a window manager; start it from the shell", name)); }
     // `clock --line` too (issue u016); a help key too, so a program with a screen prints its text here (000-APP-0054).
     let console = mind::process::console_run(requests, args) || mind::process::asks_help(args);
@@ -124,6 +125,8 @@ fn run(name: &str, args: &str, output: usize, cwd: &str) -> Result<Job, String> 
     if requests & mind::process::REQUEST_GPIO != 0 && holds(SLOT_GPIO) { grant(SLOT_GPIO, SLOT_GPIO); }
     // The video gateway's client: camera (158-APP-0043).
     if requests & mind::process::REQUEST_CAMERA != 0 && holds(SLOT_CAMERA) { grant(SLOT_CAMERA, SLOT_CAMERA); }
+    // The client that captures sound: listen, hear, rec (205-KRN-0429).
+    if mind::process::more::MICROPHONE.in_word(more) && holds(SLOT_MICROPHONE) { grant(SLOT_MICROPHONE, SLOT_MICROPHONE); }
     // The window wm lent console to see, for the recorder console was started with (issue u014): passed on once.
     if requests & mind::process::REQUEST_DISPLAY != 0 && mind::dev::cap_info(SLOT_DISPLAY).0 == CAP_KIND_MEMORY {
         let _ = loader::grant_memory(Endpoint::LOADER, session, SLOT_DISPLAY as u8, SLOT_DISPLAY);

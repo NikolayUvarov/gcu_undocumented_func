@@ -57,6 +57,7 @@ pub enum PromptKind {
 #[derive(Clone, Debug)]
 pub struct LoadedDoc {
     pub url: String,
+    pub dom: html::ParsedDom,
     pub raw_html: String,
     pub status_code: u16,
     pub content_type: String,
@@ -113,7 +114,7 @@ pub fn font_clean(input: &str) -> String {
 impl BrowserView {
     pub fn new(doc: LoadedDoc, width: usize) -> Self {
         let w = width.clamp(24, 240);
-        let page = html::parse_page(&doc.raw_html, w);
+        let page = html::layout_dom(&doc.dom, None, w);
         let mut v = Self {
             doc,
             page,
@@ -137,7 +138,7 @@ impl BrowserView {
     }
 
     pub fn set_document(&mut self, doc: LoadedDoc) {
-        self.page = html::parse_page(&doc.raw_html, self.width);
+        self.page = html::layout_dom(&doc.dom, None, self.width);
         self.doc = doc;
         self.selected_item = 0;
         self.scroll = 0;
@@ -154,7 +155,7 @@ impl BrowserView {
 
     pub fn rebuild_layout(&mut self) {
         let forms_snapshot = self.page.forms.clone();
-        self.page = html::parse_page_with_forms(&self.doc.raw_html, Some(&forms_snapshot), self.width);
+        self.page = html::layout_dom(&self.doc.dom, Some(&forms_snapshot), self.width);
         if self.selected_item >= self.page.items.len() {
             self.selected_item = self.page.items.len().saturating_sub(1);
         }

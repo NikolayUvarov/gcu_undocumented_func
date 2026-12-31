@@ -4,7 +4,7 @@
 
 ## Problem
 
-MIND Core boots on the POCO C40 (Xiaomi `frost`, JLQ JR510) from its microSD card through our U-Boot's EFI and reaches `MIND>` ([100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md), on its branch). MIND has no driver for the phone's SD host, so it runs on a RAM disk: there is no log volume and no store on the card.
+MIND Core boots on the POCO C40 (Xiaomi `frost`, JLQ JR510) from its microSD card through our U-Boot's EFI and reaches `MIND>` ([100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done), on its branch). MIND has no driver for the phone's SD host, so it runs on a RAM disk: there is no log volume and no store on the card.
 
 The microSD host is the second of the JR510's two `jlq,sdhci-jlq` hosts, at 0x34456000. It is a Synopsys DWC MSHC (vendor area "MSHC 3138302a", SDHCI 4.20). The first host, 0x34458000, is the eMMC, which holds the phone's bootloaders and must never be touched.
 
@@ -118,7 +118,7 @@ So on the phone the driver runs on point 3's second path: the controller's own d
 
 ## Related
 
-- [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): the phone's first light, its U-Boot and the run that read the card (on its branch).
+- [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done): the phone's first light, its U-Boot and the run that read the card (on its branch).
 - [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md): `sunxi_mmc`, the boards' SD driver whose card code this shares.
 - 100005-DRV-0144: the phone's keys, over the same SPMI arbiter as the card's supplies.
 

@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The dialect crate's known answers, run against the proved crate.
+rattle_library(
+    name = "proved_kat",
+    deps = ["@rattle//library/std", "//proved:linkproto_proved"],
+)
+
+rattle_test(
+    name = "proved_kat_test",
+    size = "small",
+    crate = ":proved_kat",
+)

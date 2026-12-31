@@ -3,9 +3,12 @@
 // mail (261-COM-0005; issues/261-mail-client.md): MIND Core console electronic mail client over implicit-TLS IMAP4rev2
 // (RFC 9051) and message submission (RFC 6409 / RFC 8314).
 //
-// Authority (MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9):
+// Authority (MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11):
 // - flow grants for the configured IMAP and submission hosts and ports alone (SLOT_NETWORK);
 // - the launcher's TLS 1.3 client badged BADGE_TLS_NO_DEVICE (SLOT_TLS), verified against tlsroots.pem or SPKI pin;
+// - an isolated per-session `parse --session` helper (SLOT_PARSE / Endpoint::LOADER, STAT CAPS=1, parse.wit 5.3,
+//   MC-11.11) for all untrusted IMAP4rev2 server responses, RFC 5322 / MIME structures & decoded parts, and HTML
+//   documents;
 // - its own directory (SLOT_OWN, 000-KRN-0170) for account configuration and bounded envelope/message cache;
 // - its own secrets in keystore (SLOT_SECRETS, 000-NET-0045) for passwords or OAuth2 tokens, read via --password-file,
 //   --token-file, or no-echo shell::secret_line (never on argv) and wiped in memory immediately after AUTHENTICATE;
@@ -28,7 +31,7 @@ use cli::{
     EXIT_STATE, EXIT_USAGE, OK, STAGE1_DISCLAIMER, USAGE,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS, SLOT_WINDOW,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS, SLOT_WINDOW,
     SYSCALL_EXIT,
 };
 use mind::fs::File;
@@ -37,8 +40,8 @@ use mind::idl::codec::List;
 use mind::idl::{keystore, shell, socket};
 use mind::ipc::Endpoint;
 use mind::mail::{
-    self, AuthMethod, ImapEnvelope, ImapResponse, ImapStatus, ImapStream, ImapUntagged, SmtpCapabilities, SmtpReply,
-    SmtpStream, DEFAULT_MAX_IMAP_FRAME, DEFAULT_MAX_SMTP_FRAME,
+    self, AuthMethod, ImapEnvelope, ImapResponse, ImapStatus, ImapUntagged, SmtpCapabilities, SmtpReply, SmtpStream,
+    DEFAULT_MAX_SMTP_FRAME,
 };
 use mind::mime::{self, Address, OutgoingAttachment, OutgoingMail};
 use mind::tls;
@@ -47,6 +50,7 @@ mind::request!(
     REQUEST_CONSOLE
         | REQUEST_NETWORK
         | REQUEST_TLS
+        | REQUEST_PARSE
         | REQUEST_SECRETS
         | REQUEST_OWN
         | REQUEST_FILES
@@ -376,29 +380,61 @@ fn load_sasl_from_keystore(cfg: &AccountConfig, host: &str, port: u16) -> Result
     build_sasl_from_secret(cfg.auth, &cfg.login, host, port, &mut raw, n)
 }
 
+fn start_parse_session() -> Result<mind::parse::Session, Fail> {
+    if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(
+            EXIT_DENIED,
+            String::from("no parser capability granted (MC-11.11)"),
+        ));
+    }
+    mind::parse::Session::own(Endpoint::LOADER).map_err(|e| {
+        Fail(
+            EXIT_STATE,
+            format!("isolated parse --session helper unavailable ({e:?}, MC-11.11)"),
+        )
+    })
+}
+
 // ============================================================================
-// IMAP4rev2 client session
+// IMAP4rev2 client session (framed & parsed out-of-process in `parse --session`)
 // ============================================================================
 
-struct ImapSession {
+struct ImapSession<'p> {
     pipe: TlsPipe,
-    stream: Box<ImapStream>,
+    parser: &'p mut mind::parse::Session,
     queue: Vec<ImapResponse>,
     tag_seq: u32,
 }
 
-impl ImapSession {
+impl<'p> ImapSession<'p> {
     #[inline(never)]
-    fn connect_authenticated(cfg: &AccountConfig, sasl_b64: String) -> Result<Self, Fail> {
+    fn connect_authenticated(
+        cfg: &AccountConfig,
+        sasl_b64: String,
+        parser: &'p mut mind::parse::Session,
+    ) -> Result<Self, Fail> {
+        if let Err(e) = parser.imap_reset() {
+            wipe_string(sasl_b64);
+            return Err(Fail(
+                EXIT_STATE,
+                format!("parse session IMAP reset failed ({e:?}, MC-11.11)"),
+            ));
+        }
         let ep = ServerEndpoint {
             host: cfg.imap_host.clone(),
             address: cfg.imap_address,
             port: cfg.imap_port,
         };
-        let pipe = TlsPipe::connect(&ep, cfg.imap_pin.as_ref())?;
+        let pipe = match TlsPipe::connect(&ep, cfg.imap_pin.as_ref()) {
+            Ok(p) => p,
+            Err(e) => {
+                wipe_string(sasl_b64);
+                return Err(e);
+            }
+        };
         let mut sess = Self {
             pipe,
-            stream: Box::new(ImapStream::new(DEFAULT_MAX_IMAP_FRAME)),
+            parser,
             queue: Vec::new(),
             tag_seq: 0,
         };
@@ -498,7 +534,7 @@ impl ImapSession {
     }
 
     fn next_response(&mut self) -> Result<ImapResponse, Fail> {
-        let mut buf = [0u8; 4096];
+        let mut buf = alloc::vec![0u8; 4096];
         loop {
             if !self.queue.is_empty() {
                 return Ok(self.queue.remove(0));
@@ -508,9 +544,9 @@ impl ImapSession {
                 return Err(Fail(EXIT_NET, String::from("IMAP server closed connection unexpectedly")));
             }
             let batch = self
-                .stream
-                .feed(&buf[..n])
-                .map_err(|e| Fail(EXIT_NET, format!("malformed IMAP frame ({e:?})")))?;
+                .parser
+                .imap_feed_and_drain(&buf[..n])
+                .map_err(|e| Fail(EXIT_NET, format!("malformed IMAP frame ({e:?}, MC-11.11)")))?;
             self.queue.extend(batch);
         }
     }
@@ -795,7 +831,15 @@ fn cmd_setup(
         }
     };
 
-    let verify_res = ImapSession::connect_authenticated(&cfg, sasl);
+    let mut parser = match start_parse_session() {
+        Ok(p) => p,
+        Err(e) => {
+            wipe_string(sasl);
+            wipe_bytes(&mut secret_buf);
+            return Err(e);
+        }
+    };
+    let verify_res = ImapSession::connect_authenticated(&cfg, sasl, &mut parser);
     match verify_res {
         Ok(sess) => sess.logout(),
         Err(e) => {
@@ -831,17 +875,21 @@ fn cmd_setup(
     Ok(())
 }
 
-fn open_imap_for_account(account_override: Option<&str>) -> Result<(AccountConfig, ImapSession), Fail> {
+fn open_imap_for_account<'p>(
+    account_override: Option<&str>,
+    parser: &'p mut mind::parse::Session,
+) -> Result<(AccountConfig, ImapSession<'p>), Fail> {
     let account = resolve_active_account(account_override)?;
     let cfg = load_config(&account)?;
     let sasl = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)?;
-    let sess = ImapSession::connect_authenticated(&cfg, sasl)?;
+    let sess = ImapSession::connect_authenticated(&cfg, sasl, parser)?;
     Ok((cfg, sess))
 }
 
 #[inline(never)]
 fn cmd_folders(account_override: Option<&str>) -> Result<(), Fail> {
-    let (_cfg, mut sess) = open_imap_for_account(account_override)?;
+    let mut parser = start_parse_session()?;
+    let (_cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
     let tag = sess.next_tag();
     let cmd = mail::imap_list(&tag, "", "*").map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let items = sess.run_command(&tag, &cmd)?;
@@ -865,7 +913,8 @@ fn cmd_folders(account_override: Option<&str>) -> Result<(), Fail> {
 
 #[inline(never)]
 fn cmd_check(account_override: Option<&str>, folder: &str) -> Result<(), Fail> {
-    let (_cfg, mut sess) = open_imap_for_account(account_override)?;
+    let mut parser = start_parse_session()?;
+    let (_cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
     let tag = sess.next_tag();
     let cmd = mail::imap_status(&tag, folder).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let items = sess.run_command(&tag, &cmd)?;
@@ -919,7 +968,8 @@ fn envelope_from_label(env: Option<&ImapEnvelope>) -> String {
 
 #[inline(never)]
 fn cmd_list(account_override: Option<&str>, folder: &str, limit: usize, search: Option<&str>) -> Result<(), Fail> {
-    let (cfg, mut sess) = open_imap_for_account(account_override)?;
+    let mut parser = start_parse_session()?;
+    let (cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
     let sel_tag = sess.next_tag();
     let sel_cmd = mail::imap_select(&sel_tag, folder, true).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let _ = sess.run_command(&sel_tag, &sel_cmd)?;
@@ -997,15 +1047,19 @@ fn cmd_read(
     peek: bool,
     save_dir: Option<&str>,
 ) -> Result<(), Fail> {
-    let (cfg, mut sess) = open_imap_for_account(account_override)?;
-    let sel_tag = sess.next_tag();
-    let sel_cmd = mail::imap_select(&sel_tag, folder, peek).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
-    let _ = sess.run_command(&sel_tag, &sel_cmd)?;
+    let mut parser = start_parse_session()?;
+    let (cfg, items) = {
+        let (cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
+        let sel_tag = sess.next_tag();
+        let sel_cmd = mail::imap_select(&sel_tag, folder, peek).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+        let _ = sess.run_command(&sel_tag, &sel_cmd)?;
 
-    let f_tag = sess.next_tag();
-    let f_cmd = mail::imap_uid_fetch_body(&f_tag, uid, peek).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
-    let items = sess.run_command(&f_tag, &f_cmd)?;
-    sess.logout();
+        let f_tag = sess.next_tag();
+        let f_cmd = mail::imap_uid_fetch_body(&f_tag, uid, peek).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+        let items = sess.run_command(&f_tag, &f_cmd)?;
+        sess.logout();
+        (cfg, items)
+    };
 
     let mut raw_body = None;
     for item in items {
@@ -1021,7 +1075,10 @@ fn cmd_read(
         }
     }
     let raw = raw_body.ok_or_else(|| Fail(EXIT_SERVER, format!("UID {uid} not found in {folder}")))?;
-    let parsed = mime::parse_message(&raw);
+    let parsed = parser
+        .parse_mime(&raw)
+        .map_err(|e| Fail(EXIT_NET, format!("MIME/HTML parse refused ({e:?}, MC-11.11)")))?;
+    let helper_pid = parser.pid().unwrap_or(0);
 
     let fmt_addrs = |list: &[Address]| -> String {
         list.iter().map(Address::display).collect::<Vec<_>>().join(", ")
@@ -1052,6 +1109,9 @@ fn cmd_read(
     if !parsed.message_id.is_empty() {
         rendered.push_str(&format!("Message-ID: {}\n", parsed.message_id));
     }
+    rendered.push_str(&format!(
+        "Parser: isolated parse --session helper (PID {helper_pid}, MC-11.11)\n"
+    ));
     if parsed.remote_images_blocked > 0 {
         rendered.push_str(&format!(
             "[privacy: {} remote image(s) blocked — never fetched]\n",
@@ -1113,7 +1173,8 @@ fn cmd_read(
 
 #[inline(never)]
 fn cmd_move(account_override: Option<&str>, uid: u32, folder: &str, dest_folder: &str) -> Result<(), Fail> {
-    let (_cfg, mut sess) = open_imap_for_account(account_override)?;
+    let mut parser = start_parse_session()?;
+    let (_cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
     let sel_tag = sess.next_tag();
     let sel_cmd = mail::imap_select(&sel_tag, folder, false).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let _ = sess.run_command(&sel_tag, &sel_cmd)?;
@@ -1133,7 +1194,8 @@ fn cmd_move(account_override: Option<&str>, uid: u32, folder: &str, dest_folder:
 
 #[inline(never)]
 fn cmd_flag(account_override: Option<&str>, uid: u32, folder: &str, change: FlagChange) -> Result<(), Fail> {
-    let (_cfg, mut sess) = open_imap_for_account(account_override)?;
+    let mut parser = start_parse_session()?;
+    let (_cfg, mut sess) = open_imap_for_account(account_override, &mut parser)?;
     let sel_tag = sess.next_tag();
     let sel_cmd = mail::imap_select(&sel_tag, folder, false).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let _ = sess.run_command(&sel_tag, &sel_cmd)?;
@@ -1321,8 +1383,9 @@ fn cmd_send(
     // Append copy to Sent folder over IMAP unless disabled.
     let mut sent_status = String::from("not saved to Sent (--no-sent)");
     if save_sent && !cfg.sent_folder.is_empty() {
+        let mut parser = start_parse_session()?;
         let imap_sasl = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)?;
-        match ImapSession::connect_authenticated(&cfg, imap_sasl) {
+        match ImapSession::connect_authenticated(&cfg, imap_sasl, &mut parser) {
             Ok(mut imap) => {
                 match imap.append_message(&cfg.sent_folder, &wire) {
                     Ok(()) => sent_status = format!("appended to {}", cfg.sent_folder),
@@ -1358,7 +1421,7 @@ fn msg_cache_name(account: &str, folder: &str, uid: u32) -> String {
     format!("{account}.m.{}.{uid}", clean_cache_token(folder))
 }
 
-fn tui_sync_folders(sess: &mut ImapSession) -> Result<Vec<ui::FolderEntry>, Fail> {
+fn tui_sync_folders(sess: &mut ImapSession<'_>) -> Result<Vec<ui::FolderEntry>, Fail> {
     let tag = sess.next_tag();
     let cmd = mail::imap_list(&tag, "", "*").map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let items = sess.run_command(&tag, &cmd)?;
@@ -1411,7 +1474,7 @@ fn tui_sync_folders(sess: &mut ImapSession) -> Result<Vec<ui::FolderEntry>, Fail
     Ok(out)
 }
 
-fn tui_sync_envelopes(sess: &mut ImapSession, account: &str, folder: &str) -> Result<Vec<ui::EnvelopeRow>, Fail> {
+fn tui_sync_envelopes(sess: &mut ImapSession<'_>, account: &str, folder: &str) -> Result<Vec<ui::EnvelopeRow>, Fail> {
     let sel_tag = sess.next_tag();
     let sel_cmd = mail::imap_select(&sel_tag, folder, true).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let _ = sess.run_command(&sel_tag, &sel_cmd)?;
@@ -1498,8 +1561,15 @@ fn load_cached_envelopes(account: &str, folder: &str) -> Vec<ui::EnvelopeRow> {
     }
 }
 
-fn parse_raw_to_loaded(folder: &str, uid: u32, raw: &[u8]) -> (ui::LoadedMail, Vec<mime::Attachment>) {
-    let parsed = mime::parse_message(raw);
+fn parse_raw_to_loaded(
+    parser: &mut mind::parse::Session,
+    folder: &str,
+    uid: u32,
+    raw: &[u8],
+) -> Result<(ui::LoadedMail, Vec<mime::Attachment>), Fail> {
+    let parsed = parser
+        .parse_mime(raw)
+        .map_err(|e| Fail(EXIT_NET, format!("MIME/HTML parse refused ({e:?}, MC-11.11)")))?;
     let fmt_addrs = |list: &[Address]| -> String {
         list.iter().map(Address::display).collect::<Vec<_>>().join(", ")
     };
@@ -1536,15 +1606,15 @@ fn parse_raw_to_loaded(folder: &str, uid: u32, raw: &[u8]) -> (ui::LoadedMail, V
         body_text: parsed.body_text,
         attachments: att_meta,
     };
-    (loaded, parsed.attachments)
+    Ok((loaded, parsed.attachments))
 }
 
-fn tui_fetch_message(
-    sess: &mut ImapSession,
+fn tui_fetch_raw_message(
+    sess: &mut ImapSession<'_>,
     account: &str,
     folder: &str,
     uid: u32,
-) -> Result<(ui::LoadedMail, Vec<mime::Attachment>), Fail> {
+) -> Result<Vec<u8>, Fail> {
     let sel_tag = sess.next_tag();
     let sel_cmd = mail::imap_select(&sel_tag, folder, false).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
     let _ = sess.run_command(&sel_tag, &sel_cmd)?;
@@ -1570,7 +1640,7 @@ fn tui_fetch_message(
     if raw.len() <= CACHE_MAX {
         let _ = mind::fs::own::write(&msg_cache_name(account, folder, uid), &raw);
     }
-    Ok(parse_raw_to_loaded(folder, uid, &raw))
+    Ok(raw)
 }
 
 fn build_draft_wire(cfg: &AccountConfig, draft: &ui::DraftMail) -> Result<(String, Vec<String>, Vec<u8>), Fail> {
@@ -1652,6 +1722,14 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
         }
     };
 
+    let mut parser = match start_parse_session() {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+
     if !mind::windowed::requested() {
         let _ = mind::ipc::drop_cap(SLOT_WINDOW);
         return Err(Fail(
@@ -1670,7 +1748,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
     }
 
     let label = format!("{} ({}:{})", cfg.email, cfg.imap_host, cfg.imap_port);
-    let badge = String::from("Implicit TLS 1.3 | Stage 1: NO PGP (MC-12.3)");
+    let badge = String::from("Implicit TLS 1.3 | parse --session (MC-11.11) | Stage 1: NO PGP (MC-12.3)");
     let mut screen = ui::MailScreen::new(label, badge);
     let mut current_attachments: Vec<mime::Attachment> = Vec::new();
 
@@ -1686,7 +1764,11 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
     screen.status = String::from("Connecting over implicit TLS 1.3 and syncing INBOX…");
     draw(&mut term, &mut screen);
 
-    let refresh_all = |cfg: &AccountConfig, screen: &mut ui::MailScreen, folder: &str, keep_uid: Option<u32>| {
+    let refresh_all = |cfg: &AccountConfig,
+                       parser: &mut mind::parse::Session,
+                       screen: &mut ui::MailScreen,
+                       folder: &str,
+                       keep_uid: Option<u32>| {
         let sasl = match load_sasl_from_keystore(cfg, &cfg.imap_host, cfg.imap_port) {
             Ok(s) => s,
             Err(Fail(_, why)) => {
@@ -1695,7 +1777,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                 return;
             }
         };
-        match ImapSession::connect_authenticated(cfg, sasl) {
+        match ImapSession::connect_authenticated(cfg, sasl, parser) {
             Ok(mut sess) => {
                 if let Ok(folders) = tui_sync_folders(&mut sess) {
                     screen.set_folders(folders, folder);
@@ -1720,7 +1802,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
         }
     };
 
-    refresh_all(&cfg, &mut screen, "INBOX", None);
+    refresh_all(&cfg, &mut parser, &mut screen, "INBOX", None);
     draw(&mut term, &mut screen);
 
     loop {
@@ -1737,25 +1819,28 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
             ui::MailAction::SelectFolder(folder) => {
                 screen.status = format!("Syncing {folder}…");
                 draw(&mut term, &mut screen);
-                refresh_all(&cfg, &mut screen, &folder, None);
+                refresh_all(&cfg, &mut parser, &mut screen, &folder, None);
             }
             ui::MailAction::RefreshFolder => {
                 let folder = screen.active_folder.clone();
                 let keep = screen.selected_envelope().map(|e| e.uid);
                 screen.status = format!("Refreshing {folder}…");
                 draw(&mut term, &mut screen);
-                refresh_all(&cfg, &mut screen, &folder, keep);
+                refresh_all(&cfg, &mut parser, &mut screen, &folder, keep);
             }
             ui::MailAction::OpenMessage { folder, uid } => {
                 screen.status = format!("Fetching UID {uid} from {folder}…");
                 draw(&mut term, &mut screen);
                 let fetched = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
-                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s))
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s, &mut parser))
                     .and_then(|mut sess| {
-                        let r = tui_fetch_message(&mut sess, &cfg.account, &folder, uid);
+                        let r = tui_fetch_raw_message(&mut sess, &cfg.account, &folder, uid);
                         let folders = tui_sync_folders(&mut sess).ok();
                         sess.logout();
-                        r.map(|pair| (pair, folders))
+                        r.map(|raw| (raw, folders))
+                    })
+                    .and_then(|(raw, folders)| {
+                        parse_raw_to_loaded(&mut parser, &folder, uid, &raw).map(|pair| (pair, folders))
                     });
                 match fetched {
                     Ok(((loaded, atts), folders_opt)) => {
@@ -1774,10 +1859,14 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                     Err(Fail(_, why)) => {
                         let mut cbuf = alloc::vec![0u8; CACHE_MAX];
                         if let Ok(n) = mind::fs::own::read(&msg_cache_name(&cfg.account, &folder, uid), &mut cbuf) {
-                            let (loaded, atts) = parse_raw_to_loaded(&folder, uid, &cbuf[..n]);
-                            current_attachments = atts;
-                            screen.open_reader(loaded);
-                            screen.status = format!("Viewing cached UID {uid} (offline)");
+                            match parse_raw_to_loaded(&mut parser, &folder, uid, &cbuf[..n]) {
+                                Ok((loaded, atts)) => {
+                                    current_attachments = atts;
+                                    screen.open_reader(loaded);
+                                    screen.status = format!("Viewing cached UID {uid} (offline)");
+                                }
+                                Err(Fail(_, pwhy)) => screen.status = pwhy,
+                            }
                         } else {
                             screen.status = why;
                         }
@@ -1788,12 +1877,13 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                 screen.status = format!("Loading UID {uid} for reply…");
                 draw(&mut term, &mut screen);
                 let res = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
-                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s))
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s, &mut parser))
                     .and_then(|mut sess| {
-                        let r = tui_fetch_message(&mut sess, &cfg.account, &folder, uid);
+                        let r = tui_fetch_raw_message(&mut sess, &cfg.account, &folder, uid);
                         sess.logout();
                         r
-                    });
+                    })
+                    .and_then(|raw| parse_raw_to_loaded(&mut parser, &folder, uid, &raw));
                 match res {
                     Ok((loaded, _)) => {
                         let draft = ui::build_reply_draft(&loaded);
@@ -1810,10 +1900,24 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
             } => {
                 screen.status = format!("Updating \\Flagged on UID {uid}…");
                 draw(&mut term, &mut screen);
-                let change = FlagChange::Flagged(set_flagged);
-                match cmd_flag(Some(&account), uid, &folder, change) {
+                let flag_res = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s, &mut parser))
+                    .and_then(|mut sess| {
+                        let sel_tag = sess.next_tag();
+                        let sel_cmd = mail::imap_select(&sel_tag, &folder, false)
+                            .map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+                        let _ = sess.run_command(&sel_tag, &sel_cmd)?;
+                        let st_tag = sess.next_tag();
+                        let uid_s = uid.to_string();
+                        let st_cmd = mail::imap_uid_store_flags(&st_tag, &uid_s, set_flagged, "\\Flagged")
+                            .map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+                        let _ = sess.run_command(&st_tag, &st_cmd)?;
+                        sess.logout();
+                        Ok(())
+                    });
+                match flag_res {
                     Ok(()) => {
-                        refresh_all(&cfg, &mut screen, &folder, Some(uid));
+                        refresh_all(&cfg, &mut parser, &mut screen, &folder, Some(uid));
                         screen.status = format!(
                             "{} \\Flagged on UID {uid}",
                             if set_flagged { "Set" } else { "Cleared" }
@@ -1829,9 +1933,24 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
             } => {
                 screen.status = format!("Moving UID {uid} to {dest_folder}…");
                 draw(&mut term, &mut screen);
-                match cmd_move(Some(&account), uid, &folder, &dest_folder) {
+                let mv_res = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s, &mut parser))
+                    .and_then(|mut sess| {
+                        let sel_tag = sess.next_tag();
+                        let sel_cmd = mail::imap_select(&sel_tag, &folder, false)
+                            .map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+                        let _ = sess.run_command(&sel_tag, &sel_cmd)?;
+                        let mv_tag = sess.next_tag();
+                        let uid_s = uid.to_string();
+                        let mv_cmd = mail::imap_uid_move(&mv_tag, &uid_s, &dest_folder)
+                            .map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+                        let _ = sess.run_command(&mv_tag, &mv_cmd)?;
+                        sess.logout();
+                        Ok(())
+                    });
+                match mv_res {
                     Ok(()) => {
-                        refresh_all(&cfg, &mut screen, &folder, None);
+                        refresh_all(&cfg, &mut parser, &mut screen, &folder, None);
                         screen.status = format!("Moved UID {uid} to {dest_folder}");
                     }
                     Err(Fail(_, why)) => screen.status = why,
@@ -1875,7 +1994,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                     SmtpSession::submit_message(&cfg, smtp_sasl, &rcpts, &wire)?;
                     if !cfg.sent_folder.is_empty() {
                         if let Ok(imap_sasl) = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port) {
-                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, imap_sasl) {
+                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, imap_sasl, &mut parser) {
                                 let _ = imap.append_message(&cfg.sent_folder, &wire);
                                 if let Some((ref src_folder, src_uid)) = draft.reply_source {
                                     let sel_t = imap.next_tag();
@@ -1900,7 +2019,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                         let cur_folder = screen.active_folder.clone();
                         let keep = screen.selected_envelope().map(|e| e.uid);
                         screen.finish_compose();
-                        refresh_all(&cfg, &mut screen, &cur_folder, keep);
+                        refresh_all(&cfg, &mut parser, &mut screen, &cur_folder, keep);
                         screen.status = note;
                     }
                     Err(Fail(_, why)) => {
@@ -1918,7 +2037,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                             let _ = mind::fs::own::write(&format!("{}.draft.eml", cfg.account), &wire);
                         }
                         if let Ok(sasl) = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port) {
-                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, sasl) {
+                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, sasl, &mut parser) {
                                 let _ = imap.append_message_with_flags("Drafts", &["\\Seen", "\\Draft"], &wire);
                                 imap.logout();
                             }
@@ -1926,7 +2045,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                         let cur_folder = screen.active_folder.clone();
                         let keep = screen.selected_envelope().map(|e| e.uid);
                         screen.finish_compose();
-                        refresh_all(&cfg, &mut screen, &cur_folder, keep);
+                        refresh_all(&cfg, &mut parser, &mut screen, &cur_folder, keep);
                         screen.status = String::from("Saved draft to Drafts and local cache");
                     }
                     Err(Fail(_, why)) => screen.status = why,
@@ -2023,7 +2142,8 @@ fn main(info: &'static BootInfo) {
     mind::about!(
         "mail — MIND Core electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005, 261-COM-0011).\n\
 Stage 1 notice (MC-12.3): mail connects over implicit TLS 1.3 (IMAP 993, submission 465) without OpenPGP/S/MIME\n\
-end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.\n\
+end-to-end encryption; untrusted IMAP responses, MIME parts, and HTML bodies are parsed out-of-process in an\n\
+isolated parse --session helper (STAT CAPS=1, MC-11.11) after credentials are wiped in memory.\n\
 \n\
 Usage:\n\
   mail [--account <name>]                      open full-screen interactive mutt-manner TUI in wm\n\

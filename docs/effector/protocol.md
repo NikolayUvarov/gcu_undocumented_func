@@ -60,6 +60,13 @@ Everything 1.1 did stays.
 - **Time by the server (801-EFF-0027).** The agent keeps the offset of each answer's `Date` from its own clock, and judges a command's term, the ACK's retries and the journal by the server's time. An RTC in local time, or one hours or years off, then runs every command. The heartbeat's `agent_time` stays the device's own.
 - **The trial's word (801-EFF-0031).** The agent tells `init` how far it got: `started`, `no-network`, `no-tls`, `refused`, then `accepted` on the first heartbeat the server accepts, which confirms a trial boot (801-KRN-0242).
 - **The last heartbeat when `init` stops it (750-EFF-0006).** A worker of the session waits for `init`'s stop notice (`init.wit` 1.12), which `init` takes from any holder of the agent's notice client while the agent runs (750-KRN-0248). On it, the session sends one heartbeat with `system_state` `shutting_down` and ends within the notice's 2 s. A worker `init` refuses tells the session, which logs it; that stop then sends no `shutting_down` heartbeat.
+- **Heartbeats during long actions (801-EFF-0039).** A worker of the session sends the session's heartbeat every period while the session is held in a download, a gateway write, an update's staging or the updater's state. Its `busy` names the command in hand, and it carries no `agent_time`.
+  - **What the worker holds:** copies of the session's flow, `tls` and `parse` clients, its own TLS session pinned as the session's is, and a page shared with the session. It has no journal, gateway, update or file client.
+  - **When it sends:** only while the session says it is in such an action, and only while the session's progress (bytes moved, a gateway call answered) is under 60 s old. A hung session is not shown alive.
+  - **When the session stops** (`init`'s notice, or `shutting_down` before a restart it knows of), the worker starts no request after that. If one of its requests is already on the way, the session ends the worker first (a worker descends from the session, so no control privilege is needed). Then it sends its own `shutting_down`, so no heartbeat of the worker's can follow it. The log says `THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST`.
+  - **A worker that ends otherwise** is started again 5 s later. The pause doubles while it keeps ending, up to 10 minutes, and goes back to 5 s after a worker that ran 10 minutes. The log says `THE HEARTBEAT WORKER ENDED (REASON …)` and `STARTS AGAIN IN N S`.
+  - **The bound:** a worker that ends during an action leaves the rest of that action without heartbeats, as before this task. The session sees its end once the action is over.
+- **A transfer left open by a session that ended (801-EFF-0039).** The gateway keeps one transfer at a time and remembers the PID of the session that opened it. Suppose `init` stops or restarts the agent mid-transfer: a delivery, a file or log going out, a package or a release coming in. When the next session calls, the gateway drops that transfer if the session that opened it no longer runs. It discards the temporary file and audits `transfer of pid N` `abandoned` under the command. The log says `[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED`. Before this, every later transfer was refused `busy` until the gateway itself restarted.
 - **The agent stays reachable (801-EFF-0028).**
   - With no answer from the server for `restart-after` (300 s unless `effector.conf` says otherwise), the agent ends itself, and `init` starts it again. That gives it new clients of `tls` and `parse` and a new connection, so a restarted service does not lose the server. It does not give a new flow grant: `init` keeps the one it took at boot (MC-3.13), so the owner's `netpolicy` line must cover the whole mode ([README](README.md)). It does not end while a measurement runs or the machine restarts on purpose.
   - Meanwhile the gateway's mark stays grey on the screen. The log says each try and why, and `THE SERVER ANSWERS AGAIN, AFTER N S` once it does.
@@ -353,6 +360,48 @@ The Effector server's `docs/direct-lan.md` and `build/direct_lan.py`: one admitt
      - `collect_file` streams the gateway's file back with `Content-Length` and `X-Content-Sha256`, hashing it as it goes.
   6. **The outcome is the command's answer,** sent by the usual ACK. A delivery's or collection's answer is `{"path","status":"completed","exit_code":0,"direct":true,"size","sha256"}`.
 - **The refusals** are the Linux agent's codes: `invalid_direct_request`, `direct_not_authorized`, `direct_bind_failed`, `direct_unreachable_or_firewall` (no valid request within 20 s), `direct_cancelled_or_expired` and `direct_source_changed`.
+
+### LAN sessions (direct_session_v1, 750-EFF-0050)
+
+One admission through the server, then any number of local operations for N minutes. MIND proposed the contract through the server's API inbox on 2026-12-19. The server took it as its task 121, live on hesere since 1.2.0.282 (`1cee6127e7d2`), with its client `build/direct_lan.py session open | exec/put/get --session | session close`. Its `docs/direct-lan.md` is the reference.
+
+- **The owner's setup:** direct_v1's three (the `direct` address, `direct on`, the listening line), and `direct-session N` in the policy, the longest session in minutes (1 to 720). The heartbeat's `direct` then says `session: true`.
+- **The opening.** A `direct_session_v1` command whose `direct` object holds:
+  - `peer`, `certificate_sha256` and `key_sha256` (the SHA-256 of the session's 32-byte key);
+  - `minutes`: 180 when not named, cut to the owner's N;
+  - `ops`: some of `exec`, `put` and `get`, all three when not named.
+
+  It is refused `direct_not_authorized` without the owner's word, with the peer off the card's subnet, with another pin, or without the server's authority.
+- **While it lasts it is the agent's one operation:**
+  - the heartbeat worker sends heartbeats naming it `busy`;
+  - other commands wait. The executor closes it early by cancelling it on the server;
+  - the listener on the owner's address takes the peer alone, a connection per request.
+- **A request:** `POST /direct/{session}/{seq}` with:
+  - `X-Effector-Local-Key` (the session key, hex);
+  - `Content-Length`;
+  - `X-Effector-Direct-Op: exec | put | get`;
+  - for `exec`, `X-Effector-Command`: `health`, or `panelgrid <line>` under `bench on`;
+  - for `get`, `X-Effector-Path`;
+  - for `put`, `X-Effector-Path`, `X-Effector-Sha256` and `X-Effector-Overwrite: 0 | 1`, with the body.
+- **Request rules:**
+  - `seq` is a decimal from 1 and rises strictly: a used one is answered 409;
+  - a wrong key is answered 403, and the session goes on;
+  - an operation outside the session's `ops` is answered 403;
+  - each operation goes through the gateway under the owner's policy as an ordinary one does (roots, `max-bytes`), audited under the session's command. Bodies and answers are direct_v1's.
+- **The acceptance.** Once it listens, the agent sends `{"command_id": ID, "status": "accepted", "direct_session": {"expires_at": T}}` on `/api/commands/ack`, with T by the server's clock. The operation stays running.
+- **The server's authority** is asked every 30 s and before a delivery is committed.
+  - A refusal ends the session at once.
+  - Without an answer for 90 s it ends too (`no_server_contact`). A shorter silence does not end it.
+  - It also ends when its minutes are over, and on `init`'s stop.
+- **Events.** At most every 5 s, `{"command_id": ID, "direct_events": [...]}` goes on `/api/commands/ack`, at most 16 events at a time. Each event names:
+  - `seq` and `op`;
+  - `command` or `path`;
+  - `size` and `sha256` for files;
+  - `status`, `exit_code`, `error` and `at`.
+
+  No bytes are sent. Events the server does not take wait for the next report, at most 256 of them.
+- **The final answer:** `{"status":"completed","direct":true,"session":{"ended":"expired|revoked|no_server_contact|stopped","minutes":M,"operations":N,"failed":F,"refused":R}}`.
+- The log says `LAN SESSION ON …`, each `SESSION <seq> <op> <subject>: <status>`, and `LAN SESSION ENDED (…)`.
 
 ### panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078)
 

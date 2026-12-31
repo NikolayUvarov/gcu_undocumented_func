@@ -13,6 +13,10 @@
 //!
 //! 1.2 (158-DRV-0084): the gateway decodes Motion JPEG, so a camera's MJPEG modes within the sizes and rates it takes
 //! are offered too, and `open` may stream one. Nothing changes on the wire: a 1.1 program works with a 1.2 gateway.
+//!
+//! 1.3 (205-DRV-0166): `follow` reads a stream that another program owns, without opening the camera again, so a
+//! recorder and its preview may be two programs. The other calls are unchanged on the wire; a 1.2 gateway refuses
+//! `follow` (the call is rejected as invalid).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -22,7 +26,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:video";
-pub const VERSION: (u8, u8, u8) = (1, 2, 0);
+pub const VERSION: (u8, u8, u8) = (1, 3, 0);
 const MAJOR: usize = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,6 +99,15 @@ impl Wire for Opened {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { camera: Wire::decode(r)?, index: Wire::decode(r)?, mode: Wire::decode(r)?, scaled: Wire::decode(r)? }) }
 }
 
+/// 1.3: a stream followed: the size of its frames and their rate, as its owner opened it, and the mode behind them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Followed { pub width: u16, pub height: u16, pub rate: u8, pub opened: Opened }
+impl Wire for Followed {
+    const MAX: usize = <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u8 as Wire>::MAX + <Opened as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.width.encode(w)?; self.height.encode(w)?; self.rate.encode(w)?; self.opened.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { width: Wire::decode(r)?, height: Wire::decode(r)?, rate: Wire::decode(r)?, opened: Wire::decode(r)? }) }
+}
+
 /// The cameras, in the order `open` numbers them.
 pub fn cameras(endpoint: Endpoint) -> Result<List<Camera, 4>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
@@ -122,8 +135,9 @@ pub fn open(endpoint: Endpoint, camera: u8, width: u16, height: u16, rate: u8) -
     Ok(Ok(()))
 }
 
-/// The next frame of the caller's stream into the lent buffer (at most `capacity` bytes); waits until it is due.
-/// Returns its sequence number.
+/// The next frame of the caller's stream, or of the one it follows, into the lent buffer (at most `capacity` bytes);
+/// waits until it is due. Returns its sequence number. 1.3: a frame another reader of the stream had made already is
+/// given at once, so all of them see the same frames under the same numbers, each passing over what it was late for.
 pub fn read(endpoint: Endpoint, capacity: u32, pixels: usize) -> Result<core::result::Result<u32, Error>> {
     let words = [3 | MAJOR << 8 | ((capacity) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((pixels, false)))?;
@@ -146,7 +160,8 @@ pub fn frame(endpoint: Endpoint) -> Result<core::result::Result<Frame, Error>> {
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Frame as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// Closes the caller's stream.
+/// Closes the caller's stream, and with it every following of it: a follower's next `read` answers not-open. A
+/// follower's own `close` ends only its following (1.3).
 pub fn close(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
     let words = [5 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -171,7 +186,7 @@ pub fn modes(endpoint: Endpoint, camera: u8) -> Result<core::result::Result<List
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Mode, 256> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// 1.1: the caller's stream as `open` set it up; not-open without one.
+/// 1.1: the caller's stream as `open` set it up, or the one it follows (1.3); not-open without one.
 pub fn opened(endpoint: Endpoint) -> Result<core::result::Result<Opened, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
@@ -185,6 +200,23 @@ pub fn opened(endpoint: Endpoint) -> Result<core::result::Result<Opened, Error>>
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Opened as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// 1.3: follows camera `camera`'s stream, which another task owns: `read`, `frame`, `opened` and `close` are then
+/// the caller's own on it. A caller's earlier stream or following ends first. Not-open while no task streams that
+/// camera, not-found past the list, invalid for a stream of the caller's own, busy with 3 followers already.
+pub fn follow(endpoint: Endpoint, camera: u8) -> Result<core::result::Result<Followed, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        camera.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 8 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 20, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Followed as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// A request to the `video` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -195,6 +227,7 @@ pub enum Request {
     Close,
     Modes { camera: u8 },
     Opened,
+    Follow { camera: u8 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -245,6 +278,14 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Opened, call))
         }
+        8 => {
+            let mut copy = [0u8; 1];
+            let (call, length) = wire::take_buffer(request, cap, 20, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let camera = <u8 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Follow { camera }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -273,6 +314,10 @@ pub fn reply_modes(call: Call, value: core::result::Result<&[Mode], Error>) -> R
     wire::reply_buffer(call, |w| codec::encode_slice::<Mode, 256>(value, w))
 }
 pub fn reply_opened(call: Call, value: core::result::Result<&Opened, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_follow(call: Call, value: core::result::Result<&Followed, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }

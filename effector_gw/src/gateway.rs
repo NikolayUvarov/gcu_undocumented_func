@@ -145,6 +145,8 @@ pub struct Gateway {
     connection: Option<(bool, bool, u64)>, // the session's last report: connected, activated, when (uptime ms)
     bench: Option<Bench>,
     next_bench: u32,
+    caller: u64, // the PID the request in hand comes from (`called_by`)
+    owner: u64, // the PID that opened the open transfer
 }
 
 /// A line the session handed a bench program (100005-EFF-0049): its number, text, whether the program took it, its
@@ -183,7 +185,7 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
 
 impl Gateway {
     pub fn new() -> Self {
-        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1 }
+        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1, caller: 0, owner: 0 }
     }
 
     pub fn policy_loaded(&self) -> bool { self.policy.is_some() }
@@ -218,7 +220,7 @@ impl Gateway {
         refusal.map_or(Ok(()), Err)
     }
 
-    fn handle(&mut self) -> u32 { let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
+    fn handle(&mut self) -> u32 { self.owner = self.caller; let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
 
     pub fn status(&mut self, m: &mut dyn Machine) -> Status {
         let (used, total) = m.memory();
@@ -343,6 +345,13 @@ impl Gateway {
         badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Direct).is_ok())
     }
 
+    /// The longest LAN session the policy allows, in minutes (750-EFF-0050): `direct-session N` with `direct on`; 0 for
+    /// none, and to any client but the session. Audits nothing, changes nothing.
+    pub fn direct_session_minutes(&self, badge: Badge) -> u16 {
+        if badge != Badge::Session { return 0; }
+        self.policy.as_ref().map_or(0, |p| p.direct_session_minutes())
+    }
+
     /// The session hands the bench program a line (100005-EFF-0049) under `bench on`, audited; `busy` while another
     /// waits. Its number.
     pub fn bench_put(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, line: &str) -> Result<u32, Fail> {
@@ -415,6 +424,29 @@ impl Gateway {
         }
     }
 
+    /// The PID the next request comes from: a transfer keeps the PID that opened it (801-EFF-0039).
+    pub fn called_by(&mut self, pid: u64) { self.caller = pid; }
+
+    /// A transfer whose session has ended (init stopped or restarted it mid-transfer) is dropped when another session
+    /// calls: its temporary file discarded, the drop audited. Kept, it would leave every later transfer `busy` until the
+    /// gateway itself restarted (801-EFF-0039). Whether one was dropped.
+    pub fn drop_abandoned(&mut self, m: &mut dyn Machine, alive: &dyn Fn(u64) -> bool) -> bool {
+        if self.out.is_none() && self.inc.is_none() { return false; }
+        if self.owner == 0 || self.owner == self.caller || alive(self.owner) { return false; }
+        let command = match (&self.out, &self.inc) { (Some(t), _) => t.command.clone(), (_, Some(i)) => i.command.clone(), _ => String::new() };
+        self.out = None;
+        match self.inc.take().map(|i| i.sink) {
+            Some(Sink::File { path, .. }) => m.discard_temporary(&path),
+            Some(Sink::Package { .. }) => m.package_discard(),
+            _ => {}
+        }
+        let request = alloc::format!("transfer of pid {}", self.owner);
+        let o = Origin { command: &command, initiator: "", reason: "", truncated: false, deadline_ms: u64::MAX };
+        let _ = self.audited(m, Some(&o), &request, "allow", "abandoned");
+        self.owner = 0;
+        true
+    }
+
     pub fn close(&mut self, m: &mut dyn Machine, badge: Badge, handle: u32) -> Result<(), Fail> {
         if badge != Badge::Session { return Err(Fail::Denied); }
         if self.out.as_ref().is_some_and(|t| t.handle == handle) { self.out = None; return Ok(()); }
@@ -484,7 +516,7 @@ impl Gateway {
         if self.out.is_some() || self.inc.is_some() { self.audited(m, Some(o), &request, "busy", "refused"); return Err(Fail::Busy); }
         let Some(sha) = unhex(sha256) else { self.audited(m, Some(o), &request, "malformed", "refused"); return Err(Fail::Malformed) };
         self.admit(m, badge, o, &request, Some(Ask::Packages(size)))?;
-        // Read whole in memory at the commit: a larger archive is refused before a byte comes.
+        // Streamed from `.incoming.zip` at the commit (264-UPD-0058): an archive past ARCHIVE_MAX is refused before a byte comes.
         if size > package::ARCHIVE_MAX { let _ = self.audited(m, Some(o), &request, "unsupported", "larger than the gateway takes"); return Err(Fail::Unsupported); }
         let handle = self.handle();
         self.inc = Some(Incoming { handle, command: String::from(o.command), size, sha256: sha, written: 0, sink: Sink::Package { operation, hash: Sha256::new() } });

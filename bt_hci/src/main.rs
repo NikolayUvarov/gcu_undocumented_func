@@ -12,14 +12,21 @@
 //!   only the devices `data/bluetooth/devices.txt` or a list delivered to `data/inbox/bt-devices.txt` names, and runs
 //!   the listening rounds `data/bt-listen.txt` (or `data/inbox/bt-listen.txt`) asks for. A device the owner names in
 //!   `data/inbox/bt-pair.txt` gets a pairing window of five minutes (700-BLT-0015).
+//!
+//! Started with the word `uart` and a byte channel in its first device slot (100004-BLT-0016: the kernel's second 16550
+//! in the console's page, the H5's UART1 to its AP6212A, which KRN is asked for), it runs the same driver over that line
+//! in H4 framing (bt_host::uart) instead; without both, the USB path above, unchanged.
 
 use bt_host::devices::PairAsks;
+use bt_host::buf::Addr;
 use bt_host::driver::{self, Bring, Firmware, Next, Port, PortError};
 use bt_host::stack::{Stack, Up};
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, SLOT_AUDIO, SLOT_DEV0, SLOT_FILE, SLOT_PRIV, SLOT_VFS};
+use bt_host::uart::{Channel, H4};
+use mind::abi::{BootInfo, CAP_KIND_CONSOLE, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, ERR_BUSY, ERR_NOT_FOUND, ERR_PEER, SLOT_AUDIO, SLOT_DEV0, SLOT_FILE, SLOT_PRIV, SLOT_VFS,
+    SYSCALL_TEXT_READ, SYSCALL_TEXT_WRITE, TEXT_NOWAIT};
 use mind::ipc::Endpoint;
 use mind::mem::Pages;
-use mind::sys::Error;
+use mind::sys::{syscall, Error};
 use mind::usb::{Host, Interface};
 
 /// The controller's files, as scripts/firmware/rtl8821c_bt.py fetches them and proprietary.sh puts them on the disk.
@@ -60,6 +67,10 @@ const REPORTS_LINE_MS: u64 = 60_000;
 const NOTES_SHOWN: u32 = 60;
 /// Where bulk OUT data sit in the USB buffer: past the reports and control data at its start.
 const BULK_OUT_AT: usize = 0x8000;
+/// The argument word that asks for the controller on a UART (100004-BLT-0016).
+const UART: &str = "uart";
+/// How long a write to the UART may wait for room in the kernel's queue.
+const WRITE_MS: u64 = 1_000;
 
 fn say(args: core::fmt::Arguments) { mind::println!("[BT] {}", args); }
 fn now() -> u64 { mind::time::uptime_ms() as u64 }
@@ -121,8 +132,66 @@ impl Port for Usb {
         self.host.bulk(self.handle, self.bulk_out, BULK_OUT_AT, packet.len()).map(drop).map_err(port_error)
     }
     fn say(&mut self, line: core::fmt::Arguments) { say(line) }
-    fn firmware(&mut self, which: Firmware, out: &mut [u8]) -> Option<usize> {
-        pinned(match which { Firmware::Rtl8821cPatch => PATCH, Firmware::Rtl8821cConfig => CONFIG, Firmware::Rtl8852bPatch => PATCH_8852B }, out)
+    fn firmware(&mut self, which: Firmware, out: &mut [u8]) -> Option<usize> { firmware(which, out) }
+}
+
+fn firmware(which: Firmware, out: &mut [u8]) -> Option<usize> {
+    pinned(match which { Firmware::Rtl8821cPatch => PATCH, Firmware::Rtl8821cConfig => CONFIG, Firmware::Rtl8852bPatch => PATCH_8852B }, out)
+}
+
+/// The controller's UART as the kernel would lend it (100004-BLT-0016's request to KRN): a byte channel with the console
+/// channel's calls (CAP_KIND_CONSOLE, TEXT_WRITE and TEXT_READ, ABI 29); its rate and flow control are the kernel's.
+struct Line { slot: usize }
+
+fn channel_error(code: usize) -> PortError { if matches!(code, ERR_PEER | ERR_NOT_FOUND) { PortError::Gone } else { PortError::Failed } }
+
+impl Channel for Line {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), PortError> {
+        let (mut done, started) = (0, now());
+        while done < bytes.len() {
+            let rest = &bytes[done..];
+            // The count queued, 0 while the kernel's queue is full.
+            let n = syscall(SYSCALL_TEXT_WRITE, self.slot, 0, [rest.as_ptr() as usize, rest.len(), 0, 0]).result;
+            if n > rest.len() { return Err(channel_error(n)); }
+            if n == 0 {
+                if now() - started > WRITE_MS { return Err(PortError::Failed); }
+                let _ = mind::time::sleep(1);
+            }
+            done += n;
+        }
+        Ok(())
+    }
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, PortError> {
+        // ERR_BUSY at once when nothing came, 0 once the channel ended.
+        match syscall(SYSCALL_TEXT_READ, out.as_mut_ptr() as usize, out.len(), [self.slot, TEXT_NOWAIT, 0, 0]).result {
+            ERR_BUSY => Ok(0),
+            0 => Err(PortError::Gone),
+            n if n <= out.len() => Ok(n),
+            code => Err(channel_error(code)),
+        }
+    }
+    fn now(&mut self) -> u64 { now() }
+    fn sleep(&mut self, ms: u64) { let _ = mind::time::sleep(ms.min(60_000) as usize); }
+    fn say(&mut self, line: core::fmt::Arguments) { say(line) }
+    fn firmware(&mut self, which: Firmware, out: &mut [u8]) -> Option<usize> { firmware(which, out) }
+}
+
+/// Where ACL data go: the bulk endpoints (IN, OUT, the IN one's packet size), the UART, or nowhere.
+#[derive(Clone, Copy)]
+enum Acl { Usb(u8, u8, usize), Uart, None }
+
+impl core::fmt::Display for Acl {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self { Acl::Usb(i, o, _) => write!(f, "ON {:02X} AND {:02X}", i, o), Acl::Uart => write!(f, "ON THE UART"), Acl::None => write!(f, "NOWHERE") }
+    }
+}
+
+/// The bring-up, its scratch freed after it; idle for good if it stops.
+fn bring_up(port: &mut dyn Port, bring: &mut Bring) -> Addr {
+    let Some(mut scratch) = Pages::new(driver::SCRATCH) else { say(format_args!("NO MEMORY FOR THE PATCH")); idle() };
+    match bring.up(port, scratch.as_mut_slice()) {
+        Ok(a) => a,
+        Err(e) => { say(format_args!("BRING-UP STOPPED: {:?}", e)); idle() }
     }
 }
 
@@ -164,6 +233,17 @@ fn write_keys(stack: &Stack) -> bool {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    let uart = mind::process::args_str().split_whitespace().any(|w| w == UART);
+    if uart && mind::dev::cap_info(SLOT_DEV0).0 == CAP_KIND_CONSOLE {
+        say(format_args!("CONTROLLER ON A UART: THE KERNEL'S BYTE CHANNEL, H4 (100004-BLT-0016)"));
+        let mut line = H4::new(Line { slot: SLOT_DEV0 });
+        let mut bring = Bring::new();
+        let local = bring_up(&mut line, &mut bring);
+        let (skipped, rejected, stalled, lost) = line.losses();
+        say(format_args!("H4 SO FAR: {} BYTES SKIPPED, {} HEADERS REJECTED, {} PACKETS STALLED, {} LOST", skipped, rejected, stalled, lost));
+        serve(&mut line, bring, local, Acl::Uart);
+    }
+    if uart { say(format_args!("ASKED FOR A UART, BUT NO BYTE CHANNEL IN SLOT {}: THE USB PATH", SLOT_DEV0)); }
     if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_ENDPOINT { say(format_args!("NO USB HOST CLIENT")); idle(); }
     let Ok(mut host) = Host::new(Endpoint(SLOT_DEV0)) else { say(format_args!("NO MEMORY FOR THE USB BUFFER")); idle() };
     let started = now();
@@ -180,13 +260,14 @@ fn main(_info: &'static BootInfo) {
     let (bulk_in, bulk_out) = (endpoint(&info, |e| e.is_bulk() && e.is_in()), endpoint(&info, |e| e.is_bulk() && !e.is_in()));
     let mut usb = Usb { host, handle, number: info.number, events_ep: events_ep.address, bulk_in: bulk_in.map_or(0, |e| e.address), bulk_out: bulk_out.map_or(0, |e| e.address) };
     let mut bring = Bring::new();
-    let local = {
-        let Some(mut scratch) = Pages::new(driver::SCRATCH) else { say(format_args!("NO MEMORY FOR THE PATCH")); idle() };
-        match bring.up(&mut usb, scratch.as_mut_slice()) {
-            Ok(a) => a,
-            Err(e) => { say(format_args!("BRING-UP STOPPED: {:?}", e)); idle() }
-        }
-    };
+    let local = bring_up(&mut usb, &mut bring);
+    let acl = match (bulk_in, bulk_out) { (Some(i), Some(o)) => Acl::Usb(i.address, o.address, i.packet as usize), _ => Acl::None };
+    serve(&mut usb, bring, local, acl)
+}
+
+/// After the bring-up, over either transport: what the stack is asked for, then main's bt_hci's two commands and idle,
+/// or the stack's loop.
+fn serve(port: &mut dyn Port, mut bring: Bring, local: Addr, acl: Acl) -> ! {
     // What the stack is asked for: devices listed, listening. Without either, main's bt_hci's path: two commands, idle.
     let listen = mind::fs::File::open(LISTEN).is_ok() || mind::fs::File::open(INBOX_LISTEN).is_ok();
     let mut stack = Stack::new();
@@ -204,15 +285,16 @@ fn main(_info: &'static BootInfo) {
     if writable { mind::fs::use_scope(Endpoint(SLOT_FILE), BLUETOOTH_DIR); }
     load(&mut stack, DEVICES, &mut text);
     // Nothing asked: main's bt_hci's last two commands, then no more usb_host calls.
-    if stack.devices.is_empty() && !listen { let _ = driver::start(&mut usb, &mut bring, stack, false, 0).map_err(|e| say(format_args!("BRING-UP STOPPED: {:?}", e))); idle(); }
-    let (Some(bulk_in), Some(_)) = (bulk_in, bulk_out) else { say(format_args!("NO BULK ENDPOINTS: NO ACL DATA")); idle() };
+    if stack.devices.is_empty() && !listen { let _ = driver::start(port, &mut bring, stack, false, 0).map_err(|e| say(format_args!("BRING-UP STOPPED: {:?}", e))); idle(); }
+    // A UART's ACL packets come whole: the size only bounds bt_host's joiner's pieces.
+    let packet = match acl { Acl::Usb(_, _, packet) => packet, Acl::Uart => 64, Acl::None => { say(format_args!("NO BULK ENDPOINTS: NO ACL DATA")); idle() } };
     let input = mind::dev::cap_info(SLOT_PRIV).0 == CAP_KIND_INPUT;
     let mut keys = [0u8; 4096];
     let kept = read_text(KEYS, &mut keys).map_or(0, |t| stack.devices.load_keys(t));
     let listed = stack.devices.list.iter().flatten().count();
     // The audio gateway's client badged for its sink (audio.wit 1.3, 700-DRV-0110), when init grants one (asked of KRN).
     let gateway = mind::dev::cap_info(SLOT_AUDIO).0 == CAP_KIND_ENDPOINT;
-    say(format_args!("ACL ON {:02X} AND {:02X}; {} DEVICES LISTED ({} OF {} AND {}), {} KEYS; KEYS {}; HID INPUT {}; HEADPHONES PLAY {}", usb.bulk_in, usb.bulk_out, listed, lists, DEVICES, INBOX_DEVICES, kept,
+    say(format_args!("ACL {}; {} DEVICES LISTED ({} OF {} AND {}), {} KEYS; KEYS {}; HID INPUT {}; HEADPHONES PLAY {}", acl, listed, lists, DEVICES, INBOX_DEVICES, kept,
         if writable { "KEPT IN data/bluetooth" } else { "KEPT FOR THIS BOOT ONLY (NO WRITABLE data/bluetooth)" }, if input { "DELIVERED" } else { "NOT DELIVERED (NO INPUT PRIVILEGE)" },
         if gateway { "THE MACHINE'S OUTPUT (OR A TONE FOR `audio tone`)" } else { "A TONE (NO CLIENT OF THE AUDIO GATEWAY'S SINK)" }));
     for d in stack.devices.list.iter().flatten() { say(format_args!("DEVICE {} {}{}", d.addr, d.kind.name(), if d.key.is_some() || d.ltk.is_some() { ", PAIRED" } else { "" })); }
@@ -221,7 +303,7 @@ fn main(_info: &'static BootInfo) {
     let mut seed = [0u8; 32];
     if mind::random::fill(&mut seed) { stack.le.rng.seed(&seed); } else { say(format_args!("NO {}: LE DEVICES ARE NOT PAIRED", mind::random::SOURCE)); }
     seed.fill(0);
-    let mut d = match driver::start(&mut usb, &mut bring, stack, listen, bulk_in.packet as usize) {
+    let mut d = match driver::start(port, &mut bring, stack, listen, packet) {
         Ok(Some(d)) => d,
         Ok(None) => idle(),
         Err(e) => { say(format_args!("BRING-UP STOPPED: {:?}", e)); idle() }
@@ -253,7 +335,7 @@ fn main(_info: &'static BootInfo) {
             let stack = &mut d.stack;
             asks.read(file, |a| stack.pairing_window(a, t), |n, line| say(format_args!("data/{} LINE {} NOT UNDERSTOOD: {}", INBOX_PAIR, n, line)));
         }
-        let next = d.step(&mut usb, &mut |u| match u {
+        let next = d.step(port, &mut |u| match u {
             Up::Keyboard(r) => {
                 let (events, failed) = (reports.events, reports.failed);
                 reports.keyboard += 1;
@@ -313,6 +395,6 @@ fn main(_info: &'static BootInfo) {
         // A trackpad's one-finger tap is clicked once no touch followed it (700-BLT-0013).
         trackpad.tick(t, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
         reports.tick(t);
-        match next { Next::Sleep(ms) => usb.sleep(ms), Next::Idle => idle() }
+        match next { Next::Sleep(ms) => port.sleep(ms), Next::Idle => idle() }
     }
 }
