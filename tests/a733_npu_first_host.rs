@@ -135,7 +135,7 @@ fn a_small_pool_gets_no_job() {
 
 #[test]
 fn a_core_that_hangs_on_every_16_bit_stream_runs_only_the_8_bit_affine() {
-    let (r, lines, _) = run(|e| e.known = known(false));
+    let (r, lines, _) = run(|e| e.w16 = false);
     assert_eq!(r.w16, None);
     assert!(lines.iter().filter(|l| l.starts_with("INT16 16-BIT WEIGHTS 258 AND -3") && l.contains(": Reset")).count() == 2, "{lines:?}");
     assert!(r.int16_affine8.is_some() && r.int16_affine16.is_none(), "{r:?}");

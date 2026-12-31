@@ -37,7 +37,6 @@ pub const MAX_CHANNELS: u32 = 256;
 /// The most rows and columns of a job's image: from 65 on it takes several tiles across.
 pub const MAX_SIDE: u32 = 128;
 // Superblocks of a job at most: 256 kernels over 8 cores, one a superblock.
-const MAX_SUPERBLOCKS: usize = 32;
 
 impl Conv<'_> {
     /// What this builder takes: the shapes it was checked on, scales Mesa's float post-multiplier can carry.
@@ -226,8 +225,37 @@ pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
     (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
 }
 
-// The header and one weight stream per core, in Mesa's order: `wide` codes 16-bit values, else bytes; `weight(oc, i)` is
-// weight i of output channel oc less the zero point. The bytes used, the biases' place.
+/// How many kernels core `core_index` of `cores` codes, and its weights in Mesa's order (encode_superblock): blocks of 9
+/// weights (a depthwise kernel whole, padded to 9), the kernels of a superblock in turn; a depthwise core takes every
+/// nn_cores-th channel, from the last core's first. `visit` gets each weight's output channel and place, or none for padding.
+pub fn order(core: &Core, c: &Conv, core_index: u32, mut visit: impl FnMut(Option<(u32, u32)>) -> Result<(), Refused>) -> Result<(), Refused> {
+    let cores = c.out_ch.min(core.nn_cores);
+    let superblocks = tiling(core, c).2;
+    let full = div_up(c.out_ch, core.nn_cores * superblocks);
+    let kernel_size = c.kernel_size();
+    let block_size = if c.depthwise { (c.kernel * c.kernel).max(9) } else { 9 };
+    let last = c.out_ch - cores * (superblocks - 1) * full; // channels of the last superblock
+    for s in 0..superblocks {
+        // Another core's kernels in this superblock, and where this core's begin.
+        let of = |i: u32| if s == superblocks - 1 { last / cores + u32::from(i < last % cores) } else { full };
+        let first = if c.depthwise { cores - core_index - 1 + cores * full * s } else { s * full * cores + (0..core_index).map(of).sum::<u32>() };
+        for block in 0..div_up(kernel_size, block_size) { for kernel in 0..of(core_index) {
+            let oc = if c.depthwise {
+                let n = core.nn_cores;
+                let oc = first + kernel * n;
+                if c.out_ch > 1 && oc >= c.out_ch - c.out_ch % n { oc - (n - c.out_ch % n) } else { oc }
+            } else { first + kernel };
+            for k in 0..align(block_size, 9) {
+                let i = k + block * block_size;
+                visit((k < block_size && i < kernel_size).then_some((oc, i)))?;
+            }
+        } }
+    }
+    Ok(())
+}
+
+// The header and one weight stream per core: `wide` codes 16-bit values, else bytes; `weight(oc, i)` is weight i of
+// output channel oc less the zero point. The bytes used, the biases' place.
 fn streams(core: &Core, c: &Conv, wide: bool, symbols: [u8; 8], weight: impl Fn(u32, u32) -> i16, out: &mut [u8]) -> Result<usize, Refused> {
     let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
     out[0] = 1 << 4 | (wide as u8) << 1; // version 1, bit16; run-length size 0
@@ -237,42 +265,11 @@ fn streams(core: &Core, c: &Conv, wide: bool, symbols: [u8; 8], weight: impl Fn(
     for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
     let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
     let cores = c.out_ch.min(core.nn_cores);
-    let superblocks = tiling(core, c).2;
-    let full = div_up(c.out_ch, core.nn_cores * superblocks);
-    let mut first = [0u32; MAX_SUPERBLOCKS];
-    if superblocks as usize > MAX_SUPERBLOCKS { return Err(Refused::Shape); }
-    for (s, slot) in first.iter_mut().enumerate().take(superblocks as usize) { *slot = s as u32 * full * cores; }
-    // encode_superblock: blocks of 9 weights (a depthwise kernel whole, padded to 9), kernels in turn; a depthwise core
-    // takes every nn_cores-th channel, from the last core's first.
-    let kernel_size = c.kernel_size();
-    let block_size = if c.depthwise { (c.kernel * c.kernel).max(9) } else { 9 };
-    let blocks = div_up(kernel_size, block_size);
     for core_index in 0..cores {
         let kernels = c.out_ch / cores + u32::from(core_index < c.out_ch % cores);
         e.reset();
         if wide { e.word(kernels as i16)?; } else { e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?; }
-        for s in 0..superblocks {
-            let in_block = if s == superblocks - 1 {
-                let remaining = c.out_ch - cores * (superblocks - 1) * full;
-                remaining / cores + u32::from(core_index < remaining % cores)
-            } else { full };
-            let first_channel = if c.depthwise { cores - core_index - 1 + cores * full * s } else { first[s as usize] };
-            for block in 0..blocks {
-                for kernel in 0..in_block {
-                    let oc = if c.depthwise {
-                        let n = core.nn_cores;
-                        let oc = first_channel + kernel * n;
-                        if c.out_ch > 1 && oc >= c.out_ch - c.out_ch % n { oc - (n - c.out_ch % n) } else { oc }
-                    } else { first_channel + kernel };
-                    for k in 0..align(block_size, 9) {
-                        let i = k + block * block_size;
-                        let w = if k >= block_size || i >= kernel_size { 0 } else { weight(oc, i) };
-                        if wide { e.word(w)?; } else { e.byte(w as u8)?; }
-                    }
-                }
-            }
-            first[s as usize] += in_block;
-        }
+        order(core, c, core_index, |at| { let w = at.map_or(0, |(oc, i)| weight(oc, i)); if wide { e.word(w) } else { e.byte(w as u8) } })?;
         let bits = e.flush()?;
         header[28 + 4 * core_index as usize..32 + 4 * core_index as usize].copy_from_slice(&bits.to_le_bytes());
     }

@@ -15,7 +15,6 @@ fn run(len: usize, setup: impl FnOnce(&mut Exec)) -> (large::Report, Vec<String>
     let mut pool = vec![0xa5a5_a5a5_a5a5_a5a5u64; large::POOL_BYTES / 8]; // on a word, as whole words are written
     let pool = pool.as_mut_ptr().cast::<u8>();
     let mut e = Exec::new(pool, BASE);
-    e.known = known_shapes(&large::LAYERS);
     e.size = large::POOL_BYTES as u64;
     setup(&mut e);
     let mut lines = Vec::new();
@@ -61,7 +60,7 @@ fn a_pool_of_todays_size_runs_none_and_says_so() {
 
 #[test]
 fn a_job_that_never_ends_is_reported_and_the_next_one_runs() {
-    let (r, lines, e) = run(large::POOL_BYTES, |e| e.known.remove(0).0.clear()); // the first stream is one the core does not know
+    let (r, lines, e) = run(large::POOL_BYTES, |e| e.hangs = Some(1));
     assert_eq!((r.jobs, r.exact), (7, 6));
     assert!(lines[0].starts_with("64X64: 3X3 SAME 32>64 RELU: Reset"), "{}", lines[0]);
     assert!(e.resets >= 3);

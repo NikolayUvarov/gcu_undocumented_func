@@ -55,12 +55,10 @@ fn simulated(layers: &[Shape]) -> Vec<u8> {
 
 // The service on the model core with a pool of its size, on a word, serving badge 1.
 struct Bench { _memory: Vec<u64>, pool: *mut u8, base: u64, e: Exec, s: serve::Service<'static> }
-fn bench_at(base: u64, jobs: &[&[Shape]], setup: impl FnOnce(&mut Exec)) -> Bench {
+fn bench_at(base: u64, setup: impl FnOnce(&mut Exec)) -> Bench {
     let mut memory = vec![0xa5a5_a5a5_a5a5_a5a5u64; large::POOL_BYTES / 8];
     let pool = memory.as_mut_ptr().cast::<u8>();
     let mut e = Exec::new(pool, base);
-    // The bench's own first: a short probe's stream begins as a long one's may.
-    e.known.splice(0..0, known_shapes(jobs));
     e.size = large::POOL_BYTES as u64;
     setup(&mut e);
     let s = service(&mut e, pool, base, Some(1));
@@ -70,7 +68,7 @@ fn service(e: &mut Exec, pool: *mut u8, base: u64, client: Option<u64>) -> serve
     let buffers = serve::Buffers { parameters: Box::leak(vec![0u8; serve::MAX_PARAMETERS].into_boxed_slice()).try_into().unwrap(), lowered: Box::leak(vec![0u8; serve::LOWERED].into_boxed_slice()) };
     serve::Service::new(e, pool, base, client, buffers)
 }
-fn bench(jobs: &[&[Shape]]) -> Bench { bench_at(BASE, jobs, |_| {}) }
+fn bench() -> Bench { bench_at(BASE, |_| {}) }
 impl Bench {
     fn describe(&mut self, layers: &[serve::Layer]) -> Result<serve::Sizes, Error> { self.s.describe(1, &mut self.e, layers) }
     fn load(&mut self, parameters: &[u8]) -> Result<(), Error> { self.s.load(1, &mut self.e, self.pool, self.base, parameters) }
@@ -94,7 +92,7 @@ impl Bench {
 // The output is copied by loads of 32 bytes on their boundary, and by narrower ones before and after (178-DRV-0173).
 #[test]
 fn an_output_is_read_from_any_offset_and_no_further_than_asked() {
-    let mut b = bench(&[&FOUR]);
+    let mut b = bench();
     let want = b.run(&FOUR);
     assert_eq!(want, simulated(&FOUR));
     let run = b.submit(&image(&FOUR[0])).unwrap();
@@ -112,7 +110,7 @@ fn an_output_is_read_from_any_offset_and_no_further_than_asked() {
 
 #[test]
 fn a_client_describes_loads_runs_waits_and_reads_two_layers() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     assert!(b.s.ready());
     assert_eq!(b.s.status(), ([0x9000, 0x9202, 0x1000_003b], false));
     let (layers, params) = client(&first::TWO_LAYERS);
@@ -138,7 +136,7 @@ fn a_client_describes_loads_runs_waits_and_reads_two_layers() {
 
 #[test]
 fn layers_of_real_size_are_exact() {
-    let mut b = bench(&[&[SAME], &MOBILE]);
+    let mut b = bench();
     for job in [&[SAME][..], &MOBILE] {
         let (got, want) = (b.run(job), simulated(job));
         assert_eq!(got.len(), 64 * 64 * 64);
@@ -148,7 +146,7 @@ fn layers_of_real_size_are_exact() {
 
 #[test]
 fn four_layers_from_a_stride_two_one_are_exact_and_one_after_another() {
-    let mut b = bench(&[&FOUR]);
+    let mut b = bench();
     let got = b.run(&FOUR);
     assert_eq!(got.len(), 14 * 14 * 8);
     assert!(got == simulated(&FOUR));
@@ -160,7 +158,7 @@ fn four_layers_from_a_stride_two_one_are_exact_and_one_after_another() {
 
 #[test]
 fn a_loaded_job_runs_again_and_does_not_follow_the_clients_memory() {
-    let mut b = bench(&[&[SAME]]);
+    let mut b = bench();
     let (layers, mut params) = client(&[SAME]);
     b.describe(&layers).unwrap();
     b.load(&params).unwrap();
@@ -184,7 +182,7 @@ fn a_loaded_job_runs_again_and_does_not_follow_the_clients_memory() {
 
 #[test]
 fn the_core_reaches_the_loaded_jobs_pages_alone() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let all = |b: &Bench, write| (0..large::POOL_BYTES).step_by(mmu::PAGE).filter(|&at| { let r = b.e.translate(BASE + at as u64, write).is_some(); b.e.refused.set(None); r }).count();
     // Before a job: the page of the stream that flushes the translations.
     assert_eq!((all(&b, false), all(&b, true)), (1, 0));
@@ -206,7 +204,7 @@ fn the_core_reaches_the_loaded_jobs_pages_alone() {
 
 #[test]
 fn a_run_past_its_deadline_is_reset_and_gives_no_output() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (layers, params) = client(&first::TWO_LAYERS);
     let input = image(&first::TWO_LAYERS[0]);
     b.describe(&layers).unwrap();
@@ -225,7 +223,7 @@ fn a_run_past_its_deadline_is_reset_and_gives_no_output() {
 
 #[test]
 fn a_client_that_went_without_waiting_leaves_the_service_to_the_next() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (layers, params) = client(&first::TWO_LAYERS);
     let input = image(&first::TWO_LAYERS[0]);
     // A run that ends: the next client's first call finds it over.
@@ -250,7 +248,7 @@ fn a_client_that_went_without_waiting_leaves_the_service_to_the_next() {
 
 #[test]
 fn what_the_interface_does_not_allow_is_malformed() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (layers, params) = client(&first::TWO_LAYERS);
     let one = layers[0];
     let q = |scale, zero| job::Quant { scale, zero };
@@ -289,7 +287,7 @@ fn what_the_interface_does_not_allow_is_malformed() {
 
 #[test]
 fn jobs_past_the_buffers_and_the_pool_are_too_large() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (weights, _) = client(&[shape("", 64, 64, 64, 7, 1, false, false)]);
     assert_eq!(b.describe(&weights), Err(Error::TooLarge), "200704 bytes of weights");
     let point = shape("", 64, 64, 64, 1, 1, false, false);
@@ -304,7 +302,7 @@ fn jobs_past_the_buffers_and_the_pool_are_too_large() {
 fn a_pool_the_tables_cannot_describe_and_another_npu_are_unavailable() {
     let (layers, params) = client(&first::TWO_LAYERS);
     let high = 0x1_0000_0000 - large::POOL_NEEDED as u64; // the tables would lie above 4 GiB
-    for mut b in [bench_at(high, &[], |_| {}), bench_at(BASE, &[], |e| e.identity[1] = 0x9003)] {
+    for mut b in [bench_at(high, |_| {}), bench_at(BASE, |e| e.identity[1] = 0x9003)] {
         assert!(!b.s.ready());
         assert_eq!((b.describe(&layers), b.load(&params), b.submit(&[0u8; 768])), (Err(Error::Unavailable), Err(Error::Unavailable), Err(Error::Unavailable)));
         assert_eq!((b.e.starts, b.e.flushes), (0, 0));
@@ -313,7 +311,7 @@ fn a_pool_the_tables_cannot_describe_and_another_npu_are_unavailable() {
 
 #[test]
 fn a_core_that_does_not_come_back_is_quarantined() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (layers, params) = client(&first::TWO_LAYERS);
     b.describe(&layers).unwrap();
     b.load(&params).unwrap();
@@ -328,7 +326,7 @@ fn a_core_that_does_not_come_back_is_quarantined() {
 
 #[test]
 fn only_the_served_badge_is_answered() {
-    let mut b = bench(&[]);
+    let mut b = bench();
     let (layers, params) = client(&first::TWO_LAYERS);
     let input = image(&first::TWO_LAYERS[0]);
     assert_eq!(b.s.describe(2, &mut b.e, &layers), Err(Error::Denied));

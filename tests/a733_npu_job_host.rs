@@ -4,7 +4,11 @@
 #[path = "../a733_npu/src/fe.rs"] mod fe;
 #[path = "../a733_npu/src/job.rs"] mod job;
 #[path = "../a733_npu/src/mmu.rs"] #[allow(dead_code)] mod mmu;
+#[path = "../a733_npu/src/first.rs"] mod first;
 use job::{Conv, Quant, A733};
+use std::collections::HashMap;
+
+include!("a733_npu_model.rs");
 
 // Made by tools/npu_mesa_golden/golden.sh from Mesa 5ebfd870's etnaviv_ml_nn_v8.c and create_nn_config, for these inputs.
 const GOLDEN_COEFFICIENTS: &str = "100000000000000000000000000000000000000067152034000000004a000000440000004900000000000000000000000000000000000000000000000000000033758b6dafedd9909000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b37b63abb66043420200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000730b63d361476c484800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f3f8ffffd7aeffff28320200";
@@ -413,38 +417,6 @@ fn a_stride_two_layer_of_odd_sides_or_a_5x5_kernel_pads_before_the_image_too() {
 }
 
 // The stream of 16-bit weights in ACUITY's form (the fifteenth board run's, 2026-12-17).
-// The v8 decoder as Mesa's comment describes it: pairs of 3-bit codes, then the 2-bit codes of the pair before, then the
-// values of the pair before that; a symbol's map entry is its value's bit length, the leading 1 implied. `raw`: each
-// value's own bits begin with 8 raw low bits, its coded part being the high byte (the 16-bit form).
-fn decode(stream: &[u8], map: [u8; 8], count: usize, raw: bool) -> Vec<i32> {
-    let mut at = 0usize;
-    let mut take = |n: u32| -> u32 { let mut v = 0; for k in 0..n { v |= ((stream[at / 8] >> (at % 8)) as u32 & 1) << k; at += 1; } v };
-    let (mut p0, mut p1) = (Vec::new(), Vec::new());
-    let mut out = Vec::new();
-    let mut pair = 0;
-    while out.len() < count {
-        p0.push(take(3)); p0.push(take(3));
-        if pair >= 1 { for k in [2 * pair - 2, 2 * pair - 1] { p1.push(if p0[k] == 2 { take(2) } else { 0 }); } }
-        if pair >= 2 { for k in [2 * pair - 4, 2 * pair - 3] {
-            let (a, b) = (p0[k], p1[k]);
-            let (sym, free) = match (a & 3, a, b) {
-                (0, _, _) => (0, Some(a >> 2)), (1, _, _) => (1, Some(a >> 2)), (_, 7, _) => (2, None), (_, 3, _) => (3, None), (_, 6, _) => (4, None),
-                (_, 2, b) if b & 1 == 1 => (5, Some(b >> 1)), (_, 2, 2) => (6, None), _ => (7, None),
-            };
-            let lo = if raw { take(8) as i32 } else { 0 };
-            let len = map[sym] as u32;
-            let n = len.max(1);
-            let (sign, payload) = match free { Some(s) => (s, take(n - 1)), None => { let v = take(n); (v & 1, v >> 1) } };
-            let m = if len == 0 { 0 } else { (1 << (len - 1)) | payload };
-            let v = if sign == 1 { !(m as i32) } else { m as i32 };
-            out.push(if raw { (v << 8) | lo } else { v });
-        } }
-        pair += 1;
-    }
-    out.truncate(count);
-    out
-}
-
 #[test]
 fn the_decoder_reads_mesas_8_bit_stream() {
     // The decoder itself, on the stream `coefficients` writes (golden-checked against Mesa): the counts and weights.
@@ -459,7 +431,7 @@ fn the_decoder_reads_mesas_8_bit_stream() {
     for core in 0..3 {
         let bits = u32::from_le_bytes(s[28 + 4 * core..32 + 4 * core].try_into().unwrap()) as usize;
         let want: Vec<i32> = [1, 0].into_iter().chain(w[9 * core..9 * core + 9].iter().map(|&v| v.wrapping_sub(7) as i8 as i32)).collect();
-        assert_eq!(decode(&s[at..], map, 11, false), want, "core {core}");
+        assert_eq!(decode(&s[at..], map, 11, false).unwrap(), want, "core {core}");
         at += bits.div_ceil(512) * 64;
     }
 }
@@ -482,7 +454,7 @@ fn a_16_bit_stream_decodes_to_its_weights_and_biases() {
     for core in 0..3 {
         let bits = u32::from_le_bytes(s[28 + 4 * core..32 + 4 * core].try_into().unwrap()) as usize;
         let want: Vec<i32> = [1].into_iter().chain(w[3 * core..3 * core + 3].iter().map(|&v| v as i32)).chain([0; 6]).collect();
-        assert_eq!(decode(&s[at..], map, 10, true), want, "core {core}");
+        assert_eq!(decode(&s[at..], map, 10, true).unwrap(), want, "core {core}");
         at += bits.div_ceil(512) * 64;
     }
     assert_eq!(end, at + 18);
