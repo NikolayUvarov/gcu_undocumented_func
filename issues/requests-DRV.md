@@ -142,7 +142,7 @@ record; DRV has been asked to split them without changing behavior.
 
 ### A733 radio and native display ownership (MOB, 2026-12-11)
 
-**Numbered:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
+**Numbered:** [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
