@@ -18611,6 +18611,89 @@ def gallery_film_check(args):
           f"and again; the sound longer than the pictures by {', '.join(f'{by * 1000:.0f}' for by in heard)} ms; without a sound that is not PCM, another codec named, a slide show", flush=True)
 
 
+def gallery_speed_check(args):
+    """267-APP-0402: a video in gallery at once and a half, twice and half its speed, asked for while it stands and while it
+    plays: the frame it is paused at is as far on as the sound says, which has its own pitch at each speed; the line under
+    it says the speed, and no more than twice is given."""
+    if not raw_tools():
+        print("SKIP: gallery's speeds need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+    capture = Path(tempfile.gettempdir()) / "mind-core-gallery-speed.wav"
+    with tempfile.TemporaryDirectory(prefix="smoke-speed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "data/videos/tones.avi": tones_avi(20)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+        try:
+            screen, parts = Painted(vm), []
+
+            def at(keys, line):
+                # The frame the program says it is at.
+                return int(re.findall(re.escape(line) + r" FRAME (\d+)", screen.asked(keys, line + " FRAME "))[-1])
+
+            def plays(seconds, speed):
+                # It goes on from where it stands for a while, and stands again.
+                begin = at(b" ", "PLAYS FROM")
+                time.sleep(seconds)
+                parts.append((begin, at(b" ", "PAUSED AT"), speed))
+
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] THUMBNAILS: 1 MADE, ", 0)
+            time.sleep(.3)
+            text = screen.asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            down = int(re.search(r"SHOWN data/videos/tones\.avi: 1 OF 1, \d+x(\d+) AT ", text)[1])
+            time.sleep(1.5)
+            parts.append((0, at(b" ", "PAUSED AT"), 100))
+            at(b"]", "SPEED 125 % AT")
+            assert at(b"]", "SPEED 150 % AT") == parts[-1][1], parts
+            time.sleep(.3)
+            state = screen.words(down + 16 + 2)
+            assert re.match(canon("tones.avi   0:0") + r"\d" + canon(" / 0:20   1.5x   64×48"), state[4:].lstrip()), state
+            plays(3, 150)
+            at(b"]", "SPEED 175 % AT")
+            at(b"]", "SPEED 200 % AT")
+            since = len(vm.log)
+            vm.send_bytes(b"]")
+            plays(3, 200)
+            assert "SPEED" not in vm.log[since:], vm.log[since:]
+            for speed in (175, 150, 125, 100, 75):
+                at(b"[", f"SPEED {speed} % AT")
+            # Slower still while it plays: the place it stands at then, and the sound from there on.
+            begin = at(b" ", "PLAYS FROM")
+            time.sleep(1.5)
+            middle = at(b"[", "SPEED 50 % AT")
+            time.sleep(3)
+            parts += [(begin, middle, 75), (middle, at(b" ", "PAUSED AT"), 50)]
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-speed.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    # While nothing plays the capture stands: the parts follow each other in it. The k-th second of the video has 500 + 50 k Hz,
+    # for as long as its speed makes it; a tone at another pitch would be another second's.
+    runs = [run for run in tone_runs(left, rate, 0, len(left), [500 + 50 * k for k in range(24)], step=.01) if run[0]]
+    second, whole = 0, []
+    for tone, begin, end in runs:
+        k = (tone - 500) // 50
+        assert k in (second, second + 1), (tone, second, runs)
+        second = k
+        whole.append((k, (end - begin) / rate + .04))
+    last = parts[-1][1] // 10
+    assert abs(second - last) <= 1, (second, parts, runs)
+    checked = 0
+    for begin, end, speed in parts:
+        for k in range(begin // 10 + 1, end // 10):
+            length = sum(took for of, took in whole if of == k)
+            assert abs(length - 100 / speed) < .09, (k, length, speed, parts, whole)
+            checked += 1
+        assert end - begin > 5, parts
+    assert checked >= 6, (checked, parts)
+    print(f"PASS: gallery's videos faster and slower (267-APP-0402): of 20 s, " + ", ".join(f"frames {begin} to {end} at {speed} %" for begin, end, speed in parts)
+          + f"; {checked} whole seconds of the sound each as long as its speed says, at its own pitch; no more than twice; the speed under it", flush=True)
+
+
 def camera_app_check(args):
     """267-APP-0282: camera as an application on the synthetic source: photos by Space held down, by the self-timer, by
     Enter as a BMP and by a click, each the pattern's own frame as gallery shows it, with a file beside it that goes into the
@@ -41383,6 +41466,7 @@ def main():
             gallery_webp_check(args)
             gallery_marks_check(args)
             gallery_sizes_check(args)
+            gallery_speed_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

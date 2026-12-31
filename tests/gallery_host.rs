@@ -311,7 +311,8 @@ fn a_video_fills_the_area() {
 fn the_clock_goes_with_the_sound() {
     use clock::Clock;
     let second = 1_000_000_000;
-    let mut clock = Clock::stand(2_000_000);
+    let mut clock = Clock::new();
+    clock.stand(2_000_000);
     assert_eq!((clock.place(5 * second), clock.goes()), (2_000_000, false));
     clock.go(5 * second);
     assert_eq!((clock.place(5 * second), clock.place(6 * second + 500_000_000), clock.goes()), (2_000_000, 3_500_000, true));
@@ -325,15 +326,46 @@ fn the_clock_goes_with_the_sound() {
     assert_eq!(kept.place(7 * second), 4_100_000);
     kept.stop(8 * second);
     kept.keep(9 * second, 0, 21_333);
-    assert_eq!((kept, kept.place(99 * second)), (Clock::stand(5_100_000), 5_100_000));
+    assert_eq!((kept.goes(), kept.place(99 * second)), (false, 5_100_000));
     // A machine's clock a part in a thousand off the device's stays within a buffer of it, and never goes back.
-    let (mut clock, mut last) = (Clock::stand(0), 0);
+    let (mut clock, mut last) = (Clock::new(), 0);
     clock.go(0);
     for ms in 1..60_000u64 {
         let (now, heard) = (ms * 1_001_000, ms * 1000 / 21_333 * 21_333);
         clock.keep(now, heard, 21_333);
         assert!(clock.place(now) >= last && clock.place(now).abs_diff(ms * 1000) <= 21_334, "{ms}: {}", clock.place(now));
         last = clock.place(now);
+    }
+}
+
+#[test]
+fn a_video_goes_faster_and_slower() {
+    use clock::Clock;
+    let second = 1_000_000_000;
+    let mut clock = Clock::new();
+    clock.stand(1_000_000);
+    clock.set(150);
+    clock.go(3 * second);
+    assert_eq!((clock.place(3 * second), clock.place(5 * second), clock.takes(300_000)), (1_000_000, 4_000_000, 200_000));
+    // Stopped and set again it goes on from its place; where it stands does not change its speed.
+    clock.stop(5 * second);
+    clock.set(50);
+    clock.go(6 * second);
+    assert_eq!((clock.place(8 * second), clock.takes(300_000)), (5_000_000, 600_000));
+    clock.stand(0);
+    assert_eq!((clock.speed(), clock.goes(), clock.place(99 * second)), (50, false, 0));
+    // In step with a device that tells a buffer at a time, at every speed.
+    for speed in [50, 75, 125, 150, 200u32] {
+        let (mut clock, mut last) = (Clock::new(), 0);
+        clock.set(speed);
+        clock.go(0);
+        let of = |device: u64| device * speed as u64 / 100;
+        for ms in 1..60_000u64 {
+            let (now, heard) = (ms * 999_000, of(ms * 1000 / 21_333 * 21_333));
+            clock.keep(now, heard, of(21_333));
+            assert!(clock.place(now) >= last && clock.place(now).abs_diff(of(ms * 1000)) <= of(21_333) + 2, "{speed} {ms}: {}", clock.place(now));
+            last = clock.place(now);
+        }
     }
 }
 
