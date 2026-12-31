@@ -1,8 +1,11 @@
 //! Host tests of video_gw/src/choices.rs (158-DRV-0082): which camera a number names, a stream for each camera with one
-//! owner each, and the test patterns the boot disk asks for.
+//! owner each, and the test patterns the boot disk asks for; and of src/trust.rs: when a stream's frames stop going to the
+//! video engine (205-DRV-0186).
 extern crate alloc;
 #[path = "../video_gw/src/choices.rs"]
 mod choices;
+#[path = "../video_gw/src/trust.rs"]
+mod trust;
 #[path = "../libmind/src/uvc.rs"]
 #[allow(dead_code)]
 mod uvc;
@@ -244,4 +247,17 @@ fn numbers_only_grow_when_two_reads_were_promised_the_same_frame() {
     assert_eq!(number(9, 5), 9, "frames nobody was there for are passed over");
     assert_eq!(number(6, 6), 7, "another reader's read made 6 while this one waited");
     assert_eq!(number(6, 8), 9);
+}
+
+#[test]
+fn an_engine_that_keeps_failing_is_asked_no_more_and_one_bad_frame_changes_nothing() {
+    let mut t = trust::Trust::default();
+    // Seven failures between two good frames, as often as they come.
+    for _ in 0..5 { for _ in 0..7 { t.failed(); assert!(t.asks()); } t.decoded(); }
+    assert_eq!((t.decoded, t.failures, t.asks()), (5, 35, true));
+    for n in 0..8 { assert!(t.asks(), "{n}"); t.failed(); }
+    assert_eq!((t.asks(), t.refused), (false, "IT FAILED EIGHT TIMES IN A ROW"));
+    let mut t = trust::Trust::default();
+    t.never("NOT A PICTURE IT DECODES");
+    assert!(!t.asks() && t != trust::Trust::default());
 }

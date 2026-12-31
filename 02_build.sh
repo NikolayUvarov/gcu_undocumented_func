@@ -152,6 +152,7 @@ USER_CRATES=(
     "sshd:sshd:sshd.elf"
     "unred:unred:unred.elf"
     "a733_npu:a733_npu:a733_npu.elf"
+    "sunxi_ve:sunxi_ve:sunxi_ve.elf"
     "clipboard:clipboard:clipboard.elf"
     "display:display:display.elf"
     "ssh_service:ssh:ssh.elf"

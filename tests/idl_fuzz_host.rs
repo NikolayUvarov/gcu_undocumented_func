@@ -96,6 +96,7 @@ mod idl {
     #[path = "../../libmind/src/idl/npu.rs"] pub mod npu;
     #[path = "../../libmind/src/idl/parse.rs"] pub mod parse;
     #[path = "../../libmind/src/idl/i2c.rs"] pub mod i2c;
+    #[path = "../../libmind/src/idl/picture.rs"] pub mod picture;
     #[path = "../../libmind/src/idl/pmic.rs"] pub mod pmic;
     #[path = "../../libmind/src/idl/rtc.rs"] pub mod rtc;
     #[path = "../../libmind/src/idl/serial.rs"] pub mod serial;
@@ -362,7 +363,7 @@ fn scribble() {
 fn every_receiver_survives_fuzzed_messages() {
     let receivers = [
         owned!(audio), owned!(battery), owned!(block), borrowed!(blockstore), owned!(clipboard), owned!(display), borrowed!(effector), owned!(gpio), borrowed!(i2c), owned!(init), owned!(install), owned!(keyboard),
-        borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), owned!(npu), borrowed!(parse), owned!(pmic), owned!(rtc),
+        borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), owned!(npu), borrowed!(parse), owned!(picture), owned!(pmic), owned!(rtc),
         borrowed!(serial), owned!(shell), borrowed!(spi), borrowed!(socket), borrowed!(ssh), owned!(sysinfo), borrowed!(tls), borrowed!(tpm), owned!(tts), borrowed!(update), owned!(usb), borrowed!(vfs),
         owned!(video), owned!(voice), owned!(wifi), owned!(window), borrowed!(wlanfm), borrowed!(wlanhw),
     ];
@@ -446,6 +447,7 @@ types! {
     npu: Error Quant Layer Sizes Run Status;
     parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder HttpHeadExtra HtmlKind HtmlNs HtmlNode HtmlPage HtmlAttr HtmlAttrPage HtmlPiece MimeAddress MimePartKind MimeEnvelope MimePart MimePartPage ImapKind ImapStatus ImapEvent ImapUidPage;
     i2c: Error Bus;
+    picture: Error Limits Status;
     pmic: Error Range;
     rtc: Error Offset;
     serial: Error Info;
