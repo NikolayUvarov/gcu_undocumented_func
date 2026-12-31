@@ -30,7 +30,8 @@
   - **What narrows it:** only what `init` grants `link`. No word on the disk narrows it in `link` itself: `link.conf` sets only the line's rate and address. The line is not authenticated ([protocol, section 7](../link/protocol.md#7-what-the-protocol-does-not-do)).
   - **What anyone who plugs in a supported converter gets:**
     - always: `data/link/` to read and write, the system log, and programs started with an application's grants;
-    - with the clients `init` grants: the shell's lines as the link's client (800-APP-0102), `reboot`, `replace` of a service with an unverified image until the next boot (800-LNK-0016), keys (not in a safe start) and `data/firmware/`.
+    - with the clients `init` grants: for the programs it starts, the parser, and TLS to an address the owner's network policy already names for that program, never signed in as the device (000-KRN-0463); no address the policy does not name;
+    - the shell's lines as the link's client (800-APP-0102), `reboot`, `replace` of a service with an unverified image until the next boot (800-LNK-0016), keys (not in a safe start) and `data/firmware/`.
   - **What `init` does today:** it starts `link` whenever `usb_host` runs, and grants it those clients at each start but the input privilege in a safe start (801-KRN-0247).
   - **What stays signed:** a release put through the cable is checked by the updater as any source's: its signatures, digests and version floor (MC-9.2–9.4). So the cable installs only a release the updater's keys signed. The updater always reads `data/link/rel/`, whatever `update.txt` says (801-UPD-0039).
   - **Evidence:** QEMU, the `link` and `linkupdate` suites; this edition of `link` has run on no machine yet.
