@@ -683,6 +683,8 @@ fn main(_info: &'static BootInfo) {
             (audio::Request::RecordStart, Some(_)) if foreign => audio::reply_record_start(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordStop, Some(_)) if foreign => audio::reply_record_stop(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordRead { .. }, Some(_)) if foreign => audio::reply_record_read(call, Err(Error::Other(ERR_BUSY))),
+            // Nobody's capture: a gateway started anew has none, and its reader must not wait for sound that will not come (1.5).
+            (audio::Request::RecordRead { .. }, Some(_)) if owner.is_none() => audio::reply_record_read(call, Err(Error::Invalid)),
             (audio::Request::RecordStart, Some(d)) => {
                 overflows = 0;
                 if owner.is_none() { d.record_stop(); } // a capture left by a task that ended starts afresh
