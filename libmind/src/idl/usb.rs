@@ -8,13 +8,15 @@
 //! 1.3 (800-LNK-0002): `mind::usb::BADGE_SERIAL` names `usb_serial`, which claims the vendor-specific interface of a
 //! USB-serial converter by its vendor and product ID (`mind::usb::SERIAL_DEVICES`), and may send vendor requests to
 //! that device as a whole: such a converter has no other interface. `reports` and `reports-up-to` also take a bulk IN
-//! endpoint of up to 64-byte packets (on xHCI, and on OHCI since 100004-DRV-0067), which is then polled a packet at a
-//! time, as an interrupt one is: a converter's received bytes wait in `usb_host` for the client. The wire is unchanged.
+//! endpoint of up to 64-byte packets (on xHCI, on OHCI since 100004-DRV-0067, on EHCI since 700-DRV-0178), which is
+//! then polled a packet at a time, as an interrupt one is: a converter's received bytes wait in `usb_host` for the
+//! client. The wire is unchanged.
 //!
 //! 1.4 (700-DRV-0043): `mind::usb::BADGE_BLUETOOTH` names `bt_hci`, which claims a Bluetooth controller's HCI
-//! interfaces (class 0xE0, subclass 1, protocol 1). Its `control` may also send the HCI's commands, which go to the
-//! device as a whole as class requests (request type 0x20, request 0); its bulk IN endpoint is polled by `reports`, as
-//! a converter's is. The wire is unchanged.
+//! interface: class 0xE0, or 0xFF on Apple's controllers (700-DRV-0178), subclass 1, protocol 1, with an interrupt IN
+//! endpoint. Its `control` may also send the HCI's commands, which go to the device as a whole as class requests
+//! (request type 0x20, request 0); its bulk IN endpoint is polled by `reports`, as a converter's is. The wire is
+//! unchanged.
 //!
 //! 1.5 (000-DRV-0073): `mind::usb::BADGE_AUDIO` names `audio_gw`, which claims audio class interfaces (class 1). On
 //! xHCI a selected setting's isochronous endpoints stream both ways: `isochronous` takes an IN endpoint's packets, as on
@@ -26,6 +28,16 @@
 //! of 1.5 are unchanged; a 1.5 host rejects the new call.
 //! 1.7 (205-DRV-0169): `bulk-stream` is answered on EHCI as well, for two endpoints of a controller at once. The calls
 //! and their wire are those of 1.6, whose host answers invalid there.
+//!
+//! 1.8 (000-DRV-0181): `claim`'s description says, in a last byte, that the interface's last owner ended while it held
+//! it: its device may be in the middle of that owner's exchange. And a client's CLEAR_FEATURE(ENDPOINT_HALT) through
+//! `control` starts the controller's data toggle of that endpoint again with the device's, whether it was halted or not
+//! (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. The new `reset` sets a device up anew. A
+//! client of 1.7 reads the description as before; a 1.7 host rejects the new call.
+//!
+//! 1.9 (100001-DRV-0184): `mind::usb::BADGE_MODEM` names the driver of a cellular modem's command interface, one of the
+//! device's several, by its vendor and product ID and its number (`mind::usb::MODEMS`). Its `control` reaches that
+//! interface alone, not the device as a whole, and no client reaches the modem's other functions. The wire is unchanged.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -35,7 +47,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:usb";
-pub const VERSION: (u8, u8, u8) = (1, 7, 0);
+pub const VERSION: (u8, u8, u8) = (1, 9, 0);
 const MAJOR: usize = 1;
 
 /// Lends the client's transfer buffer (at least `mind::usb::BUFFER` bytes) to this host driver instance. A restarted
@@ -48,7 +60,8 @@ pub fn attach(endpoint: Endpoint, buffer: usize) -> Result<()> {
 }
 
 /// Claims the next interface of the client's class that no client holds; returns its handle and writes its
-/// description (`mind::usb::Interface`) at the buffer's start. Errors: not-found, none now (a device may come later);
+/// description (`mind::usb::Interface`) at the buffer's start; its `left` is given once, to the first owner after one
+/// that ended without `release` (1.8). Errors: not-found, none now (a device may come later);
 /// invalid, no buffer is attached to this instance (it was restarted): attach, then claim again.
 pub fn claim(endpoint: Endpoint) -> Result<u32> {
     let words = [2 | MAJOR << 8, 0];
@@ -127,7 +140,8 @@ pub fn select(endpoint: Endpoint, handle: u32, alternate: u8) -> Result<()> {
 
 /// 1.2 (158): the packets the selected setting's isochronous IN endpoint `address` received since the last call,
 /// written at `offset` in the buffer, at most `length` bytes: each as two length bytes, low first (bit 15 set when
-/// the controller reported an error for it), and the packet; empty packets are left out. Returns the bytes written.
+/// the controller reported an error for it, or packets before it were lost: missed, damaged and empty, or dropped),
+/// and the packet; empty packets are left out. Returns the bytes written.
 /// Packets that do not fit wait for the next call; while usb_host's queue is full, new ones are dropped (and counted).
 /// 1.6: or the transfers of a bulk IN endpoint that `bulk-stream` keeps polled, each as one such packet: an empty
 /// one too, since it ends a payload; bit 15 for one that ended in error, after which the endpoint is reset and
@@ -164,6 +178,17 @@ pub fn bulk_stream(endpoint: Endpoint, handle: u32, address: u8, on: bool) -> Re
     wire::check_reply(&reply, [0, 0], false).map(drop)
 }
 
+/// 1.8 (000-DRV-0181): resets the port of the claimed interface's device and sets the device up anew, as if it had
+/// been unplugged and plugged in: every handle to it ends, and it is claimed again once it is ready, a part of a
+/// second later. For a device that its last owner left in the middle of an exchange, or that no longer answers.
+/// Errors: not-found, as for `control`; invalid, another client holds an interface of the device.
+pub fn reset(endpoint: Endpoint, handle: u32) -> Result<()> {
+    let words = [12 | MAJOR << 8 | ((handle) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    wire::check_error(&reply)?;
+    wire::check_reply(&reply, [0, 0], false).map(drop)
+}
+
 /// A request to the `usb` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -178,6 +203,7 @@ pub enum Request {
     Isochronous { handle: u32, address: u8, offset: u32, length: u32 },
     IsochronousOut { handle: u32, address: u8, offset: u32, length: u32 },
     BulkStream { handle: u32, address: u8, on: bool },
+    Reset { handle: u32 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -231,6 +257,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x1ffffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::BulkStream { handle: wire::field(&words, 0, 16, 32) as u32, address: wire::field(&words, 0, 48, 8) as u8, on: wire::field(&words, 0, 56, 1) != 0 }, Call::words(request, cap)))
         }
+        12 => {
+            wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Reset { handle: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -276,6 +306,10 @@ pub fn reply_isochronous_out(call: Call, value: Result<u32>) -> Result<()> {
     wire::finish(call, [((value) as usize) << 16, 0])
 }
 pub fn reply_bulk_stream(call: Call, value: Result<()>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_error(call, error) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_reset(call: Call, value: Result<()>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_error(call, error) };
     wire::finish(call, [0, 0])
 }

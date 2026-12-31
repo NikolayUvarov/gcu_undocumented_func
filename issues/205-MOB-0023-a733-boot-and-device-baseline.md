@@ -208,7 +208,7 @@ Run 12329 started PID 149, reported 37 tasks and exited 0. Log 12330 records
 the path. Operations 12336/12345 then replaced a733_gmac from RAM and restored
 its boot copy. This is volatile developer mode. It grants no evidence of
 persistent updates or normal network-agent enrollment. The image includes
-965467b7f and 0e82bf656. The later [LNK-0058 repeat](205-LNK-0058-link-files-on-a-live-boot.md#progress)
+965467b7f and 0e82bf656. The later [LNK-0058 repeat](../issues-done/205-LNK-0058-link-files-on-a-live-boot.done#progress)
 on fc21ab225 after round 228 passed (12695–12700, xHCI).
 
 Both EHCIs reported CAPLENGTH 10, HCIVERSION 0100, HCSPARAMS 00001101 and

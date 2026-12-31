@@ -18,6 +18,7 @@ use mind::mem::{self, Mapping};
 mod a733_i2s;
 mod btsink;
 mod codec;
+mod dry;
 #[path = "../../common/es8389.rs"]
 mod es8389;
 mod hda;
@@ -538,7 +539,7 @@ impl Session {
         let elapsed = (mind::time::uptime_ms() as u64).saturating_sub(self.start_ms);
         if !self.first && self.bytes >= AUDIO_RATE * 4 {
             self.first = true;
-            mind::println!("[AUDIO] CAPTURE: THE FIRST SECOND'S PEAK {} OF 32767{}", self.peak, if self.peak < 64 { ", SILENT: THE MICROPHONE GIVES NOTHING" } else { "" });
+            mind::println!("[AUDIO] CAPTURE: THE FIRST SECOND'S PEAK {} OF 32767{}", self.peak, match self.peak { 0 => ", SILENT: THE MICROPHONE GIVES NOTHING", 1..64 => ", QUIET", _ => "" });
         }
         if !self.idle && self.bytes == 0 && elapsed > 2000 { self.idle = true; mind::println!("[AUDIO] CAPTURE: NO DATA 2 S AFTER THE START: THE INPUT STREAM DOES NOT RUN"); }
     }

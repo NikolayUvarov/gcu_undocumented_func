@@ -1,6 +1,6 @@
 # 801-LNK-0044 — The cable updates everything with no permission words
 
-**Type:** link (`link`, `tools/mindlink`, `effector485`, `scripts/link_update.py`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** open, the `LNK` side done (2026-11-14) · **Blocked by:** `KRN` (`init` starts `link` with no `link.conf` and grants its clients each time) and `UPD` (the updater takes `data/link/rel/` whatever `update.txt` says), both asked on 2026-11-14 · **Main task:** [801](801-the-bench-stays-manageable.md) · **Constitution:** MC-9.3, MC-9.4, MC-12.3
+**Type:** link (`link`, `tools/mindlink`, `effector485`, `scripts/link_update.py`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** open (2026-12-31: every part in `main`, the QEMU criterion met; the bench's left) · **Blocked by:** a machine whose disk holds neither `link.conf` nor `update.txt` · **Main task:** [801](801-the-bench-stays-manageable.md) · **Constitution:** MC-9.3, MC-9.4, MC-12.3
 
 ## Problem
 
@@ -91,7 +91,11 @@ The maintainer (2026-11-14): «effector485 должен уметь обновл�
 
 ### What remains
 
-The two requests below, sent on 2026-11-14 by message. Then the QEMU criterion is `cable_without_words_check`'s PASS line, and the bench's is one machine.
+**2026-12-31.** Both requests below are done: [801-KRN-0247](../issues-done/801-KRN-0247-init-starts-the-cable-with-no-word-on-the-disk.done) and [801-UPD-0039](../issues-done/801-UPD-0039-the-updater-always-reads-the-cables-directory.done).
+- **The QEMU criterion is met.** `cable_without_words_check` is the suite `cable`, a group of its own in the gate on x86 and aarch64.
+- **The bench's is left.** The MacBook Pro takes `reboot`, `replace` and whole releases over the cable, and its `link` logs that no word limits it. Whether its disk holds `link.conf` or `update.txt` was not seen: `ls` is refused from the link. So those runs do not show the case of a disk with neither file.
+
+What was asked on 2026-11-14:
 - **`KRN` (`init`):**
   - start `usb_serial` and `link` with no `link.conf`;
   - grant `link` the developer mode's clients every time it starts, but the input privilege in a safe start;
@@ -102,4 +106,4 @@ The two requests below, sent on 2026-11-14 by message. Then the QEMU criterion i
 
 ## Related
 
-[801](801-the-bench-stays-manageable.md), [800](800-mind-link.md), [351-LNK-0013](351-LNK-0013-staging-a-release-through-the-link.md).
+[801](801-the-bench-stays-manageable.md), [800](800-mind-link.md), [351-LNK-0013](../issues-done/351-LNK-0013-staging-a-release-through-the-link.done).

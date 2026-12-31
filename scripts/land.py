@@ -311,6 +311,8 @@ SECONDS = {
     "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
     "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
     "aarch64: the communication clients and the agents": 476,
+    # 351-ASR-0005, timed on LEG9 beside other work.
+    "x86: power lost during an update": 340, "aarch64: power lost during an update": 455,
 }
 
 

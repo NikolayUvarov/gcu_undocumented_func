@@ -39,7 +39,7 @@ pub struct Usb {
     // Playback: the queue's oldest byte and length; the stream selected; when it last had something to play.
     head: usize, queued: usize, playing: bool, pacer: Pacer, fed_ms: u64, sent: u64, silent: u64, started_ms: u64, fast: bool, told: bool,
     // Capture: the kept bytes (whole frames), an overflow not yet reported.
-    capturing: bool, kept_head: usize, kept: usize, lost: bool, framer: Framer,
+    capturing: bool, kept_head: usize, kept: usize, lost: bool, framer: Framer, realigned: u32,
     pub out_factor: u32, pub in_factor: u32,
 }
 
@@ -49,7 +49,7 @@ impl Usb {
         if mind::dev::cap_info(SLOT_USB).0 != CAP_KIND_ENDPOINT { return None; }
         let host = Host::new(Endpoint(SLOT_USB)).ok()?;
         Some(Self { host, attached: None, looked: 0, spares: [const { None }; SPARES], head: 0, queued: 0, playing: false, pacer: Pacer::new(1), fed_ms: 0, sent: 0, silent: 0, started_ms: 0, fast: false, told: false,
-                    capturing: false, kept_head: 0, kept: 0, lost: false, framer: Framer::new(), out_factor: 1 << 15, in_factor: 1 << 15 })
+                    capturing: false, kept_head: 0, kept: 0, lost: false, framer: Framer::new(), realigned: 0, out_factor: 1 << 15, in_factor: 1 << 15 })
     }
 
     pub fn attached(&self) -> bool { self.attached.is_some() }
@@ -285,7 +285,10 @@ impl Usb {
                     let mut wire = [0u8; 1024];
                     while at + 2 <= written {
                         let buffer = self.host.buffer();
-                        let length = (u16::from_le_bytes([buffer[at], buffer[at + 1]]) & 0x7FFF) as usize;
+                        let head = u16::from_le_bytes([buffer[at], buffer[at + 1]]);
+                        // Packets lost of a stream cut anywhere: where its frames begin is not known any more.
+                        if s.split && head & 0x8000 != 0 { self.realign(handle, s); break; }
+                        let length = (head & 0x7FFF) as usize;
                         if at + 2 + length > written { break; }
                         let n = length.min(wire.len());
                         wire[..n].copy_from_slice(&buffer[at + 2..at + 2 + n]);
@@ -373,11 +376,20 @@ impl Usb {
         }
     }
 
+    // A `split` capture that lost packets begins again: only a stream's start says where its frames begin. Without this
+    // the left and right channels could change places until the capture's end (205-DRV-0170).
+    fn realign(&mut self, handle: u32, s: Setting) {
+        let begun = self.host.select(handle, 0).and_then(|_| self.host.select(handle, s.alternate));
+        if let Err(e) = begun { mind::println!("[AUDIO] USB CAPTURE: PACKETS LOST, AND ITS STREAM DID NOT BEGIN AGAIN ({:?})", e); self.gone(e); return; }
+        if s.rated { self.rate(handle, s.endpoint); }
+        (self.framer, self.lost, self.realigned) = (Framer::new(), true, self.realigned + 1);
+        if self.realigned == 1 { mind::println!("[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN, SO THAT ITS FRAMES STAY WHOLE"); }
+    }
     pub fn record_start(&mut self) -> bool {
         let Some((handle, s)) = self.attached.as_ref().and_then(|a| a.capture) else { return false };
         if self.capturing { return true; }
         match self.host.select(handle, s.alternate) {
-            Ok(_) => { if s.rated { self.rate(handle, s.endpoint); } (self.capturing, self.kept, self.kept_head, self.lost, self.framer) = (true, 0, 0, false, Framer::new()); true }
+            Ok(_) => { if s.rated { self.rate(handle, s.endpoint); } (self.capturing, self.kept, self.kept_head, self.lost, self.framer, self.realigned) = (true, 0, 0, false, Framer::new(), 0); true }
             Err(e) => { mind::println!("[AUDIO] USB CAPTURE SETTING {} REFUSED ({:?})", s.alternate, e); if matches!(e, mind::Error::NotFound | mind::Error::Peer) { self.gone(e); } else { self.refused(e); } false }
         }
     }
@@ -385,6 +397,7 @@ impl Usb {
         (self.kept, self.lost) = (0, false); // what is left goes to no later reader
         if !self.capturing { return; }
         self.capturing = false;
+        if self.realigned > 1 { mind::println!("[AUDIO] USB CAPTURE: ITS STREAM BEGAN AGAIN {} TIMES AFTER LOST PACKETS", self.realigned); }
         if let Some((handle, _)) = self.attached.as_ref().and_then(|a| a.capture) { let _ = self.host.select(handle, 0); }
     }
     /// Whole buffers of the kept capture into `out`; (bytes, an overflow since the last read).

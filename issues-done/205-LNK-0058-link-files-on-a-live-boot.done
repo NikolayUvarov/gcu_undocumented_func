@@ -1,10 +1,10 @@
-# 205-LNK-0058 — link on a live boot: its files and programs in `ram:link/`, and the hello says they are gone at the next boot
+# 205-LNK-0058 — link on a live boot: its files and programs in `ram:link/`, and the hello says they are gone at the next boot — done
 
-**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-12: in main, criteria 1–4 reported by LNK, A733 repeat reported by MOB for LNK review) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
+**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [205](../issues/205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
-The Orange Pi 4 Pro (A733) boots MIND from the ISO, a live boot, whose boot volume is read-only. Since [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md), `init` gives `link` a writable scope of `ram:link/` there in place of `data/link/`'s, and the word `files=ram:link` (`files=data/link` otherwise). KRN asked for link's own part in `requests-LNK.md` on 2026-12-10, and MOB asked again on 2026-12-11 for the A733's cable.
+The Orange Pi 4 Pro (A733) boots MIND from the ISO, a live boot, whose boot volume is read-only. Since [205-KRN-0346](../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md), `init` gives `link` a writable scope of `ram:link/` there in place of `data/link/`'s, and the word `files=ram:link` (`files=data/link` otherwise). KRN asked for link's own part in `requests-LNK.md` on 2026-12-10, and MOB asked again on 2026-12-11 for the A733's cable.
 
 1. `link` asked libmind for its `data/link/…` names on the boot volume's root, which vfs_server refuses for a scope on `ram:`: every file request was `DENIED`.
 2. `run` asked the loader for `data/link/<name>`, which it cannot open on a live boot.
@@ -59,13 +59,17 @@ files are volatile. PUT, STAT and GET 12696–12698 for
 identical to the source, SHA-256
 `74a0ac93dbe4d821dee2853048f869a6500ac4c4c7223d2981d748f11b350a72`.
 RUN 12699 started PID 41, reported 35 tasks and exited 0 (log 12700).
-[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) records
+[205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md) records
 earlier RAM replacement separately. This run covered neither EHCI serial
 nor persistence across boots.
 
 ## Related
 
-- [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md): init's scope, the word `files=`, libmind's `use_scope_at`.
+- [205-KRN-0346](../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md): init's scope, the word `files=`, libmind's `use_scope_at`.
 - 205-KRN-0343: the A733's cable.
-- [100004-LNK-0053](100004-LNK-0053-a-missing-name-answers-not-found.md): a read-only volume said as READ_ONLY.
-- [800-LNK-0009](../issues-done/800-LNK-0009-programs-started-for-the-master.done): programs over the link.
+- [100004-LNK-0053](../issues/100004-LNK-0053-a-missing-name-answers-not-found.md): a read-only volume said as READ_ONLY.
+- [800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done): programs over the link.
+
+## Resolution
+
+Criteria 1 to 4 were met on 2026-12-11, the code is in `main` since round 228, and MOB repeated the transfer and a run on the A733 on 2026-12-12 (criterion 5, above). LNK takes MOB's record as that criterion's evidence: the same bytes back by SHA-256, the note in the hello, and a program run from `ram:link/`.

@@ -2,19 +2,21 @@
 // rate-matching hub of an EHCI controller, whose ports the chipset cannot hand to xHCI. Polled like xhci.rs: control
 // and bulk transfers through queue heads on the asynchronous schedule, interrupt IN endpoints through rings of
 // transfer descriptors on the periodic schedule, split transactions for full- and low-speed devices behind a
-// high-speed hub, isochronous IN streams of high-speed devices through rings of iTDs (a camera, 158, and a microphone beside it, 205-DRV-0170), and bulk IN
-// endpoints kept polled through rings of descriptors of a page each (bulk cameras, 205-DRV-0169). The bus
+// high-speed hub, isochronous IN streams of high-speed devices through rings of iTDs (a camera, 158, and a microphone
+// beside it, 205-DRV-0170), and bulk IN endpoints kept polled through rings of descriptors of a page each (bulk
+// cameras, 205-DRV-0169). The bus
 // (devices, hubs, interfaces) follows the xHCI one in main.rs. A full- or low-speed device on a root port is handed to
 // the companion controller by the port's owner bit, where the controller has one (100004-DRV-0067: the Allwinner
 // SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
 // against a model of the controller.
 use alloc::vec::Vec;
-use crate::classes::barrier;
+use crate::classes::{barrier, PortTries, GONE};
 use crate::iso_ring::{Descriptors, Ring};
+use crate::revive;
 use crate::spill::Spill;
 use crate::words;
-use crate::xhci::{wait, wait_for};
-use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use crate::xhci::{control_attempts, wait, wait_for};
+use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, BULK_STREAM_BYTES, CONTROL_MAX, MAX_ENDPOINTS};
 
@@ -95,11 +97,16 @@ const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
 
 // Transfer descriptor token: status, PID, error count, interrupt on complete, length, data toggle.
 const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BUFFER_ERROR: u32 = 0x20; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const MISSED: u32 = 0x04;
-const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
+const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const PIDS: u32 = 3 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
 const T: u32 = 1; const TYPE_QH: u32 = 2;
+const STALL: u32 = 6; // as xHCI names a stall
+// A halted descriptor's status as xHCI names it. An error halts it when its tries are used up (CERR 0); a halt with tries
+// left is a stall, whatever an earlier try that was repeated left in the status (EHCI 1.0, table 3-16). Only a missed
+// complete-split of an IN halts it with tries left as well (table 4-13).
+pub(crate) fn code_of(halted: u32) -> u32 {
+    if halted & BABBLE != 0 { 3 } else if halted & (MISSED | PIDS) == MISSED | PID_IN { 4 } else if halted & CERR != 0 { STALL } else if halted & (XACT | MISSED) != 0 { 4 } else if halted & BUFFER_ERROR != 0 { 2 } else { STALL }
+}
 const POLLED_TOKEN: u32 = ACTIVE | PID_IN | CERR | (BULK_STREAM_BYTES as u32) << 16;
-// A halted descriptor's status as the code xHCI has for it: a babble, a transaction error, a data buffer error or a stall.
-fn halt_code(token: u32) -> u32 { if token & BABBLE != 0 { 3 } else if token & (XACT | MISSED) != 0 { 4 } else if token & BUFFER_ERROR != 0 { 2 } else { 6 } }
 
 const RING: usize = 8; const QUEUE: usize = 8; const MAX_INTERRUPTS: usize = 16;
 pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
@@ -110,28 +117,30 @@ const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between,
 pub enum Kind { Control, Bulk, Interrupt }
 
 // The queue holds QUEUE reports of `stride` bytes, on the heap: long ones in the controller's state overflowed the
-// program's 64 KiB stack, where it is built (211-DRV-0018).
-struct Interrupt { qh: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool }
+// program's 64 KiB stack, where it is built (211-DRV-0018). `lossless`: a full queue leaves done descriptors with us, so
+// the device is NAKed.
+struct Interrupt { qh: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool, lossless: bool }
 
 // The isochronous stream: its device and endpoint, the order of its ring (iso_ring.rs) and what the iTDs hold.
 struct Iso { address: u8, endpoint: u8, ring: Ring, packets: Packets }
 
 // Every microframe `step` apart an iTD moves up to `slot` bytes into its buffer of `area` bytes. The packets go to
 // `queue`, a ring of two length bytes (bit 15: an error) and the data each. `itds`, `data`: its iTDs and buffers in the region.
-struct Packets { itds: usize, data: usize, step: usize, slot: usize, area: usize, queue: Vec<u8>, head: usize, len: usize, stats: IsoStats }
+struct Packets { itds: usize, data: usize, step: usize, slot: usize, area: usize, queue: Vec<u8>, head: usize, len: usize, stats: IsoStats, gap: bool }
 
 // The ring's view of the iTDs in the DMA region.
 struct Itds<'a> { dma: &'a mut Dma, packets: &'a mut Packets }
 
 impl Descriptors for Itds<'_> {
     fn active(&self, k: usize) -> bool { (0..8).any(|t| self.dma.read32(self.packets.itds + k * ITD + 4 + t * 4) & ITD_ACTIVE != 0) }
+    fn lost(&mut self) { self.packets.gap = true; } // what the device had for those frames is gone
     fn collect(&mut self, k: usize) {
         barrier();
         let p = &mut *self.packets;
         for n in 0..8 / p.step {
             let word = self.dma.read32(p.itds + k * ITD + 4 + n * p.step * 4);
             let (length, error) = (((word >> 16) & 0xFFF) as usize, word & ITD_ERRORS != 0);
-            if length == 0 && !error { continue; }
+            if length == 0 { if error { (p.stats.errors, p.gap) = (p.stats.errors + 1, true); } continue; }
             p.push(self.dma.bytes(p.data + k * p.area + n * p.slot, length.min(p.slot)), error);
         }
     }
@@ -175,12 +184,14 @@ fn ring_read(ring: &[u8], at: usize, out: &mut [u8]) {
 }
 
 impl Packets {
-    // A packet into the queue, or counted as dropped when the queue has no room for it.
+    // A packet into the queue, or counted as dropped when the queue has no room for it. The first one after packets that
+    // were lost carries the error's mark too (`gap`, 205-DRV-0170).
     fn push(&mut self, data: &[u8], error: bool) {
         let need = 2 + data.len();
         let room = self.queue.len();
-        if self.len + need > room { self.stats.dropped += 1; return; }
-        let head = (data.len() as u16 | if error { 0x8000 } else { 0 }).to_le_bytes();
+        if self.len + need > room { (self.stats.dropped, self.gap) = (self.stats.dropped + 1, true); return; }
+        let after_loss = core::mem::take(&mut self.gap);
+        let head = (data.len() as u16 | if error || after_loss { 0x8000 } else { 0 }).to_le_bytes();
         let at = (self.head + self.len) % room;
         ring_write(&mut self.queue, at, &head);
         let mut to = at + 2;
@@ -200,7 +211,8 @@ pub enum Root { High, Full, Low, Nothing }
 pub struct Ehci {
     mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32, pub companions: u8, pub per_companion: u8,
     qhs: u64, tds: [u64; MAX_TDS / 64], head: usize, chain: usize,
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, iso: [Option<Iso>; STREAMS], iso_end: usize,
+    // `root`: the root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub brief: bool, root: usize, iso: [Option<Iso>; STREAMS], iso_end: usize,
     polled: [Option<Polled>; MAX_POLLED],
 }
 
@@ -233,7 +245,7 @@ impl Ehci {
         dma.zero(0, LONG_AREA + LONG_SLOTS * RING * LONG);
         let (companions, per_companion) = ((hcs >> 12 & 0xF) as u8, (hcs >> 8 & 0xF) as u8);
         let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, companions, per_companion, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
-            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
+            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, root: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
         // The asynchronous list's head (H, halted, linked to itself) and the periodic chain's head every frame names.
         ehci.head = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?; ehci.chain = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?;
         let (head, chain) = (qh_at(ehci.head), qh_at(ehci.chain));
@@ -299,13 +311,14 @@ impl Ehci {
     }
     /// Resets a root port and says what is on it: a high-speed device it then enables, or a full- or low-speed one,
     /// which only a companion controller serves (Intel chipsets put a rate-matching hub in its place). A low-speed
-    /// device is known by its line state before any reset (EHCI 1.0, 4.2.2), and is not reset.
-    pub fn enable_port(&mut self, port: usize) -> Root {
+    /// device is known by its line state before any reset (EHCI 1.0, 4.2.2), and is not reset. `again` resets an enabled
+    /// port too: its device was set up, or half set up, and answers at address 0 only after a reset, as on xHCI.
+    pub fn enable_port(&mut self, port: usize, again: bool) -> Root {
         let at = self.portsc(port);
         let value = self.mmio.read32(at);
         if value & 1 == 0 { return Root::Nothing; }
-        if value & 4 != 0 { return Root::High; }
-        if (value >> 10) & 3 == 1 { return Root::Low; }
+        if value & 4 != 0 && !again { return Root::High; }
+        if value & 4 == 0 && (value >> 10) & 3 == 1 { return Root::Low; }
         self.mmio.write32(at, (value & !(0x2A | 4)) | 1 << 8);
         mind::time::sleep(50);
         self.mmio.write32(at, self.mmio.read32(at) & !(0x2A | 4 | 1 << 8));
@@ -380,8 +393,12 @@ impl Ehci {
         mmio.write32(op + 4, 1 << 5);
     }
 
+    // Whether nothing is connected any more to the root port of the device waited for. A controller ends a transfer to a
+    // device that is gone by itself after three tries (EHCI 1.0, 3.5.3: CERR); QEMU's does not.
+    fn unplugged(&self) -> bool { self.root != 0 && !self.connected(self.root) }
+
     // Starts descriptors `tds` (linked, the first at index 0) on idle queue head `qh` and waits for all of them, or a
-    // halt; Ok(bytes not moved by the data descriptors in `data`), Err(code as xHCI names it; 0: no answer).
+    // halt; Ok(bytes not moved by the data descriptors in `data`), Err(code as xHCI names it; 0: no answer; GONE).
     fn run(&mut self, qh: usize, tds: &[usize], data: &[usize], attempts: usize) -> Result<u32, u32> {
         let at = qh_at(qh);
         let toggle = self.dma.read32(at + 24) & TOGGLE; // bulk endpoints keep their data toggle in the queue head
@@ -389,31 +406,35 @@ impl Ehci {
         barrier();
         let first = self.physical(td_at(tds[0]));
         self.dma.write32(at + 16, first);
-        let mut halted = 0;
         let done = wait_for(attempts, || {
             self.pump_polled(); // a camera's transfers do not wait for this one
-            if let Some(&td) = tds.iter().find(|&&td| self.token(td) & HALTED != 0) { halted = self.token(td); return true; }
-            tds.iter().all(|&td| self.token(td) & ACTIVE == 0)
+            tds.iter().any(|&td| self.token(td) & HALTED != 0) || tds.iter().all(|&td| self.token(td) & ACTIVE == 0) || self.unplugged()
         });
-        let code = if !done { Some(0) } else if halted == 0 { None } else { Some(halt_code(halted)) };
+        // In this order: once none is active, none halts any more, so a halt since the wait ended is not taken for the end.
+        let ended = tds.iter().all(|&td| self.token(td) & ACTIVE == 0);
+        let halted = tds.iter().map(|&td| self.token(td)).find(|token| token & HALTED != 0);
+        let code = match halted { Some(token) => Some(code_of(token)), None if ended => None, None if done => Some(GONE), None => Some(0) };
         self.last = code.unwrap_or(1);
         let residue = data.iter().map(|&td| (self.token(td) >> 16) & 0x7FFF).sum();
-        if code.is_some() { self.reset(qh, tds, 0); }
+        if let Some(code) = code { self.reset(qh, tds, (code == STALL).then_some(0)); }
         for &td in tds { self.td_free(td); }
         match code { None => Ok(residue), Some(code) => Err(code) }
     }
 
     // After a halt or no answer, or a polled endpoint's end: the queue head is taken out, emptied and put back with data
-    // toggle `toggle` (TOGGLE or 0).
-    fn reset(&mut self, qh: usize, tds: &[usize], toggle: u32) {
+    // toggle `toggle` (TOGGLE or 0), or its own (None). A transfer starts again from DATA0 after a stall alone, whose halt
+    // the caller clears on the device too; after anything else the device was told of nothing and keeps its own, and a
+    // packet with the other one is taken for a repeat and dropped (000-DRV-0175).
+    fn reset(&mut self, qh: usize, tds: &[usize], toggle: Option<u32>) {
         let periodic = self.in_chain(qh);
         self.unlink(qh, periodic);
         self.empty(qh, tds, toggle, periodic);
     }
     // Queue head `qh`, out of its schedule, emptied and put back.
-    fn empty(&mut self, qh: usize, tds: &[usize], toggle: u32, periodic: bool) {
+    fn empty(&mut self, qh: usize, tds: &[usize], toggle: Option<u32>, periodic: bool) {
         for &td in tds { self.dma.write32(td_at(td) + 8, 0); }
         let at = qh_at(qh);
+        let toggle = toggle.unwrap_or(self.dma.read32(at + 24) & TOGGLE);
         self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, toggle);
         let list = if periodic { self.chain } else { self.head };
         self.dma.write32(at, self.dma.read32(qh_at(list)));
@@ -422,7 +443,7 @@ impl Ehci {
         self.dma.write32(qh_at(list), me);
     }
 
-    /// A control transfer on pipe `qh` with up to CONTROL_MAX bytes of data in SMALL; the bytes moved. At most 5 s.
+    /// A control transfer on pipe `qh` with up to CONTROL_MAX bytes of data in SMALL; the bytes moved. At most `control_attempts`.
     pub fn control(&mut self, qh: usize, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Result<usize, u32> {
         if length as usize > CONTROL_MAX { return Err(2); }
         let setup = [request_type, request, value as u8, (value >> 8) as u8, index as u8, (index >> 8) as u8, length as u8, (length >> 8) as u8];
@@ -437,7 +458,7 @@ impl Ehci {
         let tds: &[usize] = match data { Some(data) => &[first, data, status], None => &[first, status] };
         let tds: [usize; 3] = [tds[0], tds[1], *tds.get(2).unwrap_or(&tds[1])];
         let count = if data.is_some() { 3 } else { 2 };
-        let residue = self.run(qh, &tds[..count], data.as_slice(), 1_500)?;
+        let residue = self.run(qh, &tds[..count], data.as_slice(), control_attempts(self.brief))?;
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 
@@ -470,8 +491,8 @@ impl Ehci {
         };
         let mut tds = [0usize; RING];
         for k in 0..RING { match self.td_alloc() { Some(td) => tds[k] = td, None => { for &td in &tds[..k] { self.td_free(td); } return false } } }
-        for k in 0..RING { self.write_td(tds[k], Some(tds[(k + 1) % RING]), ACTIVE | PID_IN | CERR | length << 16, buffer + k * stride); }
-        self.interrupts[slot] = Some(Interrupt { qh, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false });
+        self.fill(&tds, length, buffer, stride);
+        self.interrupts[slot] = Some(Interrupt { qh, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false, lossless: false });
         let at = qh_at(qh);
         self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
         barrier();
@@ -479,7 +500,29 @@ impl Ehci {
         self.dma.write32(at + 16, first);
         true
     }
+    // The ring of a polled endpoint's descriptors, all the controller's.
+    fn fill(&mut self, tds: &[usize; RING], length: u32, buffer: usize, stride: usize) {
+        for k in 0..RING { self.write_td(tds[k], Some(tds[(k + 1) % RING]), ACTIVE | PID_IN | CERR | length << 16, buffer + k * stride); }
+    }
+    /// The code (as xHCI names it) armed endpoint `qh` failed with; None: it did not.
+    pub fn failure(&self, qh: usize) -> Option<u32> { self.interrupts.iter().flatten().find(|e| e.qh == qh && e.failed).map(|e| e.code) }
+
+    /// Polls armed endpoint `qh` again after a failure, its ring whole and its toggle as `reset` keeps it; how often so far.
+    pub fn revive(&mut self, qh: usize) -> Option<u32> {
+        let slot = self.armed(qh)?;
+        let e = self.interrupts[slot].as_mut().filter(|e| e.failed)?;
+        e.failed = false; e.next = 0; e.revivals += 1;
+        let (code, revivals, tds, length, buffer, stride) = (e.code, e.revivals, e.tds, e.length, e.buffer, e.stride);
+        self.reset(qh, &tds, (code == STALL).then_some(0));
+        self.fill(&tds, length, buffer, stride);
+        barrier();
+        let first = self.physical(td_at(tds[0]));
+        self.dma.write32(qh_at(qh) + 16, first);
+        Some(revivals)
+    }
     pub fn armed(&self, qh: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.qh == qh)) }
+    /// Armed endpoint `index` loses no report to a client that comes late (700-DRV-0178).
+    pub fn keep_all(&mut self, index: usize) { if let Some(e) = self.interrupts[index].as_mut() { e.lossless = true; } }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length) }
 
@@ -491,14 +534,13 @@ impl Ehci {
         for slot in 0..MAX_INTERRUPTS {
             loop {
                 let Some(e) = self.interrupts[slot].as_ref() else { break };
-                if e.failed { break; }
+                if e.failed || e.lossless && e.count == QUEUE { break; }
                 let (td, length, buffer) = (e.tds[e.next], e.length, e.buffer + e.next * e.stride);
                 let token = self.token(td);
                 if token & ACTIVE != 0 { break; }
                 if token & HALTED != 0 {
-                    let qh = e.qh;
-                    mind::println!("[USB] EHCI QUEUE HEAD {}: INTERRUPT TRANSFER FAILED (STATUS {:02X})", qh, token & 0xFF);
-                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; }
+                    if revive::said(e.revivals) { mind::println!("[USB] EHCI QUEUE HEAD {}: INTERRUPT TRANSFER FAILED (STATUS {:02X}, {} TRIES LEFT)", e.qh, token & 0xFF, (token & CERR) >> 10); }
+                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; e.code = code_of(token); }
                     break;
                 }
                 let got = (length - ((token >> 16) & 0x7FFF).min(length)) as usize;
@@ -510,6 +552,7 @@ impl Ehci {
                     e.queue[at * e.stride..at * e.stride + got].copy_from_slice(&report[..got]); e.lengths[at] = got as u16;
                     let next = e.tds[(e.next + 1) % RING]; e.next = (e.next + 1) % RING; next };
                 self.write_td(td, Some(next), ACTIVE | PID_IN | CERR | length << 16, buffer);
+                if let Some(e) = self.interrupts[slot].as_mut().filter(|e| revive::lost(e.revivals)) { (e.failed, e.code) = (true, revive::TRANSACTION_ERROR); }
             }
         }
     }
@@ -562,7 +605,7 @@ impl Ehci {
                 self.dma.write32(itd + 0x40 + page * 4, self.high);
             }
         }
-        self.iso[at] = Some(Iso { address, endpoint, ring: Ring::new(frames, self.frame()), packets: Packets { itds, data, step, slot, area, queue, head: 0, len: 0, stats: IsoStats::default() } });
+        self.iso[at] = Some(Iso { address, endpoint, ring: Ring::new(frames, self.frame()), packets: Packets { itds, data, step, slot, area, queue, head: 0, len: 0, stats: IsoStats::default(), gap: false } });
         self.link_iso();
         self.pump_iso();
         Ok(frames)
@@ -623,6 +666,7 @@ impl Ehci {
     /// back on it once its bytes are in the spill, so the device never waits on the client. The transfers, or why not.
     pub fn start_polled(&mut self, qh: usize) -> Result<usize, &'static str> {
         if let Some(p) = self.polled_of(qh).and_then(|at| self.polled[at].as_ref()) { return Ok(p.tds.len()); }
+        if self.armed(qh).is_some() { return Err("ITS REPORTS ARE READ ALREADY"); }
         let Some(at) = self.polled.iter().position(Option::is_none) else { return Err("TWO ENDPOINTS ARE POLLED ALREADY") };
         let area = self.iso_end - (at + 1) * POLLED_AREA;
         if area < ISO_DATA + self.iso[WIDE].as_ref().map_or(0, |i| i.ring.frames * i.packets.area) { return Err("NO ROOM BESIDE THE ISOCHRONOUS STREAM"); }
@@ -660,7 +704,7 @@ impl Ehci {
                 barrier();
                 if token & HALTED != 0 {
                     // Its bytes are lost with it: the client is given an error in their place.
-                    p.halted = Some(halt_code(token));
+                    p.halted = Some(code_of(token));
                     p.stats.errors += 1;
                     p.spill.push(&[], true);
                     break;
@@ -691,8 +735,8 @@ impl Ehci {
         self.pump_polled();
         let p = self.polled[at].take()?;
         self.unlink(qh, false);
-        let toggle = if p.halted.is_some() { 0 } else { self.dma.read32(qh_at(qh) + 24) & TOGGLE };
-        self.empty(qh, &p.tds, toggle, false);
+        let toggle = if p.halted == Some(STALL) { 0 } else { self.dma.read32(qh_at(qh) + 24) & TOGGLE };
+        self.empty(qh, &p.tds, Some(toggle), false);
         for &td in &p.tds { self.td_free(td); }
         Some(PolledStats { spilled: p.spill.most, full: p.spill.refused, left: p.spill.len().0, ..p.stats })
     }
@@ -702,7 +746,7 @@ impl Ehci {
         self.pump_polled();
         if let Some(at) = self.polled_of(qh) {
             let Some(p) = self.polled[at].take() else { return };
-            self.reset(qh, &p.tds, 0);
+            self.reset(qh, &p.tds, Some(0));
             self.polled[at] = Some(p);
             self.arm_polled(at);
         } else if self.armed(qh).is_none() { self.dma.write32(qh_at(qh) + 24, 0); }
@@ -717,7 +761,7 @@ impl Ehci {
 pub struct Device {
     address: u8, root: u8, depth: u8, speed: u8,
     parent: Option<(usize, u8)>, tt: Option<(u8, u8)>,
-    hub_ports: u8, failed: u16, status: Option<usize>, pending: u16,
+    hub_ports: u8, failed: u16, tries: PortTries, status: Option<usize>, pending: u16,
     pub generation: u16, ep0: usize, pipes: [(u8, usize); MAX_PIPES], pipe_count: usize,
     pub interfaces: [Iface; MAX_INTERFACES], pub count: usize,
 }
@@ -769,8 +813,10 @@ impl Bus {
 
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
+        self.hc.root = device.root as usize;
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
+        self.hc.root = 0;
+        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
         // The device's data toggles begin again with these two (USB 2.0, 9.4.5 and 9.4.10): the host's with them.
         match (request_type, request, value) {
             (0x02, 1, 0) => if let Some(qh) = self.pipe_of(index, windex as u8) { self.hc.rewind(qh); },
@@ -778,6 +824,24 @@ impl Bus {
                 for e in iface.info.endpoints() { if let Some(qh) = self.pipe_of(index, e.address) { self.hc.rewind(qh); } }
             },
             _ => {}
+        }
+        result
+    }
+
+    /// A bulk transfer on pipe `qh` of device `index` (the controller's `bulk`), given up once its root port is empty. After
+    /// any end but a stall the device's port is asked at once: claimed again before the next look at the ports, a device
+    /// that is gone would pass for one that only missed a transfer (211-DRV-0021).
+    pub fn bulk(&mut self, index: usize, qh: usize, input: bool, length: usize) -> Result<usize, u32> {
+        self.hc.root = self.devices[index].map_or(0, |d| d.root as usize);
+        let result = self.hc.bulk(qh, input, length);
+        self.hc.root = 0;
+        if result.is_err_and(|code| code != STALL) {
+            let mut at = index;
+            while let Some((hub, port)) = self.devices[at].and_then(|d| d.parent) {
+                if let Some(d) = self.devices[hub].as_mut() { d.pending |= 1 << port; }
+                at = hub;
+            }
+            self.scan();
         }
         result
     }
@@ -793,10 +857,15 @@ impl Bus {
             if changed { self.root_failed &= !(1 << port); self.root_tries[port] = 0; mind::println!("[USB] EHCI {} PORT {}: {} (PORTSC {:08X})", self.name, port, if connected { "CONNECTED" } else { "DISCONNECTED" }, self.hc.port_status(port)); }
             if let Some(index) = present { if !connected || changed { self.remove(index); } else { continue; } }
             if !connected || self.root_failed & 1 << port != 0 { continue; }
-            let root = self.hc.enable_port(port);
+            let root = self.hc.enable_port(port, self.root_tries[port] > 0);
             let speed = match root { Root::Full => "FULL", _ => "LOW" };
             let set_up = match root {
-                Root::High => self.enumerate(port as u8, 0, 3, None),
+                Root::High => {
+                    self.hc.brief = self.root_tries[port] + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+                    let index = self.enumerate(port as u8, 0, 3, None);
+                    self.hc.brief = false;
+                    index
+                }
                 Root::Full | Root::Low if self.hc.companions > 0 => {
                     self.hc.hand_over(port);
                     self.hc.acknowledge(port);
@@ -830,28 +899,43 @@ impl Bus {
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & 1 != 0 { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); } // CLEAR_FEATURE C_PORT_CONNECTION
                 // Enable and over-current changes are cleared too, or the status endpoint would name the port on every poll.
                 if change & 2 != 0 { let _ = self.control(hub, 0x23, 1, 17, port as u16, 0); }
                 if change & 8 != 0 { let _ = self.control(hub, 0x23, 1, 19, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & 1 != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
                 if !connected || self.devices[hub].is_none_or(|d| d.failed & bit != 0) { continue; }
+                self.hc.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| self.enumerate(device.root, device.depth + 1, speed, Some((hub, port))));
+                self.hc.brief = false;
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
                 if set_up.is_none() {
-                    if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; }
-                    mind::println!("[USB] EHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {})", self.name, device.address, port, self.hc.last);
+                    mind::println!("[USB] EHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {}, TRY {} OF 2)", self.name, device.address, port, self.hc.last, 2 - again as u8);
                 }
             }
         }
     }
 
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?; // GET_STATUS of the port
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.hc.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4); // GET_STATUS of the port
+        self.hc.brief = brief;
+        let got = got.ok()?;
         if got < 4 { return None; }
         let bytes = self.hc.small(4);
         Some((u16::from_le_bytes([bytes[0], bytes[1]]), u16::from_le_bytes([bytes[2], bytes[3]])))
@@ -878,7 +962,7 @@ impl Bus {
         let tt = parent.and_then(|(p, port)| { let hub = self.devices[p]?; if hub.speed == 3 && speed < 3 { Some((hub.address, port)) } else { hub.tt } });
         // Address 0 with the smallest packet size, for the first 8 bytes of the device descriptor and SET_ADDRESS.
         let zero = self.hc.pipe(0, 0, speed, if speed == 3 { 64 } else { 8 }, tt, Kind::Control)?;
-        let mut device = Device { address: 0, root, depth, speed, parent, tt, hub_ports: 0, failed: 0, status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
+        let mut device = Device { address: 0, root, depth, speed, parent, tt, hub_ports: 0, failed: 0, tries: PortTries::default(), status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
         self.devices[index] = Some(device);
         let first = self.control(index, 0x80, 6, 0x0100, 0, 8).ok().map(|_| self.hc.small(8)[7] as u16);
         let addressed = first.is_some() && self.control(index, 0x00, 5, address as u16, 0, 0).is_ok();
@@ -933,13 +1017,17 @@ impl Bus {
             mind::println!("[USB] EHCI {} QUECTEL IF {} {:02X}/{:02X}/{:02X} BULK IN {:02X} OUT {:02X}",
                 self.name, p.number, p.class, p.subclass, p.protocol, p.bulk_in, p.bulk_out);
         });
+        for i in &interfaces[..count] {
+            mind::println!("[USB] EHCI {} DEVICE {} INTERFACE {}: CLASS {:02X}:{:02X}:{:02X}, {} ENDPOINTS {:02X?}", self.name, device.address, i.info.number, i.info.class, i.info.subclass, i.info.protocol, i.info.count,
+                i.info.endpoints().iter().map(|e| (e.address, e.attributes, e.packet, e.interval)).collect::<Vec<_>>());
+        }
         // Behind a high-speed hub its queue heads name the hub's translator: start-split in microframe 0, completions 2-4.
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] EHCI {} DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", self.name, device.address, hub, port);
         }
-        // Pipes for the endpoints of the interfaces a class driver serves; a hub's ports are polled instead.
+        // Pipes for the endpoints of the interfaces a class driver serves, as on xHCI; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class)) {
+        for iface in interfaces[..count].iter().filter(|i| mind::usb::served(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };
@@ -965,6 +1053,17 @@ impl Bus {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    pub fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
+            None => { self.root_failed &= !(1 << d.root); self.root_tries[d.root as usize] = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     pub fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }
@@ -977,6 +1076,17 @@ impl Bus {
         mind::println!("[USB] EHCI {} DEVICE {} GONE", self.name, device.address);
     }
 
+    /// A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared first
+    /// after a stall (000-DRV-0177): three packets lost to a neighbour's plug no longer end it until a replug.
+    pub fn revive(&mut self, index: usize, address: u8) {
+        let Some(qh) = self.pipe_of(index, address) else { return };
+        let Some(code) = self.hc.failure(qh) else { return };
+        if code == STALL { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some(revivals) = self.hc.revive(qh) else { return };
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR", self.name, self.address_of(index), address, code,
+            if code == STALL { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE KEPT" }, revivals);
+    }
     /// The queue head of a device's endpoint.
     pub fn pipe_of(&self, index: usize, address: u8) -> Option<usize> {
         let device = self.devices[index]?;
