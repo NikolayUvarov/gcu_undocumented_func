@@ -69,7 +69,18 @@ say "$(hostname), $(. /etc/os-release; echo "$PRETTY_NAME"), Linux $(uname -r); 
 limits "Before:"
 
 # --- The look -----------------------------------------------------------------------------------------------------------
-hottest() { cat /sys/class/hwmon/hwmon*/temp*_input 2>/dev/null | awk '$1 < 130000 && $1 > most {most = $1} END {print int(most / 1000)}'; }
+# "DEGREES SENSOR" of the hottest of the processor (cpu) or of everything else (board), whose voltage regulators may be
+# hotter than the processor (88 C on un-i9 under a build, with its cores at 64).
+hottest() {
+    local sensor name value
+    for sensor in /sys/class/hwmon/hwmon*/temp*_input; do
+        name=$(cat "${sensor%/*}/name" 2>/dev/null); value=$(cat "$sensor" 2>/dev/null)
+        [[ $name =~ ^(coretemp|k10temp|zenpower|cpu_thermal)$ ]] && [[ $1 == board ]] && continue
+        [[ $name =~ ^(coretemp|k10temp|zenpower|cpu_thermal)$ ]] || [[ $1 == board ]] || continue
+        [[ $value =~ ^[0-9]+$ ]] && ((value < 130000)) && echo "$((value / 1000)) $name $(cat "${sensor%_input}_label" 2>/dev/null || basename "${sensor%_input}")"
+    done | sort -rn | head -1
+}
+degrees() { local at; at=$(hottest "$1"); echo "${at%% *}"; }
 throttles() { cat /sys/devices/system/cpu/cpu*/thermal_throttle/*_throttle_count 2>/dev/null | awk '{sum += $1} END {print sum + 0}'; }
 # Requests the disk did not answer in time (30 s), as the kernel counts them. Its count of refused ones says nothing:
 # hundreds on every disk, healthy ones too, as smartd asks for what they do not have.
@@ -103,8 +114,8 @@ look() {
     name=$(ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
     [[ -n $name && -d /sys/class/net/$name/wireless ]] && bad "its network is by radio ($name)" || good "its network is wired (${name:-?}, $(cat "/sys/class/net/$name/speed" 2>/dev/null || echo '?') Mb/s)"
     # The hardware's own words.
-    say "  the hottest sensor $(hottest) C; the processor slowed itself down for its heat $(throttles) times since the start"
-    (($(hottest) < 90)) || say "  note: hot: the cooler, its paste and its dust want a look before the load"
+    say "  the hottest now: the processor $(hottest cpu), the board $(hottest board); the processor slowed itself down for its heat $(throttles) times since the start"
+    (($(degrees cpu)+0 < 90)) || say "  note: hot: the cooler, its paste and its dust want a look before the load"
     value=$(late); ((value < 5)) && good "$disk answered in time ($value late requests since the start)" || bad "$disk did not answer in time $value times since the start: its cable, its power or the disk itself"
     if smart; then
         smartctl -H "/dev/$disk" | grep -qE 'PASSED|OK' && good "SMART: healthy" || bad "SMART: $disk says that it fails"
@@ -142,16 +153,16 @@ if [[ $mode == load ]]; then
     trap 'kill "${load:-}" 2>/dev/null; rm -f "$source" "$target"' EXIT
     size=$(($(awk '/^MemTotal/ {print int($2 / 1048576)}' /proc/meminfo) >= 24 ? 4 : 2)) # GB: it lies in the memory too, beside stress-ng's half
     began=$(date '+%F %T'); say "The load: from $began, $minutes minutes, a file of $size GB a minute"
-    before=$(counts); behind=$(late); hot=$(hottest); slowed=$(throttles)
+    before=$(counts); behind=$(late); hot="$(hottest cpu), $(hottest board)"; slowed=$(throttles)
     head -c "${size}G" /dev/urandom >"$source" || bad "no room in /dev/shm for $size GB"
     stress-ng --cpu 0 --vm 2 --vm-bytes 50% --verify --metrics-brief --timeout "${minutes}m" >stress.txt 2>&1 & load=$!
-    rounds=0 most=$hot slowest=0
+    rounds=0 cpu=0 board=0 slowest=0
     while kill -0 "$load" 2>/dev/null; do
         start=$SECONDS
         # Read back past the cache, so from the disk itself.
         if cat "$source" >"$target" && sync "$target" && on_the_disk "$target" "$source"; then rounds=$((rounds + 1)); else bad "the disk's file was not as written, $(date '+%T')"; fi
         took=$((SECONDS - start)); ((took > slowest)) && slowest=$took
-        now=$(hottest); ((now > most)) && most=$now
+        for place in cpu board; do now=$(hottest $place); ((${now%% *}+0 > ${!place%% *}+0)) && printf -v $place '%s' "$now"; done
         for ((i = took; i < 60; i += 5)); do kill -0 "$load" 2>/dev/null || break; sleep 5; done
     done
     wait "$load"; ended=$?; load=
@@ -164,7 +175,8 @@ if [[ $mode == load ]]; then
         value=$(journalctl -k -q --no-pager --since "$began" | grep -E "$KERNEL" | tail -8)
         [[ -z $value ]] && good "the kernel's log during the load: no fault" || bad "the kernel's log during the load: $value"
     fi
-    say "  until $(date '+%F %T'): the file written and read back $rounds times, $slowest s at most; the hottest sensor $most C, $hot C before; slowed down $(($(throttles) - slowed)) times"
+    ((${board%% *}+0 < 105)) || say "  note: a part of the board reached ${board%% *} C, likely its voltage regulators: air should reach their heat sinks beside the processor"
+    say "  until $(date '+%F %T'): the file written and read back $rounds times, $slowest s at most; the hottest: the processor $cpu, the board $board (before: $hot); slowed down $(($(throttles) - slowed)) times"
 fi
 
 # --- The verdict --------------------------------------------------------------------------------------------------------
