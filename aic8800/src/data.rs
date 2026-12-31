@@ -83,42 +83,66 @@ impl Received<'_> {
     }
 }
 
-/// A data record (the bus's `Record::Data`: RX header and MPDU) as a frame for the host: None for what the host does
-/// not take (not uploaded, a management frame, a frame with no data, to the DS, an A-MSDU, a cipher it does not
-/// read); a record shorter than its MPDU is refused.
-pub fn receive(record: &[u8]) -> Result<Option<Received<'_>>, Bad> {
+/// The frames of a data record (the bus's `Record::Data`: RX header and MPDU) for the host, in order: one, or an
+/// A-MSDU's (802.11-2020 9.3.2.2). None for what the host does not take: not uploaded, a management frame, a frame with
+/// no data, to the DS, a cipher it does not read. A record shorter than its MPDU is refused.
+pub fn receive(record: &[u8]) -> Result<Frames<'_>, Bad> {
     if record.len() < bus::RX_HW_HEADER { return Err(Bad::Param(record.len(), bus::RX_HW_HEADER)); }
     let length = u16::from_le_bytes([record[0], record[1]]) as usize;
     if record.len() < bus::RX_HW_HEADER + length { return Err(Bad::Param(record.len(), bus::RX_HW_HEADER + length)); }
     let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
     let flags = word(RX_FLAGS_AT);
-    if flags & RX_FLAG_UPLOAD == 0 || flags & RX_FLAG_80211_MPDU != 0 { return Ok(None); }
     let mpdu = &record[bus::RX_HW_HEADER..bus::RX_HW_HEADER + length];
-    if mpdu.len() < 24 { return Ok(None); }
+    let nothing = Frames { aggregate: false, transmitter: [0; 6], dst: [0; 6], src: [0; 6], protected: false, vif: 0, sta: 0, rest: &[] };
+    if flags & RX_FLAG_UPLOAD == 0 || flags & RX_FLAG_80211_MPDU != 0 || mpdu.len() < 24 { return Ok(nothing); }
     let control = u16::from_le_bytes([mpdu[0], mpdu[1]]);
     let (kind, subtype) = (control >> 2 & 3, control >> 4 & 0xF);
     // Data (type 2) with data in it (subtype bit 2 clear); QoS data has two more header bytes, an HT control four.
-    if kind != 2 || subtype & 0x4 != 0 { return Ok(None); }
+    if kind != 2 || subtype & 0x4 != 0 { return Ok(nothing); }
     let qos = subtype & 0x8 != 0;
     let mut header = 24 + if qos { 2 } else { 0 };
     if qos && control & 0x8000 != 0 { header += 4; }
-    if qos && mpdu[24] & 0x80 != 0 { return Ok(None); }
     let address = |at: usize| -> [u8; 6] { mpdu[at..at + 6].try_into().unwrap() };
     let (dst, src) = match control >> 8 & 3 {
         0 => (address(4), address(10)),
         2 => (address(4), address(16)),
-        _ => return Ok(None),
+        _ => return Ok(nothing),
     };
     let security = match word(RX_STATUS_AT) >> 2 & 7 {
         DECR_NONE => 0,
         DECR_WEP => 4,
         DECR_TKIP | DECR_CCMP128 => 8,
-        _ => return Ok(None),
+        _ => return Ok(nothing),
     };
-    let llc = header + security;
-    if mpdu.len() < llc + 8 || (mpdu[llc..llc + 6] != LLC_SNAP && mpdu[llc..llc + 6] != LLC_BRIDGE) { return Ok(None); }
-    Ok(Some(Received {
-        dst, src, transmitter: address(10), ethertype: [mpdu[llc + 6], mpdu[llc + 7]], payload: &mpdu[llc + 8..],
-        protected: security != 0, vif: (flags >> 8) as u8, sta: (flags >> 16) as u8,
-    }))
+    let Some(rest) = mpdu.get(header + security..) else { return Ok(nothing) };
+    let aggregate = qos && mpdu[24] & 0x80 != 0;
+    // An ordinary frame whose A-MSDU bit was set on the way begins with LLC/SNAP where a first destination would be:
+    // the bit is not covered by the cipher (802.11-2020 12.5.3.3.3), so such a one is not taken apart.
+    if aggregate && rest.starts_with(&LLC_SNAP) { return Ok(nothing); }
+    Ok(Frames { aggregate, transmitter: address(10), dst, src, protected: security != 0, vif: (flags >> 8) as u8, sta: (flags >> 16) as u8, rest })
+}
+
+/// A data record's frames; those without an LLC/SNAP header are passed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frames<'a> { pub aggregate: bool, pub transmitter: [u8; 6], dst: [u8; 6], src: [u8; 6], pub protected: bool, pub vif: u8, pub sta: u8, rest: &'a [u8] }
+
+impl<'a> Iterator for Frames<'a> {
+    type Item = Received<'a>;
+    fn next(&mut self) -> Option<Received<'a>> {
+        loop {
+            let (dst, src, body) = if self.aggregate {
+                let head = self.rest.get(..ETHERNET_HEADER)?;
+                let length = u16::from_be_bytes([head[12], head[13]]) as usize;
+                let Some(body) = self.rest.get(ETHERNET_HEADER..ETHERNET_HEADER + length).filter(|_| length > 0) else { self.rest = &[]; return None };
+                // Every subframe but the last is padded to four bytes.
+                self.rest = self.rest.get((ETHERNET_HEADER + length).next_multiple_of(4)..).unwrap_or(&[]);
+                (head[..6].try_into().unwrap(), head[6..12].try_into().unwrap(), body)
+            } else {
+                if self.rest.is_empty() { return None; }
+                (self.dst, self.src, core::mem::take(&mut self.rest))
+            };
+            if body.len() < 8 || (body[..6] != LLC_SNAP && body[..6] != LLC_BRIDGE) { continue; }
+            return Some(Received { dst, src, transmitter: self.transmitter, ethertype: [body[6], body[7]], payload: &body[8..], protected: self.protected, vif: self.vif, sta: self.sta });
+        }
+    }
 }

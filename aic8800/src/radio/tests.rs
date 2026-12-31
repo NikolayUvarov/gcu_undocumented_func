@@ -24,10 +24,10 @@ const CHANNELS: [u8; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 36, 40];
 
 fn random(out: &mut [u8; 32]) -> bool { out.fill(0x5A); true }
 
-fn radio() -> (Radio<Direct>, Rc<RefCell<Fw>>) {
+fn radio() -> (Radio<'static, Direct>, Rc<RefCell<Fw>>) {
     let (ctl, fw) = control();
     NOTES.with(|n| n.borrow_mut().clear());
-    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random, noted), fw)
+    (Radio::new(ctl, Box::leak(vec![0; FRAMES_BYTES].into_boxed_slice()), 0, OWN, true, &CHANNELS, random, noted), fw)
 }
 
 // SCANU_RESULT_IND's parameters for a beacon of `bssid`.
@@ -739,4 +739,122 @@ fn a_chip_with_no_buffers_is_said_to_be_busy_at_once_and_read_meanwhile() {
     fw.borrow_mut().credit = bus::DATA_CREDITS_KEPT + 1;
     assert_eq!(r.send(&frame), Ok(()));
     assert_eq!(fw.borrow().data.len(), sent_before + 1);
+}
+
+// An MSDU as an A-MSDU's subframe: destination, source, length, LLC/SNAP with its type, body; padded to four bytes.
+fn subframe(dst: [u8; 6], src: [u8; 6], ethertype: [u8; 2], body: &[u8]) -> Vec<u8> {
+    let mut s = [dst, src].concat();
+    s.extend_from_slice(&(8 + body.len() as u16).to_be_bytes());
+    s.extend_from_slice(&[0xAA, 0xAA, 0x03, 0, 0, 0]);
+    s.extend_from_slice(&ethertype);
+    s.extend_from_slice(body);
+    while s.len() % 4 != 0 { s.push(0); }
+    s
+}
+
+// A data record whose QoS control says A-MSDU, with `content` after the security header.
+fn aggregate(transmitter: [u8; 6], content: &[u8]) -> Vec<u8> {
+    let mut mpdu = vec![0x88, 0x42, 0, 0];
+    for a in [OWN, transmitter, transmitter] { mpdu.extend_from_slice(&a); }
+    mpdu.extend_from_slice(&[0x10, 0, 0x80, 0]);
+    mpdu.extend_from_slice(&[1, 0, 0, 0x20, 0, 0, 0, 0]);
+    mpdu.extend_from_slice(content);
+    let mut record = vec![0u8; bus::RX_HW_HEADER];
+    record[0..2].copy_from_slice(&(mpdu.len() as u16).to_le_bytes());
+    record[data::RX_STATUS_AT..data::RX_STATUS_AT + 4].copy_from_slice(&(data::DECR_CCMP128 << 2).to_le_bytes());
+    record[data::RX_FLAGS_AT..data::RX_FLAGS_AT + 4].copy_from_slice(&(data::RX_FLAG_UPLOAD | (STA as u32) << 16).to_le_bytes());
+    record.extend_from_slice(&mpdu);
+    while record.len() % 4 != 0 { record.push(0); }
+    record
+}
+
+fn received(r: &mut Radio<Direct>) -> Vec<Vec<u8>> {
+    let mut out = [0u8; data::FRAME_MAX];
+    std::iter::from_fn(|| r.receive(&mut out).ok().map(|n| out[..n].to_vec())).collect()
+}
+
+#[test]
+fn an_aggregate_is_taken_apart_and_each_of_its_frames_judged_by_itself() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let m4 = fw.borrow().data.len();
+    let bodies: Vec<Vec<u8>> = [1usize, 46, 1500, 3].iter().map(|&n| vec![n as u8; n]).collect();
+    let mut content = subframe(OWN, OTHER, [8, 0], &bodies[0]);
+    content.extend(subframe([0xFF; 6], OTHER, [8, 6], &bodies[1]));
+    content.extend(subframe(OTHER, AP, [8, 0], &[9; 40]));
+    content.extend(subframe(OWN, AP, [0x88, 0x8E], &[1, 3, 0, 95]));
+    content.extend(subframe(OWN, AP, [0x86, 0xDD], &bodies[2]));
+    let mut last = subframe(OWN, AP, [8, 0], &bodies[3]);
+    last.truncate(14 + 8 + 3);
+    content.extend(last);
+    fw.borrow_mut().queue(vec![aggregate(AP, &content), rx(OWN, AP, AP, [8, 0], &[5; 50], true)]);
+    while r.pump().unwrap() {}
+    let got = received(&mut r);
+    // Another station's frame and the EAPOL one inside an aggregate are left out, the others keep their order.
+    assert_eq!(got.iter().map(|f| (f[..6].to_vec(), f[12..14].to_vec(), f.len() - 14)).collect::<Vec<_>>(),
+        [(OWN.to_vec(), vec![8, 0], 1), (vec![0xFF; 6], vec![8, 6], 46), (OWN.to_vec(), vec![0x86, 0xDD], 1500), (OWN.to_vec(), vec![8, 0], 3), (OWN.to_vec(), vec![8, 0], 50)]);
+    assert!(got[..4].iter().zip(&bodies).all(|(f, b)| f[14..] == b[..]) && got[0][6..12] == OTHER);
+    assert_eq!((r.received().3, fw.borrow().data.len()), (1, m4));
+}
+
+#[test]
+fn an_aggregate_that_is_none_or_is_cut_gives_nothing_past_the_fault() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    // An ordinary frame with the A-MSDU bit set on the way: its LLC/SNAP header stands where a destination would.
+    let mut plain = vec![0xAA, 0xAA, 0x03, 0, 0, 0, 8, 0];
+    plain.extend(subframe(OWN, AP, [8, 0], &[6; 60]));
+    fw.borrow_mut().queue(vec![aggregate(AP, &plain)]);
+    // A length past the record's end, one of nothing, and an aggregate from another transmitter.
+    let mut cut = subframe(OWN, AP, [8, 0], &[1; 20]);
+    let good = cut.len();
+    cut.extend(subframe(OWN, AP, [8, 0], &[2; 20]));
+    cut.truncate(good + 30);
+    fw.borrow_mut().queue(vec![aggregate(AP, &cut)]);
+    let mut empty = [OWN, AP].concat();
+    empty.extend_from_slice(&[0, 0]);
+    empty.extend(subframe(OWN, AP, [8, 0], &[3; 20]));
+    fw.borrow_mut().queue(vec![aggregate(AP, &empty), aggregate(OTHER, &subframe(OWN, OTHER, [8, 0], &[4; 20]))]);
+    while r.pump().unwrap() {}
+    assert_eq!(received(&mut r).iter().map(|f| f[14]).collect::<Vec<_>>(), [1]);
+    assert!(r.linked());
+}
+
+#[test]
+fn a_frame_no_key_protected_is_not_taken_over_wpa2_and_is_over_an_open_network() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().queue(vec![rx(OWN, AP, AP, [8, 0], &[1; 60], false), rx([0xFF; 6], AP, AP, [8, 6], &[2; 60], false), rx(OWN, AP, AP, [8, 0], &[3; 60], true)]);
+    while r.pump().unwrap() {}
+    assert_eq!((received(&mut r).iter().map(|f| f[14]).collect::<Vec<_>>(), r.received().2), (vec![3], 2));
+    r.leave().unwrap();
+    let _ = events(&mut r);
+    scanned(&mut r, &fw, &[result(AP, b"open", CH, -50, false, &[])]);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"open", AP, CH, Security::Open, &PMK).unwrap();
+    assert!(until(&mut r, |r| r.linked()));
+    fw.borrow_mut().queue(vec![rx(OWN, AP, AP, [8, 0], &[4; 60], false)]);
+    assert!(until(&mut r, |r| r.waiting().1 == 1));
+}
+
+#[test]
+fn frames_past_the_room_stay_in_the_chip_and_none_is_lost() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    // 40 reads of ten long frames: three times what the queue holds.
+    for read in 0..40u8 { fw.borrow_mut().queue((0..10u8).map(|k| rx(OWN, AP, AP, [8, 0], &[&[read, k][..], &[0; 1400]].concat(), true)).collect()); }
+    let mut got = Vec::new();
+    let mut rounds = 0;
+    while got.len() < 400 {
+        while r.pump().unwrap() {}
+        assert!(r.room() || r.waiting().1 > 40, "it stops for want of room alone");
+        // The station takes a few at a time, and the chip is asked again.
+        let mut out = [0u8; data::FRAME_MAX];
+        for _ in 0..7 { if let Ok(n) = r.receive(&mut out) { got.push((out[14], out[15], n)); } }
+        rounds += 1;
+        assert!(rounds < 1000);
+    }
+    assert_eq!(got, (0..40).flat_map(|read| (0..10).map(move |k| (read, k, 1416))).collect::<Vec<_>>());
+    assert_eq!(r.received().1, 0);
+    assert!(r.received().0 > 40);
 }
