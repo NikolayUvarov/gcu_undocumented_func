@@ -64,6 +64,10 @@ mod md5;
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/package.rs"]
 mod package;
 #[path = "../libmind/src/path.rs"]
@@ -216,6 +220,8 @@ mod restyled;
 mod posing;
 #[path = "write_places.rs"]
 mod places;
+#[path = "write_figures.rs"]
+mod figured;
 #[path = "write_widths.rs"]
 mod widths;
 #[path = "write_walls.rs"]
@@ -250,6 +256,8 @@ mod view;
 mod walling;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -886,7 +894,7 @@ fn what_is_not_seen_is_told_when_it_goes() {
     (s.canvas, s.window) = (true, true);
     let begins = |s: &mut Screen| {
         opens(s, b"One<!-- more --> two\n\n<div>\n\nthree\n", "ram:a.md");
-        let note = s.editor.document.thing(Thing::Kept(Kept { what: "shape".into(), words: "why".into(), file: "<v:shape/>".into(), stands: Stands::Object }));
+        let note = s.editor.document.thing(Thing::Kept(Kept { what: "shape".into(), words: "why".into(), file: "<v:shape/>".into(), stands: Stands::Object, drawn: None }));
         let last = s.editor.document.paragraphs.last_mut().unwrap();
         last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: note, ..Look::default() });
     };

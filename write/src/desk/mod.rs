@@ -3,6 +3,7 @@
 //! is asked for; the pages before a far place are made later, while nothing else is to be done. No system calls: tested on
 //! the host by tests/write_desk_host.rs.
 pub mod drawing;
+pub mod figures;
 pub mod leaves;
 pub mod pictures;
 pub mod ruler;
@@ -54,6 +55,8 @@ impl Scale {
     // A point is 4/3 dots at 100.
     const DOT: i64 = 75 * POINT as i64;
     pub fn px(self, n: i32) -> i32 { (n as i64 * self.0 as i64 + Self::DOT / 2).div_euclid(Self::DOT) as i32 }
+    /// How many dots one of the lengths of a page is.
+    pub fn part(self) -> f64 { f64::from(self.0) / Self::DOT as f64 }
     /// In parts of a dot.
     pub fn fine(self, n: i32) -> i32 { (n as i64 * self.0 as i64 * PIXEL as i64 / Self::DOT) as i32 }
     pub fn back(self, px: i32) -> i32 { (px as i64 * Self::DOT / self.0 as i64) as i32 }
@@ -64,7 +67,7 @@ const SNAP: i32 = long(20);
 
 /// A picture or a box (`boxed`) that is selected, and where it is on its page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chosen { pub thing: Id, pub boxed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** How wide and how high it is itself, and whether each can be changed alone. */ own: [i32; 2], pub sides: bool, /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
+pub struct Chosen { pub thing: Id, pub boxed: bool, /** A figure of its file, which nothing here changes. */ pub fixed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** How wide and how high it is itself, and whether each can be changed alone. */ own: [i32; 2], pub sides: bool, /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
 
 /// A side of a picture whose handle is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -675,7 +678,13 @@ impl Desk {
             let mut found: Option<(u8, Place)> = None;
             for spot in seen.leaf.spots.iter().filter(|spot| if inside.is_some() { Some(spot.part) == inside } else { !spot.part.boxed() }) {
                 for (shown, at, [left, top, wide, high]) in spot.pictures(&mut desk.fonts) {
-                    if seen.leaf.framed.iter().any(|one| one.thing == shown.thing) || !(left..left + wide).contains(&x) || !(top..top + high).contains(&y) { continue; }
+                    if seen.leaf.framed.iter().any(|one| one.thing == shown.thing) { continue; }
+                    let touched = match editor.document.figure(shown.thing) {
+                        // Between the lines of a figure is what is behind it, and some of them go out of its room.
+                        Some(figure) => { let part = 1.0 / figure.scale((wide, high)).max(1e-6); figure.touched(((x - left) as f64 * part) as i32, ((y - top) as f64 * part) as i32, (near as f64 * part) as i32) }
+                        None => (left..left + wide).contains(&x) && (top..top + high).contains(&y),
+                    };
+                    if !touched { continue; }
                     let depth = if shown.over() { 2 } else { u8::from(!shown.behind()) };
                     if found.is_none_or(|(most, _)| depth >= most) { found = Some((depth, Place { paragraph: spot.paragraph, at })); }
                 }
@@ -696,13 +705,13 @@ impl Desk {
                 let spot = &leaf.spots[spot];
                 let (shown, _, frame) = spot.pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
                 let (own, sides) = (shown.own, matches!(editor.document.get(thing), Some(Thing::Image { pose, .. }) if pose.turn == 0) && frame[2..].iter().all(|&side| desk.scale.px(side) >= 5 * HANDLE));
-                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), place: from, page, frame, own, sides, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
+                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), fixed: editor.document.figure(thing).is_some(), place: from, page, frame, own, sides, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
             })
         })
     }
     /// Whether a point is on a handle of the picture that is selected; and how wide it is made by one that is drawn to a point.
     pub fn handle(&mut self, editor: &Editor, x: i32, y: i32) -> Option<(Chosen, bool)> {
-        let chosen = self.chosen(editor)?;
+        let chosen = self.chosen(editor).filter(|chosen| !chosen.fixed)?;
         let (left, top) = self.corner(editor, chosen.page)?;
         let [fx, fy, wide, high] = chosen.frame;
         let near = |at: i32, of: i32| (at - of).abs() <= HANDLE;
@@ -839,7 +848,7 @@ impl Desk {
                     let [x, y, wide, high] = chosen.frame;
                     let [x, y] = desk.moving.unwrap_or([x, y]);
                     let [wide, high] = desk.sizing.unwrap_or([wide, high]);
-                    easel.handles([x, y, wide, high], chosen.sides);
+                    easel.handles([x, y, wide, high], if chosen.fixed { 0 } else if chosen.sides { 8 } else { 4 });
                 }
             }
             // Where what is moved would be, on all the pages.

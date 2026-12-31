@@ -381,7 +381,7 @@ impl<'a> Reader<'a> {
 
     // Something that stands between paragraphs, kept as it is.
     fn alone(&mut self, what: &str, words: String, bytes: core::ops::Range<usize>) {
-        let id = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: self.text[bytes].into(), stands: Stands::Block }));
+        let id = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: self.text[bytes].into(), stands: Stands::Block, drawn: None }));
         let mut rich = Rich::default();
         rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: id, ..Look::default() });
         let within = self.within.clone();
@@ -1189,7 +1189,7 @@ impl<'a> Reader<'a> {
         let gap = self.gap && stands == Stands::Mark && name != b"annotation";
         // A comment is not part of what was done around it.
         let came = if what == COMMENT { core::mem::take(&mut self.came) } else { self.came };
-        self.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }), pen);
+        self.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands, drawn: None }), pen);
         (self.gap, self.came) = (gap, came);
     }
 
@@ -1199,7 +1199,7 @@ impl<'a> Reader<'a> {
         let file = &self.text[bytes];
         if let Some(image) = image(file, self.has) { let id = self.thing(image, pen); self.document.originals.insert(id, file.into()); return Ok(()); }
         let what = within(file).into_iter().find(|(name, _)| matches!(name.as_slice(), b"object" | b"object-ole")).map_or("frame", |(_, href)| self.object(&href));
-        self.thing(Thing::Kept(Kept { what: what.into(), words: short(file), file: file.into(), stands: Stands::Object }), pen);
+        self.thing(Thing::Kept(Kept { what: what.into(), words: short(file), file: file.into(), stands: Stands::Object, drawn: None }), pen);
         Ok(())
     }
     // What an object inside the file is.

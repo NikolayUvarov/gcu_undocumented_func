@@ -45,6 +45,12 @@ mod inflate;
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[path = "../libmind/src/shape.rs"]
@@ -127,6 +133,8 @@ mod counted;
 mod walled;
 #[path = "write_docx_boxes.rs"]
 mod boxed;
+#[path = "write_docx_figures.rs"]
+mod figured;
 #[path = "write_docx_sheets.rs"]
 mod sheeted;
 #[path = "write_docx_close.rs"]
@@ -141,6 +149,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -841,8 +851,9 @@ fn files_are_read() {
                 let mut here = std::collections::BTreeSet::new();
                 for (_, what) in &document.source.fragile { if here.insert(what.clone()) { *fragile.entry(what.clone()).or_insert(0) += 1; } }
                 let mut here = std::collections::BTreeSet::new();
-                for thing in &document.things { if let Thing::Kept(thing) = thing { let what = format!("{} {:?}{}", thing.what, thing.stands, if thing.what == "something else" { format!(" {}", thing.file.split([' ', '>', '/']).next().unwrap()) } else { String::new() }); if here.insert(what.clone()) { *kept.entry(what).or_insert(0) += 1; } } }
+                for thing in &document.things { if let Thing::Kept(thing) = thing { let what = format!("{} {:?}{}{}", thing.what, thing.stands, match thing.drawn.as_ref() { Some(figure) if figure.whole => ", drawn", Some(_) => ", drawn but for a part", None => "" }, if thing.what == "something else" { format!(" {}", thing.file.split([' ', '>', '/']).next().unwrap()) } else { String::new() }); if here.insert(what.clone()) { *kept.entry(what).or_insert(0) += 1; } } }
                 let boxes = document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+                for thing in &document.things { if let Thing::Kept(Kept { drawn: Some(figure), .. }) = thing { *kept.entry(format!("drawn, all: {}", if figure.whole { "whole" } else { "but for a part" })).or_insert(0) += 1; } }
                 if boxes > 0 { *kept.entry("boxes, files with".into()).or_insert(0) += 1; *kept.entry("boxes, all".into()).or_insert(0) += boxes; if std::env::var("MIND_ALL").is_ok() { println!("BOXES {boxes} {path}"); } }
             }
         }

@@ -80,7 +80,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Changes that were recorded** (258-APP-0347): words that somebody put in have a line under them, words that were taken out one through them,
   both in the colour of who did it. The end of a paragraph that was put in or taken out is a ¶ after its words. A PDF has none of
   it: there the text is as if all was accepted. So the pages here may be others than there.
-- **What paper does not have is not seen here either:** shapes, marks, HTML, what the file says of itself. The line below the
+- **What paper does not have is not seen here either:** marks, HTML, what the file says of itself. The line below the
   page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
   silence otherwise. The text view shows them as grey words, such as `[frame: …]`.
 
@@ -118,6 +118,10 @@ A long document has thousands of pages, and a key may change where each of them 
   - The handles in the middles of a picture's sides make it wider or higher alone. One that is turned, or small on the screen, has only those at its corners.
   - A turned one takes the room that its corners need. At an edge of the text it is that room that stands there.
   - What is cut away stays in the file. The slanting edges of one that is turned are soft on the screen.
+- **What another program drew** (000-APP-0406, `write/src/figure.rs`, `write/src/desk/figures.rs`): shapes, lines, arrows, groups and canvases of a `.docx` file, as large and where the file has them, in the line of words or at a place of their own ([docx.md](docx.md), section 2).
+  - They are drawn, not edited: a press selects one, a key takes it out, and it is copied with the words around it. There are no handles, and nothing is asked. A press between two shapes of a group is a press on what is behind it.
+  - Edges are soft. What the file says is seen through is so.
+  - What of one is not drawn, such as words in a shape or a picture in a group, the line below names when the file is opened as it does for all that is not shown; before a PDF is made, too.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
 - **Its caption** (258-APP-0372) is put below it, or above a table, by "Caption with a number" in the menu "Insert": the word, its number, and what is typed.
   - A picture stays on the page with the caption after it, and a caption with the picture or the table after it, if they have room on one page. Of two that it could belong to, it belongs to the picture before it.
@@ -203,6 +207,7 @@ A long document has thousands of pages, and a key may change where each of them 
   `write_aside_check`: a picture at an edge. `write_site_check`: one at a place of its own by the dialog, carried by the mouse, over the words and behind them, and at the same dots from a `.docx` and an `.odt` file.
   `write_pose_check`: one drawn higher by the middle of its side, and cut, mirrored and turned by the menu, at the same dots from both kinds of files, and what the files have of it.
   `write_box_check`: a text box by the dialog, typed in, carried by its edge, and at the same dots from a `.docx` and an `.odt` file.
+  `write_figures_check`: a group with a shape that is half seen through and an arrow, a turned triangle in the line of words and a line across half of the text, from a `.docx` file, dot by dot; one taken by a press and taken out by a key; the file after a change, and its PDF.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
   `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.

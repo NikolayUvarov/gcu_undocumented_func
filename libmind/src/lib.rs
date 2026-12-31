@@ -165,6 +165,8 @@ pub mod shape; // characters to glyphs in their places: ligatures, kerning, acce
 #[cfg(feature = "alloc")]
 pub mod raster; // outlines filled with smooth edges (256-APP-0324)
 #[cfg(feature = "alloc")]
+pub mod outline; // shapes of lines and curves, moved, and the outline of a line drawn along them (266-APP-0329)
+#[cfg(feature = "alloc")]
 pub mod regex; // expressions with groups, in time by the text's length (257-APP-0286)
 #[cfg(feature = "alloc")]
 pub mod path;

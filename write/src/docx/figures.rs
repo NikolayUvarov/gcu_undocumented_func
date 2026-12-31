@@ -1,0 +1,433 @@
+//! What a `.docx` file has drawn, one shape or many together, as something to draw (000-APP-0406): the newer way (`wps:wsp`, `wpg:wgp`,
+//! `wpc:wpc`, `lc:lockedCanvas`; ISO/IEC 29500-1, 20.1) and the older one (`v:shape` and its kin; ISO/IEC 29500-4, 19.1).
+use super::boxes::{ink, named, names, no, tint, yes, Theme};
+use super::outline::Kind;
+use super::reading::{length, plain, site, stands, told, EMUS};
+use crate::figure::{headed, held, Figure, Head, Line, Part, Tint, DASHES, POINT};
+use crate::doc::{Document, Id, Stands, Thing};
+use crate::office::forms::{self, Form};
+use crate::office::xml::{children, find, first, inside};
+use crate::paper::Paper;
+use crate::pose::{turned, Pose};
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use mind::outline::Matrix;
+use mind::package::{owned, said};
+use mind::voice::math::{cos, sin};
+use mind::xml::Tag;
+
+/// How deep groups stand in each other, and how many parts one figure has, at most.
+const DEEP: usize = 12;
+const MOST: usize = 4000;
+/// So many units of drawings are a point, and so many a dot of the older way.
+const POINTS: f64 = 12_700.0;
+
+/// The kinds of shapes that a file's text says once, by their names.
+#[derive(Default)]
+pub struct Kinds<'a> { all: BTreeMap<String, &'a str> }
+impl<'a> Kinds<'a> {
+    pub fn of(text: &'a str) -> Self {
+        let (mut all, mut at) = (BTreeMap::new(), 0);
+        while let Some(next) = text[at..].find("<v:shapetype") {
+            let from = at + next;
+            let to = text[from..].find("</v:shapetype>").map_or(text.len(), |end| from + end + "</v:shapetype>".len());
+            if let Some(name) = first(&text[from..to]).map(|tag| owned(&tag, "id")).filter(|name| !name.is_empty()) { all.entry(name).or_insert(&text[from..to]); }
+            at = to;
+        }
+        Self { all }
+    }
+}
+
+/// A shape's place in what it stands in: before it is mirrored and turned around its middle.
+#[derive(Clone, Copy, Default)]
+struct Place { x: f64, y: f64, wide: f64, high: f64, mirrored: [bool; 2], turn: f64 }
+impl Place {
+    /// From its own corner to where it stands.
+    fn matrix(&self) -> Matrix {
+        let (wide, high) = (self.wide / 2.0, self.high / 2.0);
+        let turn = self.turn * core::f64::consts::PI / 180.0;
+        let (sin, cos) = if self.turn == 0.0 { (0.0, 1.0) } else { (sin(turn), cos(turn)) };
+        let side = |mirrored: bool| if mirrored { -1.0 } else { 1.0 };
+        Matrix::moved(-wide, -high).then(&Matrix::scaled(side(self.mirrored[0]), side(self.mirrored[1]))).then(&Matrix([cos, sin, -sin, cos, 0.0, 0.0])).then(&Matrix::moved(self.x + wide, self.y + high))
+    }
+    fn pose(&self) -> Pose { Pose { turn: turned(self.turn as f32), ..Pose::default() } }
+}
+
+/// What is drawn of something that a file has; none: nothing of it can be.
+pub fn figure(raw: &str, paper: &Paper, theme: &Theme, kinds: &Kinds) -> Option<Figure> {
+    // What is said for programs that know less stands beside it: it does where the newer way has a shape that is not known here.
+    let raw = if names(raw) == "mc:AlternateContent" {
+        let inner = &raw[find(raw, "mc:Choice")?.inside];
+        if let Some(figure) = figure(inner, paper, theme, kinds) { return Some(figure); }
+        &raw[find(raw, "mc:Fallback")?.inside]
+    } else { raw };
+    let mut all = Easel { theme, kinds, parts: Vec::new(), whole: true };
+    let mut own = match find(raw, "a:graphicData") { Some(found) => all.newer(raw, &raw[found.inside], paper)?, None => all.older(raw, paper)? };
+    if all.parts.is_empty() && !all.whole { return None; }
+    (own.parts, own.whole) = (all.parts, all.whole);
+    Some(own)
+}
+
+/// Whether a line across the text is as long as that is wide.
+pub fn whole(raw: &str) -> bool {
+    let Some((tag, style)) = find(raw, "v:rect").and_then(|found| first(&raw[found.tag])).map(|tag| { let style = owned(&tag, "style"); (tag, style) }) else { return true };
+    match number(&tag, "hrpct").filter(|part| *part > 0.0) { Some(part) => part >= 1000.0, None => told(&style, "width").is_none_or(|wide| length(wide) <= 0.0) }
+}
+
+struct Easel<'a> { theme: &'a Theme, kinds: &'a Kinds<'a>, parts: Vec<Part>, whole: bool }
+
+/// The colours of a shape: its ground and its line, with what that begins and ends with.
+#[derive(Clone, Copy, Default)]
+struct Dress { ground: Option<Tint>, line: Option<Line>, ends: [Option<(Head, u8, u8)>; 2] }
+
+/// A name without what it is of.
+fn bare(name: &str) -> &str { name.rsplit(':').next().unwrap_or(name) }
+fn number(tag: &Tag, name: &str) -> Option<f64> { said(tag, name)?.trim().parse().ok().filter(|n: &f64| n.is_finite()) }
+fn there(part: f32) -> u8 { (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }
+/// The mean of colours, none where there are none.
+fn mean(all: &[Tint]) -> Option<Tint> {
+    let part = |of: &dyn Fn(&Tint) -> u8| (all.iter().map(|one| usize::from(of(one))).sum::<usize>() / all.len()) as u8;
+    (!all.is_empty()).then(|| Tint { ink: core::array::from_fn(|nth| part(&|one| one.ink[nth])), there: part(&|one| one.there) })
+}
+/// A ground lighter or darker by so many hundredths.
+fn shaded(tint: Tint, by: i8) -> Tint { let to = if by < 0 { 0 } else { 255 }; Tint { ink: tint.ink.map(|part| (i32::from(part) + (to - i32::from(part)) * i32::from(by).abs() / 100) as u8), ..tint } }
+
+impl Easel<'_> {
+    fn draw(&mut self, forms: &[Form], to: &Matrix, dress: &Dress) {
+        for form in forms {
+            if self.parts.len() >= MOST { self.whole = false; return; }
+            let (ground, line) = (form.ground.and_then(|by| Some(shaded(dress.ground?, by))).filter(|tint| tint.there > 4), dress.line.filter(|line| form.line && line.tint.there > 4));
+            if ground.is_none() && line.is_none() { continue; }
+            let mut part = Part::of(&form.path, to, ground, line);
+            let ends = headed(&mut part, dress.ends);
+            self.parts.push(part);
+            self.parts.extend(ends);
+        }
+    }
+    // Words in a shape are none of what is drawn yet.
+    fn worded(&mut self, raw: &str) { if !plain(raw, 200).trim().is_empty() || raw.contains("<w:drawing") || raw.contains("<w:pict") { self.whole = false; } }
+
+    // --- The newer way ---
+
+    fn newer(&mut self, raw: &str, data: &str, paper: &Paper) -> Option<Figure> {
+        let (name, whole) = children(data).into_iter().find(|(name, _)| matches!(bare(name), "wsp" | "wgp" | "wpc" | "lockedCanvas"))?;
+        let extent = find(raw, "wp:extent").and_then(|found| { let tag = first(&raw[found.tag])?; Some((number(&tag, "cx")?, number(&tag, "cy")?)) });
+        let own = moved(whole);
+        let (wide, high) = extent.unwrap_or((own.wide, own.high));
+        if !(0.0..1e9).contains(&wide) || !(0.0..1e9).contains(&high) { return None; }
+        // What it says of a place of its own holds for nothing: it stands where the page has it.
+        let place = Place { x: 0.0, y: 0.0, wide, high, ..own };
+        let pose = place.pose();
+        let (across, down) = pose.around((wide as f32, high as f32));
+        let (across, down) = (f64::from(across), f64::from(down));
+        let to = Place { x: (across - wide) / 2.0, y: (down - high) / 2.0, ..place };
+        let scale = Matrix::scaled(f64::from(POINT) / POINTS, f64::from(POINT) / POINTS);
+        self.one(name, whole, Some(to), &scale, None, 0);
+        let site = find(raw, "wp:anchor").and_then(|_| site(raw, paper, &pose).or(Some(crate::site::Site::LEFT)));
+        Some(Figure { wide: held(across * f64::from(POINT) / POINTS), high: held(down * f64::from(POINT) / POINTS), site, ..Figure::default() })
+    }
+    // `place`: where it stands, if that is not what it says itself; `group`: the ground of the group it is in.
+    fn one(&mut self, name: &str, raw: &str, place: Option<Place>, to: &Matrix, group: Option<Tint>, deep: usize) {
+        if deep > DEEP { self.whole = false; return; }
+        let place = place.unwrap_or_else(|| moved(raw));
+        // What another program drew has the names of the drawing language itself, with the same parts in them.
+        match bare(name) {
+            "wsp" | "sp" | "cxnSp" => self.shape(raw, &place, to, group),
+            "wgp" | "grpSp" | "lockedCanvas" => {
+                let parts = children(inside(raw));
+                let own = parts.iter().find(|(name, _)| bare(name) == "grpSpPr").map_or("", |(_, whole)| *whole);
+                let group = children(inside(own)).into_iter().find_map(|(name, whole)| self.fill(name, whole, None, group)).unwrap_or(group);
+                // What stands in it is said in lengths of its own.
+                let side = |tag: &str, names: [&str; 2]| find(own, tag).and_then(|found| { let tag = first(&own[found.tag])?; Some((number(&tag, names[0])?, number(&tag, names[1])?)) });
+                let (x, y) = side("a:chOff", ["x", "y"]).unwrap_or_default();
+                let (wide, high) = side("a:chExt", ["cx", "cy"]).unwrap_or((place.wide, place.high));
+                let part = |of: f64, by: f64| if by.abs() > 0.0 { of / by } else { 1.0 };
+                let within = Matrix::moved(-x, -y).then(&Matrix::scaled(part(place.wide, wide), part(place.high, high))).then(&place.matrix()).then(to);
+                for (name, whole) in parts { if !matches!(bare(name), "grpSpPr" | "nvGrpSpPr" | "cNvPr" | "cNvGrpSpPr" | "extLst") { self.one(name, whole, None, &within, group, deep + 1); } }
+            }
+            "wpc" => {
+                for (name, whole) in children(inside(raw)) {
+                    let sheet = |ground, line| Dress { ground, line, ..Dress::default() };
+                    let mut path = mind::outline::Path::default();
+                    path.rectangle(0.0, 0.0, place.wide, place.high);
+                    let form = [Form { path, ground: Some(0), line: true }];
+                    match name {
+                        "wpc:bg" => { let ground = children(inside(whole)).into_iter().find_map(|(name, whole)| self.fill(name, whole, None, None)).flatten(); self.draw(&form, &place.matrix().then(to), &sheet(ground, None)); }
+                        "wpc:whole" => { let line = find(whole, "a:ln").and_then(|found| self.line(&whole[found.whole], "", None).0); self.draw(&form, &place.matrix().then(to), &sheet(None, line)); }
+                        "wpc:extLst" => {}
+                        _ => self.one(name, whole, None, &place.matrix().then(to), None, deep + 1),
+                    }
+                }
+            }
+            "AlternateContent" => match find(raw, "mc:Choice") { Some(found) => for (name, whole) in children(&raw[found.inside]) { self.one(name, whole, None, to, group, deep + 1); }, None => self.whole = false },
+            // A picture, a chart, what was written by hand.
+            _ => self.whole = false,
+        }
+    }
+    fn shape(&mut self, raw: &str, place: &Place, to: &Matrix, group: Option<Tint>) {
+        let parts = children(inside(raw));
+        let part = |name: &str| parts.iter().find(|(other, _)| bare(other) == name).map_or("", |(_, whole)| *whole);
+        let says = children(inside(part("spPr")));
+        // What the theme has for it by a number, in a colour of its own; the number 0 says that there is none.
+        let style = children(inside(part("style")));
+        let by = |name: &str| style.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| Some((said(&first(whole)?, "idx")?.parse::<usize>().ok()?.checked_sub(1)?, ink(inside(whole), self.theme, None))));
+        let (ground, line) = (by("a:fillRef"), by("a:lnRef"));
+        let (theme, tinted) = (self.theme, |own: Option<_>| own.map(Tint::whole));
+        let ground = match says.iter().find_map(|(name, whole)| self.fill(name, whole, None, group)) { Some(ground) => ground, None => ground.and_then(|(nth, own)| match theme.fills.get(nth) { Some(whole) => self.fill(names(whole), whole, own, group).flatten(), None => tinted(own) }) };
+        let under = line.map(|(nth, own)| (theme.lines.get(nth).map_or("", |line| line.as_str()), own));
+        let (line, ends) = self.line(says.iter().find(|(name, _)| *name == "a:ln").map_or("", |(_, whole)| *whole), under.map_or("", |(whole, _)| whole), under.and_then(|(_, own)| own));
+        let dress = Dress { ground, line, ends };
+        if let Some((name, form)) = says.iter().find(|(name, _)| matches!(*name, "a:prstGeom" | "a:custGeom")) {
+            let known = if *name == "a:custGeom" { Some(forms::own(form, place.wide, place.high)) } else { preset(form, place.wide, place.high) };
+            match known { Some((forms, _)) => self.draw(&forms, &place.matrix().then(to), &dress), None => self.whole = false }
+        }
+        for words in ["txbx", "txSp"] { self.worded(part(words)); }
+        if !part("linkedTxbx").is_empty() { self.whole = false; }
+    }
+    // Outer none: it says nothing of a ground; inner: there is none.
+    fn fill(&mut self, name: &str, whole: &str, own: Option<[u8; 3]>, group: Option<Tint>) -> Option<Option<Tint>> {
+        let one = |whole: &str| tint(whole, self.theme, own).map(|(ink, part)| Tint { ink, there: there(part) });
+        Some(match name {
+            "a:solidFill" => one(inside(whole)),
+            "a:gradFill" => mean(&find(whole, "a:gsLst").map_or(Vec::new(), |found| children(&whole[found.inside]).into_iter().filter_map(|(_, stop)| one(inside(stop))).collect::<Vec<_>>())),
+            "a:pattFill" => mean(&children(inside(whole)).into_iter().filter_map(|(_, part)| one(inside(part))).collect::<Vec<_>>()),
+            "a:grpFill" => group,
+            "a:noFill" => None,
+            "a:blipFill" => { self.whole = false; None }
+            _ => return None,
+        })
+    }
+    /// `under`: what the theme has for it, `own`: in this colour.
+    fn line(&mut self, raw: &str, under: &str, own: Option<[u8; 3]>) -> (Option<Line>, [Option<(Head, u8, u8)>; 2]) {
+        let ways = [(raw, None), (under, own)].map(|(whole, own)| (first(whole), children(inside(whole)), own));
+        let tint = ways.iter().find_map(|(_, parts, own)| parts.iter().find_map(|(name, whole)| self.fill(name, whole, *own, None))).unwrap_or(own.map(Tint::whole));
+        let Some(tint) = tint else { return (None, [None; 2]) };
+        let says = |name: &str| ways.iter().find_map(|(tag, ..)| said(tag.as_ref()?, name));
+        let part = |name: &str| ways.iter().find_map(|(_, parts, _)| parts.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| first(whole)));
+        let wide = says("w").and_then(|wide| wide.parse::<f64>().ok()).unwrap_or(9525.0);
+        let dash = part("a:prstDash").and_then(|tag| said(&tag, "val").and_then(|kind| DASHES.iter().position(|(name, _)| *name == kind))).or_else(|| part("a:custDash").map(|_| 2)).unwrap_or(0) as u8;
+        let line = Line { tint, thick: thick(wide), dash, round: says("cap") == Some("rnd"), sharp: part("a:miter").is_some() };
+        (Some(line), ["a:headEnd", "a:tailEnd"].map(|name| {
+            let tag = part(name)?;
+            let head = match said(&tag, "type")? { "triangle" => Head::Triangle, "stealth" => Head::Stealth, "diamond" => Head::Diamond, "oval" => Head::Oval, "arrow" => Head::Open, _ => return None };
+            let size = |name: &str| match said(&tag, name) { Some("sm") => 2, Some("lg") => 5, _ => 3 };
+            Some((head, size("w"), size("len")))
+        }))
+    }
+
+    // --- The older way ---
+
+    fn older(&mut self, raw: &str, paper: &Paper) -> Option<Figure> {
+        if names(raw) != "w:pict" { return None; }
+        let mut all = children(inside(raw)).into_iter().filter(|(name, _)| name.starts_with("v:") && *name != "v:shapetype");
+        let (name, whole) = all.next()?;
+        if all.next().is_some() { self.whole = false; }
+        let tag = first(whole)?;
+        let mut style = owned(&tag, "style");
+        if yes(said(&tag, "hr")) { return self.ruled(&tag, &style, paper); }
+        let mut place = Place::default();
+        if let Some([x, y, wide, high]) = through(name, &tag, &|one| f64::from(length(one) * EMUS)) {
+            // Where it stands is where its points are.
+            style = format!("margin-left:{}pt;margin-top:{}pt;{style}", x / POINTS, y / POINTS);
+            (place.wide, place.high) = (wide, high);
+        } else {
+            let side = |name: &str| told(&style, name).map_or(0.0, |side| f64::from(length(side) * EMUS));
+            (place.wide, place.high) = (side("width"), side("height"));
+        }
+        let sides = (place.wide as f32 / EMUS, place.high as f32 / EMUS);
+        if !(0.0..1e9).contains(&place.wide) || !(0.0..1e9).contains(&place.high) { return None; }
+        (place.mirrored, place.turn) = posed(&style);
+        let pose = place.pose();
+        let (across, down) = pose.around((place.wide as f32, place.high as f32));
+        let (across, down) = (f64::from(across), f64::from(down));
+        (place.x, place.y) = ((across - place.wide) / 2.0, (down - place.high) / 2.0);
+        self.old(name, whole, &place, &Matrix::scaled(f64::from(POINT) / POINTS, f64::from(POINT) / POINTS), 0);
+        Some(Figure { wide: held(across * f64::from(POINT) / POINTS), high: held(down * f64::from(POINT) / POINTS), site: stands(whole, &style, sides, paper, &pose).or_else(|| (told(&style, "position") == Some("absolute")).then_some(crate::site::Site::LEFT)), ..Figure::default() })
+    }
+    // A line across the text.
+    fn ruled(&mut self, tag: &Tag, style: &str, paper: &Paper) -> Option<Figure> {
+        let text = f64::from(paper.text() * 72.0);
+        let part = said(tag, "hrpct").and_then(|part| part.parse::<f64>().ok()).filter(|part| *part > 0.0);
+        let own = told(style, "width").map_or(0.0, |wide| f64::from(length(wide) * 72.0));
+        let wide = match part { Some(part) => text * part / 1000.0, None if own > 0.0 => own, None => text }.min(text);
+        let high = f64::from(told(style, "height").map_or(1.5, |high| length(high) * 72.0)).clamp(0.25, 100.0);
+        let ink = said(tag, "fillcolor").and_then(colour).unwrap_or(if yes(said(tag, "hrnoshade")) { [0; 3] } else { [0xA0; 3] });
+        let mut path = mind::outline::Path::default();
+        // It has a line of the text of its own, and says where it is on it.
+        let left = match said(tag, "hralign") { Some("center") => (text - wide) / 2.0, Some("right") => text - wide, _ => 0.0 };
+        path.rectangle(left, 0.0, wide, high);
+        let point = f64::from(POINT);
+        self.parts.push(Part::of(&path, &Matrix::scaled(point, point), Some(Tint::whole(ink)), None));
+        Some(Figure { wide: held(text * point), high: held(high * point), ..Figure::default() })
+    }
+    fn old(&mut self, name: &str, raw: &str, place: &Place, to: &Matrix, deep: usize) {
+        if deep > DEEP { self.whole = false; return; }
+        let Some(tag) = first(raw) else { return };
+        let to = place.matrix().then(to);
+        if name == "v:group" {
+            let two = |name: &str| said(&tag, name).map(|both| pair(both)).filter(|both| both.0 != 0.0 || both.1 != 0.0);
+            let ((wide, high), (x, y)) = (two("coordsize").unwrap_or((1000.0, 1000.0)), two("coordorigin").unwrap_or_default());
+            let part = |of: f64, by: f64| if by.abs() > 0.0 { of / by } else { 1.0 };
+            let within = Matrix::moved(-x, -y).then(&Matrix::scaled(part(place.wide, wide), part(place.high, high))).then(&to);
+            for (name, whole) in children(inside(raw)) {
+                if matches!(name, "v:shapetype" | "w10:wrap" | "o:lock" | "o:diagram" | "w10:anchorlock") { continue; }
+                let Some(tag) = first(whole).filter(|_| name.starts_with("v:")) else { self.whole = false; continue };
+                let style = owned(&tag, "style");
+                let (mirrored, turn) = posed(&style);
+                // In a group lengths are its own units.
+                let side = |name: &str| told(&style, name).map_or(0.0, plainly);
+                let [x, y, wide, high] = through(name, &tag, &plainly).unwrap_or([side("left"), side("top"), side("width"), side("height")]);
+                self.old(name, whole, &Place { x, y, wide, high, mirrored, turn }, &within, deep + 1);
+            }
+            return;
+        }
+        let kind = said(&tag, "type").map(|kind| kind.trim_start_matches('#'));
+        let of = kind.and_then(|kind| self.kinds.all.get(kind).copied()).unwrap_or("");
+        let of_tag = first(of);
+        // Said by the shape, or else by its kind.
+        let says = |name: &str| said(&tag, name).or_else(|| said(of_tag.as_ref()?, name));
+        let (inner, outer) = (children(inside(raw)), children(inside(of)));
+        let part = |name: &str| [&inner, &outer].into_iter().find_map(|parts| parts.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| first(whole)));
+        for (name, whole) in &inner { match *name { "v:textbox" => self.worded(whole), "v:imagedata" | "v:textpath" => self.whole = false, _ => {} } }
+        // Letters along a line are none of this yet.
+        if inner.iter().any(|(name, whole)| *name == "v:textpath" && !no(first(whole).as_ref().and_then(|tag| said(tag, "on")))) { return; }
+        let (behind, around, way) = (part("v:fill"), part("v:stroke"), part("v:path"));
+        let of = |tag: &Option<Tag>, name: &str| tag.as_ref().and_then(|tag| said(tag, name).map(String::from));
+        let share = |tag: &Option<Tag>| of(tag, "opacity").map_or(255, |part| there(match part.strip_suffix('f') { Some(parts) => parts.parse::<f32>().unwrap_or(65_536.0) / 65_536.0, None => match part.strip_suffix('%') { Some(part) => part.parse::<f32>().unwrap_or(100.0) / 100.0, None => part.parse().unwrap_or(1.0) } }));
+        let ink = says("fillcolor").and_then(colour).unwrap_or([0xFF; 3]);
+        let ground = if no(says("filled")) || no(of(&behind, "on").as_deref()) { None } else {
+            let there = share(&behind);
+            let own = Tint { ink, there };
+            match of(&behind, "type").as_deref() {
+                Some("gradient" | "gradientRadial" | "gradientradial" | "pattern") => mean(&[own, of(&behind, "color2").and_then(|ink| colour(&ink)).map_or(own, |ink| Tint { ink, there })]),
+                Some("frame" | "tile") => { self.whole = false; None }
+                _ => Some(own),
+            }
+        };
+        let line = (!no(says("stroked")) && !no(of(&around, "on").as_deref())).then(|| Line {
+            tint: Tint { ink: says("strokecolor").and_then(colour).unwrap_or([0; 3]), there: share(&around) },
+            thick: says("strokeweight").map_or(thick(9525.0), |wide| thick(f64::from(length(wide) * EMUS))),
+            dash: of(&around, "dashstyle").map_or(0, |kind| dashed(&kind)),
+            round: of(&around, "endcap").as_deref() == Some("round"),
+            sharp: of(&around, "joinstyle").as_deref() == Some("miter"),
+        });
+        let ends = ["start", "end"].map(|end| {
+            let head = match of(&around, &format!("{end}arrow"))?.as_str() { "block" => Head::Triangle, "classic" => Head::Stealth, "diamond" => Head::Diamond, "oval" => Head::Oval, "open" => Head::Open, _ => return None };
+            let size = |name: &str| match of(&around, &format!("{end}arrow{name}")).as_deref() { Some("narrow" | "short") => 2, Some("wide" | "long") => 5, _ => 3 };
+            Some((head, size("width"), size("length")))
+        });
+        let dress = Dress { ground: ground.filter(|_| !no(of(&way, "fillok").as_deref())), line: line.filter(|_| !no(of(&way, "strokeok").as_deref())), ends };
+        let one = |path| alloc::vec![Form { path, ground: Some(0), line: true }];
+        let usual = |name: &str, own: &[(String, f64)]| forms::named(name, own, place.wide, place.high).map(|(forms, _)| forms);
+        let forms = match name {
+            "v:rect" | "v:image" => usual("rect", &[]),
+            "v:oval" => usual("ellipse", &[]),
+            "v:roundrect" => { let part = says("arcsize").map_or(0.2, |size| match size.strip_suffix('f') { Some(parts) => parts.parse().unwrap_or(0.0) / 65_536.0, None => match size.strip_suffix('%') { Some(part) => part.parse().unwrap_or(0.0) / 100.0, None => size.parse().unwrap_or(0.0) } }); usual("roundRect", &[("adj".into(), part * 100_000.0)]) }
+            "v:line" | "v:polyline" | "v:curve" => {
+                let mut path = mind::outline::Path::default();
+                let far = |one: &str| if deep == 0 { f64::from(length(one) * EMUS) } else { plainly(one) };
+                let points = points(name, &tag, &far);
+                let (x, y) = points.iter().fold((f64::MAX, f64::MAX), |least, one| (least.0.min(one.0), least.1.min(one.1)));
+                let points: Vec<_> = points.into_iter().map(|one| (one.0 - x, one.1 - y)).collect();
+                match (name, points.as_slice()) { ("v:curve", &[a, b, c, d]) => { path.move_to(a.0, a.1); path.curve_to([b.0, b.1, c.0, c.1, d.0, d.1]); } (_, all) => for (nth, one) in all.iter().enumerate() { if nth == 0 { path.move_to(one.0, one.1); } else { path.line_to(one.0, one.1); } } }
+                if name == "v:polyline" && points.len() > 2 && points[0] == points[points.len() - 1] { path.close(); }
+                Some(alloc::vec![Form { path, ground: (name != "v:line").then_some(0), line: true }])
+            }
+            "v:arc" => {
+                let turn = |name: &str, usual: f64| says(name).map_or(usual, degrees);
+                let (from, to) = (turn("startangle", 0.0).max(-720.0), turn("endangle", 90.0));
+                let mut path = mind::outline::Path::default();
+                let (a, by) = ((from - 90.0) * core::f64::consts::PI / 180.0, (to - from) * core::f64::consts::PI / 180.0);
+                path.move_to(place.wide / 2.0 * (1.0 + cos(a)), place.high / 2.0 * (1.0 + sin(a)));
+                path.arc([place.wide / 2.0, place.high / 2.0], a, by);
+                Some(one(path))
+            }
+            "v:shape" => match says("path").filter(|path| !path.is_empty()) {
+                Some(path) => {
+                    let kind = Kind { path, formulas: [&inner, &outer].into_iter().find_map(|parts| parts.iter().find(|(name, _)| *name == "v:formulas")).map_or("", |(_, whole)| *whole), own: said(&tag, "adj").unwrap_or(""), usual: of_tag.as_ref().and_then(|tag| said(tag, "adj")).unwrap_or(""), size: says("coordsize").map(pair).filter(|size| size.0 > 0.0 && size.1 > 0.0).unwrap_or((1000.0, 1000.0)), origin: says("coordorigin").map(pair).unwrap_or_default() };
+                    Some(kind.forms(place.wide, place.high))
+                }
+                None => kind.and_then(numbered).and_then(|name| usual(name, &[])),
+            },
+            _ => None,
+        };
+        match forms { Some(forms) => self.draw(&forms, &to, &dress), None => self.whole = false }
+    }
+}
+
+/// A form that has a name, with its numbers.
+fn preset(raw: &str, wide: f64, high: f64) -> Option<(Vec<Form>, [f64; 4])> {
+    let own: Vec<(String, f64)> = find(raw, "a:avLst").map_or(Vec::new(), |found| children(&raw[found.inside]).into_iter().filter_map(|(_, guide)| { let tag = first(guide)?; Some((owned(&tag, "name"), said(&tag, "fmla")?.trim().strip_prefix("val")?.trim().parse().ok()?)) }).collect());
+    forms::named(said(&first(raw)?, "prst")?, &own, wide, high)
+}
+/// What a shape or a group says of where it stands.
+fn moved(raw: &str) -> Place {
+    let own = children(inside(raw)).into_iter().find(|(name, _)| matches!(bare(name), "spPr" | "grpSpPr")).map_or("", |(_, whole)| whole);
+    let Some(found) = find(own, "a:xfrm") else { return Place::default() };
+    let raw = &own[found.whole];
+    let two = |tag: &str, names: [&str; 2]| find(raw, tag).and_then(|found| { let tag = first(&raw[found.tag])?; Some((number(&tag, names[0])?, number(&tag, names[1])?)) }).unwrap_or_default();
+    let ((x, y), (wide, high), tag) = (two("a:off", ["x", "y"]), two("a:ext", ["cx", "cy"]), first(raw));
+    let on = |name: &str| yes(tag.as_ref().and_then(|tag| said(tag, name)));
+    Place { x, y, wide, high, mirrored: [on("flipH"), on("flipV")], turn: tag.as_ref().and_then(|tag| number(tag, "rot")).unwrap_or(0.0) / 60_000.0 }
+}
+/// How thick a line of so many units of drawings is on a page; one of none is as thin as can be seen.
+fn thick(units: f64) -> i32 { held(units.clamp(3175.0, 1_600.0 * POINTS) * f64::from(POINT) / POINTS) }
+
+// --- What the older way says ---
+
+fn colour(text: &str) -> Option<[u8; 3]> { named(text.split_whitespace().next()?) }
+fn plainly(one: &str) -> f64 { let one = one.trim(); one.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%').parse().ok().filter(|n: &f64| n.is_finite()).unwrap_or(0.0) }
+fn pair(both: &str) -> (f64, f64) { let mut both = both.split(',').map(plainly); (both.next().unwrap_or(0.0), both.next().unwrap_or(0.0)) }
+/// Degrees, or the 65536th parts of one.
+fn degrees(text: &str) -> f64 { match text.trim().strip_suffix("fd") { Some(parts) => parts.parse().unwrap_or(0.0) / 65_536.0, None => plainly(text) } }
+// How it is mirrored and turned; the turn of one that is mirrored is told the other way round, as Word's files say it in both ways.
+fn posed(style: &str) -> ([bool; 2], f64) {
+    let (flip, turn) = (told(style, "flip").unwrap_or(""), told(style, "rotation").map_or(0.0, degrees));
+    let mirrored = [flip.contains('x'), flip.contains('y')];
+    (mirrored, if mirrored[0] != mirrored[1] { -turn } else { turn })
+}
+fn dashed(name: &str) -> u8 {
+    let name = match name { "1 1" | "shortdot" => "sysDot", "3 1" | "shortdash" => "sysDash", "3 1 1 1" | "shortdashdot" => "sysDashDot", "3 1 1 1 1 1" | "shortdashdotdot" => "sysDashDotDot", "longdash" | "longDash" => "lgDash", "dashdot" => "dashDot", "longdashdot" | "longDashDot" => "lgDashDot", "longdashdotdot" | "longDashDotDot" => "lgDashDotDot", "solid" => "solid", "dot" => "dot", _ => "dash" };
+    DASHES.iter().position(|(other, _)| *other == name).unwrap_or(0) as u8
+}
+/// The points something is drawn through, which says these and not its sides.
+fn points(name: &str, tag: &Tag, far: &dyn Fn(&str) -> f64) -> Vec<(f64, f64)> {
+    let all: Cow<str> = match name {
+        "v:line" => format!("{} {}", said(tag, "from").unwrap_or("0,0"), said(tag, "to").unwrap_or("10,10")).into(),
+        "v:curve" => format!("{} {} {} {}", said(tag, "from").unwrap_or("0,0"), said(tag, "control1").unwrap_or("10,10"), said(tag, "control2").unwrap_or("20,0"), said(tag, "to").unwrap_or("30,20")).into(),
+        "v:polyline" => said(tag, "points").unwrap_or("").into(),
+        _ => return Vec::new(),
+    };
+    let numbers: Vec<f64> = all.split([' ', ',']).filter(|one| !one.is_empty()).map(far).collect();
+    numbers.chunks_exact(2).take(MOST).map(|two| (two[0], two[1])).collect()
+}
+/// Where these stand and how large what they are in is.
+fn through(name: &str, tag: &Tag, far: &dyn Fn(&str) -> f64) -> Option<[f64; 4]> {
+    let all = points(name, tag, far);
+    if all.is_empty() { return None; }
+    let [x, y, right, bottom] = all.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |all, one| [all[0].min(one.0), all[1].min(one.1), all[2].max(one.0), all[3].max(one.1)]);
+    Some([x, y, right - x, bottom - y])
+}
+/// The form of a kind that every program knows by its number, if the file does not say it.
+fn numbered(kind: &str) -> Option<&'static str> {
+    Some(match kind.strip_prefix("_x0000_t")?.parse::<u16>().ok()? {
+        1 | 202 | 109 => "rect", 2 => "roundRect", 3 => "ellipse", 4 | 110 => "diamond", 5 => "triangle", 6 => "rtTriangle", 7 => "parallelogram", 9 => "hexagon", 10 => "octagon", 11 => "plus", 12 => "star5", 13 => "rightArrow", 15 => "homePlate", 16 => "cube", 19 => "arc", 20 | 32 => "line", 22 => "can", 23 => "donut",
+        33 => "bentConnector2", 34 => "bentConnector3", 35 => "bentConnector4", 36 => "bentConnector5", 37 => "curvedConnector2", 38 => "curvedConnector3", 39 => "curvedConnector4", 40 => "curvedConnector5", 55 => "chevron", 58 => "star8", 59 => "star16", 60 => "star32", 65 => "foldedCorner", 66 => "leftArrow", 67 => "downArrow", 68 => "upArrow", 69 => "leftRightArrow", 70 => "upDownArrow",
+        74 => "heart", 85 => "leftBracket", 86 => "rightBracket", 87 => "leftBrace", 88 => "rightBrace", 96 => "smileyFace", 116 => "flowChartTerminator", 117 => "flowChartPreparation", 176 => "flowChartAlternateProcess", 183 => "sun", 184 => "moon", 185 => "bracketPair", 186 => "bracePair", 187 => "star4", _ => return None,
+    })
+}
+
+/// How the figures of a document that was read are drawn; `says`: what is drawn of one.
+pub fn drawn(document: &mut Document, theme: &Theme) {
+    let kinds = Kinds::of(&document.source.text);
+    for (index, thing) in document.things.iter_mut().enumerate() {
+        let Thing::Kept(kept) = thing else { continue };
+        if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
+        let id = (index + 1) as Id;
+        kept.drawn = figure(&kept.file, &document.source.paper_of(id, &kept.file), theme, &kinds).map(Rc::new);
+    }
+}

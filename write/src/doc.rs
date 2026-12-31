@@ -2,12 +2,14 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::ends::End;
+use crate::figure::Figure;
 use crate::paper::Paper;
 use crate::stops::{self, Stops};
 use crate::styles::{Font, Says, Styles, SORTS};
 use crate::usual;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -120,9 +122,12 @@ pub struct Comment { pub said: Vec<Remark>, pub done: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands { /** A field: its words are the text's. */ Words, /** A place, such as a bookmark's, with nothing to see. */ Mark, /** Beside the words: a shape, a comment. */ Object, /** Alone, between paragraphs: a table of contents, where a section begins. */ Block }
 
-/// `what`: a word for it; `words`: those in it; `file`: how the file has it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Kept { pub what: String, pub words: String, pub file: String, pub stands: Stands }
+/// `what`: a word for it; `words`: those in it; `file`: how the file has it; `drawn`: what is drawn of it, if anything is.
+#[derive(Clone, Debug)]
+pub struct Kept { pub what: String, pub words: String, pub file: String, pub stands: Stands, pub drawn: Option<Rc<Figure>> }
+/// What is drawn of it is told by what the file has.
+impl PartialEq for Kept { fn eq(&self, other: &Self) -> bool { (&self.what, &self.words, &self.file, self.stands) == (&other.what, &other.words, &other.file, other.stands) } }
+impl Eq for Kept {}
 
 /// Text with its looks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -386,6 +391,8 @@ impl Document {
     pub fn spread(&self, id: Id) -> Option<&Spread> { match self.get(id) { Some(Thing::Spread(spread)) if id != 0 => Some(spread), _ => None } }
     /// How a cell looks that has this number.
     /// What is said of the lines around a paragraph and of what is behind it.
+    /// What is drawn of something kept.
+    pub fn figure(&self, id: Id) -> Option<&Rc<Figure>> { if let Some(Thing::Kept(kept)) = self.get(id) { kept.drawn.as_ref() } else { None } }
     pub fn said_box(&self, paragraph: &Paragraph) -> crate::walls::Told { crate::walls::Told::between(&crate::walls::PLAIN, &self.boxed(if crate::walls::takes(paragraph) { paragraph.walls } else { 0 })) }
     /// The lines around a paragraph, and what is behind it.
     pub fn boxed(&self, id: Id) -> crate::walls::Walls { if id == 0 { crate::walls::PLAIN } else { self.walls(id) } }

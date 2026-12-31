@@ -165,7 +165,7 @@ pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Ht
 
 /// Whether a paragraph's first line can begin elsewhere than the others: a picture among its words does not.
 pub fn leads(document: &Document, paragraph: &Paragraph) -> bool {
-    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { site: None, .. })));
+    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { site: None, .. })) || document.figure(run.look.object).is_some_and(|figure| figure.site.is_none()));
     !picture && paragraph.kind != Kind::Code
 }
 

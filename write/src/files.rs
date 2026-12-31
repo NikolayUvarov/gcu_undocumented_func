@@ -204,6 +204,8 @@ pub fn unshown(document: &Document) -> Left {
         for run in &paragraph.rich.runs {
             let what = match document.get(run.look.object) {
                 Some(Thing::Tag(tag)) if does(tag).is_none() && !tag.starts_with("<!--") => "tags of HTML",
+                // What is drawn whole is seen.
+                Some(Thing::Kept(kept)) if kept.drawn.as_ref().is_some_and(|figure| figure.whole) => continue,
                 Some(Thing::Kept(kept)) if kept.stands != Stands::Words => match named(kept, document.source.format) { Some(what) => what, None => continue },
                 _ => continue,
             };

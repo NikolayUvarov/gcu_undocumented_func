@@ -28,7 +28,8 @@ use margins::{Rooms, Shows};
 use mind::hyphen::Hyphens;
 
 /// The parts of a point, of which 72 are an inch. A letter's size is told in 16ths of a point, which is a pixel of `faces`.
-pub const POINT: i32 = 16 * PIXEL;
+pub const POINT: i32 = crate::figure::POINT;
+const _: () = assert!(POINT == 16 * PIXEL);
 
 /// A sheet of paper and its margins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

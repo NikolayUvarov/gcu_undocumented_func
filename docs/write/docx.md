@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes other than the text boxes below, charts,
+- **What `write` does not edit is kept as a thing in the text.** Drawn shapes are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -69,6 +69,18 @@ The rules are those of `.odt` files:
 - **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
   One of the older kind whose look changes becomes one of the newer kind.
 - **Told before a save:** lines that are not alike at all sides, as a shape has one line; a least height that is more than the words need, since a shape is as high as its words or as it says; notes in a box, whose marks then stand beside it; a second mark of one box; places of comments in it.
+
+**Drawn shapes** (000-APP-0406, `write/src/docx/figures.rs`): shapes, lines, groups and canvases, which stay in the file byte by byte unless they are taken out.
+
+- **Both ways of drawing are read:** `wps:wsp`, `wpg:wgp`, `wpc:wpc` and `lc:lockedCanvas` with their `a:` parts, and `v:shape` and its kin, `v:group` and lines across the text (`o:hr`). Of `mc:AlternateContent` the newer way is taken, and what is there for older programs if nothing can be drawn of the newer one.
+- **What a shape is:**
+  - of the 187 names of `a:prstGeom` 129 are known, with their adjustments (`write/src/office/forms.txt`). The others, such as curved arrows, ribbons, scrolls and the buttons of slides, are drawn from what the file has for older programs, where it has that;
+  - an outline of its own (`a:custGeom`; `path` and `v:formulas` of a `v:shape` or of its `v:shapetype`).
+- **How it looks:** ground and line, what the theme has for them by a number (`wps:style`), dashes, the ends of lines, how much of what is behind is seen; a group's place, turn and mirroring hold for what stands in it.
+- **What is only near to it:** a ground that goes from one colour to another, or has a pattern, is one colour, the mean of them.
+- **What is not drawn, and told:** words in shapes, pictures in groups and as grounds, WordArt, SmartArt, charts. Shadows, glows and the like are not drawn and not told.
+- **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
+- **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
 
 **Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
 
