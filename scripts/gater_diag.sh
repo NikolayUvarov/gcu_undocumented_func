@@ -125,6 +125,12 @@ look() {
     if kernel_log; then
         value=$(journalctl -k -q --no-pager | grep -E "$KERNEL" | tail -8)
         [[ -z $value ]] && good "the kernel's log since the start: no fault" || bad "the kernel's log since the start: $value"
+        # How the start before this one ended: a machine that hung or lost its power says nothing of it.
+        if value=$(journalctl -b -1 -q --no-pager -n 400 -o short-iso 2>/dev/null) && [[ -n $value ]]; then
+            if grep -qE 'Reached target.*(Power.?Off|Reboot|Shutdown|Halt)|systemd-shutdown|Journal stopped|Shutting down' <<<"$value"; then good "the start before this one ended with a shutdown"
+            else bad "the start before this one ended without a shutdown (it hung, or its power went); its last lines:"$'\n'"$(tail -4 <<<"$value" | cut -c1-200)"; fi
+            grep -qE 'PM: suspend entry|Suspending system' <<<"$value" && bad "it fell asleep before that"
+        fi
     fi
     if ((root)); then
         value=$(find /sys/fs/pstore /var/lib/systemd/pstore -type f 2>/dev/null | head -5 | tr '\n' ' ')
