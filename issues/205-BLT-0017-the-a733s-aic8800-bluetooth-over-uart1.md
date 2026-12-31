@@ -1,6 +1,6 @@
 # 205-BLT-0017 — the A733's AIC8800D80 Bluetooth over UART1
 
-**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** open (2026-12-16: Linux reference read; nothing run in MIND) · **Blocked by:** 205-KRN-0390, the A733's UART1 as the second channel (KRN's, numbered 2026-12-16, after 100004-KRN-0378 lands) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** in progress (2026-12-31: written, not run on the board yet) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -31,6 +31,16 @@ Then:
 2. `bt_hci`: HCI Reset, then Read Local Version and Read BD_ADDR. Say what answers.
 3. An address of the board's own, with the owner, before any pairing: the chip's is a placeholder.
 4. Then `bt_host`'s inquiry and one pairing, as on the H5 (100004-BLT-0016).
+
+## Progress
+
+**2026-12-31: written on `claude/205-BLT-0017-the-a733s-bluetooth`, with KRN's word that BLT writes 205-KRN-0390 there.**
+- `init` gives `bt_hci` the second console channel on this board and the words `uart rate=1500000 wait=60`, once `aic8800` was started. Without that channel it gives a USB controller, as elsewhere.
+- `bt_hci` sets the line's rate, then resets the controller. A reset not answered in the driver's time is sent again for the seconds of `wait=`, as the patches go in while `aic8800` loads the Wi-Fi. The log says how many resets had no answer.
+- **What Linux shows today, beside what was read on 2026-12-16:**
+  - The controller answers `Read Local Version` over `hciattach_opi`'s line at once.
+  - `hciconfig`: HCI and LMP 5.4 (0x0D), subversion 0x000B, manufacturer 2875, ACL packets of 1021 bytes (9), SCO of 255 (4).
+  - PM2 (Bluetooth's reset) reads low while it answers, and `rfkill` says the vendor's `sunxi-bt` switch is blocked. So a low PM2 does not hold the controller in reset on this board.
 
 ## Acceptance criteria
 
