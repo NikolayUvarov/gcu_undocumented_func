@@ -47,6 +47,8 @@ mod pipe;
 mod updates;
 #[path = "../shell/src/consent.rs"]
 mod consent;
+#[path = "../shell/src/off.rs"]
+mod off;
 #[path = "../shell/src/found.rs"]
 mod found;
 #[path = "../shell/src/nnclients.rs"]
@@ -1600,4 +1602,25 @@ fn netpolicy_says_the_proxy_only_mode_by_the_brokers_rule() {
         assert!(note(false, other, held).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"), "{other}");
     }
     assert!(note(false, "proxy-only pxy tcp 7300", None).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"));
+}
+
+// The phone's own way of turning off (100005-APP-0210): the route by the word init gave, and what each answer says.
+#[test]
+fn the_phone_is_turned_off_by_init_and_nothing_follows_a_refusal() {
+    use off::{Answer, Route};
+    assert_eq!(off::route("frost-pm6125", true), Route::Init);
+    assert_eq!(off::route("console frost-pm6125 x", true), Route::Init);
+    assert_eq!(off::route("frost-pm6125", false), Route::Shell, "a restart is the shell's");
+    for args in ["", "frost", "frost-pm6125x", "FROST-PM6125"] { assert_eq!(off::route(args, true), Route::Shell, "{args:?}"); }
+    // init waits 6 s for the PMIC, so its refusal comes before the shell gives up.
+    assert!(off::WAIT_MS > 6000);
+    for force in [false, true] {
+        for answer in [Answer::Going, Answer::Denied, Answer::Refused, Answer::Unknown] {
+            let line = off::said(answer, force);
+            // Only a refusal says that the phone was not turned off, and only a lost answer that it is not known.
+            assert_eq!(line.starts_with("NOT TURNED OFF: "), matches!(answer, Answer::Denied | Answer::Refused), "{line}");
+            assert_eq!(line.contains("NOT KNOWN"), answer == Answer::Unknown, "{line}");
+        }
+    }
+    assert!(off::said(Answer::Going, false).contains("THE SERVICES STOP") && off::said(Answer::Going, true).contains("NOT STOPPED"));
 }

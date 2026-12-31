@@ -63,7 +63,7 @@ Priority: **P0** — requested, or needed by a requested tool; **P1** — next; 
 | Tool | Purpose | Needs | Priority |
 |---|---|---|---|
 | `svc` | Boot services: state, PID, restarts, devices held; start, stop, restart; which start at boot (`svc boot`, `enable`, `disable`, `after`, `reset`) | init's lifecycle interface (roadmap C6); `data/services.txt` (173) | P1 |
-| `reboot` | Reboot after flushing file systems (`stop` already halts); `reboot --off`, `poweroff` and `shutdown` turn the machine off: ACPI S5 on x86, PSCI on aarch64 (000-APP-0065) | Process control, VFS flush | P2 |
+| `reboot` | Reboot after flushing file systems (`stop` already halts); `reboot --off`, `poweroff` and `shutdown` turn the machine off: ACPI S5 on x86, PSCI on aarch64 (000-APP-0065); on the POCO C40 init does it, once the PMIC is prepared, and a refusal leaves the phone on (100005-APP-0210) | Process control, VFS flush | P2 |
 | `keymap` | Keyboard layout (English, Russian) and the switch key | Input settings | P2 |
 | `screenshot` | Save the screen as BMP | Display read right from `compositor`, a file handle | P2 |
 | `record` | Record the screen as AVI (Motion JPEG) | The shell's `compositor` client (`REQUEST_DISPLAY`), the user's files | P2 |

@@ -39,6 +39,7 @@ mod nnclients;
 mod nnctl;
 mod nnrows;
 mod observe;
+mod off;
 mod pick;
 mod ping;
 mod pipe;
