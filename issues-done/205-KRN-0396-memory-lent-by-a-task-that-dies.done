@@ -4,7 +4,7 @@
 
 ## Problem
 
-APP's request (`issues/requests-KRN.md`, "Leases of a killed owner", 2026-12-16, for [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md) step 2).
+APP's request (`issues/requests-KRN.md`, "Leases of a killed owner", 2026-12-16, for [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done) step 2).
 - APP's example `lend` shares 64 KiB and lends a read-only child to a program it started. It takes the child back with `ipc::revoke`, after which the borrower reads zeros (ABI 17). Then it lends the pages again, and the owner is killed by the shell.
 - After the kill, the borrower gets `Peer` on its next call, but its slot still holds the lease and its mapping still reads the owner's last bytes. This was seen in QEMU (TCG), x86-64, 4 CPUs.
 - So a kill takes back nothing an owner lent. The owner cannot take its pages back itself either, since a kill gives it no notice.
@@ -36,7 +36,7 @@ Until it lands, today's behaviour stands as observed, not as a guarantee: APP's 
 
 ## Related
 
-[205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md), 000-KRN-0152 (ABI 17), 000-KRN-0104 (revocation in steps).
+[205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done), 000-KRN-0152 (ABI 17), 000-KRN-0104 (revocation in steps).
 
 ## Progress (2026-12-16, KRN)
 
