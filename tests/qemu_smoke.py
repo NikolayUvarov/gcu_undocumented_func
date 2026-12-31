@@ -16845,12 +16845,13 @@ def write_desk_check(args):
             seen.asked(b"\x1b[1;5F", " PAGE=")
             at_end = time.monotonic() - began
             for _ in range(600):
-                count = re.search(r"PAGE=(\d+)/(\d+) FILE=data/long\.md", vm.log[since:])
+                # Its last page: on a fast machine the pages are counted, and said at the first one, before the key comes.
+                count = re.search(r"PAGE=(\d+)/\1 FILE=data/long\.md", vm.log[since:])
                 if count:
                     break
                 time.sleep(.1)
                 vm.collect()
-            assert count and count[1] == count[2] and int(count[1]) > 30, vm.log[since:][-3000:]
+            assert count and int(count[1]) > 30, vm.log[since:][-3000:]
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
             time.sleep(.1); vm.collect(); vm.output = ""
