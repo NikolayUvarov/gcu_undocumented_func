@@ -3097,12 +3097,15 @@ def monitors_check(vm):
     vm.send_bytes(b"\x1b")
     vm.expect("DETAILS=0")
     # init's details list every capability it holds (171-APP-0007; 51 here, pages past 64 are host-tested).
-    vm.send_bytes(b"\x1b[H")
-    vm.expect("SELECTED=1 ")
-    vm.send("\n")
-    listed = int(re.search(r"LISTED=(\d+)", status_line(vm, "DETAILS=1 "))[1])
-    vm.send_bytes(b"\x1b")
-    vm.expect("DETAILS=0")
+    def listed_of_init():
+        vm.send_bytes(b"\x1b[H")
+        vm.expect("SELECTED=1 ")
+        vm.send("\n")
+        listed = int(re.search(r"LISTED=(\d+)", status_line(vm, "DETAILS=1 "))[1])
+        vm.send_bytes(b"\x1b")
+        vm.expect("DETAILS=0")
+        return listed
+    listed = listed_of_init()
     vm.send("S")
     assert "ROWS=2" in status_line(vm, "HIDE=1"), "only clock and top are applications"
     time.sleep(.3)
@@ -3118,7 +3121,20 @@ def monitors_check(vm):
     vm.send("q")
     require(vm.expect("EXITED. SHELL RESUMED."), "[TOP] DONE")
     time.sleep(.1); vm.collect(); vm.output = ""
-    total = int(re.search(r"STAT CAPS VERSION=\d+ COUNT=\d+ TOTAL=(\d+)", vm.command("stat caps 1", raw=True))[1])
+    held = lambda: int(re.search(r"STAT CAPS VERSION=\d+ COUNT=\d+ TOTAL=(\d+)", vm.command("stat caps 1", raw=True))[1])
+    total = held()
+    # init may hold one more for a moment, as at a call it answers: both counts taken again then, once (000-KRN-0482).
+    if listed != total:
+        print(f"NOTE: top listed {listed} capabilities of init, stat {total}: counted again", flush=True)
+        vm.send("top\n")
+        vm.expect("[TOP] READY")
+        vm.send("N")
+        vm.expect("[TOP] SORT=PID")
+        listed = listed_of_init()
+        vm.send("q")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[TOP] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+        total = held()
     assert listed == total, (listed, total)
     # memmap: physical map, kernel arena, the known layout of clock's address space, quotas.
     vm.send("memmap\n")
