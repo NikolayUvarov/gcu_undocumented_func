@@ -29,7 +29,17 @@ An access point that is gone gives the same status. Such a join now takes the fi
 ## Acceptance criteria
 
 - [x] Host tests: the same request once more, then the handshake and the link with one event; two such ends give one refusal, and the next join has a repeat of its own; no repeat for another status or a named BSS; leaving and the deadline between the two (`aic8800/src/radio/tests.rs`, two tests; both fail without the repeat).
-- [ ] The board: forty joins at 5 GHz in one boot; how many the firmware ended so, and what the repeat of each gave.
+- [x] The board: forty joins at 5 GHz in one boot; how many the firmware ended so, and what the repeat of each gave. None ended so, and no repeat was sent (below). So the repeat has only the host tests behind it.
+
+## The board
+
+One boot of the bench image RI17 on the evening of 2026-12-31, the same access point at 5220 MHz: one join and then forty more, each left 2.5 s after its gateway had answered.
+
+- All 41 ended with status 0, 2 to 9 ms after 0x0044. All forty of the series had their gateway.
+- With the earlier runs that is 4 ends with status 1 in 56 joins at 5220 MHz. The four were all among the first 15. The images differ (this one holds 205-DRV-0195, 0196 and 205-NET-0146 as well), and so does the hour. Which of it matters is not known.
+- At 2447 MHz two more runs of that evening add 42 joins without one, which makes 62.
+
+**Not shown:** a repeat on the board, and what it gives there. The driver says `SM_CONNECT_REQ ONCE MORE` in its log when it sends one.
 
 ## Related
 
