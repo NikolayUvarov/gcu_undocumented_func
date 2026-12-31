@@ -18798,6 +18798,60 @@ def trial_confirmed_late(args, image, extra):
     print("PASS: update: a trial whose confirmation the disk refused twice is confirmed on the disk by a later try (100005-UPD-0070)", flush=True)
 
 
+def restart_while_copying(args, temp, layout, server, certificates, largest, newer, staged, extra):
+    """100005-KRN-0459: the shell's `reboot` while the updater copies release 6 into slot B: its largest boot file
+    LARGEST is on the way, and the server sends half of it at most. The boot records and slot A are as before and the volume is
+    clean; the next boot, slot A again, copies the release again, whole (STAGED: names in the slot and their digests)."""
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port = https.server_address[1]
+    (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic fetch\nevery 20\n")
+    image = boot_slots.Image.create(temp / "copying.img", layout)
+    before = boot_slots.records(image.path)
+    running = {name: image.read(f"MIND/A/{name}") for name in ("MANIFEST", "CHANNEL", "kernel.elf")}
+    path, size, silence = f"/blobs/{largest[1]}", (newer / largest[0]).stat().st_size, threading.Event()
+    https.cuts[path] = size // 2
+    extra = [*extra, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    log = ""
+    try:
+        for again in (False, True):
+            vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=args.arch == "x86_64", extra=extra)
+            try:
+                if again:
+                    log = updater_log(vm, "[UPDATER] FETCH: VERSION 6 STAGED", 900)
+                    require(log, "[UPDATER] SLOT A, VERSION 5; THE NEWER RECORD: SLOT A CONFIRMED")
+                    assert "[UPDATER] RECORD" not in log and "PANIC" not in vm.log, log[-3000:]
+                    continue
+                deadline = time.monotonic() + 900
+                while (path, None) not in https.requests:
+                    assert time.monotonic() < deadline and vm.process.poll() is None, vm.log[-3000:]
+                    time.sleep(.2)
+                https.holds[path] = silence  # the rest of the file, at most 10 s
+                vm.send("reboot\n")
+                vm.process.wait(timeout=120)
+                vm.collect()
+                assert "MIND CORE KERNEL: REBOOT VIA" in vm.log and "PANIC" not in vm.log, vm.log[-3000:]
+            finally:
+                silence.set()
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-update-copying-{'again-' if again else ''}{args.cpus}cpu.log").write_text(vm.log)
+            boot_slots_check.fsck(image)
+            assert boot_slots.records(image.path) == before, (again, before, boot_slots.records(image.path))
+            assert all(image.read(f"MIND/A/{name}") == data for name, data in running.items()), again
+            if not again:
+                part = len(image.read(f"MIND/B/{largest[0]}") or b"")
+                assert part < size, (part, size, https.requests[-5:])
+    finally:
+        https.shutdown()
+    boot_slots_check.fsck(image)
+    assert boot_slots.records(image.path) == before, (before, boot_slots.records(image.path))
+    for name, digest in staged:
+        assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
+    print(f"PASS: update: a restart by the shell while the updater copied release 6, {part} of the {size} bytes of {largest[0]} in "
+          "slot B: the records and slot A as before, the volume clean, and the next boot copied the release again, whole "
+          "(100005-KRN-0459)", flush=True)
+
+
 def update_suite(args):
     """The updater (351-UPD-0007): a raw image with release 5 in slot A, confirmed, the channel it came with kept there,
     and update.txt naming the test release server over HTTPS, trusted by its pinned key, with `automatic apply` every
@@ -19094,6 +19148,7 @@ def update_suite(args):
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-update-back-{args.cpus}cpu.log").write_text(vm.log)
     boot_slots_check.fsck(image)
+    restart_while_copying(args, temp, layout, server, certificates, largest, newer, boot_files + applications, cpu)
     shutil.rmtree(temp, ignore_errors=True)
     print("PASS: update: an expired channel, a bad signature, an older version and a changed boot file are refused with no "
           "boot record written; version 6 is fetched over HTTPS with a cut resumed, checked, booted on trial through init's "
