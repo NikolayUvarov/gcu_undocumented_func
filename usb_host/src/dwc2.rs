@@ -736,6 +736,17 @@ impl Bus {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    pub fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); },
+            None => { self.root_failed = false; self.root_tries = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     pub fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }

@@ -47,6 +47,7 @@ pub mod idl {
         pub fn attach(_: Endpoint, _: usize) -> Result<()> { unreachable!() }
         pub fn claim(_: Endpoint) -> Result<u32> { unreachable!() }
         pub fn release(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
+        pub fn reset(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
         pub fn control(_: Endpoint, _: u32, _: u8, _: u8, _: u16, _: u16, _: u16) -> Result<u16> { unreachable!() }
         pub fn bulk(_: Endpoint, _: u32, _: u8, _: u32, _: u32) -> Result<u32> { unreachable!() }
         pub fn reports(_: Endpoint, _: u32, _: u8) -> Result<u16> { unreachable!() }
@@ -870,6 +871,28 @@ fn clearing_an_endpoint_that_did_not_stall_starts_both_toggles_again() {
     on_port(1, |d| d.bulk_in.extend([4u8; 13]));
     assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
     assert_eq!(bus.hc.data(13), [4; 13]);
+    nothing_wrong();
+}
+
+// 000-DRV-0181: a device its client asks to be set up anew: its port reset once, every handle of the old one ended.
+#[test]
+fn a_device_set_up_anew_is_reset_on_its_port() {
+    let mut bus = bus(1);
+    plug(1, Device::stick());
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let (generation, resets) = (bus.devices[index].unwrap().generation, on_port(1, |d| d.resets));
+    bus.reset(index);
+    assert!(bus.devices.iter().all(Option::is_none));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    assert_eq!(on_port(1, |d| (d.resets, d.configured)), (resets + 1, 1));
+    assert_ne!(bus.devices[index].unwrap().generation, generation);
+    let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+    on_port(1, |d| d.bulk_in.extend([2u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    bus.scan();
+    assert_eq!(on_port(1, |d| d.resets), resets + 1);
     nothing_wrong();
 }
 

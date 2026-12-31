@@ -168,13 +168,14 @@ fn restart(host: &mut Host, bot: &Bot) -> Result<(), Error> {
 
 // TEST UNIT READY until ready (REQUEST SENSE after each refusal), then READ CAPACITY(10); 512-byte sectors required.
 // Says too whether the device reported a reset, or that its medium may have changed. A device whose last owner ended
-// while it held it is reset first, for that owner may have been in the middle of a command (000-DRV-0180), and an answer
-// that never comes costs usb_host's 30 s; one that does not answer is reset once and asked again.
+// while it held it, and whose port usb_host did not reset, gets the class's reset first: that owner may have been in the
+// middle of a command (000-DRV-0180), and an answer that never comes costs usb_host's 30 s. One that does not answer is
+// reset so once and asked again.
 fn capacity(host: &mut Host, bot: &mut Bot) -> Option<Capacity> {
     let (mut reset, mut changed, mut restarted) = (false, false, false);
     if core::mem::take(&mut bot.left) {
         let done = restart(host, bot);
-        mind::println!("[USB] STORAGE: {:04X}:{:04X} WAS HELD BY A DRIVER THAT ENDED: RESET BEFORE ITS FIRST COMMAND{}", bot.vendor, bot.product, if done.is_ok() { "" } else { ", WHICH IT DID NOT ANSWER" });
+        mind::println!("[USB] STORAGE: {:04X}:{:04X} WAS HELD BY A DRIVER THAT ENDED: THE CLASS'S RESET BEFORE ITS FIRST COMMAND{}", bot.vendor, bot.product, if done.is_ok() { "" } else { ", WHICH IT DID NOT ANSWER" });
     }
     for _ in 0..5 {
         match bot_cycle(host, bot, &[0x00, 0, 0, 0, 0, 0], 0, false, PROBE) {
@@ -235,6 +236,12 @@ impl Storage {
         let (mut bot, sectors, why) = loop {
             // None for 2 s: every device had its time to be set up.
             let Some(mut bot) = claim(&mut host) else { let (bot, sectors) = first?; break (bot, sectors, NOT_HERE) };
+            // Its last owner ended while it held it, perhaps in the middle of a command: set up anew, as Linux's driver does
+            // first after an error (000-DRV-0181). It is claimed again within `claim`'s tries.
+            if bot.left && host.reset(bot.handle).is_ok() {
+                mind::println!("[USB] STORAGE: {:04X}:{:04X} WAS HELD BY A DRIVER THAT ENDED: ITS PORT IS RESET BEFORE ANYTHING IS ASKED OF IT", bot.vendor, bot.product);
+                continue;
+            }
             match capacity(&mut host, &mut bot) {
                 Some(found) => { // a reset at power-on is expected
                     if !named { break (bot, found.sectors, UNNAMED); }
@@ -352,7 +359,9 @@ impl Storage {
         let same = if found == Found::Same { capacity(&mut self.host, &mut self.bot) } else { None };
         match recovery::verdict(found, new_host || self.bot.peer, self.sectors, same.as_ref().map(|c| Answer { sectors: c.sectors, changed: c.changed })) {
             Verdict::Gone => {
-                if !self.lost { mind::println!("[USB] STORAGE: THE DEVICE IS GONE"); self.lost = true; }
+                // There, but silent after the class's reset as well: set up anew, for the next request to find it.
+                let reset = found == Found::Same && self.host.reset(self.bot.handle).is_ok();
+                if !self.lost { mind::println!("[USB] STORAGE: {}", if reset { "THE DEVICE DOES NOT ANSWER: ITS PORT IS RESET" } else { "THE DEVICE IS GONE" }); self.lost = true; }
                 Err(DriverError::Gone)
             }
             Verdict::Returned(why) => self.came_back(why, command[0]),

@@ -31,8 +31,8 @@
 /// 1.8 (000-DRV-0181): `claim`'s description says, in a last byte, that the interface's last owner ended while it held
 /// it: its device may be in the middle of that owner's exchange. And a client's CLEAR_FEATURE(ENDPOINT_HALT) through
 /// `control` starts the controller's data toggle of that endpoint again with the device's, whether it was halted or not
-/// (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. A client of 1.7 reads the description as
-/// before.
+/// (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. The new `reset` sets a device up anew. A
+/// client of 1.7 reads the description as before; a 1.7 host rejects the new call.
 package mind:usb@1.8.0;
 
 interface usb {
@@ -91,4 +91,9 @@ interface usb {
     /// the controller. Errors as for `control`; invalid, no such endpoint, or OHCI or DWC2 (which keep no such stream);
     /// no-memory, no room for the transfers on this controller.
     bulk-stream: func(handle: u32, address: u8, on: bool) -> result<_, error-code>;
+    /// 1.8 (000-DRV-0181): resets the port of the claimed interface's device and sets the device up anew, as if it had
+    /// been unplugged and plugged in: every handle to it ends, and it is claimed again once it is ready, a part of a
+    /// second later. For a device that its last owner left in the middle of an exchange, or that no longer answers.
+    /// Errors: not-found, as for `control`; invalid, another client holds an interface of the device.
+    reset: func(handle: u32) -> result<_, error-code>;
 }

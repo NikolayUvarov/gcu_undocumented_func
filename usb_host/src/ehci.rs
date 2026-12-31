@@ -309,13 +309,14 @@ impl Ehci {
     }
     /// Resets a root port and says what is on it: a high-speed device it then enables, or a full- or low-speed one,
     /// which only a companion controller serves (Intel chipsets put a rate-matching hub in its place). A low-speed
-    /// device is known by its line state before any reset (EHCI 1.0, 4.2.2), and is not reset.
-    pub fn enable_port(&mut self, port: usize) -> Root {
+    /// device is known by its line state before any reset (EHCI 1.0, 4.2.2), and is not reset. `again` resets an enabled
+    /// port too: its device was set up, or half set up, and answers at address 0 only after a reset, as on xHCI.
+    pub fn enable_port(&mut self, port: usize, again: bool) -> Root {
         let at = self.portsc(port);
         let value = self.mmio.read32(at);
         if value & 1 == 0 { return Root::Nothing; }
-        if value & 4 != 0 { return Root::High; }
-        if (value >> 10) & 3 == 1 { return Root::Low; }
+        if value & 4 != 0 && !again { return Root::High; }
+        if value & 4 == 0 && (value >> 10) & 3 == 1 { return Root::Low; }
         self.mmio.write32(at, (value & !(0x2A | 4)) | 1 << 8);
         mind::time::sleep(50);
         self.mmio.write32(at, self.mmio.read32(at) & !(0x2A | 4 | 1 << 8));
@@ -853,7 +854,7 @@ impl Bus {
             if changed { self.root_failed &= !(1 << port); self.root_tries[port] = 0; mind::println!("[USB] EHCI {} PORT {}: {} (PORTSC {:08X})", self.name, port, if connected { "CONNECTED" } else { "DISCONNECTED" }, self.hc.port_status(port)); }
             if let Some(index) = present { if !connected || changed { self.remove(index); } else { continue; } }
             if !connected || self.root_failed & 1 << port != 0 { continue; }
-            let root = self.hc.enable_port(port);
+            let root = self.hc.enable_port(port, self.root_tries[port] > 0);
             let speed = match root { Root::Full => "FULL", _ => "LOW" };
             let set_up = match root {
                 Root::High => self.enumerate(port as u8, 0, 3, None),
@@ -1029,6 +1030,17 @@ impl Bus {
             if let Some(d) = self.devices[index].as_mut() { d.hub_ports = ports; d.status = status; d.pending = 0xFFFE; }
         }
         Some(())
+    }
+
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    pub fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); },
+            None => { self.root_failed &= !(1 << d.root); self.root_tries[d.root as usize] = 1; }
+        }
     }
 
     /// Removes a device that went away, and everything behind it if it is a hub.

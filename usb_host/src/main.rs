@@ -363,6 +363,17 @@ impl Controller {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); },
+            None => { let at = d.root as usize - 1; self.root_failed &= !(1 << at); self.root_tries[at] = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }
@@ -1426,6 +1437,32 @@ impl Host {
         self.xhci_stream(badge, handle, index, address, offset, length, false)
     }
 
+    // A client's device set up anew: its port reset, as if it had been unplugged and plugged in (000-DRV-0181). Refused
+    // while another client holds one of its interfaces.
+    fn reset(&mut self, badge: u16, handle: u32) -> Result<()> {
+        let (index, _) = self.interface(handle, badge)?;
+        fn free(interfaces: &[Iface], badge: u16) -> bool { interfaces.iter().all(|i| i.owner == 0 || i.owner == badge) }
+        if let Some((b, _)) = ehci_device(handle) {
+            let bus = self.ehci[b].as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else if let Some((o, _)) = ohci_device(handle) {
+            let bus = self.ohci[o].as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else if dwc2_device(handle).is_some() {
+            let bus = self.dwc2.as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else {
+            let root = self.root(xhci_device(handle).0)?;
+            if !root.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            root.reset(index);
+        }
+        self.scanned = 0; // the scan that resets the port comes with this answer's turn of the loop
+        Ok(())
+    }
+
     fn serve(&mut self, badge: u16, request: usb::Request, call: wire::Call) {
         let _ = match request {
             usb::Request::Attach { buffer } => {
@@ -1448,6 +1485,7 @@ impl Host {
             usb::Request::Isochronous { handle, address, offset, length } => { let r = self.isochronous(badge, handle, address, offset, length); usb::reply_isochronous(call, r) }
             usb::Request::IsochronousOut { handle, address, offset, length } => { let r = self.isochronous_out(badge, handle, address, offset, length); usb::reply_isochronous_out(call, r) }
             usb::Request::BulkStream { handle, address, on } => { let r = self.bulk_stream(badge, handle, address, on); usb::reply_bulk_stream(call, r) }
+            usb::Request::Reset { handle } => { let r = self.reset(badge, handle); usb::reply_reset(call, r) }
         };
     }
 }

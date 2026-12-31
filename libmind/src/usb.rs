@@ -162,6 +162,8 @@ impl Host {
         Ok((handle, Interface::decode(self.buffer()).ok_or(Error::Invalid)?))
     }
     pub fn release(&mut self, handle: u32) -> Result<()> { let r = usb::release(self.endpoint, handle); self.check(r) }
+    /// The interface's device set up anew through a reset of its port: the handle ends, claim it again (1.8).
+    pub fn reset(&mut self, handle: u32) -> Result<()> { let r = usb::reset(self.endpoint, handle); self.check(r) }
     /// A control transfer; the data stage is at the buffer's start.
     pub fn control(&mut self, handle: u32, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Result<usize> {
         let r = usb::control(self.endpoint, handle, request_type, request, value, index, length);

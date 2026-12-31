@@ -32,8 +32,8 @@
 //! 1.8 (000-DRV-0181): `claim`'s description says, in a last byte, that the interface's last owner ended while it held
 //! it: its device may be in the middle of that owner's exchange. And a client's CLEAR_FEATURE(ENDPOINT_HALT) through
 //! `control` starts the controller's data toggle of that endpoint again with the device's, whether it was halted or not
-//! (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. A client of 1.7 reads the description as
-//! before.
+//! (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. The new `reset` sets a device up anew. A
+//! client of 1.7 reads the description as before; a 1.7 host rejects the new call.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -174,6 +174,17 @@ pub fn bulk_stream(endpoint: Endpoint, handle: u32, address: u8, on: bool) -> Re
     wire::check_reply(&reply, [0, 0], false).map(drop)
 }
 
+/// 1.8 (000-DRV-0181): resets the port of the claimed interface's device and sets the device up anew, as if it had
+/// been unplugged and plugged in: every handle to it ends, and it is claimed again once it is ready, a part of a
+/// second later. For a device that its last owner left in the middle of an exchange, or that no longer answers.
+/// Errors: not-found, as for `control`; invalid, another client holds an interface of the device.
+pub fn reset(endpoint: Endpoint, handle: u32) -> Result<()> {
+    let words = [12 | MAJOR << 8 | ((handle) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    wire::check_error(&reply)?;
+    wire::check_reply(&reply, [0, 0], false).map(drop)
+}
+
 /// A request to the `usb` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -188,6 +199,7 @@ pub enum Request {
     Isochronous { handle: u32, address: u8, offset: u32, length: u32 },
     IsochronousOut { handle: u32, address: u8, offset: u32, length: u32 },
     BulkStream { handle: u32, address: u8, on: bool },
+    Reset { handle: u32 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -241,6 +253,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x1ffffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::BulkStream { handle: wire::field(&words, 0, 16, 32) as u32, address: wire::field(&words, 0, 48, 8) as u8, on: wire::field(&words, 0, 56, 1) != 0 }, Call::words(request, cap)))
         }
+        12 => {
+            wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Reset { handle: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -286,6 +302,10 @@ pub fn reply_isochronous_out(call: Call, value: Result<u32>) -> Result<()> {
     wire::finish(call, [((value) as usize) << 16, 0])
 }
 pub fn reply_bulk_stream(call: Call, value: Result<()>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_error(call, error) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_reset(call: Call, value: Result<()>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_error(call, error) };
     wire::finish(call, [0, 0])
 }
