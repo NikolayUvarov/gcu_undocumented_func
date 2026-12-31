@@ -1,6 +1,6 @@
 # issues-human/ — tasks only a person can do
 
-**Last changed:** 2026-12-21 (section 26 added; sections 22 to 25 added and every section checked on 2026-12-19).
+**Last changed:** 2026-12-31 (section 22: a page for preparing gate machines); 2026-12-21 (section 26 added; sections 22 to 25 added and every section checked on 2026-12-19).
 
 Things the agents working on this repository cannot do: repository settings on GitHub (agents have no admin access), legal decisions, and coordination between agent sessions. Mark an item done by ticking it and noting the date; delete the file section when it no longer matters.
 
@@ -458,32 +458,10 @@ Ubuntu remains the default; software preparation continues independently.
 
 ## 22. Two more gate machines
 
-The maintainer is preparing two machines for the landing gate (2026-12-19). The gate's lanes today are acc-1, acc-2, PCU and two on x32-128 ([docs/effector.md](../docs/effector.md), section 1).
+The maintainer is preparing machines for the landing gate: two since 2026-12-19, and three more since 2026-12-31. The gate's lanes today are acc-1, acc-2 and two on x32-128; PCU is out for its speed ([docs/effector.md](../docs/effector.md), section 1).
 
-- [ ] **The system: Ubuntu Server 24.04 LTS, x86-64, on the machine itself.** Not WSL2, and not a virtual machine without nested KVM. Why:
-  - It is the system of CI's runners (`runs-on: ubuntu-24.04`).
-  - Its own QEMU 8.2.2, OVMF and AAVMF 2024.02, swtpm, Python 3.12 and clang 18 are what the suites expect. So `scripts/setup_build_env.sh` builds nothing from source there. On 22.04 it builds QEMU into `/opt` and makes a Python 3.11 venv.
-  - 22.04's clang 14 refused DEV's C++23 on x32-128 (round 232).
-  - Under WSL2 the guest's clock is not the host's (000-KRN-0296), so the clock groups cannot run there.
-- [ ] **The machine:**
-  - virtualization on in the firmware (VT-x or AMD-V), so that `/dev/kvm` exists;
-  - 8 threads or more, 16 or more better: the 16-CPU groups take 16;
-  - 32 GB of RAM or more;
-  - 200 GB or more free on an SSD under `/home`;
-  - a wired network;
-  - network boot off in the firmware (§13).
-- [ ] **Its setup,** as root:
-  1. create a user `un`;
-  2. `git clone https://github.com/NikolayUvarov/gcu_undocumented_func /home/un/setup-clone`;
-  3. `/home/un/setup-clone/scripts/setup_build_env.sh un /home/un/setup-clone`. It installs the packages, including `openssh-server` for the SSH client's host tests, KVM access for `un`, rustup and the pinned toolchain. It is idempotent and reboots nothing.
-- [ ] **Effector's agent:**
-  - it works as `un`;
-  - a version that reports `renewable_execution_timeout: true` (1.2.0.112 or later, as on acc-1), since the gate's lanes run under reservations;
-  - on the Agents page, `parallel_limit` 2 for 8 threads, 4 for 16 or more.
-- [ ] **Tell the kernel session** each machine's agent ID, its CPU, threads and RAM. It then:
-  - measures one build and one group on each;
-  - adds their lanes to the pool (`scripts/land.py`'s `MACHINES` and `POOLS`);
-  - adds them to [docs/effector.md](../docs/effector.md), section 1.
+- [ ] **Each machine is prepared as [docs/effector-new-machine.md](../docs/effector-new-machine.md) says** ([Russian](../docs/effector-new-machine_RU.md)): the hardware, Ubuntu Server 24.04, the user `gater` without root, the packages, Effector's agent in user mode, an hour of load. That page takes the place of the list that stood here; the maintainer may give it to an agent.
+- [ ] **Its report (section 7 there) reaches the kernel session.** It then measures a build and a group on the machine, adds its lanes to the pool (`scripts/land.py`'s `MACHINES` and `POOLS`) and writes it into [docs/effector.md](../docs/effector.md).
 
 Done when a gate runs groups on them.
 
