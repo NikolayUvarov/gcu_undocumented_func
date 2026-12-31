@@ -200,6 +200,8 @@ mod walled;
 mod boxed;
 #[path = "write_sheets.rs"]
 mod sheeted;
+#[path = "write_close.rs"]
+mod closely;
 #[path = "write_ruler.rs"]
 mod ruled;
 #[path = "write_stops.rs"]

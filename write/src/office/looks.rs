@@ -69,12 +69,12 @@ impl Look {
 }
 
 /// Does something with each of what may be said.
-macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(page); } }
+macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
 
 /// All of how a kind looks, as a style says it.
 fn whole(manner: &Manner, sort: usize) -> Says {
-    let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, page } = *manner;
-    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), page: Some(page), number: None }
+    let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, close, page } = *manner;
+    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
 }
 
 /// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.

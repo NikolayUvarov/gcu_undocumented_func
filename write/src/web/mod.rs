@@ -9,6 +9,7 @@ pub mod walk;
 
 use crate::containers::mended;
 use crate::doc::*;
+use crate::styles::allowed;
 use crate::pictures::{self, Load, Taken, Wide};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -66,6 +67,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     walk.go(text).map_err(|()| String::from("the page is more than it has room for"))?;
     lists::settled(&mut walk);
     let mut paragraphs = notes::settled(&mut walk);
+    for paragraph in &mut paragraphs { if paragraph.own.close.is_some() { paragraph.own = allowed(paragraph, paragraph.own); } }
     let mut document = walk.document;
     for paragraph in &mut paragraphs { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { item.loose |= walk.loose.contains(&item.list); } } }
     mended(&mut paragraphs, &mut document.last, &mut document.containers);

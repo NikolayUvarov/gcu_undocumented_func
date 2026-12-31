@@ -18,7 +18,7 @@ use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Wri
 use crate::office::ranks::{twice, UNCOUNTED};
 use crate::office::captions::{had, Series};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Put, Puts, Stands};
-use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
+use crate::office::own::{close, foretold, led, single, Ground, Grounds, Lacks, Place};
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::sheets;
@@ -171,6 +171,20 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     let table = Looks { numbers: rules, ..book.table(&names) };
     fitted.document.styles = table;
     for paragraph in &mut fitted.document.paragraphs { if table.number(sort(paragraph)).is_none() { paragraph.own.number = None; } }
+    let faces = foretold(&fitted.document, |paragraph, raw, _| {
+        let (dress, sort) = (styles.dress(raw, &numbers), sort(paragraph));
+        // One of the file's own that says nothing is of the usual style.
+        if (!raw.is_empty() || paragraph.origin.is_some()) && dress.kind == paragraph.kind && dress.quote == matches!(paragraph.within.last(), Some(Frame::Quote(_))) { return styles.of(raw).0; }
+        let named = |name: &str| styles.named(Family::Paragraph, name).unwrap_or("").to_string();
+        let name = match (sort, paragraph.within.last()) {
+            (BODY, Some(Frame::Item(_))) => named("List Paragraph"),
+            (BODY, Some(Frame::Note(_))) => named("footnote text"),
+            _ if !names[sort].is_empty() => names[sort].clone(),
+            _ => named(&called(sort)),
+        };
+        if name.is_empty() { styles.usual.clone() } else { name }
+    });
+    close(&table, &mut fitted.document.paragraphs, &faces, true);
     let letters = book.typefaces(&names);
     // The comments, and the document as it is to be read again.
     let sheets = [(Family::Paragraph, "annotation text"), (Family::Words, "annotation reference")].map(|(family, name)| (family, styles.named(family, name).map_or(String::new(), String::from)));
@@ -195,7 +209,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, mut parts, mut leads, styled, numbered, shifted, counted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
+        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, faces: &faces, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
         // A text nobody changed is the file's own as a whole.
         let same = ours && fitted.sections.tail.is_none() && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -364,6 +378,8 @@ struct Writer<'a> {
     series: &'a Series,
     of: &'a Fitted,
     styles: &'a Styles,
+    /// Which style each paragraph has there.
+    faces: &'a [u32],
     /// How its headings are counted.
     ranks: Ranks,
     /// The file's lists, and those that were added.
@@ -673,7 +689,7 @@ impl<'a> Writer<'a> {
         let open = before.map_or(Vec::new(), items);
         let begins = mine.last().is_some_and(|item| !open.iter().any(|other| other.item == item.item));
         let code = here.kind == Kind::Code;
-        let mut want = Want { kind: here.kind, quote, align: usual::aligned(here), page: self.turns(at), stand: Place::of(self.table, &of.document.paragraphs, &[], at), own: allowed(here, here.own), room: false, list: None, rank: Rank::Kept, under: None, apart: Vec::new(), beside: None, empty: here.rich.text.is_empty(), within: place };
+        let mut want = Want { kind: here.kind, quote, align: usual::aligned(here), page: self.turns(at), stand: Place::among(self.table, &of.document.paragraphs, &[], at, self.faces), own: allowed(here, here.own), room: false, list: None, rank: Rank::Kept, under: None, apart: Vec::new(), beside: None, empty: here.rich.text.is_empty(), within: place };
         // Another program's text beside it says where this one ends.
         if let Some(next) = of.document.paragraphs.get(at + 1).filter(|_| code) { if next.kind == Kind::Code && !next.page.on() && next.within.len() == here.within.len() && shared(&next.within, &here.within) == here.within.len() { want.room = true; } }
         let face = self.face(here.face);

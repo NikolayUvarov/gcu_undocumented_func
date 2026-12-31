@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 23;
+pub const FORM: u32 = 24;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -38,7 +38,7 @@ pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) {
 fn spoken(out: &mut Vec<u8>, says: &Says) {
     let signed = |n: i16| (i32::from(n) + 32_768) as u32;
     let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
-    let all: [Option<u32>; 14] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from)];
+    let all: [Option<u32>; 15] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from), says.close.map(u32::from)];
     number(out, all.iter().enumerate().fold(0, |there, (nth, one)| there | u64::from(one.is_some()) << nth));
     for one in all.into_iter().flatten() { number(out, u64::from(one)); }
 }
@@ -175,15 +175,15 @@ impl<'a> Reader<'a> {
         stops::sound(all.clone()).filter(|sound| **sound == all)
     }
     fn says(&mut self) -> Option<Says> {
-        let there = self.number().filter(|there| there >> 14 == 0)?;
-        let mut all = [None; 14];
+        let there = self.number().filter(|there| there >> 15 == 0)?;
+        let mut all = [None; 15];
         for (nth, one) in all.iter_mut().enumerate() { if there >> nth & 1 > 0 { *one = Some(self.small::<u32>()?); } }
         fn put<T>(one: Option<u32>, made: impl Fn(u32) -> Option<T>) -> Option<Option<T>> { Some(match one { Some(n) => Some(made(n)?), None => None }) }
         let (yes, short) = (|n: u32| (n < 2).then_some(n == 1), |n: u32| u16::try_from(n).ok());
         let signed = |n: u32| i16::try_from(i64::from(n) - 32_768).ok();
         let line = |n: u32| { let high = short(n / 3)?; Some([Line::Part(high), Line::Least(high), Line::Exact(high)][n as usize % 3]) };
-        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered] = all;
-        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)?, number: put(numbered, yes)? })
+        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered, close] = all;
+        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, close: put(close, yes)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
     fn walls(&mut self) -> Option<Walls> {
         let ink = |from: &mut Self| Some([from.byte()?, from.byte()?, from.byte()?]);

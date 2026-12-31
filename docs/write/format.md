@@ -192,9 +192,10 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 | `line` | a part of a line's own height (`150%`), `14pt` exactly, or `14pt+` for no less | `120%` |
 | `left`, `right`, `first` | how far the lines, and the first one more, are set in, in `mm`: to 300, and 100 for the first, which may stand out (`first=-5mm`) | 0 |
 | `new-page` | `yes`, `no`: each begins a page | `no` |
+| `room-between` | `yes`, `no`: whether there is room between two of the kind, one after another (000-APP-0385). For the body, the title, headings and captions | `yes` |
 
 - **What a kind does not say is as the body has it.** In a new document that is all of a quote; of the title and the headings the font,
-  the colour and the line, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
+  the colour, the line and whether there is room between two of them, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
   their own. A kind that has something of its own in a new document says `body` as the value to have the body's: `size=body`.
 - How a heading, the title or code stands and how far it is set in is its own, whatever the body's is.
 - What a paragraph or its words say themselves comes first: `{align=left}`, its room and indents, a word's colour, its letters and its size.
@@ -252,6 +253,9 @@ and `first`, with the values they have for a kind.
 - What a paragraph has anyway is not said of it: such words go at the next save. That is its kind's, but no room in a cell, in a note
   and between the words of a list whose items stand close.
 - What it does not say follows its kind. `above=0pt` is something said: no room there, whatever the kind has.
+- `room-between=no` (000-APP-0385) leaves out the paragraph's own room, above and below, beside another of the same kind in the same place (the text, a cell, a quote, a note, a box). The
+  other one's room stays, unless that says it too. `room-between=yes` is for a paragraph of a kind that has none. It is said of the text, the title, headings and captions, not in lists: whether
+  the items of a list stand close is the list's.
 - `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.

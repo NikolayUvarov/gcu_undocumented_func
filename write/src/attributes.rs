@@ -72,6 +72,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "from-left" | "lower" | "from-top" | "wrap" => found.site.takes(name, value)?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
+            "room-between" if value != "body" => found.own.takes(word)?,
             "bold" | "italic" | "new-page" | "number" if value == "no" => found.own.takes(word)?,
             "tabs" => found.stops = crate::stops::read(value)?,
             "columns" => {

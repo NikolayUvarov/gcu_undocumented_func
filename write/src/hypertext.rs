@@ -175,7 +175,8 @@ impl<'a> Html<'a> {
         }
     }
 
-    fn paragraph(&mut self, nth: usize, paragraph: &Paragraph, alone: bool) {
+    // `none`: there is no room of its own above it, or below it.
+    fn paragraph(&mut self, nth: usize, paragraph: &Paragraph, alone: bool, none: [bool; 2]) {
         // The boxes it calls stand before it, as what floats does.
         let document = self.document;
         for id in crate::boxes::called(document, core::slice::from_ref(paragraph)) {
@@ -189,8 +190,9 @@ impl<'a> Html<'a> {
         if paragraph.page.on() { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
         let sheet = paragraph.page.sheet().map(|paper| format!(" {ON}=\"{}\"", paper.said()));
         let own = allowed(paragraph, paragraph.own);
-        if own != Says::default() {
-            for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
+        let shown = Says { above: if none[0] { Some(0) } else { own.above }, below: if none[1] { Some(0) } else { own.below }, ..own };
+        if shown != Says::default() {
+            for said in stands(&shown, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
         }
         let walls = self.document.boxed(paragraph.walls);
         if paragraph.walls != 0 { for said in surrounded(&walls) { if !style.is_empty() { style.push(';'); } style.push_str(&said); } }
@@ -250,7 +252,9 @@ impl<'a> Html<'a> {
             // Two of one item would run together, and an empty one would not be seen.
             let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.kind == Kind::Body && other.within.len() == open.len() && shared(&other.within, open) == open.len());
             let alone = match open.last() { Some(Frame::Item(item)) => !item.loose && !paragraph.text().is_empty() && !beside(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !beside(paragraphs.get(nth + 1)), Some(Frame::Cell(_)) => only, _ => false };
-            self.paragraph(from + nth, paragraph, alone);
+            // A browser knows nothing of two of one kind.
+            let none = [nth.checked_sub(1), Some(nth + 1)].map(|other| other.and_then(|other| paragraphs.get(other)).is_some_and(|other| usual::close(&self.document.styles, paragraph) && usual::alike(paragraph, other)));
+            self.paragraph(from + nth, paragraph, alone, none);
         }
         self.frames(open, &[]);
     }

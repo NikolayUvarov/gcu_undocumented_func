@@ -124,7 +124,7 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **A list's looseness is only the room around its paragraphs,** so a paragraph's own room and "this list is loose" are one thing in the file. A writer has to settle first how the list will be read again, and then say of each paragraph what is missing.
 - **A paragraph may be a heading without the style of headings** (`w:outlineLvl` of its own, 17.3.1.20), and then that style's `w:pageBreakBefore` is not its. In `0450.docx` three styles are so: read as headings that begin a page each, they made 130 pages of the 46 LibreOffice has. So a paragraph needs a way to say that it begins none though its kind does.
 - **The end of a column is that of a page where there is one column** (`<w:br w:type="column"/>`, 17.18.4): 2 of 22 files with such breaks have no columns; `0450.docx` starts 40 pages so.
-- **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style) is met in 24 files, 224 pairs of paragraphs. `write` does not look at it there.
+- **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style, 17.3.1.9): see "Paragraphs of one style without room between them" below.
 - **What a style of tables says of paragraphs and letters** in its cells counts too (17.7.6): in `0523.docx` the size of all words of a table comes from there. `write` does not look at it.
 - **Checked:** other room, lines and indents were given to paragraphs of 1969 files, 5907 of 5913 changes without a loss; the other six are in two files with a damaged part, which are not saved. The parts are valid by the schema where the originals are.
 
@@ -201,6 +201,20 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **Which part a row or a cell has Word writes down itself** (`w:cnfStyle`). In all 285 rows and 277 cells that say it, it is what comes out if **every row of a repeated head** (`w:tblHeader`) is the first row, and the bands begin after the last of them. The standard (17.7.6) speaks of the first row only.
 - **LibreOffice 24.2.7.2** shows five files with many such tables as `write` does: lines, grounds, heights, places of words.
 - **The first words of a row's cells stand equally low** in LibreOffice, below the largest room above that one of the cells asks for, whatever the others say.
+
+## Paragraphs of one style without room between them
+
+`w:contextualSpacing` (17.3.1.9), in 1971 `.docx` files and with LibreOffice 24.2.7.2 (2026-12-31, [000-APP-0385](../issues-done/000-APP-0385-paragraphs-of-one-kind-without-room-between-them.done)):
+
+- **Each side is its own paragraph's.** Of two of one style, each that has the word leaves out its own room at the side of the other. If only one has it, the other one's room stays: with 20 pt above and 30 pt below each, the two stand 30 pt apart where neither or
+  only the second has it, 20 pt where only the first has it, and 0 where both have. LibreOffice draws it so in a `.docx` and in an `.odt` file, and so does `write`. A note called between two of them changes nothing.
+- **How often:** 960 paragraphs in lists have it, and 501 others, 168 of these by themselves and not by their style. Outside of lists it takes room away in 18 files, between 163 pairs of paragraphs; 42 of the pairs are in cells of tables. In 7 pairs only one has it.
+  The styles are `List Paragraph` (72 pairs), a style of headings of one file (47), `Normal` (41), `List Bullet` (2), `heading 1` (1).
+- **What a list ends with counts too:** in 28 of the 163 pairs one of the two is an item and the other is not. So the room below the last item goes where the next paragraph is of the same style.
+- **Styles are compared, not what they look like.** `write` has kinds, and several styles of a file are one kind. In 11 places two paragraphs of the text stand beside each other that are of one kind and of two styles, where at least one has the word. There the paragraph has to
+  say in `write` that it is not close, and which room is 0.
+- **A style that others are based on gives them the word.** If `Normal` gets it, the items of lists whose style is based on it stand close too, unless they say `<w:contextualSpacing w:val="0"/>`.
+- **Beside LibreOffice:** of 23 distances between lines that this changed in those 18 files, 18 are now within 1.5 pt of what they are there, and none was before. The five others are nearer than they were.
 
 ## Lines and grounds of paragraphs
 

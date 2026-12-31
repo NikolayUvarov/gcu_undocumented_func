@@ -14,7 +14,7 @@ Each gets a number of its own when it is taken.
 2. **References in the text:** "see Figure 3" that follows the caption's number, a heading's number or its page. **Done** (2026-12-30): [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done).
 3. **Lists of figures and tables,** made from the captions as a list of contents is from the headings.
 4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: done** (2026-12-30): [000-APP-0378](../issues-done/000-APP-0378-lines-and-grounds-of-tables.done). **The paragraphs: done** (2026-12-30): [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done).
-5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`).
+5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`). **Done** (2026-12-31): [000-APP-0385](../issues-done/000-APP-0385-paragraphs-of-one-kind-without-room-between-them.done).
 6. **Sheets of two sizes** in one document. **Done** (2026-12-31): [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done).
 7. **Pictures in the middle of a line** with words at both sides, and at a height of their own. **Done** (2026-12-31): [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done).
 8. **GIF pictures and interlaced PNG ones,** and links that lead right when a document is saved in another directory in an office file.
@@ -34,7 +34,7 @@ Each gets a number of its own when it is taken.
 | (4) lines of single paragraphs, a ground | 49, 30 | 1, 6 |
 | (7) a picture in a line with words | 46 | 2 |
 | (6) sheets of two sizes, or with two margins (counted again on 2026-12-31) | 50 | 0 |
-| (5) paragraphs that this brings together, outside of lists | 24 | not counted |
+| (5) paragraphs that this brings together, outside of lists (counted again on 2026-12-31) | 18 | 0 |
 | (8) GIF pictures | 23 | 8 |
 | (10) pictures with other sides; cut; turned | 19, 9, 10 | not counted |
 | (8) interlaced PNG pictures | 13 | not counted |

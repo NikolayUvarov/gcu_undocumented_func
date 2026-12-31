@@ -61,10 +61,13 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
 
 /// What a paragraph says itself, of dice.
 pub fn placed(dice: &mut Dice, paragraph: &Paragraph) -> Says {
+    // By dice of its own: so the documents of all seeds stay what they were otherwise.
+    let mut close = Dice(dice.0.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
+    let close = (close.roll(4) == 0).then(|| close.roll(4) > 0);
     let mut some = |one: usize| (dice.roll(3) == 0).then(|| dice.roll(one));
     let says = Says {
         above: some(4).map(|n| [0, 60, 125, 480][n]), below: some(4).map(|n| [0, 40, 160, 300][n]), line: some(5).map(|n| [Line::Part(100), Line::Part(120), Line::Part(175), Line::Least(360), Line::Exact(290)][n]),
-        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), ..Says::default()
+        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), close, ..Says::default()
     };
     allowed(paragraph, says)
 }
@@ -279,6 +282,8 @@ pub fn looked(seed: u64) -> Styles {
             }
         }
     }
+    let mut close = Dice(seed.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
+    if close.roll(3) == 0 { for _ in 0..1 + close.roll(3) { let at = close.roll(styles.all.len()); styles.all[at].close = Some(close.roll(3) > 0); } }
     styles.numbers = numbered(seed);
     styles.sound().unwrap()
 }
