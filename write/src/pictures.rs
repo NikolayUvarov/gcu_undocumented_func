@@ -56,8 +56,8 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(Kind { end, media, packed })
 }
 impl Kind {
-    /// Whether programs that open such a file show it there.
-    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => !matches!(self.end, "svg" | "webp"), Format::Markdown => true } }
+    /// Whether programs that open such a file show it there, a WebP in a `.docx` as the kind it is made there.
+    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => self.end != "svg", Format::Markdown => true } }
     /// Whether browsers show it.
     fn on_a_page(&self) -> bool { !matches!(self.end, "tif" | "wmf" | "emf") }
 }
@@ -391,6 +391,8 @@ impl Pictures {
                 None if away(from) => None,
                 None => load(from, HEAD).filter(|head| kind(head).is_some_and(|kind| kind.fits(to))).and_then(|_| load(from, LARGEST + 1)).map(Rc::new),
             };
+            // Word knows no WebP (000-APP-0394).
+            if to == Format::Docx { got = got.and_then(|bytes| if kind(&bytes).is_some_and(|kind| kind.end == "webp") { (bytes.len() <= LARGEST).then(|| crate::dots::usual(&bytes))?.map(Rc::new) } else { Some(bytes) }); }
             let Some(kind) = got.as_ref().and_then(|bytes| kind(bytes)).filter(|kind| kind.fits(to) && got.as_ref().is_some_and(|bytes| bytes.len() <= LARGEST.min(room))) else {
                 if inside || known.is_some_and(|taken| taken.brought) { out.lost += 1; } else if !away(from) { out.outside += 1; }
                 continue;

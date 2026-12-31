@@ -18,6 +18,7 @@ pub mod containers;
 pub mod contents;
 pub mod desk;
 pub mod doc;
+pub mod dots;
 pub mod docx;
 pub mod editing;
 pub mod elsewhere;
