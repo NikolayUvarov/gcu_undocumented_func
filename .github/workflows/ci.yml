@@ -90,7 +90,11 @@ jobs:
           - name: the window manager
             args: --suites wm
           - name: files and block writes
-            args: --suites vfs,edit,disk,block,store,storefaults
+            args: --suites vfs,disk,block,store,storefaults
+          - name: the editor, tables and readers
+            args: --suites edit,read
+          - name: the documents of write
+            args: --suites write
           - name: the updater and an update through the link
             args: --suites updater,linkupdate
           - name: power lost during an update

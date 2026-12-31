@@ -133,8 +133,6 @@ a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
 
-
-
 ## Non-exportable OpenPGP and S/MIME asymmetric key operations in `keystore` for `mail` Stage 3 (COM, 2026-12-30)
 
 **For:** [261](261-mail-client.md) Stage 3 (*"Signing and encryption"*), track G / track D · **Constitution:** MC-3.1, MC-10.2, MC-10.3, MC-11.9, MC-12.3, MC-12.4

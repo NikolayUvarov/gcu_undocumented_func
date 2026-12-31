@@ -548,9 +548,6 @@ impl Scheduler {
     // sleep ended 30-60 ms late in QEMU (000-KRN-0231). Its place, which spawn balances and `ps` shows, stays `home`. One
     // preempted while ready on its own CPU stays and shares it as before; one preempted on the CPU it borrowed, by a task
     // placed there, may move again. A worker (262-KRN-0163) and a task that runs or is held stay.
-    // A system-band task moves so too while the one before it goes on running: usb_host, woken in time, waited behind
-    // video_gw's slice of 10 ms beside idle CPUs, and a camera lost half its pictures (000-KRN-0484, DRV's measurement). One
-    // before it that waits now, as after a call, leaves the CPU at once, so nothing moves then.
     // While its CPU zeroes a large block or revokes in steps, which no task switch interrupts, a ready task of either band
     // runs on an idle CPU as well, even one preempted there: behind 1 GiB blocks zeroed on CPU 0, vfs_server waited
     // there more than 8 s beside another gate lane (round 220, 262-KRN-0348).
@@ -558,10 +555,10 @@ impl Scheduler {
         for from in 0..count {
             let (running, block) = (self.current[from], ZEROING[from].load(Ordering::Relaxed) != 0);
             if !ready.has(from) || !block && (running == 0 || self.tasks[self.leader(running)].as_ref().is_none_or(|t| t.band != BAND_SYSTEM as u8)) { continue; }
-            let (system, mut i) = (block || self.tasks[running].as_ref().is_some_and(|t| !t.thread_exited && t.state == State::Ready), 0);
+            let mut i = 0;
             while i < self.on_cpu[from].len() {
                 let slot = self.on_cpu[from][i];
-                if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || system && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
+                if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || block && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
                 let free = |j: usize| j != from && self.current[j] == 0 && !self.woken[j] && !ready.has(j) && cpu::ONLINE[j].load(Ordering::Acquire);
                 let Some(to) = (0..count).find(|&j| free(j)) else { return };
                 if !self.relist(slot, from, to) { return; }

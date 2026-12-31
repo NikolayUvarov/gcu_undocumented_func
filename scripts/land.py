@@ -293,7 +293,8 @@ SECONDS = {
     "x86: RAM above 4 GiB": 1516, "x86: Secure Boot with our keys": 23, "x86: TSC measured again": 50,
     "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
     "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
-    "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1213,
+    "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1572,
+    "x86: the editor, tables and readers": 1200, "x86: the documents of write": 1400,
     "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network": 1491, "x86: TLS and Effector": 1637,
     "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
     "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
@@ -875,15 +876,16 @@ class Gate:
 
     def quiet_lane(self, lanes):
         """Where the first failed group can run again now with nothing beside it: `again_lane` once no operation runs; before
-        that a lane whose machine runs nothing, the rerun lane first and the one it failed on last. None while there is
-        none. A build waits for the whole pool, as before."""
+        that a lane whose machine runs nothing and is no slow one (its pace below 1.5), the rerun lane first and the one it
+        failed on last. None while there is none. A build waits for the whole pool, as before."""
         part, group, ran = self.failed[0]
         if self.busy == 0:
             return self.again_lane(part, group, ran, lanes)
         if any(group in names for names in BUILDS.values()):
             return None
         fits = lambda lane: (lane in self.trees and not self.running.get(lane.split("-")[0]) and part in POOL_PARTS[lane.split("-")[0]]
-                             and lane.split("-")[0] not in KEPT_OFF.get(group, ()) and self.pace.get(lane.split("-")[0], 1) < 1.5)
+                             and lane.split("-")[0] not in KEPT_OFF.get(group, ())
+                             and self.pace.get(lane.split("-")[0], 1) < 1.5)
         return next((lane for lane in [self.rerun_lane, *(lane for lane in lanes if lane != ran), ran] if lane and fits(lane)), None)
 
     def confirm(self, lanes, part_of):

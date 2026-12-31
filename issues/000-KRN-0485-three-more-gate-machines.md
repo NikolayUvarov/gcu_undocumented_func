@@ -36,7 +36,13 @@ Read on them through Effector on 2026-12-31. The user is `gater`, without root.
 
 **`un-i7-930` is held back.** `gater_diag.sh` as `gater`, 15:38 UTC: the kernel counts 47 requests that the system disk (WDC WD6402AAEX) did not answer in time since the start eight hours before. The two disks of `un-i9` have 0 and 1. Under a build its cores stood at 91 to 94 C. The build there was stopped, and no load is given until root's look at SMART and the kernel's log.
 
+**`un-i7-930` again, 16:38 UTC:** the maintainer replaced the thermal paste and moved both disks from the Marvell 88SE9123 to the ICH10's ports ([hwdocs/marvell-88se9123.md](../hwdocs/marvell-88se9123.md)). An hour of load followed, and 20 minutes more at 17:41 UTC: 88 C at most, no slowing for heat, the file written and read back 15 times (136 s at most for 2 GB, a hard disk), no late request. As `gater`; root's look at SMART and the kernel's log is still to come. The hour itself ended as failed for the script's own fault: Ubuntu 26.04's `dd` cannot read past the cache.
+
 **`un-i9`:** nothing wrong as `gater`: no late request of the system disk, 81 C under two lanes' builds and suites.
+
+**`un-i9`'s hour and 20 minutes more,** 17:03 to 18:24 UTC: the file (4 GB) written and read back 20 times in the 20 minutes, 52 s at most, no late request, no slowing for heat. **One sensor of the board (`gigabyte_wmi`, the fifth) reached 109 C** while the processor was held at its 95 W; likely the voltage regulators, which is a guess, as the driver gives no names. Under a build it shows 88 C with the cores at 64. The maintainer is told.
+
+**`un-MS-7808`,** b53afdc0d4, 2026-12-31, alone, all passed: build (x86) 2546 s, the x86 test programs 761 s, build (aarch64) 2899 s; scheduling 375 s, NVMe 319 s, AVX 171 s, one CPU 395 s, keys, shell and tools 2270 s, Secure Boot 36 s, aarch64 programs 1208 s. Its hour of load is still to come.
 
 **The aarch64 firmware of Ubuntu 26.04** (2025.11-3ubuntu7.4) stops at once on `-cpu max` of its QEMU 10.2.1, before our loader: CPU 0 at 0x5200, the exception vector. Every aarch64 group failed so on `un-i9`. Tried there one by one, up to `BdsDxe`:
 

@@ -854,7 +854,7 @@ fn verify_cable_harness_end_to_end_against_effector485_and_msgd() {
     )
     .unwrap();
     assert!(Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=TestCA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-keyout", ca_key.to_str().unwrap(), "-out", ca_pem.to_str().unwrap()])
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=TestCA", "-keyout", ca_key.to_str().unwrap(), "-out", ca_pem.to_str().unwrap()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

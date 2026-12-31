@@ -75,8 +75,6 @@
 
 So the reboot did not cure it, and the machine stays out. To try: another cable, port and power plug, the power saving off (`max_performance`), a full `e2fsck` of `/work`, then an hour of reading and writing with these counters read before and after.
 
-**2026-12-31: "x86: services, storage, audio" is kept off PCU** (`claude/000-KRN-0439-the-sound-group-kept-off-pcu`). The group failed there twice on fdba2b5afe, each time at one underrun while `play` read a cover of 1500 by 1500 dots: 1480 and 1497 ms. On x32 the same tree passed in 2,137 s, the cover in 328 ms. APP is asked about `play` itself (`requests-APP.md`).
-
 **2026-12-31: the work moved off `/work`,** by the maintainer's decision. The maintainer moved `gater`'s home (6.3 GB) with root from `/work/gater` to `/home/gater` on the system disk, a Toshiba DT01ACA100 with 847 GB free. The old copy stays for now.
 - **Checked after it** (14:36 by the machine's clock): the agent runs from the new place as `gater`'s own service, no process and no setting names `/work`, and the copy is the old one but for the four files that had to change or went on.
 - **The new disk before the load:** no bad sector and no failing attribute by UDisks, 38,837 hours on, no command that ran out of time (`iotmo_cnt` 0), no error on its SATA line and none of its file system.

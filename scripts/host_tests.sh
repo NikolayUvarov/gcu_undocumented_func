@@ -10,9 +10,6 @@ OUT=${MIND_TEST_OUT:-${TMPDIR:-/tmp}}
 PART=all
 [[ ${1:-} == --part ]] && PART=${2:-}
 case $PART in all|files|crates) ;; *) echo "usage: scripts/host_tests.sh [--part files|crates]" >&2; exit 2 ;; esac
-# A line for each command that took 5 s or more, for the groups to be cut by measured times (000-KRN-0487).
-began=$SECONDS was=
-trap 'if (( SECONDS - began >= 5 )); then echo "NOTE: $((SECONDS - began)) s: $was ${test:-}"; fi; began=$SECONDS was=$BASH_COMMAND' DEBUG
 files() { [[ $PART != crates ]]; }
 crates() { [[ $PART != files ]]; }
 if files; then
