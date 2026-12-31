@@ -244,3 +244,27 @@ retention. The full slot was written by B154. [Boots 211 and 212](poco-c40-b156.
 subsequently exercised the A155 writer. A cold power cycle and recovery
 on the same boot after a storage failure remain open. A clean boot FAT
 does not establish integrity of every block store entry.
+
+## Stable counter on boot 211, 2026-12-30 UTC
+
+A155 reported `TIMESTAMP VERSION 148 OF CHANNEL stable FROM system/updater/timestamp, TAKEN BEFORE`.
+The first B156 bundle came from a publication tree with the key chain but
+no preceding `timestamps/stable`. Local bundle verification succeeded.
+After receiving all 42,708,757 bytes and matching the digest the phone
+refused timestamp **1** below **148** at 322.572 s. Effector reported
+`not staged: older`. This refusal preceded slot writes. The 48,095-byte
+ring has SHA-256 `ae2f0bd3d6d98cb1287f59eaad9f1d289ed8d4772bf6fca560f50cd2d2bb7b0e`.
+
+In `scripts/release.py`, `stamp` increments the destination's previous
+counter independently of the release number. Restoring A155's signed
+timestamp and stamping the same B156 channel produced 149. Comparing
+all ZIP entries found only `timestamps/stable` changed. The manifest
+prefix stayed `142f662008a707a4`.
+
+On LEG9, `python3 -B tools/jr510_uboot/test_effector_update.py` passed 29
+tests on 3dc8bd973f, including the saved receipt, the live boot and
+a newer observation after upload. Against the archived boot 211 ring,
+`effector_update.check_timestamp` refused B154's 147 and accepted the
+corrected B156's 149 offline. The live transfer used the earlier client.
+This host check cannot see a counter that the updater has advanced
+since boot without logging it. The handset still enforces its own state.
