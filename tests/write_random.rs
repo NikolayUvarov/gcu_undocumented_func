@@ -3,6 +3,7 @@ use crate::doc::*;
 use crate::ends::{End, ENDS};
 use crate::headings::{Rule, Rules, Short, FIGURES, GAPS, WAYS};
 use crate::paper::{Paper, NAMED};
+use crate::pose::Pose;
 use crate::site::{Across, Down, Site, Wrap};
 use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, Font, Line, Says, Styles};
@@ -34,6 +35,19 @@ pub fn stood(words: &str) -> Option<Site> {
     })
 }
 
+/// And how it is shown: as its file has it, or stretched, cut, mirrored and turned.
+pub fn posed(words: &str) -> Pose {
+    let sum = words.bytes().map(|byte| usize::from(byte) * 5).sum::<usize>() + words.len();
+    if sum % 5 < 2 { return Pose::default(); }
+    let sum = sum / 5;
+    Pose {
+        high: [1000, 1000, 875, 2300, 10, 60_000][sum % 6],
+        cut: [[0; 4], [0; 4], [100, 50, 0, 25], [0, 0, 333, 0], [-90, -1000, 0, 995], [0, 495, 990, 495]][sum / 6 % 6],
+        mirrored: sum / 36 % 3 == 0,
+        turn: [0, 0, 900, 1800, 2700, 1, 3599, 128, 2005][sum / 108 % 9],
+    }.sound().unwrap()
+}
+
 pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]) -> Rich {
     let mut rich = Rich::default();
     for _ in 0..dice.roll(6) {
@@ -46,8 +60,8 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
             0 => {
                 let (words, title) = (words(dice, 3).replace(['\t'], " "), words(dice, 1));
                 // At an edge of the text or among its words, as its own ones say: the dice are for what was there before.
-                let site = if own { stood(&words) } else { None };
-                look.object = document.thing(Thing::Image { from: "p.png".into(), words, title, width: if own { dice.roll(2) as u8 * 50 } else { 0 }, site }); look.marks &= !CODE;
+                let (site, pose) = if own { (stood(&words), posed(&words)) } else { Default::default() };
+                look.object = document.thing(Thing::Image { from: "p.png".into(), words, title, width: if own { dice.roll(2) as u8 * 50 } else { 0 }, site, pose }); look.marks &= !CODE;
             }
             1 if !notes.is_empty() => { look.object = *dice.one(notes); look.marks &= !CODE; look.link = 0; }
             2 => { look.object = document.thing(Thing::Tag(["<b>", "</b>", "<i class='x'>"][dice.roll(3)].into())); look.marks &= !CODE; }

@@ -87,7 +87,7 @@ impl Easel<'_, '_> {
 
     // A picture that is none of the words, or a box with its own.
     fn float(&mut self, text: &Text, picture: &Shown, x: i32, y: i32) {
-        let Some(piece) = text.inside(picture) else { return self.picture(picture.thing, x, y, picture.wide, picture.high) };
+        let Some(piece) = text.inside(picture) else { return self.picture(picture, x, y) };
         let around = self.ground.take();
         self.piece(x, y, piece, true);
         self.under(&|part| part == Part::Box(picture.thing));
@@ -224,7 +224,7 @@ impl Easel<'_, '_> {
             let stands = y - dress.up;
             for set in run {
                 let at = line.from + set.at;
-                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(picture.thing, x + set.x, y - picture.high, picture.wide, picture.high); } continue; }
+                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(picture, x + set.x, y - picture.high); } continue; }
                 if let Some(tab) = text.tab(at) { self.leads(tab, dress.way, x + set.x, stands, ink); continue; }
                 match set.shape {
                     // Lines and blocks of a program's text touch one another.
@@ -253,14 +253,15 @@ impl Easel<'_, '_> {
         for nth in 0..count { for set in &sets { self.glyph(set, first + nth * pitch + set.x, y - set.up, ink); } }
     }
 
-    fn picture(&mut self, thing: Id, x: i32, y: i32, wide: i32, high: i32) {
+    fn picture(&mut self, picture: &Shown, x: i32, y: i32) {
         let document = self.set.document;
-        let Some(Thing::Image { from, .. }) = document.get(thing) else { return };
+        let Some(Thing::Image { from, pose, .. }) = document.get(picture.thing) else { return };
+        let (wide, high) = (picture.wide, picture.high);
         let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));
         // One that is not seen is not read.
         if self.top + y1 < 0 || self.top + y0 >= self.to.height as i32 { return; }
         let place = (self.left + x0, self.top + y0, x1 - x0, y1 - y0);
-        if !self.shelf.draw(self.to, document, from, place, self.paper.sheet) { self.fill(x, y, wide, high, self.paper.colour(SHADE, None)); }
+        if !self.shelf.draw(self.to, document, from, place, (pose, picture.own.map(|side| self.scale.px(side))), self.paper.sheet) { self.fill(x, y, wide, high, self.paper.colour(SHADE, None)); }
     }
 
     /// The cursor.
@@ -278,12 +279,13 @@ impl Easel<'_, '_> {
         let right = self.left + self.scale.px(wide);
         self.to.fill(right, y, self.to.width as i32 - right, 1, colour);
     }
-    /// A box around a picture, with a handle at each corner.
-    pub fn handles(&mut self, [x, y, wide, high]: [i32; 4]) {
+    /// A box around a picture, with a handle at each corner; `sides`: and in the middle of each side.
+    pub fn handles(&mut self, [x, y, wide, high]: [i32; 4], sides: bool) {
         let (x0, x1, y0, y1) = (self.left + self.scale.px(x), self.left + self.scale.px(x + wide), self.top + self.scale.px(y), self.top + self.scale.px(y + high));
         let colour = self.paper.colour(LINK, None);
         for (x, y, wide, high) in [(x0 - 1, y0 - 1, x1 - x0 + 2, 1), (x0 - 1, y1, x1 - x0 + 2, 1), (x0 - 1, y0 - 1, 1, y1 - y0 + 2), (x1, y0 - 1, 1, y1 - y0 + 2)] { self.to.fill(x, y, wide, high, colour); }
-        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let (x, y) = ((x0 + x1) / 2, (y0 + y1) / 2);
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (x, y0), (x, y1), (x0, y), (x1, y)].into_iter().take(if sides { 8 } else { 4 }) {
             let half = super::HANDLE / 2;
             self.to.fill(x - half, y - half, 2 * half, 2 * half, colour);
             self.to.fill(x - half + 1, y - half + 1, 2 * half - 2, 2 * half - 2, self.paper.sheet);

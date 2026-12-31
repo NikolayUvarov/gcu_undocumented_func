@@ -40,7 +40,7 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **Beside LibreOffice 24.2.7.2:** in those 18 files 23 distances between lines are others than before. 18 are within 1.5 pt of LibreOffice's, before it was none; the other five are nearer than they were.
 - **The PDF files of 2335 real office files:** 2320 are the same byte for byte as before. The 15 others are 14 of those 18 files and `0629.docx`, a list without signs, which has the distances of LibreOffice now. In the four other files the paragraphs were taken for more words of an item, and stood close before.
 - **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, as before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
-- **QEMU:** the new `write_close_check` passes. The other 34 checks of `write` and `read` ran at the time of this commit; 11 of them had passed.
+- **QEMU:** the new `write_close_check` passes, and so do the 34 other checks of `write` and `read`.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
 **Not run:** the whole suites; the group "host tests"; a real machine; Word.

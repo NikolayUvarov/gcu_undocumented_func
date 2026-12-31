@@ -4,7 +4,7 @@
 use super::{blank, captions, cells, contents, looks, refers};
 use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
-use super::reading::{deleted, image, noted, parsed, sides, site as sited, stated, styled, EMUS};
+use super::reading::{deleted, image, noted, over, parsed, shown, sides, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
 use super::ranks::{self, Rank, Ranks};
 use super::{numbering, remarks, section, spread, Around};
@@ -22,6 +22,8 @@ use crate::office::own::{close, foretold, led, single, Ground, Grounds, Lacks, P
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::sheets;
+use crate::pictures::Said as Stated;
+use crate::pose::Pose;
 use crate::site::{Across, Down, Site, Wrap};
 use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, Styles as Looks, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
@@ -1286,8 +1288,8 @@ impl<'a> Writer<'a> {
 
     fn picture(&mut self, id: Id, picture: &Thing, raw: Option<&str>) -> String {
         let Thing::Image { from, words, title, .. } = picture else { return String::new() };
-        // Hundredths of the text's, or 0: its own; and where it stands.
-        let (width, site) = self.of.stands.get(&id).copied().unwrap_or_default();
+        // Hundredths of the text's, or 0: its own; where it stands, and how it is shown.
+        let (width, site, pose) = self.of.stands.get(&id).copied().unwrap_or_default();
         if let Some(raw) = raw {
             // It may have come from another part.
             for part in 0..PARTS {
@@ -1295,8 +1297,15 @@ impl<'a> Writer<'a> {
                 if old != *from { continue; }
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };
                 if (said, called) != (words.clone(), title.clone()) { let Some(other) = titled(&out, words, title) else { continue }; out = other; }
-                if self.sizes.part(stated(raw), from, site.as_ref()) != width { if let Some(wide) = self.sizes.wide(from, width) { out = sized(&out, wide); } }
-                if sited(raw, &self.sizes.was(id, raw)) != site { self.pictures += 1; let Some(other) = stood(&out, site.as_ref(), self.pictures) else { continue }; out = other; }
+                let (paper, own) = (self.sizes.was(id, raw), self.sizes.own(from));
+                let said = shown(raw, &paper);
+                let (_, stands, was) = said.shows(paper.text(), own);
+                let (wide, high) = (Stated { site, ..said }.shows(self.sizes.paper.text(), own).0 != width || width == 0 && was.cut != pose.cut, (was.cut, was.high) != (pose.cut, pose.high));
+                if wide || high { if let Some(wide) = if wide { self.sizes.wide(from, width, &pose) } else { Some(said.sides.0) } { out = sized(&out, wide, if high { self.sizes.high(from, wide, &pose) } else { None }); } }
+                let turned = was.turn != pose.turn || pose.turn > 0 && (wide || high);
+                if (was.cut, was.mirrored, was.turn) != (pose.cut, pose.mirrored, pose.turn) { let Some(other) = posed(&out, &pose, self.texts.strict) else { continue }; out = other; }
+                if turned { out = beyond(&out, &pose); }
+                if stands != site || turned && site.is_some() { self.pictures += 1; let Some(other) = stood(&out, site.as_ref(), &pose, self.pictures) else { continue }; out = other; }
                 return out;
             }
         }
@@ -1304,37 +1313,69 @@ impl<'a> Writer<'a> {
         let inside = self.texts.all.contains(from) || self.put.has(from);
         let link = self.leads.to(self.part, "image", from, !inside);
         // As large as it is at 96 dots an inch, but no wider than the text.
-        let wide = self.sizes.wide(from, width).unwrap_or(4.0);
-        let [cx, cy] = [wide, self.sizes.high(from, wide).unwrap_or(wide * 0.75)].map(|side| ((side * EMUS + 0.5) as u32).clamp(9525, 60_000_000));
+        let wide = self.sizes.wide(from, width, &pose).unwrap_or(4.0);
+        let [cx, cy] = [wide, self.sizes.high(from, wide, &pose).unwrap_or(wide * 0.75)].map(|side| ((side * EMUS + 0.5) as u32).clamp(9525, 60_000_000));
         let nth = 9000 + self.pictures;
         let titled = if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) };
         let kind = if self.texts.strict { "http://purl.oclc.org/ooxml/drawingml/picture" } else { "http://schemas.openxmlformats.org/drawingml/2006/picture" };
-        let extent = format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>");
-        let rest = format!("<wp:docPr id=\"{nth}\" name=\"Picture {nth}\" descr=\"{}\"{titled}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"{kind}\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{nth}\" name=\"Picture {nth}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:{}=\"{link}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>", escaped(words), if inside { "embed" } else { "link" });
-        format!("<w:drawing>{}</w:drawing>", holder(site.as_ref(), self.pictures, "", &extent, &rest))
+        let sides = (cx as f32 / EMUS, cy as f32 / EMUS);
+        let extent = format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>{}", beside(&pose, sides));
+        let rest = format!("<wp:docPr id=\"{nth}\" name=\"Picture {nth}\" descr=\"{}\"{titled}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"{kind}\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{nth}\" name=\"Picture {nth}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:{}=\"{link}\"/>{}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm{}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>", escaped(words), if inside { "embed" } else { "link" }, cut(&pose, self.texts.strict), turning(&pose));
+        format!("<w:drawing>{}</w:drawing>", holder(site.as_ref(), over(&pose, sides), self.pictures, "", &extent, &rest))
     }
 }
 
-/// What holds something drawn: among the words, or where it stands of its own, as far from words beside it as Word has it; `spaces`: the
-/// names that its tag declares.
-pub fn holder(site: Option<&Site>, nth: usize, spaces: &str, extent: &str, rest: &str) -> String {
+/// What is cut away of a picture, as a file says it: its sides in thousandths of a hundredth.
+fn cut(pose: &Pose, strict: bool) -> String {
+    if pose.cut == [0; 4] { return String::new(); }
+    let [above, right, below, left] = pose.cut.map(i32::from);
+    let sides: String = [("l", left), ("t", above), ("r", right), ("b", below)].into_iter().filter(|(_, side)| *side != 0).map(|(name, side)| if strict { format!(" {name}=\"{}%\"", crate::pose::tenths(side)) } else { format!(" {name}=\"{}\"", side * 100) }).collect();
+    format!("<a:srcRect{sides}/>")
+}
+fn turning(pose: &Pose) -> String { format!("{}{}", if pose.turn > 0 { format!(" rot=\"{}\"", u32::from(pose.turn) * 6000) } else { String::new() }, if pose.mirrored { " flipH=\"1\"" } else { "" }) }
+/// The room that one that is turned takes beside its sides.
+fn beside(pose: &Pose, sides: (f32, f32)) -> String {
+    if pose.turn == 0 { return String::new(); }
+    let more = over(pose, sides);
+    let [across, down] = [more.0, more.1].map(|more| (more.max(0.0) * EMUS + 0.5) as u32);
+    format!("<wp:effectExtent l=\"{across}\" t=\"{down}\" r=\"{across}\" b=\"{down}\"/>")
+}
+fn beyond(raw: &str, pose: &Pose) -> String {
+    let bare = match find(raw, "wp:effectExtent") { Some(found) => [&raw[..found.whole.start], &raw[found.whole.end..]].concat(), None => raw.into() };
+    match find(&bare, "wp:extent") { Some(found) => [&bare[..found.whole.end], &beside(pose, stated(raw)), &bare[found.whole.end..]].concat(), None => bare }
+}
+/// A picture that is cut, mirrored and turned otherwise, if it is said in the newer way.
+fn posed(raw: &str, pose: &Pose, strict: bool) -> Option<String> {
+    let bare = match find(raw, "a:srcRect") { Some(found) => [&raw[..found.whole.start], &raw[found.whole.end..]].concat(), None => raw.into() };
+    let at = find(&bare, "a:blip")?.whole.end;
+    let out = [&bare[..at], &cut(pose, strict), &bare[at..]].concat();
+    let shape = find(&out, "pic:spPr")?.whole;
+    let found = find(&out[shape.clone()], "a:xfrm")?.tag;
+    let tag = shape.start + found.start..shape.start + found.end;
+    let kept: String = first(&out[tag.clone()])?.attributes().filter(|(name, _)| !matches!(*name, b"rot" | b"flipH" | b"flipV")).map(|(name, value)| format!(" {}=\"{}\"", String::from_utf8_lossy(name), String::from_utf8_lossy(value))).collect();
+    Some(format!("{}<a:xfrm{kept}{}{}{}", &out[..tag.start], turning(pose), if out[tag.clone()].ends_with("/>") { "/>" } else { ">" }, &out[tag.end..]))
+}
+
+/// What holds something drawn: among the words, or where it stands of its own, as far from words beside it as Word has it; `more`: how far
+/// one that is turned goes over its sides; `spaces`: the names that its tag declares.
+pub fn holder(site: Option<&Site>, more: (f32, f32), nth: usize, spaces: &str, extent: &str, rest: &str) -> String {
     let Some(site) = site else { return format!("<wp:inline{spaces} distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">{extent}{rest}</wp:inline>") };
     // A tenth of a millimetre is 3600 of its units.
-    let far = |tenths: i16| format!("<wp:posOffset>{}</wp:posOffset>", i32::from(tenths) * 3600);
-    let across = match site.across { Across::Left => "<wp:align>left</wp:align>".into(), Across::Middle => "<wp:align>center</wp:align>".into(), Across::Right => "<wp:align>right</wp:align>".into(), Across::At(n) => far(n) };
-    let (of, down) = match site.down { Down::Lower(n) => ("paragraph", far(n)), Down::Sheet(n) => ("page", far(n)) };
+    let far = |tenths: i16, more: f32| format!("<wp:posOffset>{}</wp:posOffset>", i32::from(tenths) * 3600 + (more * EMUS) as i32);
+    let across = match site.across { Across::Left => "<wp:align>left</wp:align>".into(), Across::Middle => "<wp:align>center</wp:align>".into(), Across::Right => "<wp:align>right</wp:align>".into(), Across::At(n) => far(n, more.0) };
+    let (of, down) = match site.down { Down::Lower(n) => ("paragraph", far(n, more.1)), Down::Sheet(n) => ("page", far(n, more.1)) };
     let (wrap, behind, over) = match site.wrap { Wrap::Both => ("<wp:wrapSquare wrapText=\"bothSides\"/>", 0, 0), Wrap::Left => ("<wp:wrapSquare wrapText=\"left\"/>", 0, 0), Wrap::Right => ("<wp:wrapSquare wrapText=\"right\"/>", 0, 0), Wrap::Apart => ("<wp:wrapTopAndBottom/>", 0, 0), Wrap::Over => ("<wp:wrapNone/>", 0, 1), Wrap::Behind => ("<wp:wrapNone/>", 1, 1) };
     format!("<wp:anchor{spaces} distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"{}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"{over}\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\">{across}</wp:positionH><wp:positionV relativeFrom=\"{of}\">{down}</wp:positionV>{extent}{wrap}{rest}</wp:anchor>", 251_658_240 + nth)
 }
-/// Something drawn that stands otherwise, if it is said in the newer way.
-pub fn stood(raw: &str, site: Option<&Site>, nth: usize) -> Option<String> {
+/// Something drawn that stands otherwise, if it is said in the newer way; `pose`: how it is turned.
+pub fn stood(raw: &str, site: Option<&Site>, pose: &Pose, nth: usize) -> Option<String> {
     let old = find(raw, "wp:anchor").or_else(|| find(raw, "wp:inline"))?;
     let within = &raw[old.inside.clone()];
     let part = |name: &str| find(within, name).map(|found| &within[found.whole]);
     let spaces: String = first(&raw[old.tag.clone()])?.attributes().filter(|(name, _)| name.starts_with(b"xmlns")).map(|(name, value)| format!(" {}=\"{}\"", String::from_utf8_lossy(name), String::from_utf8_lossy(value))).collect();
     let extent = [part("wp:extent")?, part("wp:effectExtent").unwrap_or_default()].concat();
     let rest = [part("wp:docPr")?, part("wp:cNvGraphicFramePr").unwrap_or_default(), part("a:graphic")?].concat();
-    Some([&raw[..old.whole.start], &holder(site, nth, &spaces, &extent, &rest), &raw[old.whole.end..]].concat())
+    Some([&raw[..old.whole.start], &holder(site, over(pose, stated(raw)), nth, &spaces, &extent, &rest), &raw[old.whole.end..]].concat())
 }
 /// Something drawn with other words said of it.
 fn titled(raw: &str, words: &str, title: &str) -> Option<String> {
@@ -1347,14 +1388,14 @@ fn titled(raw: &str, words: &str, title: &str) -> Option<String> {
     out.push_str(if found.empty { "/>" } else { ">" });
     Some([&raw[..found.tag.start], &out, &raw[found.tag.end..]].concat())
 }
-/// Something drawn as wide as is said, in inches, and as high as it then is.
-fn sized(raw: &str, wide: f32) -> String {
+/// Something drawn as wide as is said, in inches, and as high, or as high as it then is.
+fn sized(raw: &str, wide: f32, tall: Option<f32>) -> String {
     if let Some((tag, style)) = styled(raw).filter(|_| !raw.contains("<wp:extent ")) {
         let (was, high) = sides(&style);
         if was <= 0.0 { return raw.into(); }
         let mut now: Vec<String> = style.split(';').filter(|one| !matches!(one.split(':').next().map(str::trim), Some("width" | "height" | "") | None)).map(String::from).collect();
         now.push(format!("width:{:.2}pt", wide * 72.0));
-        if high > 0.0 { now.push(format!("height:{:.2}pt", high * wide / was * 72.0)); }
+        if high > 0.0 { now.push(format!("height:{:.2}pt", tall.unwrap_or(high * wide / was) * 72.0)); }
         let Some(of) = first(&raw[tag.clone()]) else { return raw.into() };
         let mut out = format!("<{}", String::from_utf8_lossy(of.name));
         for (name, value) in of.attributes() { if name == b"style" { let _ = write!(out, " style=\"{}\"", escaped(&now.join(";"))); } else { let _ = write!(out, " {}=\"{}\"", String::from_utf8_lossy(name), String::from_utf8_lossy(value).replace('"', "&quot;")); } }
@@ -1363,6 +1404,7 @@ fn sized(raw: &str, wide: f32) -> String {
     }
     let Some((cx, cy)) = find(raw, "wp:extent").and_then(|found| first(&raw[found.tag]).and_then(|tag| Some((said(&tag, "cx")?.parse::<u64>().ok()?, said(&tag, "cy")?.parse::<u64>().ok()?)))).filter(|(cx, cy)| *cx > 0 && *cy > 0 && *cx < 1 << 40 && *cy < 1 << 40) else { return raw.into() };
     let to = ((wide * EMUS + 0.5) as u64).max(1);
+    let tall = tall.map_or(cy * to / cx, |tall| (tall * EMUS + 0.5) as u64).max(1);
     let old = [format!("cx=\"{cx}\" cy=\"{cy}\""), format!("cx='{cx}' cy='{cy}'")];
-    old.iter().fold(String::from(raw), |raw, old| raw.replace(old, &format!("cx=\"{to}\" cy=\"{}\"", (cy * to / cx).max(1))))
+    old.iter().fold(String::from(raw), |raw, old| raw.replace(old, &format!("cx=\"{to}\" cy=\"{tall}\"")))
 }

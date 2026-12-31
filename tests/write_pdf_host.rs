@@ -115,6 +115,8 @@ mod layers;
 mod packed;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]
@@ -682,6 +684,41 @@ fn pictures_are_as_they_were() {
     }
     assert_eq!(seen, all.len());
     assert!(pages > 2);
+}
+
+/// One that is stretched, cut, mirrored or turned is drawn so where it stands, and nothing of it is beside its room (000-APP-0386).
+#[test]
+fn pictures_are_drawn_as_they_are_posed() {
+    let four = [0xE01010u32, 0x10B010, 0x1010E0, 0xE0D010];
+    let file = png_of(2, 8, (40, 20), &[], &|x, y, c| (four[usize::from(x >= 20) + 2 * usize::from(y >= 10)] >> (16 - 8 * c) & 255) as usize);
+    let load = |_: &str, most: usize| Some(file[..file.len().min(most)].to_vec());
+    let own = pose::Pose::default();
+    let [red, green, blue, yellow] = four;
+    for (says, pose, seen) in [
+        ("stretch=300%", pose::Pose { high: 3000, ..own }, four), ("mirrored", pose::Pose { mirrored: true, ..own }, [green, red, yellow, blue]), ("turn=90deg", pose::Pose { turn: 900, ..own }, four), ("turn=33deg", pose::Pose { turn: 330, ..own }, four),
+        ("mirrored turn=200.5deg", pose::Pose { mirrored: true, turn: 2005, ..own }, [green, red, yellow, blue]), ("cut=50,0,0,0%", pose::Pose { cut: [500, 0, 0, 0], ..own }, [blue, yellow, blue, yellow]), ("cut=0,50,0,0% stretch=200% turn=315deg", pose::Pose { cut: [0, 500, 0, 0], high: 2000, turn: 3150, ..own }, [red, red, blue, blue]),
+        ("cut=0,0,-100,-100%", pose::Pose { cut: [0, 0, -1000, -1000], ..own }, [0xFF_FFFF, red, 0xFF_FFFF, 0xFF_FFFF]), ("cut=0,0,-100,-100% mirrored turn=270deg", pose::Pose { cut: [0, 0, -1000, -1000], mirrored: true, turn: 2700, ..own }, [green, 0xFF_FFFF, 0xFF_FFFF, 0xFF_FFFF]),
+    ] {
+        let (out, pages, left) = made(&files::read(format!("---\nwrite: 2\n---\n\n![A cat](q.png){{width=40% {says}}}\n").as_bytes()).unwrap().0, &load);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        assert_eq!(told.elements(), "Document\n P {A cat}\n");
+        let page = told.book.pages[0].clone();
+        let (wide, high) = page.size();
+        // Two dots are a point; it begins where the text does.
+        let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+        let (layer, lacking) = pdf::draw::page(&told.book.file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+        assert!(lacking.is_empty(), "{lacking:?}");
+        let sides = { let ((w, h), wide) = (pose.shown((40, 20)), 0.4 * 165.0 / 25.4 * 144.0); (wide, wide * h / w) };
+        let (w, h) = pose.around(sides);
+        let (x, y) = (25.0 / 25.4 * 144.0, 20.0 / 25.4 * 144.0);
+        let (sin, cos) = pose.sines();
+        let dot = |x: f32, y: f32| layer.pixels[y as usize * across as usize + x as usize] & 0xFF_FFFF;
+        let got = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)].map(|(a, b)| { let by = if pose.cut[2] < 0 { 0.125 } else { 0.0 }; let (a, b) = ((a - by) * sides.0, (b - by) * sides.1); dot(x + w / 2.0 + a * cos - b * sin, y + h / 2.0 + a * sin + b * cos) });
+        assert_eq!(got.map(|dot| format!("{dot:06x}")), seen.map(|dot| format!("{dot:06x}")), "{says}");
+        let beside = (0..across * down).filter(|at| layer.pixels[*at as usize] & 0xFF_FFFF != 0xFF_FFFF).map(|at| ((at % across) as f32, (at / across) as f32)).find(|(a, b)| *a < x - 1.5 || *b < y - 1.5 || *a > x + w + 1.5 || *b > y + h + 1.5);
+        assert_eq!(beside, None, "{says}: {w} by {h}");
+    }
 }
 
 /// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph

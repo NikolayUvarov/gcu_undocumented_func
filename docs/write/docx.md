@@ -49,6 +49,7 @@ The rules are those of `.odt` files:
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
 | a picture at a place of its own | `wp:anchor` with `wp:posOffset` from the `column`, and from the `paragraph` or the `page`; `wp:wrapSquare` with the side of the words, `wp:wrapTopAndBottom`, or `wp:wrapNone` with `behindDoc` |
+| a picture that is stretched, cut, mirrored or turned | `a:ext`, `a:srcRect`, `flipH` and `rot` of `a:xfrm`, and `wp:effectExtent` for the room a turned one takes beside its sides; the offsets are those of its sides before it is turned |
 | a text box | `wp:anchor` with a `wps:wsp`: a rectangle (`rect`, `roundRect`) with its `w:txbxContent`; one of the older kind (`v:shape` or `v:rect` with a `v:textbox`) is read too (below) |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |

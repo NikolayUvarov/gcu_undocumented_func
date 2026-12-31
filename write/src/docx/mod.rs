@@ -65,7 +65,7 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     parts::read(&mut document, texts.parts[0].clone(), &|id| texts.end(&leads, id));
     document.source.paper = document.paper;
     crate::sheets::held(&mut document);
-    document.widened(files, &|raw, paper| (reading::stated(raw), reading::site(raw, paper)));
+    document.widened(files, &|raw, paper, _| reading::shown(raw, paper));
     crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, paper, &texts.theme));
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());

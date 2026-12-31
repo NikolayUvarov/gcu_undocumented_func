@@ -8,6 +8,7 @@ use crate::site::{Across, Site, Wrap};
 use crate::headings::Gap;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{millimetres as tenths, numbers, Paper};
+use crate::pose::Pose;
 use crate::{refers, stops};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -52,10 +53,10 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The boxes that were written. */ boxed: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, /** And how many dots it has. */ sizes: Option<Sizes<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The boxes that were written. */ boxed: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), boxed: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, sizes: None, out: String::new(), notes: Vec::new(), boxed: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -94,20 +95,30 @@ impl<'a> Html<'a> {
 
     fn object(&mut self, id: Id) {
         match self.document.get(id) {
-            Some(Thing::Image { from, words, title: more, width, site }) => {
+            Some(Thing::Image { from, words, title: more, width, site, pose }) => {
+                let size = if *pose == Pose::default() { None } else { self.sizes.and_then(|sizes| sizes(from)) };
                 let mut style = if *width > 0 { format!("width:{width}%") } else { String::new() };
                 // With the room beside it that it has on the pages here.
                 if let Some(site) = site { style.push_str(&stood(site)); }
+                // How high it is for its width, and how it is cut and turned within a box of its own, if its file is there.
+                let mut around = None;
+                if let Some(size) = size {
+                    if pose.plain() {
+                        let (w, h) = pose.shown(size);
+                        style = format!("{}aspect-ratio:{}/{};{style}", if *width > 0 { String::new() } else { format!("width:{}px;", fine(w)) }, fine(w), fine(h));
+                    } else { around = Some(format!("<span style=\"{}{}\">", caged(pose, size, *width), site.map_or(String::new(), |site| stood(&site)))); style = laid(pose, size); }
+                } else if pose.cut != [0; 4] || pose.turn > 0 { leave(&mut self.left, "how pictures that are not there are cut and turned"); } else if pose.mirrored { style.push_str(";transform:scaleX(-1)"); }
                 // What a page cannot say of that is told beside it.
-                let told = site.filter(|site| !matches!(*site, Site::LEFT | Site::RIGHT)).map_or(String::new(), |site| format!(" {STANDS}=\"{}\"", attributes::pictured(0, Some(&site))));
-                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_start_matches(';')) };
+                let beside = site.filter(|site| !matches!(*site, Site::LEFT | Site::RIGHT) || *pose != Pose::default());
+                let told = if beside.is_some() || *pose != Pose::default() { format!(" {STANDS}=\"{}\"", attributes::pictured(if *pose == Pose::default() { 0 } else { *width }, beside.as_ref(), pose)) } else { String::new() };
+                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_matches(';')) };
                 // One that is in the document's file goes into the page.
                 let from = match within(&self.document.source, from) {
                     None => address(&self.leads.map_or_else(|| from.clone(), |leads| leads(from))),
                     Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
                     Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
                 };
-                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{style}{told} />", escaped(words), title(more)));
+                self.out.push_str(&format!("{}<img src=\"{from}\" alt=\"{}\"{}{style}{told} />{}", around.as_deref().unwrap_or(""), escaped(words), title(more), if around.is_some() { "</span>" } else { "" }));
             }
             Some(Thing::Note(_)) => {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
@@ -287,6 +298,8 @@ impl<'a> Html<'a> {
 
 /// Gives the address of a picture as it leads from the page.
 pub type Leads<'a> = &'a dyn Fn(&str) -> String;
+/// Tells how many dots a picture has.
+pub type Sizes<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 /// The longest page that is made with pictures in it.
 pub const LIMIT: usize = 64 << 20;
 
@@ -465,7 +478,7 @@ fn heads(document: &Document, contents: &Contents) -> BTreeMap<usize, String> {
 }
 
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
-pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
+pub fn page(document: &Document, name: &str, leads: Leads, sizes: Sizes) -> Page {
     let (mut document, led, mut lacks) = (clean(document), document.source.format != Format::Markdown, Left::new());
     if let Some(other) = crate::ends::without(&document, &mut lacks) { document = Cow::Owned(other); }
     if led {
@@ -488,7 +501,7 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let contents = Contents::new(document);
     // The title of a list of contents looks as a heading, and its lines stand close.
     let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner), block(&manner)) } else { String::new() };
-    let Page { mut text, mut left } = Html { leads: Some(leads), heads: heads(document, &contents), places: if refers::any(document) { refers::places(document) } else { BTreeMap::new() }, contents, ..Html::new(document, false) }.whole();
+    let Page { mut text, mut left } = Html { leads: Some(leads), sizes: Some(sizes), heads: heads(document, &contents), places: if refers::any(document) { refers::places(document) } else { BTreeMap::new() }, contents, ..Html::new(document, false) }.whole();
     left.append(&mut lacks);
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
@@ -501,6 +514,27 @@ fn beside(one: &Boxed) -> String {
     for said in walled(&one.walls) { style.push_str(&format!(";{said}")); }
     style.push_str(&stood(&one.site));
     format!("<aside {BOX}=\"{}\" {STANDS}=\"{}\" style=\"{style}\">\n", escaped(&one.name), attributes::boxing(one))
+}
+
+// A number with two places behind its point at most.
+fn fine(n: f32) -> String { let text = format!("{n:.2}"); String::from(text.trim_end_matches('0').trim_end_matches('.')) }
+// The room of a picture that is cut and turned: as wide as all of it then is.
+fn caged(pose: &Pose, size: (u32, u32), width: u8) -> String {
+    let own = pose.shown(size);
+    let (wide, high) = pose.around(own);
+    let across = if width > 0 { format!("{}%", fine(f32::from(width) * wide / own.0)) } else { format!("{}px;max-width:100%", fine(wide)) };
+    format!("display:inline-block;position:relative;width:{across};aspect-ratio:{}/{}", fine(wide), fine(high))
+}
+// All of the picture in that room: the middle of what is seen of it is in the middle there, and it is turned around that.
+fn laid(pose: &Pose, size: (u32, u32)) -> String {
+    let (own, left) = (pose.shown(size), pose.left());
+    let (room, whole) = (pose.around(own), (own.0 / left.0, own.1 / left.1));
+    let cut = pose.cut.map(|side| f32::from(side) / 10.0);
+    let middle = (cut[3] + left.0 * 50.0, cut[0] + left.1 * 50.0);
+    let mut out = format!("position:absolute;max-width:none;width:{}%;height:{}%;left:{}%;top:{}%;transform-origin:{}% {}%", fine(100.0 * whole.0 / room.0), fine(100.0 * whole.1 / room.1), fine(50.0 - middle.0 * whole.0 / room.0), fine(50.0 - middle.1 * whole.1 / room.1), fine(middle.0), fine(middle.1));
+    if pose.turn > 0 || pose.mirrored { out.push_str(&format!(";transform:{}{}", if pose.turn > 0 { format!("rotate({}deg)", tenths(pose.turn)) } else { String::new() }, if pose.mirrored { " scaleX(-1)" } else { "" })); }
+    if cut.iter().any(|side| *side > 0.0) { out.push_str(&format!(";clip-path:inset({})", cut.map(|side| format!("{}%", fine(side.max(0.0)))).join(" "))); }
+    out
 }
 
 // Where a picture stands, as a page can say it: at the side it is nearer to with the words beside it, or by itself between them. How far down

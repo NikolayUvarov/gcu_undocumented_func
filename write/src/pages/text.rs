@@ -11,6 +11,7 @@ use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room
 use mind::faces::{Fonts, Set, Shape, Way};
 use mind::picture;
 use mind::shape::mark;
+use crate::pose::Pose;
 use crate::site::{Down, Site, Wrap};
 
 /// A line whose spaces would grow by more than so many times their width is not spread.
@@ -36,7 +37,7 @@ pub struct Dress { pub way: Way, /** How far a line goes up and down for it. */ 
 /// of the words: then `x` and `y` are that, from where the first line begins and from its top on; `fixed`: `y` is from the sheet's upper
 /// edge on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, pub thing: Id, pub site: Option<Site>, pub x: i32, pub y: i32, pub fixed: bool, /** Where the text it is measured from begins, from where the first line does, and how wide that is. */ pub text: [i32; 2], /** The words of a head or a foot leave no room for one that is so high. */ pub loose: bool }
+pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, /** How wide and how high it is itself: one that is turned takes more room. */ pub own: [i32; 2], pub thing: Id, pub site: Option<Site>, pub x: i32, pub y: i32, pub fixed: bool, /** Where the text it is measured from begins, from where the first line does, and how wide that is. */ pub text: [i32; 2], /** The words of a head or a foot leave no room for one that is so high. */ pub loose: bool }
 impl Shown {
     pub fn aside(&self) -> bool { self.site.is_some() }
     /// The words leave room for it.
@@ -133,15 +134,15 @@ impl Text {
             let mut dress = text.changed(set, look.change, text.dress_of(look));
             let at = range.start as u32;
             match set.document.get(look.object) {
-                Some(Thing::Image { from, words, width, site, .. }) => match (set.size)(from).filter(|&(w, h)| w > 0 && h > 0) {
-                    Some(own) => text.picture(own, *width, *site, look.object, at, set, if site.is_some() && loose { room.max(set.sheet.width) } else { room }),
+                Some(Thing::Image { from, words, width, site, pose, .. }) => match (set.size)(from).filter(|&(w, h)| w > 0 && h > 0) {
+                    Some(own) => text.picture(own, (*width, pose), *site, look.object, at, set, if site.is_some() && loose { room.max(set.sheet.width) } else { room }),
                     None => { text.push(if words.is_empty() { from } else { words }, at); if look.change == 0 { dress.ink = BAR; } }
                 },
                 // How high it is its words tell.
                 Some(Thing::Box(one)) => if !small && set.boxes.get(&look.object).is_some_and(|called| (called.paragraph, called.at) == (nth, range.start)) {
                     text.hole(at);
                     let wide = long(one.wide.into()).min(if loose { room.max(set.sheet.width) } else { room });
-                    text.pictures.push(Shown { at: text.chars.len(), wide, high: 0, thing: look.object, site: Some(one.site), x: 0, y: 0, fixed: false, text: [0; 2], loose: false });
+                    text.pictures.push(Shown { at: text.chars.len(), wide, high: 0, own: [wide, 0], thing: look.object, site: Some(one.site), x: 0, y: 0, fixed: false, text: [0; 2], loose: false });
                     text.chars.push(OBJECT);
                     text.at.push(at);
                 },
@@ -262,23 +263,31 @@ impl Text {
 
     // A picture has 96 dots an inch, unless the document says how much of the text's width it takes.
     #[allow(clippy::too_many_arguments)]
-    fn picture(&mut self, (w, h): (u32, u32), width: u8, site: Option<Site>, thing: Id, at: u32, set: &Setting, room: i32) {
-        let own = (w as i64 * POINT as i64 * 3 / 4, h as i64 * POINT as i64 * 3 / 4);
+    fn picture(&mut self, (w, h): (u32, u32), (width, pose): (u8, &Pose), site: Option<Site>, thing: Id, at: u32, set: &Setting, room: i32) {
+        let own = if *pose == Pose::default() { (w as i64 * POINT as i64 * 3 / 4, h as i64 * POINT as i64 * 3 / 4) } else { let (w, h) = pose.shown((w, h)); ((w * POINT as f32 * 0.75) as i64, (h * POINT as f32 * 0.75) as i64) };
         let own = if width > 0 { let wide = set.sheet.wide() as i64 * width as i64 / 100; (wide, own.1 * wide / own.0.max(1)) } else if site.is_some() { let wide = own.0.min(set.sheet.wide() as i64); (wide, own.1 * wide / own.0.max(1)) } else { own };
+        let around = if pose.turn == 0 { own } else { let (wide, high) = pose.around((own.0 as f32, own.1 as f32)); (wide as i64, high as i64) };
         // It is no higher than a page with a line of text on it, or than the sheet if the words leave no room for it.
         let most = self.most(set);
         // In a foot, whose top is where its lines leave it, one with a place on the sheet has that place and the words theirs.
         let foot = crate::ends::of(&set.document.paragraphs[self.paragraph]).is_some_and(|end| end.foot);
-        let loose = self.end && site.is_some_and(|site| site.wrap.takes() && (own.1 > most as i64 || foot && matches!(site.down, Down::Sheet(_))));
+        let loose = self.end && site.is_some_and(|site| site.wrap.takes() && (around.1 > most as i64 || foot && matches!(site.down, Down::Sheet(_))));
         let most = if loose || site.is_some_and(|site| !site.wrap.takes()) { set.sheet.height } else { most };
-        let (wide, high) = picture::shrunk((own.0.max(1) as usize, own.1.max(1) as usize), (room.max(1) as usize, most as usize));
+        let (wide, high) = picture::shrunk((around.0.max(1) as usize, around.1.max(1) as usize), (room.max(1) as usize, most as usize));
         let (wide, high) = (wide as i32, high as i32);
+        let own = if pose.turn == 0 { [wide, high] } else { [own.0, own.1].map(|side| (side * wide as i64 / around.0.max(1)).max(1) as i32) };
         // Those that words stand beside have a page together, others stand among the words.
         let site = site.filter(|site| !self.fixed && (loose || !site.wrap.takes() || self.pictures.iter().filter(|other| other.takes()).map(|other| other.high + BELOW).sum::<i32>() + high <= most));
         self.hole(at);
-        self.pictures.push(Shown { at: self.chars.len(), wide, high, thing, site, x: 0, y: 0, fixed: false, text: [0; 2], loose });
+        self.pictures.push(Shown { at: self.chars.len(), wide, high, own, thing, site, x: 0, y: 0, fixed: false, text: [0; 2], loose });
         self.chars.push(OBJECT);
         self.at.push(at);
+        // A row is not parted beside one: where a cell's others are too high for it, it stands among the words as well.
+        let within = set.document.paragraphs[self.paragraph].within.iter().any(|frame| matches!(frame, Frame::Cell(_)));
+        let hung = |one: &Shown| one.takes() && matches!(set.document.get(one.thing), Some(Thing::Image { .. }));
+        let beside = self.pictures.iter().filter(|one| hung(one)).map(|one| one.high + BELOW).sum::<i32>();
+        let among = self.pictures.iter().filter(|one| one.site.is_none()).map(|one| one.high).max().unwrap_or(0);
+        if within && beside > 0 && beside + among > most { for one in self.pictures.iter_mut().filter(|one| hung(one)) { one.site = None; } }
     }
 
     fn most(&self, set: &Setting) -> i32 { (if self.end { margins::most(&set.sheet) } else { set.high() } - (2 * self.style.size as i32 * PIXEL).max(self.style.up + self.style.down)).max(POINT) }

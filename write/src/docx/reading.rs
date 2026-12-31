@@ -18,6 +18,8 @@ use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
 use crate::paper::Paper;
 use crate::pictures::Wide;
+use crate::pictures::Said;
+use crate::pose::{thousandths, turned, Pose};
 use crate::site::{falls, inches, lies, Across, At, Down, From, Site, Wrap};
 use crate::walls::Known;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1178,16 +1180,48 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
     // A title alone is the words of a picture.
     if words.is_empty() { core::mem::swap(&mut words, &mut title); }
     let clean = |text: String| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-    from.filter(|from| pictures == 1 && !from.is_empty()).map(|from| Thing::Image { from, words: clean(words), title: clean(title), width: 0, site: None })
+    from.filter(|from| pictures == 1 && !from.is_empty()).map(|from| Thing::Image { from, words: clean(words), title: clean(title), width: 0, site: None, pose: Pose::default() })
 }
 
-/// How wide something drawn says it is.
-pub fn stated(raw: &str) -> Option<Wide> {
-    let extent = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cx")?.parse::<u64>().ok()).map(|cx| cx as f32 / EMUS);
-    extent.or_else(|| Some(sides(&styled(raw)?.1).0)).filter(|wide| *wide > 0.0).map(Wide::Of)
+/// What something drawn says of itself.
+pub fn shown(raw: &str, paper: &Paper) -> Said {
+    let (sides, pose) = (stated(raw), posed(raw));
+    Said { wide: Some(sides.0).filter(|wide| *wide > 0.0).map(Wide::Of), sides, site: site(raw, paper, &pose), pose }
 }
-/// Where something drawn stands; none: it is one of the words.
-pub fn site(raw: &str, paper: &Paper) -> Option<Site> {
+/// How wide and how high it says it is, in inches, before it is turned.
+pub fn stated(raw: &str) -> (f32, f32) {
+    let extent = find(raw, "wp:extent").and_then(|found| { let tag = first(&raw[found.tag])?; let side = |name: &str| said(&tag, name)?.parse::<u64>().ok().map(|side| side as f32 / EMUS); Some((side("cx")?, side("cy").unwrap_or(0.0))) });
+    extent.or_else(|| Some(sides(&styled(raw)?.1))).unwrap_or_default()
+}
+/// How a picture is cut, mirrored and turned; how high it is for its width its dots tell.
+pub fn posed(raw: &str) -> Pose {
+    let mut pose = Pose::default();
+    let on = |value: Option<&str>| matches!(value, Some("1" | "true" | "on"));
+    let (mut mirrored, mut turn) = ([false; 2], 0.0);
+    let cut = |sides: [Option<f32>; 4]| Pose { cut: sides.map(|side| side.map_or(0, thousandths)), ..Pose::default() }.sound().map_or([0; 4], |pose| pose.cut);
+    if let Some(shape) = find(raw, "pic:spPr").map(|found| &raw[found.whole]) {
+        if let Some(tag) = find(shape, "a:xfrm").and_then(|found| first(&shape[found.tag])) {
+            (mirrored, turn) = ([on(said(&tag, "flipH")), on(said(&tag, "flipV"))], said(&tag, "rot").and_then(|turn| turn.parse::<f32>().ok()).unwrap_or(0.0) / 60_000.0);
+        }
+        // Thousandths of a hundredth, or hundredths with their sign.
+        if let Some(tag) = find(raw, "a:srcRect").and_then(|found| first(&raw[found.tag])) {
+            pose.cut = cut(["t", "r", "b", "l"].map(|side| { let side = said(&tag, side)?.trim(); match side.strip_suffix('%') { Some(part) => part.parse::<f32>().ok().map(|part| part / 100.0), None => side.parse::<f32>().ok().map(|part| part / 100_000.0) } }));
+        }
+    } else if let Some((_, style)) = styled(raw) {
+        // The older way: `45`, or the 65536th parts of a degree, `2949120fd`; what is cut in such parts of a side.
+        turn = told(&style, "rotation").and_then(|turn| match turn.strip_suffix("fd") { Some(parts) => parts.trim().parse::<f32>().ok().map(|parts| parts / 65_536.0), None => turn.parse().ok() }).unwrap_or(0.0);
+        if let Some(flip) = told(&style, "flip") { mirrored = [flip.contains('x'), flip.contains('y')]; }
+        if let Some(tag) = find(raw, "v:imagedata").and_then(|found| first(&raw[found.tag])) {
+            pose.cut = cut(["croptop", "cropright", "cropbottom", "cropleft"].map(|side| { let side = said(&tag, side)?.trim(); match side.strip_suffix('f') { Some(parts) => parts.parse::<f32>().ok().map(|parts| parts / 65_536.0), None => side.parse().ok() } }));
+        }
+    }
+    // One whose upper side is below is mirrored too, and turned half around.
+    Pose { mirrored: mirrored[0] != mirrored[1], turn: turned(turn + if mirrored[1] { 180.0 } else { 0.0 }), ..pose }
+}
+/// How far what is turned goes over its sides, at the left and above; less than 0: it stays within them.
+pub fn over(pose: &Pose, sides: (f32, f32)) -> (f32, f32) { let around = pose.around(sides); ((around.0 - sides.0) / 2.0, (around.1 - sides.1) / 2.0) }
+/// Where something drawn stands; none: it is one of the words. `pose`: how it is turned: its place is that of all of it.
+pub fn site(raw: &str, paper: &Paper, pose: &Pose) -> Option<Site> {
     let part = |name: &str| find(raw, name).map(|found| &raw[found.whole]);
     let says = |raw: &str, name: &str| first(raw).map(|tag| owned(&tag, name)).unwrap_or_default();
     let true_ = |value: Option<&str>| matches!(value, Some("1" | "true" | "on"));
@@ -1195,21 +1229,22 @@ pub fn site(raw: &str, paper: &Paper) -> Option<Site> {
         let tag = first(&raw[anchor.tag.clone()])?;
         let extent = first(part("wp:extent")?);
         let [wide, high] = ["cx", "cy"].map(|side| extent.as_ref().and_then(|tag| said(tag, side)?.parse::<u64>().ok()).map_or(0.0, |side| side as f32 / EMUS));
+        let (more, (wide, high)) = (over(pose, (wide, high)), pose.around((wide, high)));
         // Where it is told in hundredths too, the length stands in a place of its own after that.
-        let at = |name: &str| {
+        let at = |name: &str, more: f32| {
             let (mut rest, mut told) = (raw, None);
             while let Some(found) = find(rest, name) {
                 let place = &rest[found.whole.clone()];
                 let inside = |name: &str| find(place, name).map(|found| String::from(place[found.inside].trim()));
-                let at = match (inside("wp:align"), inside("wp:posOffset")) { (Some(side), _) => Some(match side.as_str() { "center" => At::Middle, "right" | "outside" | "bottom" => At::Last, _ => At::First }), (_, Some(at)) => Some(At::Of(at.parse::<i64>().unwrap_or(0) as f32 / EMUS)), _ => None };
+                let at = match (inside("wp:align"), inside("wp:posOffset")) { (Some(side), _) => Some(match side.as_str() { "center" => At::Middle, "right" | "outside" | "bottom" => At::Last, _ => At::First }), (_, Some(at)) => Some(At::Of(at.parse::<i64>().unwrap_or(0) as f32 / EMUS - more)), _ => None };
                 told = Some((says(place, "relativeFrom"), at.unwrap_or(At::First)));
                 if at.is_some() { break; }
                 rest = &rest[found.whole.end..];
             }
             told
         };
-        let across = at("wp:positionH").map_or(Across::Left, |(of, at)| lies(match of.as_str() { "page" => From::Sheet, "leftMargin" | "insideMargin" => From::Before, "rightMargin" | "outsideMargin" => From::After, _ => From::Text }, at, wide, paper));
-        let down = at("wp:positionV").map_or(Down::default(), |(of, at)| falls(match of.as_str() { "page" => Some(From::Sheet), "margin" => None, "topMargin" | "insideMargin" => Some(From::Before), "bottomMargin" | "outsideMargin" => Some(From::After), _ => Some(From::Text) }, at, high, paper));
+        let across = at("wp:positionH", more.0).map_or(Across::Left, |(of, at)| lies(match of.as_str() { "page" => From::Sheet, "leftMargin" | "insideMargin" => From::Before, "rightMargin" | "outsideMargin" => From::After, _ => From::Text }, at, wide, paper));
+        let down = at("wp:positionV", more.1).map_or(Down::default(), |(of, at)| falls(match of.as_str() { "page" => Some(From::Sheet), "margin" => None, "topMargin" | "insideMargin" => Some(From::Before), "bottomMargin" | "outsideMargin" => Some(From::After), _ => Some(From::Text) }, at, high, paper));
         let wrap = match ["wp:wrapSquare", "wp:wrapTight", "wp:wrapThrough"].iter().find_map(|name| part(name)) {
             Some(wrap) => sided(&says(wrap, "wrapText"), across, wide, paper),
             None if find(raw, "wp:wrapTopAndBottom").is_some() => Wrap::Apart,
@@ -1219,10 +1254,10 @@ pub fn site(raw: &str, paper: &Paper) -> Option<Site> {
         return Site { across, down, wrap }.sound();
     }
     let style = styled(raw).map(|(_, style)| style).filter(|style| told(style, "position") == Some("absolute"))?;
-    let (wide, high) = sides(&style);
-    let at = |side: &str, margin: &str| match told(&style, side) { Some("left" | "inside" | "top") => At::First, Some("center") => At::Middle, Some("right" | "outside" | "bottom") => At::Last, _ => At::Of(told(&style, margin).map_or(0.0, length)) };
-    let across = lies(match told(&style, "mso-position-horizontal-relative") { Some("page") => From::Sheet, Some("left-margin-area" | "inner-margin-area") => From::Before, Some("right-margin-area" | "outer-margin-area") => From::After, _ => From::Text }, at("mso-position-horizontal", "margin-left"), wide, paper);
-    let down = falls(match told(&style, "mso-position-vertical-relative") { Some("page") => Some(From::Sheet), Some("margin") => None, Some("top-margin-area" | "inner-margin-area") => Some(From::Before), Some("bottom-margin-area" | "outer-margin-area") => Some(From::After), _ => Some(From::Text) }, at("mso-position-vertical", "margin-top"), high, paper);
+    let (more, (wide, high)) = (over(pose, sides(&style)), pose.around(sides(&style)));
+    let at = |side: &str, margin: &str, more: f32| match told(&style, side) { Some("left" | "inside" | "top") => At::First, Some("center") => At::Middle, Some("right" | "outside" | "bottom") => At::Last, _ => At::Of(told(&style, margin).map_or(0.0, length) - more) };
+    let across = lies(match told(&style, "mso-position-horizontal-relative") { Some("page") => From::Sheet, Some("left-margin-area" | "inner-margin-area") => From::Before, Some("right-margin-area" | "outer-margin-area") => From::After, _ => From::Text }, at("mso-position-horizontal", "margin-left", more.0), wide, paper);
+    let down = falls(match told(&style, "mso-position-vertical-relative") { Some("page") => Some(From::Sheet), Some("margin") => None, Some("top-margin-area" | "inner-margin-area") => Some(From::Before), Some("bottom-margin-area" | "outer-margin-area") => Some(From::After), _ => Some(From::Text) }, at("mso-position-vertical", "margin-top", more.1), high, paper);
     let wrap = part("w10:wrap").and_then(first);
     let wrap = match wrap.as_ref().and_then(|wrap| said(wrap, "type")) {
         Some("square" | "tight" | "through") => sided(wrap.as_ref().and_then(|wrap| said(wrap, "side")).unwrap_or(""), across, wide, paper),

@@ -27,13 +27,14 @@ use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BO
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{close, foretold, led, single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::site::{self, Across, Down, Site, Wrap};
 use crate::stops::{self, Lead, Side, Stop, Stops};
 use crate::styles::{allowed, points, sort, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
 use crate::tables::guessed;
 use crate::usual;
-use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
+use crate::pictures::{Heads, Load, Pictures, Shows, Sizes, ROOMLESS};
 use crate::walls::{self, Walls};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -1343,13 +1344,14 @@ impl<'a> Writer<'a> {
         format!("<draw:frame{}>{between}<draw:text-box{}>", written(&frame), written(&body))
     }
 
-    /// `width`: hundredths of the text's; 0: its own; `site`: where it stands.
-    fn picture(&mut self, id: Id, image: &Thing, (width, site): (u8, Option<Site>), raw: Option<&str>) {
+    /// `width`: hundredths of the text's; 0: its own; `site`: where it stands; `pose`: how it is shown.
+    fn picture(&mut self, id: Id, image: &Thing, (width, site, pose): Shows, raw: Option<&str>) {
         let Thing::Image { from, words, title, .. } = image else { return };
         let homed = raw.and_then(|raw| homed(raw, &|name| self.foreign(name)));
         let raw = homed.as_deref().or(raw);
         let (mut own, mut same) = (Attributes::new(), false);
-        let stands = raw.and_then(|raw| reading::site(raw, self.styles, &self.sizes.was(id, raw)));
+        let known = self.sizes.own(from);
+        let (part, stands, was) = raw.map(|raw| reading::drawn(raw, self.styles, &self.sizes.was(id, raw), known).shows(self.sizes.paper.text(), known)).unwrap_or_default();
         // The picture itself may be the one that was there.
         let mut inside = String::new();
         if let Some(raw) = raw {
@@ -1357,8 +1359,8 @@ impl<'a> Writer<'a> {
             if let Some(tag) = frame { own = told(raw[tag.tag.clone()].trim_start_matches("<draw:frame").trim_end_matches('>')); }
             if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
                 if matches!(&old, Thing::Image { from: old, .. } if old == from) {
-                    same = self.sizes.part(reading::stated(raw), from, stands.as_ref()) == width && !(width > 0 && self.sizes.turned(id, raw));
-                    if same && stands == site && old == *image { self.out.push_str(raw); return; }
+                    same = part == width && !(width > 0 && self.sizes.turned(id, raw)) && (was.cut, was.high) == (pose.cut, pose.high);
+                    if same && stands == site && was == pose && old == *image { self.out.push_str(raw); return; }
                     inside.push_str(&raw[found.whole]);
                 }
             }
@@ -1368,10 +1370,18 @@ impl<'a> Writer<'a> {
             let _ = write!(inside, "<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>", escaped(&placed(from, self.has)));
         }
         if own.is_empty() { own.push(("text:anchor-type".into(), "as-char".into())); }
-        if stands != site {
-            same = false;
+        let turns = was.turn != pose.turn || pose.turn > 0 && (!same || stands != site);
+        // What is cut away is told in lengths of that picture.
+        let dressed = (was.cut, was.mirrored) != (pose.cut, pose.mirrored) || was.turn == 0 && pose.turn > 0 || pose.cut != [0; 4] && !same;
+        if stands != site || dressed || turns && site.is_some() {
+            same &= stands == site;
             let mut parts = value(&own, "draw:style-name").map_or_else(Parts::default, |name| self.styles.parts(Family::Frame, name));
-            stood(&mut own, &mut parts.block, site.as_ref());
+            if stands != site || turns && site.is_some() { stood(&mut own, &mut parts.block, site.as_ref()); }
+            if dressed {
+                put(&mut parts.block, "style:mirror", if pose.mirrored { "horizontal" } else { "none" });
+                let side = |nth: usize, of: f32| format!("{:.4}in", f32::from(pose.cut[nth]) / 1000.0 * of);
+                if let Some(own) = known { put(&mut parts.block, "fo:clip", &format!("rect({}, {}, {}, {})", side(0, own.inches.1), side(1, own.inches.0), side(2, own.inches.1), side(3, own.inches.0))); }
+            }
             let name = self.make(Family::Frame, parts);
             put(&mut own, "draw:style-name", &name);
         }
@@ -1379,19 +1389,37 @@ impl<'a> Writer<'a> {
             drop(&mut own, &["style:rel-width", "style:rel-height"]);
             // As the file has its sides, if it has them.
             let sides = (value(&own, "svg:width").map_or(0.0, inches), value(&own, "svg:height").map_or(0.0, inches));
-            let high = |wide: f32| if sides.0 > 0.0 && sides.1 > 0.0 { Some(wide * sides.1 / sides.0) } else { self.sizes.high(from, wide) };
+            let high = |wide: f32| if sides.0 > 0.0 && sides.1 > 0.0 && (was.cut, was.high) == (pose.cut, pose.high) { Some(wide * sides.1 / sides.0) } else { self.sizes.high(from, wide, &pose) };
             // Without a size LibreOffice shows it as a small square.
-            if let Some((wide, high)) = self.sizes.wide(from, width).and_then(|wide| Some((wide, high(wide)?))) {
+            if let Some((wide, high)) = self.sizes.wide(from, width, &pose).and_then(|wide| Some((wide, high(wide)?))) {
                 put(&mut own, "svg:width", &format!("{wide:.4}in"));
                 put(&mut own, "svg:height", &format!("{:.4}in", high.max(0.01)));
             }
             // Only among words it is a part of the text's width: elsewhere one of the sheet's.
-            if width > 0 && value(&own, "text:anchor-type") == Some("as-char") { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
+            if width > 0 && pose.turn == 0 && value(&own, "text:anchor-type") == Some("as-char") { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
         }
+        if turns { turned(&mut own, &pose, site.as_ref()); }
         let _ = write!(self.out, "<draw:frame{}>{inside}", written(&own));
         if !title.is_empty() { let _ = write!(self.out, "<svg:title>{}</svg:title>", escaped(title)); }
         if !title.is_empty() || !words.is_empty() { let _ = write!(self.out, "<svg:desc>{}</svg:desc>", escaped(words)); }
         self.out.push_str("</draw:frame>");
+    }
+}
+
+/// A frame says how it is turned: around its own corner, and then where that is.
+fn turned(own: &mut Attributes, pose: &Pose, site: Option<&Site>) {
+    let sides = (value(own, "svg:width").map_or(0.0, inches), value(own, "svg:height").map_or(0.0, inches));
+    drop(own, &["draw:transform", "svg:x", "svg:y"]);
+    let (corner, far) = (pose.corner(sides), |tenths: i16| site::inches(tenths));
+    // Among the words it stands on their line.
+    let (x, y) = match site { None => (0.0, -pose.around(sides).1), Some(site) => (if let Across::At(n) = site.across { far(n) } else { 0.0 }, match site.down { Down::Lower(n) | Down::Sheet(n) => far(n) }) };
+    if pose.turn > 0 {
+        // Its width is no part of the text's, which would be that of all of it.
+        drop(own, &["style:rel-width", "style:rel-height"]);
+        put(own, "draw:transform", &format!("rotate ({:.6}) translate ({:.4}in {:.4}in)", -f32::from(pose.turn) / 1800.0 * core::f32::consts::PI, x + corner.0, y + corner.1));
+    } else if let Some(site) = site {
+        if matches!(site.across, Across::At(_)) { put(own, "svg:x", &format!("{x:.4}in")); }
+        if !matches!(site.down, Down::Lower(0)) { put(own, "svg:y", &format!("{y:.4}in")); }
     }
 }
 

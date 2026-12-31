@@ -14196,6 +14196,121 @@ def write_site_check(args):
     print("PASS: a picture in write stands so far from the left and so far down as its dialog says (Shift+F8), with the words at both its sides, over them or behind them; the mouse carries it; .docx and .odt files keep its place at the same dots, a web page and a PDF file show it (000-APP-0381)", flush=True)
 
 
+def write_pose_check(args):
+    """000-APP-0386: a picture in `write` is made higher, mirrored and turned by the dialog of the menu "Insert", and cut; the mouse
+    stretches it by the middle of its lower side. `.docx` and `.odt` files keep it at the same dots, a web page and a PDF file show it."""
+    if not raw_tools():
+        print("SKIP: write's check of turned pictures needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    # An inch by half an inch, each quarter of a colour of its own.
+    red, green, blue, yellow = quarters = (b"\xe0\x10\x10", b"\x10\xb0\x10", b"\x10\x10\xe0", b"\xe0\xd0\x10")
+    lines = [b"\0" + one * 48 + other * 48 for one, other in ((red, green), (blue, yellow))]
+    four = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 48, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress(lines[0] * 24 + lines[1] * 24)) + piece(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-pose-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"![quarters](q.png) Some words.\n\nAfter.\n", "data/q.png": four})
+        left, right, down, copy, over = b"\x1b[D", b"\x1b[C", b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The box of the picture's dots, how many of each colour there are, and the colours in the middles of the box's quarters.
+        def shown():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            dots = [(x, y) for y, row in enumerate(rows) for x, dot in enumerate(row) if dot in quarters]
+            assert dots, "the picture is on the page"
+            (first, last), (top, bottom) = ((min(side), max(side)) for side in zip(*dots))
+            wide, high = last - first + 1, bottom - top + 1
+            return (first, top, wide, high), [sum(row.count(one) for row in rows) for one in quarters], [rows[top + high * y // 4][first + wide * x // 4] for y in (1, 3) for x in (1, 3)]
+        # The last one of the menu "Insert": its height, what is cut away, its turn, and whether it is mirrored.
+        def dialog(answers, wanted):
+            keys(b"\x1b[20~" + right * 2 + down * 17 + b"\r", "DIALOG=FORM")
+            return keys(b"\t".join(b"\x7f" * 20 + one for one in answers[:3]) + b"\t" + answers[3] + b"\r", wanted)
+        near = lambda one, wanted, by=1: all(abs(a - b) <= by for a, b in zip(one, wanted))
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            box, counts, colours = shown()
+            assert near(box[2:], (96, 48)) and colours == list(quarters), f"as its file has it: {box}, {colours}"
+            # Taken by a press, the middle of its lower side pulls it down by as much as it is high; its width stays.
+            x, y = 250 + box[0] + box[2] // 2, 60 + box[1]
+            since = len(vm.log)
+            seen.click(x, y + 20)
+            vm.logged("SELECTED=", since, timeout=20)
+            vm.tablet_at(x, y + box[3])
+            time.sleep(.2)
+            since = len(vm.log)
+            hold(True)
+            time.sleep(.2)
+            vm.tablet_at(x, y + 2 * box[3])
+            vm.logged("% high", since, timeout=20)
+            hold(False)
+            vm.logged("UNDO=1/0", since, timeout=20)
+            keys(left, "picture q.png")
+            pulled, counts, colours = shown()
+            assert near(pulled, (*box[:3], 2 * box[3]), 2) and near(counts, [48 * 48] * 4, 120) and colours == list(quarters), f"pulled down: {pulled}, {counts}, {colours}; it was {box}"
+            keys(b"\x15", "UNDO=0/1")
+            # Half as high again, its left at its right, and turned by a quarter as a clock's hand goes: its lower left is above at the left.
+            dialog((b"150", b"0", b"90", b" "), "picture q.png, 150% high, mirrored, turned by 90")
+            turned, counts, colours = shown()
+            vm.keep("write-pose", vm.screenshot())
+            assert near(turned[2:], (72, 96)) and near(counts, [36 * 48] * 4, 90) and colours == [yellow, green, blue, red], f"mirrored and turned: {turned}, {counts}, {colours}"
+            # Its left half alone, slanted: the box is as large as its corners need, and two colours are left.
+            dialog((b"100", b"0, 50, 0, 0", b"30", b" "), "picture q.png, cut, turned by 30")
+            slanted, counts, _ = shown()
+            assert near(slanted[2:], (48 * 1.3661, 48 * 1.3661), 3) and near(counts, (48 * 24, 0, 48 * 24, 0), 160), f"half of it, slanted: {slanted}, {counts}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40), "VIEW=PAGES ")
+                again, same, _ = shown()
+                assert near(again, slanted) and near(same, counts, 60), f"in the .{kind} file: {again}, {same}; it was {slanted}, {counts}"
+                # Another look goes into the same file, and is there when it is opened again.
+                dialog((b"150", b"0", b"90", b" "), "150% high, mirrored, turned by 90")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40)
+                again, _, colours = shown()
+                assert near(again, turned) and colours == [yellow, green, blue, red], f"in the .{kind} file: {again}, {colours}; it was {turned}"
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-pose.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\n![quarters](q.png){cut=0,50,0,0% turn=30deg} Some words"), text
+        for kind in ("docx", "odt"):
+            assert re.search(rb"\n!\[quarters\]\([^)]*\)\{stretch=150% mirrored turn=90deg\} Some words", raw(f"{kind}.md")), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert "transform:rotate(30deg)" in page and "clip-path:inset(0% 50% 0% 0%)" in page and 'data-write="cut=0,50,0,0% turn=30deg"' in page, page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        assert '<a:srcRect r="50000"/>' in document and '<a:xfrm rot="1800000">' in document, document
+        assert 'fo:clip="rect(' in content and 'draw:transform="rotate (-0.523' in content, content
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert "<a:srcRect" not in document and '<a:xfrm rot="5400000" flipH="1">' in document, document
+        assert 'style:mirror="horizontal"' in content and 'draw:transform="rotate (-1.5707' in content, content
+    print("PASS: a picture in write is stretched by the middle of its side with the mouse, and made higher, cut, mirrored and turned by the menu; .docx and .odt files keep it at the same dots, a web page and a PDF file show it so", flush=True)
+
+
 def write_box_check(args):
     """000-APP-0383: a box with words of its own in `write`: put in by the menu, as its dialog says, and typed in; on the page it
     stands so far from the left and so far down, with its ground, its line and the paragraph's words at both its sides. A press in it
@@ -40452,6 +40567,7 @@ def main():
             write_frames_check(args)
             write_aside_check(args)
             write_site_check(args)
+            write_pose_check(args)
             write_box_check(args)
             write_sheets_check(args)
             write_ruler_check(args)

@@ -118,6 +118,8 @@ mod sheeted;
 mod close_there;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]
@@ -646,7 +648,7 @@ fn a_large_one() {
 
 /// A document without what is told beside its text: how large pictures are, and where they and boxes stand.
 fn undrawn(mut document: Document) -> Document {
-    for thing in &mut document.things { if let Thing::Image { width, site, .. } = thing { (*width, *site) = (0, None); } }
+    for thing in &mut document.things { if let Thing::Image { width, site, pose, .. } = thing { (*width, *site, *pose) = Default::default(); } }
     unboxed(document)
 }
 
@@ -905,8 +907,10 @@ fn turned() {
     let mut document = match path.rsplit('.').next().unwrap() { "docx" => opened(&bytes).unwrap(), "odt" => odt::read(&bytes).unwrap(), _ => blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap() };
     if std::env::var("MIND_ANEW").is_ok() { for paragraph in &mut document.paragraphs { paragraph.origin = None; } }
     let to = std::env::var("MIND_TO").unwrap();
-    if to.ends_with(".odt") { return std::fs::write(to, odt::write(&document, None, NONE, NOWHERE).unwrap().bytes).unwrap(); }
-    let written = made(&document);
+    // The pictures it names are beside it.
+    let beside = |name: &str, most: usize| std::fs::read(std::path::Path::new(&path).parent()?.join(name)).ok().filter(|bytes| bytes.len() <= most);
+    if to.ends_with(".odt") { return std::fs::write(to, odt::write(&document, None, &beside, NOWHERE).unwrap().bytes).unwrap(); }
+    let written = docx::write(&document, None, &beside, NOWHERE).unwrap();
     println!("left {:?}\nlost {:?}", written.left, written.lost);
     if written.lost.is_some() {
         let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), undrawn(docx::read(&written.bytes).unwrap()));

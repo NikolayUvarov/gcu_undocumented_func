@@ -6,6 +6,7 @@ use crate::boxes::Boxed;
 use crate::office::xml::{children, find, first, inside, past};
 use crate::office::colour;
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::site::Site;
 use crate::walls::{Drawn, Ground, High, Stand, Stroke, Walls, ABOVE, BELOW, HIGH, LEFT, NONE, RIGHT, THICKEST, WIDEST};
 use alloc::collections::BTreeMap;
@@ -188,7 +189,7 @@ fn hollow(raw: &str) -> Option<String> { words(raw).map(|at| [&raw[..at.start], 
 pub fn look(raw: &str, paper: &Paper, theme: &Theme) -> Boxed {
     let Some(raw) = &hollow(raw) else { return Boxed::usual() };
     let own = match find(raw, "wps:wsp") { Some(found) => newer(raw, &raw[found.inside], theme), None => older(raw) };
-    Boxed { site: site(raw, paper).unwrap_or(Site::LEFT), ..own }.sound()
+    Boxed { site: site(raw, paper, &Pose::default()).unwrap_or(Site::LEFT), ..own }.sound()
 }
 fn newer(raw: &str, shape: &str, theme: &Theme) -> Boxed {
     let parts = children(shape);
@@ -263,7 +264,7 @@ pub fn written(raw: Option<&str>, own: &Boxed, high: u16, nth: usize, paper: &Pa
 fn new(own: &Boxed, sides: [u32; 2], nth: usize) -> String {
     let [cx, cy] = sides;
     let rest = format!("<wp:docPr id=\"{0}\" name=\"Text Box {0}\"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri=\"{SHAPES}\">{1}</a:graphicData></a:graphic>", 9000 + nth, shape("", None, own, sides));
-    format!("<mc:AlternateContent xmlns:mc=\"{MIXED}\" xmlns:wps=\"{SHAPES}\"><mc:Choice Requires=\"wps\"><w:drawing>{}</w:drawing></mc:Choice></mc:AlternateContent>", holder(Some(&own.site), nth, "", &format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"), &rest))
+    format!("<mc:AlternateContent xmlns:mc=\"{MIXED}\" xmlns:wps=\"{SHAPES}\"><mc:Choice Requires=\"wps\"><w:drawing>{}</w:drawing></mc:Choice></mc:AlternateContent>", holder(Some(&own.site), (0.0, 0.0), nth, "", &format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"), &rest))
 }
 // The file's own one where it says something else now.
 fn changed(raw: &str, was: &Boxed, own: &Boxed, sides: [u32; 2], nth: usize) -> Option<String> {
@@ -272,7 +273,7 @@ fn changed(raw: &str, was: &Boxed, own: &Boxed, sides: [u32; 2], nth: usize) -> 
     if (was.site, was.wide, was.walls.high) == (own.site, own.wide, own.walls.high) { return Some(out); }
     let extent = find(&out, "wp:extent")?.whole;
     let out = format!("{}<wp:extent cx=\"{}\" cy=\"{}\"/>{}", &out[..extent.start], sides[0], sides[1], &out[extent.end..]);
-    stood(&out, Some(&own.site), nth)
+    stood(&out, Some(&own.site), &Pose::default(), nth)
 }
 // A shape with a sign for its words. `was`: how it was; what of that is so now stays as it is said.
 fn shape(raw: &str, was: Option<&Boxed>, own: &Boxed, [cx, cy]: [u32; 2]) -> String {

@@ -103,6 +103,8 @@ mod packed;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]
@@ -127,7 +129,7 @@ use random::*;
 
 fn read(page: &str) -> Document { web::read(page).unwrap() }
 fn body(document: &Document) -> String { let body = Html::new(document, false).body(); if body.lines().count() == 1 && body.ends_with(">&nbsp;</p>\n") { String::new() } else { body } }
-fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into()).text }
+fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into(), &|_| None).text }
 
 /// Takes paragraphs away; one that is all of an item or a cell becomes an empty one.
 fn goes(all: &mut Vec<Paragraph>, which: impl Fn(&Paragraph) -> bool) {
@@ -526,11 +528,17 @@ fn files_are_read() {
     println!("{count} read, {wrong} wrong");
 }
 
-/// What a page of a file is read as.
+/// What a page of a file is read as; a page made of a Markdown text goes into the file MIND_TO.
 #[test]
 #[ignore]
 fn turned() {
-    let bytes = std::fs::read(std::env::var("MIND_FILE").expect("MIND_FILE names a page")).unwrap();
+    let path = std::env::var("MIND_FILE").expect("MIND_FILE names a page");
+    let bytes = std::fs::read(&path).unwrap();
+    if path.ends_with(".md") {
+        let document = blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap();
+        let size = |from: &str| crate::pictures::size(&std::fs::read(std::path::Path::new(&path).parent()?.join(from)).ok()?);
+        return std::fs::write(std::env::var("MIND_TO").unwrap(), hypertext::page(&document, "a", &|from| from.into(), &size).text).unwrap();
+    }
     let document = read(&web::text(&bytes).0);
     println!("{}\n\n{}\n{:?} {:?}", all(&document).join("\n"), text(&document), document.source.beside, document.source.album.keys());
     if !containers::sound(&document) { println!("NOT SOUND"); }

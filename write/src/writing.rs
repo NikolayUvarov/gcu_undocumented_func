@@ -10,6 +10,7 @@ use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
 use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::stops;
 use crate::styles::{allowed, Says};
 use crate::walls::{Told, Walls};
@@ -546,10 +547,10 @@ impl<'a> Emit<'a> {
     fn object(&mut self, id: Id) {
         let cell = self.place == Place::Cell;
         let text = match self.of.get(id) {
-            Some(Thing::Image { from, words, title: more, width, site }) => {
+            Some(Thing::Image { from, words, title: more, width, site, pose }) => {
                 let mut inner = Emit { of: self.of, place: self.place, way: WAYS[0], out: String::new(), opened: None, closed: None, signs: Vec::new(), brackets: 1, picture: false, tags: Vec::new() };
                 inner.words(words, Look::default(), true, true);
-                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || site.is_some() { format!("{{{}}}", attributes::pictured(*width, site.as_ref())) } else { String::new() })
+                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || site.is_some() || *pose != Pose::default() { format!("{{{}}}", attributes::pictured(*width, site.as_ref(), pose)) } else { String::new() })
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
             Some(Thing::Box(one)) => format!("[^{}]{{{}}}", one.name, attributes::boxing(one)),

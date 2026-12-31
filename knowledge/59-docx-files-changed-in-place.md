@@ -289,7 +289,15 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
     The part for older programs (`mc:Fallback`) of 87 shapes that say no other line has another, darker colour there (`243F60` for the same), so it does not tell which of them Word shows.
   - **An older shape** (`v:shape`) has a `v:shapetype` before it with a `v:stroke` of its own. That one says how lines are joined, and nothing of the line's kind.
   - **Room above a box's first paragraph** that is automatic (`w:beforeAutospacing`) is left out by LibreOffice (1004). `write` keeps it.
-- **Other sides than their dots have:** 35 of 229 pictures with more than 8 dots a side, in 19 files. 9 files have pictures that are cut (`a:srcRect`), 10 have turned ones.
+- **Stretched, cut, mirrored and turned pictures** (2026-12-31, [000-APP-0386](../issues-done/000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done)), of 291 pictures (`pic:pic`) in the texts of 1959 files whose parts could be read:
+  - 54 in 27 files have other sides than their dots give, by more than 1 % and a dot; 46 of them, in 25 files, by more than 5 %.
+  - 12 in 10 files are cut (`a:srcRect`). The numbers are 100 000ths of a side; they may have a part behind a point (`4912.16291820521`), and less than 0 is room around the picture (0065, 1175).
+  - 10 in 10 files are turned (`rot` of `a:xfrm`, 60 000ths of a degree, clockwise), by 10.7° to 320.3°. 2 are mirrored (`flipH`: 0777, 1763).
+  - Of 242 pictures of the older kind (VML) 3 are cut, 1 is turned, none is mirrored.
+- **The sides of a turned picture:** `wp:extent` and `a:ext` are both those before it is turned, in all of these files. `wp:effectExtent` is how far the corners go beyond them, half of the difference on each side, and 0 where the turned one is narrower. `wp:posOffset` is of the sides before it is turned:
+  LibreOffice 24.2.7.2 has the middle of the turned picture where the middle of these is (1739, 1483).
+- **One in the line of words** gets the room of its corners from LibreOffice, no more.
+- **Nine of the turned pictures beside LibreOffice's,** from the PDF files of both: as large within 2.2 pt, and at the same place within 2.3 pt. Two that stand in the line of words (0641, 1740) begin 12 and 36 pt farther to the left in `write`. A picture wider than the text (1030: 441.9 pt in 425.2) `write` makes as wide as the text.
 - **PNG pictures with interlaced rows:** 15 in 13 files. `write` does not decode them yet.
 
 ## Pandoc

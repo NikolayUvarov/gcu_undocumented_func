@@ -4,6 +4,7 @@
 use crate::boxes::{Boxed, WIDE};
 use crate::editing::Around;
 use crate::paper::{millimetres, number, numbers};
+use crate::pose::{tenths, Pose};
 use crate::screen::COLOURS;
 use crate::site::{Across, Down, Site, FAR, WRAPS};
 use crate::tables::{Edges, Walling, Whose};
@@ -133,6 +134,27 @@ pub fn stood(form: &Form, from: usize, among: bool) -> Result<Option<Site>, &'st
     let across = match form.picked(from) + usize::from(!among) { 0 => return Ok(None), 1 => Across::Left, 2 => Across::Right, 3 => Across::Middle, _ => Across::At(far(1).ok_or("how far from the left is a number of millimetres")?) };
     let low = far(2).ok_or("how far down is a number of millimetres")?;
     Ok(Site { across, down: if form.picked(from + 3) == 1 { Down::Sheet(low) } else { Down::Lower(low) }, wrap: WRAPS[form.picked(from + 4).min(WRAPS.len() - 1)].1 }.sound())
+}
+
+/// How a picture is shown, as is asked (000-APP-0386).
+pub fn posing(own: &Pose) -> Form {
+    Form::new("Picture: cut, turned").note(String::from("Its width and its place: Shift+F8"))
+        .text("Its height in % of what its width gives:", &tenths(own.high.into()))
+        .text("Cut away above, right, below, left, in %:", &if own.cut == [0; 4] { String::from("0") } else { own.cut.map(|side| tenths(side.into())).join(", ") })
+        .text("Turned as a clock's hand goes, in degrees:", &tenths(own.turn.into()))
+        .tick("Mirrored: its left is at the right", own.mirrored)
+}
+/// What was answered of it.
+pub fn posed(form: &Form) -> Result<Pose, &'static str> {
+    let number = |typed: &str| crate::attributes::tenths(&typed.trim().replace(',', "."));
+    let high = match form.typed(0).trim().trim_end_matches('%').trim_end() { "" => Some(1000), typed => number(typed) };
+    let high = high.and_then(|high| u16::try_from(high).ok()).filter(|high| Pose { high: *high, ..Pose::default() }.sound().is_some()).ok_or("the height is 1 to 6000 %")?;
+    // Between numbers with points or without parts a comma stands, or room.
+    let cut: Option<Vec<i16>> = form.typed(1).split([',', ' ', '%', ';']).filter(|one| !one.is_empty()).map(|one| number(one)?.try_into().ok()).collect();
+    let cut = match cut.as_deref() { Some([]) => Some([0; 4]), Some(&[all]) => Some([all; 4]), Some(&[above, beside]) => Some([above, beside, above, beside]), Some(&[above, right, below, left]) => Some([above, right, below, left]), _ => None };
+    let cut = cut.filter(|cut| Pose { cut: *cut, ..Pose::default() }.sound().is_some()).ok_or("one, two or four numbers, that leave 1 % of it")?;
+    let turn = match form.typed(2).trim().trim_end_matches('°').trim_end() { "" => Some(0), typed => number(typed) }.ok_or("the turn is a number of degrees")?;
+    Ok(Pose { cut, high, mirrored: form.ticked(3), turn: turn.rem_euclid(3600) as u16 })
 }
 
 /// What is asked of a box.

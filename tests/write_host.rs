@@ -95,6 +95,8 @@ mod acts;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]
@@ -312,7 +314,7 @@ fn what_was_not_changed_stays_byte_for_byte() {
 #[test]
 fn a_page_brings_no_programs() {
     let document = read("# A <script>alert(1)</script> & co\n\n<script>bad()</script>\n\n[go](javascript:bad()) [well](JaVa\u{200B}Script:x) ![p](\"onerror=x) `<i>`\n");
-    let page = hypertext::page(&document, "file.md", &|from| from.into()).text;
+    let page = hypertext::page(&document, "file.md", &|from| from.into(), &|_| None).text;
     assert!(page.contains("<title>A alert(1) &amp; co</title>"), "{page}");
     assert!(!page.contains("<script") && !page.contains("javascript:") && page.contains("<a href=\"\">go</a>") && page.contains("src=\"%22onerror=x\"") && page.contains("&lt;i&gt;"), "{page}");
 }
@@ -515,7 +517,7 @@ fn looks_are_put_on_and_off() {
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
     turns("One ¦x", |e| e.set_link("http://a.b", ""), "One <http://a.b>¦x");
-    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, site: None }), "One ![A](a.png){width=50%}¦x");
+    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, site: None, pose: Default::default() }), "One ![A](a.png){width=50%}¦x");
     turns("One¦ x\n\ny", |e| { e.note()?; types(e, "Said.") }, "One[^1] x\n\ny\n\n[^1]: Said.¦");
     turns("One[^1] x\n\ny[^1]¦\n\n‹z\n\n[^1]: Said.", |e| { let end = e.end(); e.go(end, true); e.erase(true, false) }, "One x\n\ny\n\n¦");
     turns("One[^1]¦ x\n\n[^1]: Said.", |e| { assert!(e.follow_note()); types(e, "a")?; assert!(e.follow_note()); types(e, "b") }, "One[^1]b¦ x\n\n[^1]: aSaid.");
@@ -763,7 +765,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
         document.source = Source::default();
         let written = writing::write(&document);
-        let page = hypertext::page(&document, "a", &|from| from.into()).text;
+        let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
         // One paragraph changed in the middle of the file.
         let mut document = blocks::read(text).unwrap();
         let middle = document.paragraphs.len() / 2;

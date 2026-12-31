@@ -234,6 +234,11 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   512 KiB of a picture tell its size; if they do not, it has its width in hundredths.
 - **A picture whose width is not changed** keeps its frame as the file has it. Another width changes both sides, in the relation they
   have in the file, and leaves the rest of the frame.
+- **Stretched, cut, mirrored and turned** (000-APP-0386): both sides count, and what is cut, mirrored and turned as well. A height within half a hundredth of what the width gives, or within a dot of it, is its own.
+  - In an `.odt` file these are `svg:height`, `fo:clip`, `style:mirror` and `draw:transform`. `fo:clip` has lengths of the picture's own size, which its file tells: its dots by the dots an inch that a PNG (`pHYs`) or a JPEG (JFIF) says, else 96. A `skewX` is not looked at.
+  - In a `.docx` file they are `a:ext`, `a:srcRect`, and `flipH`, `flipV` and `rot` of `a:xfrm`; in a shape of the older kind `croptop` and its like, `flip` and `rotation`.
+  - Upside down is mirrored and turned by 180°.
+  - Another height, cut or turn is written into the frame that is there, and the rest of it stays: its outline, its line, its name.
 - **Where it stands** (258-APP-0371, 000-APP-0381) is what the file says of a picture that is not in the line: so far across from the text, its margins or the sheet, or by a word (`left`, `center`, `right`), and so far down from the paragraph, the line, the margins or the sheet. Here it becomes a
   distance from the text's left edge and one from the paragraph or the sheet's upper edge ([pages.md](pages.md), section 4). At 0 from the text's left edge it is at the left; where it ends at the right one, at the right.
   - What is around it: `parallel`, `dynamic`, `biggest`, `wrapSquare`, `wrapTight`, `wrapThrough` and `w10:wrap` of the older kind put the words beside its box, not along its outline; `left`, `right` and `largest` at one side; `none` and `wrapTopAndBottom` at none. `run-through` and `wrapNone` are over the words, or behind them with
@@ -243,7 +248,7 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   - Its width in an `.odt` file is in inches alone: `style:rel-width` of a frame that is not in the line is not of the text's width.
 - **When the paper becomes another one** (258-APP-0354) it keeps its part of the text's width, so it grows or shrinks with the text. One that
   says no width stays as large as its dots make it. Word and LibreOffice leave its size as it is.
-- **In a file of the other kind** it has the same part of the text's width. A picture that was cropped or stretched is whole there, in its own proportions.
+- **In a file of the other kind** it has the same part of the text's width. It is cut, stretched, mirrored and turned there too.
 - **A photo whose camera was held otherwise** is decoded, turned and packed again (JPEG, quality 95): LibreOffice does not look at
   that note of a camera in a document.
 - **What stays an address:** a picture on the net, one that is not found, one of more than 32 MiB, or one that would make the file

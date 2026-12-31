@@ -9,6 +9,7 @@ use crate::doc::*;
 use crate::site::{Site, WIDEST};
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, walls, Attributes};
+use crate::pose::Pose;
 use crate::hypertext::{harmless, standing, HEAD, NUMBER, ON, REFER, STANDS, BOX};
 use crate::office;
 use crate::pictures::{self, Wide};
@@ -798,16 +799,22 @@ impl<'a> Walk<'a> {
         } else { match self.address(&value(raw)) { Some(from) => from, None => return } };
         // A script puts it there again for those without scripts.
         if let (Some(current), true) = (&self.current, self.open.iter().any(|open| open.name.as_str() == "noscript")) { if let Some(Thing::Image { from: last, .. }) = current.rich.runs.last().and_then(|run| self.document.get(run.look.object)) { if *last == from { return; } } }
-        let wide = wide.as_deref().and_then(|wide| { let wide = wide.trim(); let number: f32 = wide.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%').trim().parse().ok()?; let of = |inches: f32| Some(Wide::Of(inches)).filter(|_| inches > 0.0); match wide.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ' ' | '+')) { "%" => Some(Wide::Part(number.clamp(1.0, if self.exact { WIDEST.into() } else { 100.0 }) as u8)), "" | "px" => of(number / 96.0), "in" => of(number), "cm" => of(number / 2.54), "mm" => of(number / 25.4), "pt" => of(number / 72.0), "em" | "rem" => of(number / 6.0), _ => None } });
+        let length = |wide: &str| { let wide = wide.trim(); let number: f32 = wide.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%').trim().parse().ok()?; let of = |inches: f32| Some(Wide::Of(inches)).filter(|_| inches > 0.0); match wide.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ' ' | '+')) { "%" => Some(Wide::Part(number.clamp(1.0, if self.exact { WIDEST.into() } else { 100.0 }) as u8)), "" | "px" => of(number / 96.0), "in" => of(number), "cm" => of(number / 2.54), "mm" => of(number / 25.4), "pt" => of(number / 72.0), "em" | "rem" => of(number / 6.0), _ => None } };
+        let (wide, high) = (wide.as_deref().and_then(length), high.as_deref().and_then(length));
         let title = tag.get("title").map(words_of).unwrap_or_default();
         // Beside the words, as its style says it, a page of old, or a name that many pages have for that.
         let align = css::declared(style.as_bytes()).filter(|(own, _)| own.eq_ignore_ascii_case(b"float")).last().map(|(_, value)| String::from_utf8_lossy(value).trim().to_lowercase()).or_else(|| tag.get("align").map(|side| side.trim().to_lowercase()));
         let site = match align.as_deref() { Some("left") => Some(Site::LEFT), Some("right") => Some(Site::RIGHT), Some(_) => None, None if tag.is("class", &["alignleft", "float-left", "pull-left"]) => Some(Site::LEFT), None if tag.is("class", &["alignright", "float-right", "pull-right"]) => Some(Site::RIGHT), None => None };
         // One of our own says all of it.
-        let own = tag.get(STANDS).filter(|_| self.exact).and_then(|words| crate::attributes::read(&alloc::format!("{{{words}}}"))).and_then(|(said, _)| said.site.site(said.align)).flatten();
-        let site = own.or(site);
-        self.object(Thing::Image { from, words, title, width: if let Some(Wide::Part(part)) = wide { part } else { 0 }, site });
-        if let Some(Wide::Of(inches)) = wide { let id = self.document.things.len() as Id; self.document.originals.insert(id, alloc::format!("{inches}")); }
+        let own = tag.get(STANDS).filter(|_| self.exact).and_then(|words| crate::attributes::read(&alloc::format!("{{{words}}}"))).map(|(said, _)| said).unwrap_or_default();
+        let stands = own.site.site(own.align).flatten();
+        if own.pose != Pose::default() { return self.object(Thing::Image { from, words, title, width: own.width, site: stands, pose: own.pose }); }
+        let site = stands.or(site);
+        self.object(Thing::Image { from, words, title, width: if let Some(Wide::Part(part)) = wide { part } else { 0 }, site, pose: Pose::default() });
+        // As wide as it is high, where only that is said.
+        let high = if let Some(Wide::Of(high)) = high { high } else { 0.0 };
+        let wide = match wide { Some(Wide::Of(wide)) => wide, Some(_) => return, None => 0.0 };
+        if wide > 0.0 || high > 0.0 { let id = self.document.things.len() as Id; self.document.originals.insert(id, alloc::format!("{wide} {high}")); }
     }
 
     // A picture that the page has within it: which of them it is.
