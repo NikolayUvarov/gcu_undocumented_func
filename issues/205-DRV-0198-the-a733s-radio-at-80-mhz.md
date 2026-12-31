@@ -19,7 +19,7 @@ The facts are from a reading of the vendor's GPL driver (`orangepi-xunlong/linux
 
 ## Acceptance criteria
 
-- [x] Host tests: the window, its wrap at 4096, a gap given up in time, a late and a repeated frame, a record too long to hold, no free slot, 20000 frames over a lossy air (`aic8800/src/reorder.rs`); the same through the radio, with the association's end (`aic8800/src/radio/tests.rs`); the capabilities byte by byte against the vendor's (`tests/aic8800_proto_host.rs`).
+- [x] Host tests: the window, its wrap at 4096, a gap given up in time, a late and a repeated frame, a record too long to hold, no free slot, 20000 frames over a lossy air, 300000 with numbers a sender should not give (`aic8800/src/reorder.rs`); the same through the radio, with the association's end (`aic8800/src/radio/tests.rs`); the capabilities byte by byte against the vendor's (`tests/aic8800_proto_host.rs`).
 - [ ] The board over 5 GHz: the width in SM_CONNECT_IND, `netbench` down and up before and after, how many frames waited or were given up; the same network at 2.4 GHz joins as before.
 
 ## Related

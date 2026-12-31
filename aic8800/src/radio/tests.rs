@@ -942,3 +942,53 @@ fn the_chip_is_not_read_while_what_waits_for_its_turn_would_find_no_room() {
     }
     assert_eq!((got, r.received().1), (363, 0));
 }
+
+#[test]
+fn whatever_the_air_brings_is_read_within_its_record() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+    let whole = [rx(OWN, AP, AP, [8, 0], &[5; 300], true), aggregate(AP, &[subframe(OWN, OTHER, [8, 0], &[1; 61]), subframe([0xFF; 6], AP, [8, 6], &[2; 28]), subframe(OWN, AP, [8, 0], &[3; 700])].concat())];
+    let (mut frames, mut refused) = (0u32, 0u32);
+    for n in 0..200_000u32 {
+        let mut record = whole[n as usize % 2].clone();
+        for _ in 0..next() % 6 {
+            // The headers twice as often as the rest.
+            let at = if next() % 3 > 0 { next() as usize % 130 } else { next() as usize % record.len() };
+            record[at] = if next() % 2 == 0 { next() as u8 } else { record[at] ^ 1 << (next() % 8) };
+        }
+        if next() % 4 == 0 { record.truncate(next() as usize % (record.len() + 1)); }
+        // Half the cut ones name the length they have.
+        if next() % 2 == 0 && record.len() > bus::RX_HW_HEADER { let left = (record.len() - bus::RX_HW_HEADER) as u16; record[..2].copy_from_slice(&left.to_le_bytes()); }
+        match data::receive(&record) {
+            Ok(got) => {
+                let (mut bytes, range) = (0, record.as_ptr_range());
+                for f in got {
+                    assert!(f.payload.is_empty() || range.contains(&f.payload.as_ptr()) && f.payload.as_ptr_range().end <= range.end);
+                    bytes += f.payload.len();
+                    frames += 1;
+                }
+                assert!(bytes + bus::RX_HW_HEADER <= record.len(), "no byte is given twice");
+            }
+            Err(_) => refused += 1,
+        }
+        r.st.take(Record::Data(&record));
+        if n % 16 == 0 { assert!(received(&mut r).iter().all(|f| (data::FRAME_MIN..=data::FRAME_MAX).contains(&f.len()))); }
+    }
+    assert!(frames > 100_000 && refused > 1_000, "{frames} frames, {refused} refused");
+    assert!(r.linked());
+}
+
+#[test]
+fn a_fragment_is_not_taken_for_a_frame() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let whole = rx(OWN, AP, AP, [8, 0], &[1; 60], true);
+    let (mut first, mut last) = (whole.clone(), whole.clone());
+    first[bus::RX_HW_HEADER + 1] |= 4;
+    last[bus::RX_HW_HEADER + 22] |= 1;
+    fw.borrow_mut().queue(vec![first, last, whole]);
+    while r.pump().unwrap() {}
+    assert_eq!(received(&mut r).len(), 1);
+}

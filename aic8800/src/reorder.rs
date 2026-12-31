@@ -255,4 +255,28 @@ mod tests {
         assert!(back <= b.r.counts.late, "{back} steps back, {:?}", b.r.counts);
         assert!(b.r.counts.waited > 1000 && b.r.counts.twice > 100);
     }
+
+    #[test]
+    fn numbers_as_an_ill_minded_sender_gives_them_lose_no_record_and_hold_no_more_than_the_store() {
+        let mut b = Bench::new();
+        let mut seed = 0x1357_9BDFu32;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        let (mut taken, mut up, mut number) = (0usize, 0usize, 0u16);
+        for _ in 0..300_000 {
+            // Near the last one, across half of all numbers, or anywhere.
+            number = match next() % 8 { 0 => next() as u16, 1 => number.wrapping_add(2048), 2 => number.wrapping_sub(next() as u16 % 70), _ => number.wrapping_add(next() as u16 % 5) };
+            let length = if next() % 64 == 0 { SLOT + 1 } else { 60 + next() as usize % (SLOT - 59) };
+            b.take_of(next() as u8, number, length);
+            taken += 1;
+            if next() % 50 == 0 { let up = &mut b.up; b.r.close(next() as u8, &mut |r| up.push(u16::from_le_bytes([r[0], r[1]]))); }
+            b.now += next() as u64 % 4_000_000;
+            b.due();
+            up += b.up().len();
+            assert!(b.r.bytes() <= BYTES && b.r.left(b.now).is_none_or(|ns| ns <= GAP_NS));
+            assert_eq!(b.r.used.count_ones() as usize, b.r.tids.iter().map(|t| t.held).sum::<usize>());
+            assert_eq!(taken, up + b.r.used.count_ones() as usize + b.r.counts.twice as usize);
+        }
+        for tid in 0..TIDS as u8 { let up = &mut b.up; b.r.close(tid, &mut |r| up.push(u16::from_le_bytes([r[0], r[1]]))); }
+        assert_eq!((b.r.bytes(), b.r.used, taken), (0, 0, up + b.up().len() + b.r.counts.twice as usize));
+    }
 }
