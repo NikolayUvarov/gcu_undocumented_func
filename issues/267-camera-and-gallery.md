@@ -68,7 +68,6 @@
 - **Left of the gallery:**
   - copying to another disk (the program has only the directory of the pictures), opening with another program;
   - a trackpad's pinch;
-  - the next picture decoded ahead;
   - tiles and buttons of a size for a finger on a phone's screen.
 - **Step 2 is done** ([267-APP-0282](../issues-done/267-APP-0282-camera-takes-photos-and-videos.done), 2026-12-24): `camera` without a file is an application with photo and video modes, a shutter, a timer, JPEG photos with EXIF and videos with the microphone's sound, each with a `.json` beside it, on the synthetic source. `gallery` finds its photos in the QEMU check. The microphone's sound, a part of step 5, came with it.
 - **Step 3 is done** ([267-APP-0283](../issues-done/267-APP-0283-gallery-plays-videos.done), 2026-12-24): `gallery` lists and plays Motion JPEG videos in AVI with their sound, those of `camera` and `record` and of other writers.
@@ -77,6 +76,7 @@
 - **Files are read in a worker** ([267-APP-0336](../issues-done/267-APP-0336-gallery-reads-files-in-a-worker.done), 2026-12-25): pictures and videos are decoded by a copy of `gallery` that has the bytes of one file and nothing else, and the next picture is shown while one is read.
 - **Several pictures at once, and folders** ([267-APP-0395](../issues-done/267-APP-0395-several-pictures-at-once-in-gallery.done), 2026-12-31): marked by a key, the right button or a press, they go into the trash, back, away for good or into a folder together.
 - **A turn given by hand is kept** ([267-APP-0396](../issues-done/267-APP-0396-turns-given-by-hand-kept-in-gallery.done), 2026-12-31), of a picture and of a video, for the next time and wherever `gallery` puts the file; the file stays as it was.
+- **The next picture is read ahead** ([267-APP-0397](../issues-done/267-APP-0397-the-next-picture-read-ahead-in-gallery.done), 2026-12-31), and no key waits for a large file.
 - **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
