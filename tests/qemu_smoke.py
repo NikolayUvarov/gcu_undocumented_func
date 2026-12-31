@@ -10621,6 +10621,7 @@ def cameras_suite(args):
             closed = [int(n) for n in re.findall(r"\[VIDEO\] PID \d+ CLOSED AFTER (\d+) FRAMES", log)]
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
+            followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
             segmented = camera_segments_check(vm) if sound else None
@@ -10636,6 +10637,7 @@ def cameras_suite(args):
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          f"; {followed} (205-DRV-0166)"
           + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
              f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
@@ -10661,6 +10663,47 @@ def cameras_modes_check(vm):
     # A size none of the modes has: the pattern draws it, and `opened` names no mode.
     require(vm.command("videostub 1 1 256x192 10", timeout=30).replace("\r", ""), 'VIDEO STUB: OPENED CAMERA 1 "test pattern 2" 256X192 AT 10/S: MODE 65535, SYNTHETIC 256X192 AT 10/S\n')
     return ", ".join(frames)
+
+
+def cameras_follow_check(vm):
+    """205-DRV-0166 (video.wit 1.3): a second program reads the stream another owns. Nobody's stream is not followed; beside
+    an owner of 25 s one follower reads 4 s of the same pattern and stops; three more follow, a fourth is refused, and
+    each is told when the owner closes. The owner keeps its rate. Returns what the summary says."""
+    require(vm.command("videostub follow 0 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 0: NotOpen")
+    require(vm.command("videostub follow 2 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 2: NotFound")
+    vm.service_logs("video_gw")  # what came before
+    owner = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 0 25 &"))
+    assert owner, vm.log[-1500:]
+    log = ""
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {owner[1]} OPENED test pattern 320x240 AT 10/S" in log:
+            break
+        time.sleep(.25)
+    require(log, f"PID {owner[1]} OPENED test pattern 320x240 AT 10/S")
+    said = vm.command("videostub follow 0 4", timeout=30).replace("\r", "")
+    require(said, "VIDEO STUB: FOLLOWS CAMERA 0: 320X240 AT 10/S, MODE 1")
+    read = re.search(r"VIDEO STUB: CAMERA 0: (\d+) FRAMES IN \d+ MS, SEQUENCE (\d+)\.\.(\d+), FIRST AFTER \d+ MS, THE LONGEST READ \d+ MS, 320X240, THE COUNTER 0 AHEAD\n", said)
+    assert read and int(read[1]) >= 34 and int(read[2]) > 1 and int(read[3]) - int(read[2]) + 1 - int(read[1]) <= 3, said
+    require(said, "VIDEO STUB: STOPPED FOLLOWING: Ok(Ok(()))")
+    followers = [re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub follow 0 60 &"))[1] for _ in range(3)]
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"FOLLOWS CAMERA 0 OF PID {owner[1]}: 320X240 AT 10/S, 3 FOLLOWING" in log:
+            break
+        time.sleep(.25)
+    require(log, f"FOLLOWS CAMERA 0 OF PID {owner[1]}: 320X240 AT 10/S, 3 FOLLOWING")
+    require(vm.command("videostub follow 0 1", timeout=30), "VIDEO STUB: FOLLOW CAMERA 0: Busy")
+    told = vm.program_logs(followers[0], "THE STREAM FOLLOWED ENDED", tries=160)
+    assert re.search(r"VIDEO STUB: CAMERA 0: \d+ FRAMES IN \d+ MS, .*THE COUNTER 0 AHEAD\r?\n(.*\n)*?.*VIDEO STUB: THE STREAM FOLLOWED ENDED: NotOpen", told), told
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {owner[1]} CLOSED AFTER" in log:
+            break
+        time.sleep(.25)
+    closed = re.search(rf"PID {owner[1]} CLOSED AFTER (\d+) FRAMES \((\d+) READS ANSWERED, AT MOST \d+ MS APART\), 3 FOLLOWING IT TOLD", log)
+    assert closed and int(closed[2]) >= 238, log  # 25 s at 10 a second, the owner's own reads
+    return f"a second program followed the first's stream for 4 s ({read[1]} frames), 3 more until it closed, a fourth refused, the owner given {closed[2]} frames of {closed[1]}"
 
 
 def cameras_programs_check(vm):
