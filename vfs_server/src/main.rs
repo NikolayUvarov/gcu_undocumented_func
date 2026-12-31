@@ -17,6 +17,7 @@ mod install;
 mod installer;
 mod cadence;
 mod journal;
+mod unused;
 mod zone;
 
 use alloc::boxed::Box;
@@ -55,7 +56,6 @@ struct Server { volumes: Vec<Mounted>, handles: Handles<Handle>, scopes: Vec<Opt
 
 const SCOPES: usize = 64; // the loader's programs' own directories (000-KRN-0170) beside the launchers' scopes
 const FILL_WINDOW: usize = 64 << 20; // `fill` maps the lent object this much at a time, within the shared-mapping limit
-const SCOPE_UNUSED_MS: u64 = 60_000; // a scope nobody took up ends after a minute
 // Badges of scoped clients start here (below: applications 0, the user 1).
 const SCOPE_BADGE_FIRST: u16 = 0x100;
 const INIT_PID: u64 = 1; // the kernel's first task: the kernel names the sender of a request
@@ -183,12 +183,15 @@ impl Server {
         }
     }
 
-    // Scopes whose task has ended, or that nobody took up, are revoked.
+    // Scopes that are over (`unused`) are revoked, and room is made for the one asked for.
     fn sweep_scopes(&mut self) {
         let now = mind::time::uptime_ms() as u64;
         for index in 0..self.scopes.len() {
-            let over = self.scopes[index].as_ref().is_some_and(|s| match s.user { Some(pid) => !mind::process::alive(pid), None => now.saturating_sub(s.made_ms) > SCOPE_UNUSED_MS });
-            if over { self.end_scope(index); }
+            if self.scopes[index].as_ref().is_some_and(|s| unused::over(s.user, s.made_ms, now, mind::process::alive)) { self.end_scope(index); }
+        }
+        if self.scopes.iter().all(Option::is_some) {
+            let held = self.scopes.iter().enumerate().filter_map(|(index, s)| s.as_ref().map(|s| (index, s.user, s.made_ms)));
+            if let Some(index) = unused::spare(held, now) { self.end_scope(index); }
         }
     }
 
