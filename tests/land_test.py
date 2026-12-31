@@ -173,9 +173,8 @@ def test_a_pool_takes_the_longest_first():
     queue = [("x86", "a"), ("aarch64", "b"), ("host", "c")]
     assert land.pick(queue, "acc1", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("aarch64", "b")  # the host part: x32-128
     assert land.pick(queue, "x32-2", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("host", "c")
-    # 000-KRN-0419: PCU builds no aarch64 image; it takes x86 groups it ends within SLOW_CAP at its factor, and no 16-CPU guest.
+    # 000-KRN-0419: PCU builds no aarch64 image, and takes no 16-CPU guest.
     assert land.pick(queue, "pcu", set(), {"a": 700, "b": 1}) == ("x86", "a")
-    assert land.pick(queue, "pcu", set(), {"a": 900, "b": 1}) is None  # 1350 s at PCU's pace: a faster lane takes it
     assert land.pick([("x86", "x86: 16 CPUs"), ("x86", "b")], "pcu", set(), {"x86: 16 CPUs": 100, "b": 1}) == ("x86", "b")
     # 000-KRN-0419: the quick checks before the longest, where a lane can run them.
     quick = [("host", "host tests"), ("host", "NRL checks"), ("host", "models (TLC)"), ("x86", "x86: a")]
@@ -211,6 +210,76 @@ def test_a_pool_takes_the_longest_first():
     assert not [name for name in land.KEPT_OFF if f'"{name}|' not in gate]  # a group renamed there is kept off nothing
     results = [{"lane": "x32", "seconds": 600}, {"lane": "x32", "seconds": 300}, {"lane": "pcu", "seconds": 120}, {"lane": "-", "seconds": 0}]
     assert land.lane_minutes(results) == {"x32": (15, 2), "pcu": (2, 1)}
+
+
+def test_a_pool_goes_by_each_machines_pace():
+    # 000-KRN-0483. The end of a pool whose work is shared out exactly: two lanes free at 0 and 100, then a third at 1000.
+    x = lambda *names: [("x86", name) for name in names]
+    times = {"long": 900, "mid": 400, "short": 100}
+    assert land.pool_end(x("long", "short"), {"x32": 0, "acc1": 100}, times, {}) == 550
+    assert land.pool_end(x("long", "short"), {"x32": 0, "acc1": 100, "acc2": 1000}, times, {}) == 550
+    assert land.pool_end(x("long", "short"), {"x32": 0, "acc1": 100}, times, {"acc1": 2}) == 700  # 700 s of x32's, 300 of acc1's
+    # A lane takes the longest it ends by then; a slow one leaves the rest to a faster one, unless there is none.
+    built, pace = {"x86", "aarch64"}, {"pcu": 2}
+    assert land.pick(x("long", "mid", "short"), "pcu", built, times, lanes={"pcu": 0, "acc1": 0}, pace=pace) == ("x86", "mid")
+    assert land.pick(x("long"), "pcu", built, times, lanes={"pcu": 0, "acc1": 300}, pace=pace) is None
+    assert land.pick(x("long"), "acc1", built, times, lanes={"pcu": 0, "acc1": 300}, pace=pace) == ("x86", "long")
+    assert land.pick(x("long"), "pcu", built, times, lanes={"pcu": 0}, pace=pace) == ("x86", "long")
+    assert land.pick(x("x86: reproducible build"), "acc2", built, {}, lanes={"acc2": 0, "pcu": 0}, pace={"acc2": 3}) is not None  # kept off PCU
+    assert land.pick(x("long"), "acc2", built, times, lanes={"acc2": 0, "acc1": 0}, pace={}) == ("x86", "long")  # as fast as the others
+    # A build that is still to come counts: 380 s of acc-2's leave room for the short one alone.
+    assert land.pick(x("long", "mid", "short"), "acc2", set(), times, lanes={"acc2": 0, "acc1": 0}, pace={"acc2": 1.1}) == ("x86", "short")
+    # Lanes of one pace start with the longest, whenever it ends.
+    assert land.pick(x("long", "short"), "acc2", built, times, lanes={"acc2": 0, "acc1": 0}, pace={}) == ("x86", "long")
+    # Machines of 1, 1.5 and 3 times a group's time beside the gate's four lanes: each group once, no lane long after the rest.
+    parts = land.ci_groups(ROOT)
+    queue = [(p, g) for p, gs in parts.items() for g in gs if g not in {b for names in land.BUILDS.values() for b in names}]
+    lanes, pace = ["acc1", "acc2", "x32", "x32-2", "pcu", "i9"], {"pcu": 3, "i9": 1.5}
+    taken, minutes, left = land.simulate(lanes, queue, land.SECONDS, pace)
+    alone = land.simulate(lanes[:4], queue, land.SECONDS, pace)[1]
+    assert not left and minutes < alone and sorted(g for gs in taken.values() for g in gs) == sorted(g for _, g in queue), (minutes, alone, left)
+    # The paces from the gates' records: the median over groups of a machine's time beside all machines'; too few say nothing.
+    with tempfile.TemporaryDirectory() as temp:
+        row = lambda group, lane, seconds, state="PASS": {"group": group, "lane": lane, "seconds": seconds, "state": state}
+        results = [row(f"x86: {n}", lane, s) for n in range(5) for lane, s in (("acc1", 100), ("x32-2", 100), ("i9", 150), ("pcu", 300))]
+        results += [row("build (x86)", "acc1", 5000), row("x86: 0", "acc1", 9000, "FAIL"), row("x86: 1", "acc2", 700), row("x86: quick", "acc1", 9), row("x86: gone", "-", 0, "ERROR")]
+        record = pathlib.Path(temp) / "gate-1.json"
+        record.write_text(json.dumps({"expected": ["a"], "results": results}))
+        (pathlib.Path(temp) / "gate-1-leases.json").write_text("{}")
+        assert land.paces(temp) == {"acc1": 0.8, "x32": 0.8, "i9": 1.2, "pcu": 2.4}, land.paces(temp)
+        assert land.paces(pathlib.Path(temp) / "none") == land.PACE
+        record.write_text(json.dumps({"expected": ["a"], "results": [*results, row("build (x86)", "acc1", 3), row("build (x86 test programs)", "acc1", 200), row("build (x86)", "pcu", 900)]}))
+        assert land.build_times(temp) == {"acc1": {"x86": 5200}, "pcu": {}}, land.build_times(temp)
+        assert land.estimates(temp, ["a"])["x86: 1"] == 700 and "x86: 1" not in land.estimates(temp, ["b"])
+
+
+def test_a_slow_lane_takes_what_a_lost_faster_one_leaves():
+    # 000-KRN-0483: PCU leaves the long group to acc1, whose build then fails; PCU looks again and runs it.
+    class Effector:
+        def __init__(self): self.ran, self.asked = [], __import__("threading").Event()
+        def run(self, machine, command, timeout, reason, key, queue_ttl=None):
+            lane, group = reason.split(" on ")[-1], command.split('--group "')[1].split('"')[0].lstrip("=")
+            self.ran.append((lane, group))
+            failed = lane == "acc1" and group == "build (x86)" and self.asked.wait(30)
+            return "completed", 0, f"{'FAIL' if failed else 'PASS'}   5s       {group}\n"
+    part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", "x86: long": "x86", "x86: short": "x86"}
+    kept, land.LOOK_AGAIN = land.LOOK_AGAIN, .05
+    real = land.pick
+    def pick(queue, lane, *args, **named):
+        entry = real(queue, lane, *args, **named)
+        if lane == "pcu" and entry is None: gate.effector.asked.set()  # it left the long one
+        return entry
+    try:
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(open(os.devnull, "w")):
+            gate = land.Gate("a" * 40, "t", Effector(), pathlib.Path(os.devnull), exact=True)
+            gate.trees.update({"acc1", "pcu"}); gate.pace = {"pcu": 4}
+            gate.rerun_lane = "pcu"
+            land.pick = pick
+            gate.pool(["acc1", "pcu"], [("x86", "x86: long"), ("x86", "x86: short")], part_of, {"x86: long": 3000, "x86: short": 60}, pathlib.Path(temp) / "taken.json")
+    finally:
+        land.pick, land.LOOK_AGAIN = real, kept
+    assert ("pcu", "x86: long") in gate.effector.ran and ("acc1", "x86: long") not in gate.effector.ran, gate.effector.ran
+    assert {r["group"] for r in gate.results if r["state"] == "PASS"} >= {"x86: long", "x86: short"}, gate.results
 
 
 def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
