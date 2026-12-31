@@ -22,7 +22,7 @@ On firmware with the protocol, a boot error and a bootloader panic switch the co
 
 ## Related
 
-[211](../issues/211-intel-pc-from-a-sata-ssd.md), [211-KRN-0012](../issues/211-KRN-0012-boot-volume-identity.md), [211-KRN-0013](211-KRN-0013-fatal-messages-on-the-screen.done) (the kernel's stops on the screen).
+[211](../issues/211-intel-pc-from-a-sata-ssd.md), [211-KRN-0012](211-KRN-0012-boot-volume-identity.done), [211-KRN-0013](211-KRN-0013-fatal-messages-on-the-screen.done) (the kernel's stops on the screen).
 
 ## Resolution
 

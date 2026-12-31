@@ -66,8 +66,11 @@ class Manifest(unittest.TestCase):
             text = sm.sign_volume(v, sm.TEST_SEED, ("c" * 40, "nightly-x", "d" * 64)).decode()
             lines = text.splitlines()
             self.assertEqual(lines[:5], ["MIND-MANIFEST 1", f"key {hashlib.sha256(sm.public_key(sm.TEST_SEED)).hexdigest()[:16]}", "commit " + "c" * 40, "toolchain nightly-x", "inputs " + "d" * 64])
+            # The store's layout as the store's own source names it (310-UPD-0066).
+            self.assertEqual(lines[5], f"store {sm.store_layout()}")
+            self.assertIn("store 9", sm.sign_volume(v, sm.TEST_SEED, version=3, store=9).decode().splitlines()[:7])
             # Shipped files only, sorted; a file nobody ships is not listed.
-            self.assertEqual([l.split(" ")[1] for l in lines[5:]], ["EFI/BOOT/BOOTX64.EFI", "LICENSES/LICENSE-MIT", "kernel.elf"])
+            self.assertEqual([l.split(" ")[1] for l in lines[6:]], ["EFI/BOOT/BOOTX64.EFI", "LICENSES/LICENSE-MIT", "kernel.elf"])
             kernel = hashlib.sha256(b"\x7fELF kernel").hexdigest()
             self.assertIn(f"file kernel.elf 11 {kernel} 00000000 0", lines)
             self.assertIsNone(sm.verify_volume(v, sm.public_key(sm.TEST_SEED)))

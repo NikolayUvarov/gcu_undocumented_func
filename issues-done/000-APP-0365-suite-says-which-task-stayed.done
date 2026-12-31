@@ -1,0 +1,35 @@
+# 000-APP-0365 — The `wm` suite says which task stayed when the kernel's heap is not what it was — done
+
+**Type:** task, tests (`tests/qemu_smoke.py`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Asked by:** `MOB` (100005-MOB-0097's suite of 2026-12-29) · **Roadmap:** application environments · **Constitution:** MC-12.2
+
+## Problem
+
+- At its end the `wm` suite compares the kernel's heap with what it was before the first window. In one of MOB's runs it was 456 bytes larger. The check said only that two numbers differ.
+- `task_rows`, the check right before it, leaves out the programs that are services by their names. A program of such a name that has stayed is seen by neither.
+
+## Plan
+
+1. The names of all tasks are counted at the baseline, services and workers too.
+2. If the heap is not the same again after 4 seconds, the check fails as before, and says how many bytes there were and are, which tasks are more and which are fewer, and what `stat memory` says.
+
+## Acceptance criteria
+
+- The check stays as strict: the heap has to be the same to a byte.
+- A task that stayed is named.
+
+## Resolution
+
+- `tests/qemu_smoke.py`: `all_tasks` and `heap_back`, used at the end of `wm_suite`.
+- **What 456 bytes are** (measured here on 2026-12-30, x86-64, 4 CPUs, QEMU without KVM; at rest the heap was 124 368 bytes with 28 tasks):
+  - A live program whose read-only image no other program shares takes 200 bytes: 48 of the shared image, 64 of its two segments, 80 of the two pieces they lie in, and 8 in its CPU's list of tasks.
+  - A task in a slot of 32 or above keeps a second chunk of the task table: 256 bytes.
+  - Together they are 456. So such a difference is one program more, in a slot that nothing had before, and no leak of the windows.
+- **Tested here (2026-12-30, x86-64):**
+  - The whole suite `wm` passes with the change (28 PASS lines, 26 minutes; `tests/latewin_stub` was not built for it, so that check was skipped).
+  - In a machine where `clock` was running at the baseline and ended after it, the message names it: 124 560 bytes before, 124 368 now, `fewer: {'clock': 1}`.
+  - Both functions with a made-up `ps`: the same tasks pass, and one `storage` more is named.
+- **Not run:** AArch64. The other suites do not use the function.
+
+## Related
+
+`MOB/2026-12-30T0500Z-APP-the-456-bytes-are-one-program-more.md` on `internal-dev-messages`, the answer to MOB.

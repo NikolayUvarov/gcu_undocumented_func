@@ -2,7 +2,7 @@
 
 **Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 (long-term) · **Status:** open · **Blocked by:** stage by stage, below · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.3, MC-5.1, MC-5.2, MC-6.1, MC-10.1, MC-11.2, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
-**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a graphical browser beside the text one ([255](255-text-web-browser.md)), supporting only the latest RFCs and standards, with no legacy support and no backward compatibility.
+**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a graphical browser beside the text one ([255](../issues-done/255-text-web-browser.done)), supporting only the latest RFCs and standards, with no legacy support and no backward compatibility.
 
 ## Problem
 
@@ -109,4 +109,4 @@ Each stage's criteria above, in order. The main task is split into `APP` tasks p
 
 ## Related
 
-[255](255-text-web-browser.md) (the text browser: the HTML parser, URL, fetching and cookies shared); [650](650-building-on-the-target.md) (a POSIX layer and threads, which a ported engine might need instead). [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, kept outside the OS's own code: a road beside this one, not a part of it).
+[255](../issues-done/255-text-web-browser.done) (the text browser: the HTML parser, URL, fetching and cookies shared); [650](650-building-on-the-target.md) (a POSIX layer and threads, which a ported engine might need instead). [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, kept outside the OS's own code: a road beside this one, not a part of it).

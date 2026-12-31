@@ -1,0 +1,73 @@
+# 258-APP-0356 — `.docx` and `.odt` files look in `write` as their styles say, and are changed there — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has named styles, with which a document's look changes in one place. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) made the table of ten kinds; office files had no part in it.
+
+## Problem
+
+A `.docx` or `.odt` file was shown in the looks of a new document, whatever its styles said: a report in Arial at 10 points came in PT Serif at 11. A look chosen in `write` could not be saved there, which was told before the save.
+
+## Plan
+
+- Read the file's named styles into the table: letters, size, colour, alignment, lines, room and indents, with what styles are based on, the file's defaults and the theme's fonts.
+- For each kind find the style that its paragraphs have in this file.
+- Write another look into those styles alone, so that the text keeps its bytes. Other styles that had the same follow.
+- New files say in their styles what a new document looks like here.
+
+The looks that single paragraphs and words have of their own are the next part, 258-APP-0357.
+
+## Acceptance criteria
+
+- A new file, opened again, is a document with no change of looks. A file nobody changed is saved with the styles it had.
+- Any table of looks that is written into a file is read back the same, or it is told what is not kept.
+- The same for the files of other programs that are at hand; their text stays byte for byte, and the parts stay valid by the schema.
+- QEMU: a look changed in a `.docx` and in an `.odt` file, saved, and only their styles are others.
+
+## Resolution
+
+**In the program** (`write/src/office/looks.rs`, `docx/looks.rs`, `odt/looks.rs`); the rules are in [docs/write/docx.md](../docs/write/docx.md), section 2:
+
+- The style of a kind is the one most words of that kind have. For the body the words outside lists, tables and notes count, and all that have the usual style.
+- A font is taken for one of three sorts by its name, or by what the file says of it. The file keeps its names; one that it has for such letters already is used for a new choice.
+- What changes is put into the style at its place in the schema's order. Second styles of the text follow in what they had the same; those of cells, notes, headers and footers follow in their letters.
+- A copy in Markdown or as a web page has the looks of the file's styles.
+
+**Changed with it:** 100 % of a line's height is what Word and LibreOffice mean by it, 1.15 of the letters' size. A new document says 120 % instead of 108 %, and its pages are as they were. The form in which documents not saved are kept has another number (8): records of the form before are not read.
+
+**Mended on the way:** a list was taken for a loose one, or not, by the room below its paragraphs alone. The room above them counts too.
+
+**What real files asked for:**
+
+- Eighteen have no usual style, or do not say which one it is. The one named "Normal" is taken, else one is added.
+- One names a style in its text that is nowhere in it. A style that is added gets another identifier, or a plain paragraph would become a title.
+- Most paragraphs of some files name no style at all. They stay so; only a paragraph that is made here gets the style that the text has.
+- Another room of the text's style makes its lists loose for a reader. That is no reason to write their items anew, which would cost them what the file says of them.
+
+**Learned:** LibreOffice adds the room below a paragraph to that above the next one in `.odt` files, and in few `.docx` files; what `write` had noted of `.docx` files was wrong ([knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md)). New `.odt` files now say that the larger one counts. What styles 1949 real files use is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
+
+**Tested here** (2026-12-27, x86-64):
+
+- **Host tests** as CI compiles them: `write_screen_host` 95 (8 of them in `tests/write_looks.rs`), `write_docx_host` 18, `write_odt_host` 16, `write_host` 20, `write_web_host` 11, `write_changes_host` 17, `write_comments_host` 7, `write_desk_host` 9, `write_pdf_host` 6; and those of `read`, `calc`, `edit`, `fm` and the spelling, which share modules with them. None fails.
+- **`tests/write_looks.rs`** (new, in `write_screen_host`): a new file of either kind, documents and looks of dice written, read and changed again, a file with a theme and styles of its own as Word makes them, new paragraphs in it, files with few styles or none, the samples by LibreOffice; 4 000 rounds besides.
+- **Files of other programs:** other looks were given to 1969 `.docx` and 362 `.odt` files. Read again, all say what was asked for. The text keeps every byte in all but one `.ott`, which is written anew without any change too. In 586 and 41 of them something was rounded or has no place, and it is told. All parts of the `.docx` files are valid by ECMA-376's schema where the originals are. Two more `.docx` files have a damaged part and are not saved.
+- **Beside LibreOffice 24.2.7:** a document with other looks in six kinds has the same letters, sizes, colours, room and indents in its PDF files of our `.docx` and `.odt` as on our pages (looked at). `write` makes as many pages as LibreOffice of 330 real files out of 430; it was 316.
+- **Real files as PDF:** 2008 Markdown texts, 1973 `.docx` and 362 `.odt` files. The words of each page are where the program put them (MuPDF), and nothing stands outside of its page.
+- **Pages of Markdown files:** 257 texts made into PDF are byte for byte those of the program before.
+- **QEMU** (TCG, 4 CPUs): `write_styles_check`, which now opens a `.docx` and an `.odt` file, changes a kind there and reads the saved files again; `write_check` and the other eleven checks of `write`. All pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and "host tests"; AArch64 in QEMU; a real machine. The files were not opened in Word.
+
+**Known limits:**
+
+- What a paragraph or its words say themselves is not shown yet, nor what a style has that is not the one of its kind (258-APP-0357). A text whose sizes stand in its words has other pages here than in LibreOffice.
+- Three fonts of our own stand for all others. A copy in another format has the sort of a font, not its name.
+- Sizes of a `.docx` file are of half a point; no style of an `.odt` file says what room is around a program's text. Both are told before a save.
+- What a file says of adding up the room between paragraphs is not looked at: the larger one counts here.
+- In a list, a note or a table the indents of a kind do not count, as before.
+
+## Related
+
+- [258](258-wysiwyg-document-editor.done), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0355](258-APP-0355-how-each-kind-looks.done)
+- [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/format.md](../docs/write/format.md)

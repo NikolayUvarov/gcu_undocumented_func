@@ -1,6 +1,6 @@
 # 178-KRN-0341 — A733's NPU: its registers, its interrupt and its DMA, granted safely
 
-**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** in progress (2026-12-30: part B, init's grants for `a733_npu`, is in `main` since 13f6ae31f, 2026-12-24; the board's criteria are open) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
+**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** in progress (2026-12-30: the pool is reclaimed and the service restarts, shown on the board; open: a test that a grant outside its own is refused) · **Blocked by:** — · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -23,12 +23,31 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 
 ## Acceptance criteria
 
-- [ ] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board.
+- [x] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board. ((b): [aarch64/README.md](../docs/profile/aarch64/README.md) and [tcb.md](../docs/profile/aarch64/tcb.md), with part B.)
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
-- [ ] The pool is reclaimed when the driver ends (a test on the board).
+- [x] The pool is reclaimed when the driver ends (a test on the board; met 2026-12-30, below).
 - [x] On the A733, SPI 65 is lent to `a733_npu`, which waits on it instead of polling, and a job's end is seen as an interrupt: MOB's board run on a branch with `main` of round 246 or later, recorded with its build. (Moved from [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done), criterion 3, on 2026-12-19; met 2026-12-19, below.)
 
 ## Progress
+
+**2026-12-30, the pool reclaimed and the service started again, on the A733.** Before this branch each restart or end of `a733_npu` after READY left the pool retained and the service stopped: init had dropped the platform privilege by then (MC-3.12), and stopping the NPU needed its clock and domain registers. KRN reviewed the change and accepted it (`DRV/2026-12-30T1139Z-KRN-the-restart-after-ready-and-the-microphone.md` on `internal-dev-messages`).
+
+- **The change.** `a733_npu::halt` stops the DMA through the one page init retains: the identity is checked before any write, then the core's isolated reset (two clean passes within ten), every module idle, the MMU and the interrupts off. Its clocks and its domain stay on. Host tests on a register model: 10 of 10.
+- **The fault, shown first** (image U, bench tree 98337e3b2 on `main` 87ea347ca, 11:22 UTC; ring SHA-256 `fd94ac5c94f9471941b917b62a052330fc8e67da965a1bc06cf79c17768bf1f2`): the first start passed its check, and every restart ended with `A733 NPU NOT STOPPED: Io(Rights)`.
+- **The fix** (image V, bench tree c02abeaa9: the same with this branch's 7bd1c3c40, 12:30 UTC; ring SHA-256 `bb8bd33a142745feec4ba3a0ef24682511d994d8ca5d8d977d2c22e07cb3e5b0`). `test` ran the whole board check at each start:
+
+  | Step | What followed |
+  |---|---|
+  | First start | the check complete, 13 of 13 shapes |
+  | `svc restart` when idle | `DMA STOPPED THROUGH ITS RETAINED PAGE`, a new PID, the check complete 2.4 s later |
+  | `svc restart` twice, the second 0.7 s into the check | the same |
+  | `kill` 0.7 s into the check | init stopped the DMA and started it again by itself; the check complete |
+
+  The frame pool's free bytes (3,897,718,296) and the DMA region's use (5,984,256) were the same before the first restart and after each: nothing was retained. `NOT STOPPED` never came.
+- **What the service held** at each start: its endpoint, a page of 4096 bytes, line 32 (SPI 65 is bound behind it), a DMA region of 65,536 bytes and its log. That no other grant is accepted was not tested, so the second criterion stays open.
+- **The suites, on LEG9 at b619af98f:** the x86-64 build and `services` on 4 CPUs, the aarch64 build, "aarch64: boot and fault containment" and "aarch64: programs, shell and four CPUs": all passed. QEMU has no such NPU, so they show that the rest is as it was.
+- **Limits.** One board, warm starts, the firmware's clocks. A restart that meets a hung core was not tried; its model test expects `NOT STOPPED` and the pool retained.
+
 
 **2026-12-23, KRN's review recorded, and the handoff renumbered.** KRN's decision of 2026-12-20 (`MOB/2026-12-20T1525Z-KRN-NET-review-of-0341-part-b-and-0400.md` on `internal-dev-messages`, section 1; a review of the source and the records, MC-12.2):
 - **Part B is accepted,** with its image after those `main` took meanwhile.

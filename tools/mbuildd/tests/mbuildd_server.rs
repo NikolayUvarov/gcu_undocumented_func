@@ -127,8 +127,21 @@ fn pinned_toolchain_check_enforces_mc_9_1() {
 
 #[test]
 fn read_store_layout_reads_real_repo_and_rejects_missing_or_invalid() {
-    // Real repository root has `pub const LAYOUT: u16 = 4;` in `blockstore/src/store.rs`.
-    assert_eq!(read_store_layout(&repo_root()).expect("real repo LAYOUT"), 4);
+    // Real repository root declares `pub const LAYOUT: u16 = <n>;` in `blockstore/src/store.rs`.
+    let store_src = fs::read_to_string(repo_root().join("blockstore/src/store.rs"))
+        .expect("read blockstore/src/store.rs");
+    let expected: u16 = store_src
+        .lines()
+        .find_map(|line| {
+            line.trim_start()
+                .strip_prefix("pub const LAYOUT: u16 =")
+                .and_then(|rest| rest.split(';').next())
+                .map(str::trim)
+                .and_then(|num| num.parse::<u16>().ok())
+        })
+        .expect("parse LAYOUT from blockstore/src/store.rs");
+    assert!(expected > 0);
+    assert_eq!(read_store_layout(&repo_root()).expect("real repo LAYOUT"), expected);
 
     let dir = make_temp_dir("store-layout");
     assert!(read_store_layout(&dir).is_err(), "missing blockstore/src/store.rs must fail");

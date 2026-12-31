@@ -275,7 +275,11 @@ use mind::idl::netpolicy;
 
 const BROKER: Endpoint = Endpoint(SLOT_NETPOLICY);
 
-/// If `<pkg>/<entry>` itself has no policy, checks whether the installed package's current `MIND-APP-MANIFEST 2`
+#[path = "../../apppkg/src/format.rs"]
+mod format;
+use format::FORMAT_LINE;
+
+/// If `<pkg>/<entry>` itself has no policy, checks whether the installed package's current MANIFEST (`FORMAT_LINE`)
 /// declares `helper <hpath>` lines and prepares a grant for the first declared helper (`<pkg>/<helper>`) that has a
 /// policy (`264-LBD-0003`, `MC-3.1`, `MC-3.4`). `netstack` enforces `loader::program-of(pid) == "<pkg>/<helper>"`
 /// (`socket.wit` 2.17), so `<pkg>/<entry>` itself cannot use the lent capability — it can only pass it to that helper.
@@ -297,7 +301,7 @@ fn prepare_declared_helper(program: &str) -> Option<u16> {
     if file.read_at(0, &mut pages.as_mut_slice()[..size]).ok()? != size { return None; }
     let text = core::str::from_utf8(&pages.as_slice()[..size]).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != "MIND-APP-MANIFEST 2" { return None; }
+    if lines.next()? != FORMAT_LINE { return None; }
     for line in lines {
         let Some(hpath) = line.strip_prefix("helper ") else { continue };
         let hpath = hpath.trim();

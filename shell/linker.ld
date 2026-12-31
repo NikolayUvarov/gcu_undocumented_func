@@ -5,6 +5,7 @@ PHDRS {
     data PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(6);
     request PT_NOTE FLAGS(4);
+    stack PT_GNU_STACK FLAGS(6);
 }
 SECTIONS {
     . = 0;
@@ -22,5 +23,7 @@ SECTIONS {
     .data : { *(.data .data.*) *(.got .got.*) } :data
     .dynamic : { *(.dynamic) } :data :dynamic
     .bss (NOLOAD) : { *(.bss .bss.*) } :data
+    /* The shell's stack, PT_GNU_STACK's size (262-KRN-0164): 256 KiB, as a key's way to init's list of services holds up to 65 KiB of frames (000-APP-0368). */
+    .stack (NOLOAD) : { . = . + 0x40000; } :stack
     /DISCARD/ : { *(.eh_frame) }
 }

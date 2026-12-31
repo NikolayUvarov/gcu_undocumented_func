@@ -14,7 +14,7 @@ use script::{parse, Host, Interpreter, Value};
 use std::collections::BTreeMap;
 
 // The words of mind::request! the shell knows (shell/src/msh.rs).
-const WORDS: [&str; 15] = ["console", "sysinfo", "file", "files", "lifecycle", "log", "network", "authority", "window", "window-manager", "display", "gpio", "camera", "parse", "tls"];
+const WORDS: [&str; 16] = ["console", "sysinfo", "file", "files", "lifecycle", "log", "network", "authority", "window", "window-manager", "display", "gpio", "camera", "microphone", "parse", "tls"];
 // The functions the shell gives scripts (shell/src/msh.rs).
 const HOST_FUNCTIONS: [&str; 8] = ["capture", "ps", "services", "files", "glob", "log", "sleep", "now"];
 

@@ -1,6 +1,14 @@
 /* MIND 178-DRV-0155: Mesa's own v8 coefficient streams and NN descriptors, as hex golden vectors: the first job, then
  * the shapes of 2026-12-16 (3x3 kernels with stride 1 and 2, padding, ReLU, 1x1 with more channels). */
+/* With `digest` (the layers of real size) a dump is its FNV-1a hash, 64 bits, instead of its bytes. */
+static bool digest;
 static void dump(const char *name, const uint8_t *p, size_t n) {
+   if (digest) {
+      uint64_t h = 0xcbf29ce484222325u;
+      for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3u;
+      printf("%s %zu %016" PRIx64 "\n", name, n, h);
+      return;
+   }
    printf("%s %zu\n", name, n);
    for (size_t i = 0; i < n; i++) printf("%02x%s", p[i], (i % 32 == 31 || i + 1 == n) ? "\n" : "");
 }
@@ -109,7 +117,19 @@ static void fully_connected(const char *name, unsigned n, unsigned m) {
    dump("weights", op.weight_tensor, op.weight_tensor_size);
    encode(&op);
 }
-int main(void) {
+/* Layers of real size, as many channels as the builder takes (2026-12-30): `golden large`. */
+static int large(void) {
+   digest = true;
+   shape("k3s1-same-32-64-relu", 64, 32, 64, 3, 1, true, true, false, false);
+   shape("k1-64-64", 64, 64, 64, 1, 1, false, false, false, false);
+   shape("dw3-same-64", 64, 64, 64, 3, 1, true, false, true, false);
+   shape("k3s2-same-16-64", 64, 16, 64, 3, 2, true, true, false, false);
+   shape("k5s1-same-16-32", 64, 16, 32, 5, 1, true, false, false, false);
+   shape("k3s1-valid-3-64", 64, 3, 64, 3, 1, false, false, false, false);
+   return 0;
+}
+int main(int argc, char **argv) {
+   if (argc > 1 && !strcmp(argv[1], "large")) return large();
    uint8_t weights[9] = { 190, 39, 84, 53, 255, 70, 0, 17, 134 };
    int32_t bias[3] = { 5741, -10046, 143520 };
    struct etna_operation op = {0};

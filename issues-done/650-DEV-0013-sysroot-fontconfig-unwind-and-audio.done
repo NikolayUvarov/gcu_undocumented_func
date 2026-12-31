@@ -46,4 +46,4 @@ Implementing all three groups as first-party `#![no_std]` + `alloc` Rust `static
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0010](650-DEV-0010-sysroot-expat-jpeg-and-webp.done), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [650-DEV-0012](650-DEV-0012-sysroot-harfbuzz-and-icu.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0010](650-DEV-0010-sysroot-expat-jpeg-and-webp.done), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [650-DEV-0012](650-DEV-0012-sysroot-harfbuzz-and-icu.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

@@ -1,6 +1,6 @@
 # 550-DRV-0006 — The MacBook Pro's Broadcom Wi-Fi
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (steps 1 and 2 done; stage 1 is [550-DRV-0020](550-DRV-0020-bcm4331-read-only-probe.md)) · **Blocked by:** the 802.11 station from `NET` ([requests-NET.md](requests-NET.md)) for anything past a scan · **Main task:** [550](550-network-on-real-hardware.md) · **Constitution:** MC-12.1, MC-1.5, MC-2.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (steps 1 and 2 done; stage 1 is [550-DRV-0020](../issues-done/550-DRV-0020-bcm4331-read-only-probe.done)) · **Blocked by:** the 802.11 station from `NET` ([requests-NET.md](requests-NET.md)) for anything past a scan · **Main task:** [550](550-network-on-real-hardware.md) · **Constitution:** MC-12.1, MC-1.5, MC-2.3
 
 Numbered by the kernel session at the maintainer's request (2026-10-08). Taken by the drivers track (2026-10-09). The maintainer chose Wi-Fi first: the built-in chip, no dongles. USB Ethernet waits until after Wi-Fi and Bluetooth (P1).
 
@@ -26,7 +26,7 @@ If it is a BCM4331, three things make it hard:
   - Written: [`scripts/proprietary.sh`](../scripts/proprietary.sh) `fetch` puts the three files in `proprietary/firmware/b43/`, checked, and `copy` puts them on the disk under `data/firmware/b43/` (AGENTS.md, section 3). Its copy onto a Windows volume is not tried yet.
 - **Code:** Linux's `b43` is GPL. Facts about the hardware (registers, sequences, values) are taken from it and from the b43 specifications; no code is copied or translated. The ISC-licensed `brcmsmac` may be ported with attribution where its PHY code covers this chip. Data tables of the radio are decided when stage 3 reaches them, and recorded here.
 - **Stages,** each checked by one boot on the MacBook Pro and its log:
-  1. [550-DRV-0020](550-DRV-0020-bcm4331-read-only-probe.md): a read-only probe (the chip, the 802.11 core's state, the SPROM and its MAC address);
+  1. [550-DRV-0020](../issues-done/550-DRV-0020-bcm4331-read-only-probe.done): a read-only probe (the chip, the 802.11 core's state, the SPROM and its MAC address);
   2. the microcode loaded and the 802.11 core started;
   3. the radio (N-PHY), channels and receive: the networks around listed;
   4. transmit, association and data with `NET`'s station and WPA2-PSK;

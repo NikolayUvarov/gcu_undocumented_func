@@ -56,7 +56,12 @@ fn report(check: &str, result: mind::sys::Result<Result<(), socket::Error>>) {
 fn hold(address: u32, port: u16, seconds: u32) -> mind::sys::Result<Result<(), socket::Error>> {
     let handle = match socket::tcp_connect(STACK, address, port, 3000)? { Ok(handle) => handle, Err(error) => return Ok(Err(error)) };
     mind::println!("NETCHECK HOLDING {}", handle);
+    let mut told = None;
     for _ in 0..seconds {
+        // Whether a new connection would take another card (550-NET-0127), said when it changes.
+        let moved = match mind::flow::moved(STACK)? { Ok(moved) => moved, Err(error) => return Ok(Err(error)) };
+        if told != Some(moved) { mind::println!("NETCHECK HOLDING {}: {}", handle, if moved { "A NEW CONNECTION WOULD TAKE ANOTHER CARD" } else { "ON THE CARD A NEW CONNECTION WOULD TAKE" }); }
+        told = Some(moved);
         if let Err(error) = socket::tcp_send(STACK, handle, b"x")? { return Ok(Err(error)); }
         mind::time::sleep(1000);
     }

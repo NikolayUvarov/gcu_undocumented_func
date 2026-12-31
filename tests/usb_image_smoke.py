@@ -392,7 +392,8 @@ def slots_check(args, work):
     channel = body + release_tool.signature_lines(body, [release_tool.TEST_RELEASE_SEED])
     image = work / "slots.img"
     pack(slots(payloads, args.arch, channel, release_tool.test_keys_file()), image, find_qemu_img(os.environ.get("QEMU_IMG")), args.arch)
-    vm = VM(args, qemu_path(image, args.qemu), usb=True, snapshot=False)
+    x86 = args.arch == "x86_64"
+    vm = VM(args, qemu_path(image, args.qemu), usb=True, snapshot=False, extra=("-no-shutdown",) if x86 else ())
     try:
         require(vm.log.replace("\r", ""), "BOOT: SLOT A LOADED\n")
         require(vm.service_logs("vfs_server", "UPDATE ZONE"), "[VFS] UPDATE ZONE: MIND/B AND THE BOOT RECORDS, FOR THE UPDATER'S BADGE")
@@ -424,12 +425,33 @@ def slots_check(args, work):
         require(output, f"READ MIND/A/kernel.elf {size}/{size} BYTES MAGIC=7F454C46")
         vm.command(f"kill {pid}")
         assert "PANIC" not in vm.log, vm.log[-2000:]
+        if x86:
+            vm.hmp("system_powerdown")
+            deadline = time.monotonic() + 90
+            while vm.qmp("query-status")["status"] != "shutdown":
+                assert time.monotonic() < deadline, vm.log[-3000:]
+                time.sleep(.5)
     finally:
         vm.close()
         log = Path(tempfile.gettempdir()) / f"mind-core-usb-slots{'' if args.arch == 'x86_64' else '-' + args.arch}.log"
         log.write_text(vm.log)
+    if x86:
+        powered_off(image)
     print(f"PASS ({args.arch}): the image packed with slots boots from slot A; the update zone is slot B; the updater reads "
           "the running version from the release channel kept in slot A; its applications run from slot A; files reads slot A's kernel whole", flush=True)
+
+
+def powered_off(image):
+    """100005-KRN-0459, after the power button: init writes the volumes a second time just before vfs_server stops, so the
+    saved log holds the stops of the services before it, loader's the last of them, and both FAT volumes are clean."""
+    entries, _ = partitions(image)
+    for _, _, first, count in entries[:2]:
+        fsck_volume(image, first, count)
+    saved = subprocess.run(["mtype", "-i", f"{image}@@{entries[1][2] * 512}", "::boot0001.log"], check=True, capture_output=True, env=MTOOLS_ENV).stdout.decode(errors="replace")
+    require(saved, "[INIT] TURNING OFF THE MACHINE")
+    require(saved, "[INIT] STOPPED loader PID=")
+    print("PASS (x86_64): the power button (100005-KRN-0459): the saved log holds the stops of the services before "
+          "vfs_server's, and the boot and log volumes are clean", flush=True)
 
 
 def saved_line(vm, name, text):

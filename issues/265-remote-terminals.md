@@ -32,9 +32,9 @@
 ### Stage 2: `sshd` and `ssh/` (NET's)
 
 - rekeying in both roles of `ssh/`: [265-NET-0112](../issues-done/265-NET-0112-rekeying-in-both-roles-of-ssh.done);
-- the console as a terminal: UTF-8, line editing and history, `window-change`: [265-NET-0113](265-NET-0113-sshds-console-as-a-terminal.md);
-- several sessions, and several channels in one, at once: [265-NET-0114](265-NET-0114-several-sessions-and-channels-in-sshd.md);
-- the old SCP protocol, `scp -O` (112's stage 2, now asked): [265-NET-0115](265-NET-0115-the-old-scp-protocol-in-sshd.md).
+- the console as a terminal: UTF-8, line editing and history, `window-change`: [265-NET-0113](../issues-done/265-NET-0113-sshds-console-as-a-terminal.done);
+- several sessions, and several channels in one, at once: [265-NET-0114](../issues-done/265-NET-0114-several-sessions-and-channels-in-sshd.done);
+- the old SCP protocol, `scp -O` (112's stage 2, now asked): [265-NET-0115](../issues-done/265-NET-0115-the-old-scp-protocol-in-sshd.done).
 
 ### Stage 3: later (intention only)
 

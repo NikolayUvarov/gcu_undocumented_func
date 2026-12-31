@@ -39,11 +39,14 @@ if ! {
     echo "!!! aarch64 build failed: the failed builds are named above" >&2; exit 1
 fi
 cp "$ROOT/bootloader/target/aarch64-unknown-uefi/release/bootloader.efi" "$OUT/EFI/BOOT/BOOTAA64.EFI"
+STAGED=() # every program; the kernel keeps its symbols, which tools/nitrogen_probe reads
 for entry in "${CRATES[@]}"; do
     crate=${entry%%:*}; rest=${entry#*:}; bin=${rest%%:*}; out=${rest#*:}
     [[ "$X86_ONLY" == *" $crate "* ]] && continue
     cp "$ROOT/$crate/target/$TARGET/release/$bin" "$OUT/$out"
+    [[ "$crate" == kernel ]] || STAGED+=("$OUT/$out")
 done
+strip_symbols "$ROOT" "${STAGED[@]}"
 cp "$ROOT"/LICENSE-MIT "$ROOT"/LICENSE-APACHE "$ROOT"/THIRD_PARTY.md "$ROOT"/LICENSES/*.txt "$OUT/LICENSES/"
 cp "$ROOT"/voice/model.bin "$ROOT"/voice/commands.txt "$OUT/voice/"
 cp "$ROOT"/diag/*.msh "$OUT/diag/"
@@ -72,8 +75,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     (cd "$ROOT/tests/wlansim" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/wlansim/target/$TARGET/release/wlansim" "$OUT/fixture-wlansim.elf"
     # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121);
-    # the wm suite's window whose program says its size late (000-APP-0302).
-    for stub in secret storewrite clip updread latewin; do
+    # the wm suite's window whose program says its size late (000-APP-0302); the updater suite's files written without a
+    # pause (100005-KRN-0459).
+    for stub in secret storewrite clip updread latewin writes; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done
@@ -84,6 +88,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     # and lends SPIs above 15 as node lines, one raised through the GIC (205-KRN-0398).
     (cd "$ROOT/kernel" && cargo build --release --target "$TARGET" --features contained-read-test,node-line-test --target-dir "$ROOT/kernel/target/contained-read")
     cp "$ROOT/kernel/target/contained-read/$TARGET/release/kernel" "$OUT/fixture-kernel-contained-read.elf"
+    # The init that keeps one empty VirtIO node's registers past READY and says what NODE_UPDATE answers (100004-KRN-0464).
+    (cd "$ROOT/init" && cargo build --release --target "$TARGET" --features node-keep-test --target-dir "$ROOT/init/target/node-keep")
+    cp "$ROOT/init/target/node-keep/$TARGET/release/init" "$OUT/fixture-init-node-keep.elf"
     # The VirtIO block driver that refuses every flush, for the store on such a drive (307-STO-0055).
     (cd "$ROOT/virtio_blk" && cargo build --release --target "$TARGET" --features refuse-flush-test --target-dir "$ROOT/virtio_blk/target/refuse-flush")
     cp "$ROOT/virtio_blk/target/refuse-flush/$TARGET/release/virtio_blk" "$OUT/fixture-virtio-refuse.elf"

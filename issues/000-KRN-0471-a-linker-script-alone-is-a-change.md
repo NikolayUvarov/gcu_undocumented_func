@@ -20,4 +20,4 @@ The test programs that `scripts/build_aarch64.sh --fixtures` and `scripts/ci_loc
 
 ## Related
 
-[000-KRN-0466](000-KRN-0466-programs-without-symbols-in-the-images.md), 262-KRN-0164 (a program's stack by its linker script).
+[000-KRN-0466](../issues-done/000-KRN-0466-programs-without-symbols-in-the-images.done), 262-KRN-0164 (a program's stack by its linker script).

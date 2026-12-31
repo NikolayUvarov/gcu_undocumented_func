@@ -62,6 +62,8 @@ Why this one:
   With the init before this change, one `svc restart nvme` ends in `QUIESCE FAILED …; DMA RETAINED, NO RESTART`, as reported. So this SSD clears RDY while it may not master.
 - **Not shown:** a disk with clients on the board (`vfs_server` and `blockstore` held no client of this `nvme`); a controller that does not stop, which neither QEMU's nor this SSD's was. `nvme` names it in the log and serves no disk; no run has seen that line.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). The suite `nvmeagain` passed there on x86-64.
+
 ## Related
 
 [205-KRN-0350](205-KRN-0350-the-a733s-nvme-started-read-only.md), [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md).

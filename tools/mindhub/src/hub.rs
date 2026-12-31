@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 /// A browser's session by a user's code (4.4), and the admin pages' by an admin's.
 pub const SESSION_MS: u64 = 30 * DAY_MS;
 pub const ADMIN_SESSION_MS: u64 = 12 * HOUR_MS;
-pub const CODE_MS: u64 = 10 * 60_000;
+pub const CODE_MS: u64 = 30 * 60_000;
 /// A user's codes not used yet, at once.
 pub const CODES_AT_ONCE: usize = 3;
 /// New keys a day from one network (5.4), and after one of them was rejected within the day.
@@ -406,7 +406,7 @@ impl Hub {
                 let Some(Code { owner: Owner::User { user, .. }, until, used: false }) = self.codes.get(&hash) else {
                     return Err(refuse(403, "pair_code", "the pairing code is not one the hub gave, or it was used"));
                 };
-                if *until <= now { return Err(refuse(403, "pair_code", "the pairing code expired: codes last 10 minutes")); }
+                if *until <= now { return Err(refuse(403, "pair_code", "the pairing code expired: codes last 30 minutes")); }
                 if self.user(*user).is_some_and(|u| u.trust.value() == trust::MIN) { return Err(refuse(403, "ban", "the user is banned (trust -1023)")); }
                 (*user, None, Some(hash))
             }
@@ -464,7 +464,7 @@ impl Hub {
         Ok(out)
     }
 
-    /// A one-time code of 8 characters for 10 minutes: a user's, to pair a device or open a browser's session, or an
+    /// A one-time code of 8 characters for 30 minutes: a user's, to pair a device or open a browser's session, or an
     /// admin's, to open the admin pages. The code itself is returned; the journal keeps its SHA-256.
     pub fn make_code(&self, now: u64, owner: Owner, code: &str) -> Result<Vec<Event>, Refusal> {
         if let Owner::User { device, .. } = &owner {

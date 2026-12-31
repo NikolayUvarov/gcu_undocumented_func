@@ -12,7 +12,7 @@ With a recognizer (078) the system can hear commands but cannot act on them or a
 - Shell: push-to-talk with F12 (press: listen for one utterance; Esc cancels); the intent appears as `voice: открой файлы` and becomes a command line through the shell's own command table. Stop, kill, delete, format and reboot ask for confirmation, answered by voice (closed yes/no grammar) or Enter/Esc. The shell answers through `tts` ("Запускаю файловый менеджер", "Не понял").
 - Commands: open and close the tools (`fm`, `edit <file>`, `view <file>`, `top`, `memmap`, `load`, `hw`, `dmesg`, `svc`), time and date, free memory, read a file aloud (`say` of its first lines), stop or restart a service (confirmed).
 - `audio_gw`: one capture owner at a time — `record-start` fails with `busy` while another client records (`idl/audio.wit` 1.1), so `listen`, `hear` and `voice` never mix streams.
-- Push-to-talk works while the shell has the focus; a key that works over any program is kernel issue [154](../issues/154-push-to-talk-routing.md).
+- Push-to-talk works while the shell has the focus; a key that works over any program is kernel issue [154](154-push-to-talk-routing.done).
 
 ## Acceptance criteria
 
@@ -30,8 +30,8 @@ With a recognizer (078) the system can hear commands but cannot act on them or a
 - **`audio_gw`** (`idl/audio.wit` 1.1): one capture owner; `record-start/read/stop` answer `busy` to others while the owner lives (`hear`: `THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)`).
 - **Tests:** `tests/voice_host.rs` — closed yes/no grammar (answers taken, commands refused), «да» and «нет» detected as utterances; QEMU `listen` suite — capture busy for a second recorder; `voice on --wav` with eight utterances: «открой файлы» starts `fm`, «который час» answered with the time (F12), «останови службу rtc» asked back and «нет» cancels with `rtc` still running, asked again «да» stops it (`date`: RTC NOT AVAILABLE), «прочитай заметки» speaks the first line of `docs/notes.txt`, «сегодня хорошая погода» answered «Не понял» with nothing run, an empty queue NOTHING HEARD, `voice off` ends it; `voice` holds only its four clients.
 - **Docs:** README (`voice` command, capture owner), [docs/voice](../docs/voice/README.md) V2 (EN/RU), [docs/idl](../docs/idl/README.md) (voice.wit, audio.wit 1.1), the shell's `help`.
-- **Not done here:** `view <file>` and `edit <file>` by voice (no file names in the grammar yet), "say what is on the screen line"; push-to-talk over other programs is kernel issue [154](../issues/154-push-to-talk-routing.md).
+- **Not done here:** `view <file>` and `edit <file>` by voice (no file names in the grammar yet), "say what is on the screen line"; push-to-talk over other programs is kernel issue [154](154-push-to-talk-routing.done).
 
 ## Related
 
-[078](078-voice-command-recognizer.done), [154](../issues/154-push-to-talk-routing.md), [docs/voice](../docs/voice/README.md).
+[078](078-voice-command-recognizer.done), [154](154-push-to-talk-routing.done), [docs/voice](../docs/voice/README.md).

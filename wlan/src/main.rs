@@ -283,7 +283,8 @@ struct Wlan {
     trying: Option<Try>,
     // The network last joined, tried first after it is lost.
     previous: ([u8; 32], usize),
-    // The access point (BSSID, channel) the automatic join's try is joining, and those set aside (550-NET-0097).
+    // The access point (BSSID, channel) an automatic try or a client's join is joining (550-NET-0101), and those set
+    // aside (550-NET-0097).
     joining: Option<([u8; 6], u8)>,
     set_aside: auto::SetAside,
     // A client's join that came while a scan ran, answered once the scan ends (550-NET-0098).
@@ -1116,6 +1117,7 @@ impl Wlan {
         // One keystore does not keep is held once it joins (801-NET-0084).
         let target = if remember { Some(self.network().map_or([0; 6], |b| b.bssid)) } else { None };
         self.offered = Some(Held::new(ssid, secret, target));
+        self.joining = self.network().map(|b| (b.bssid, b.channel));
         Ok(())
     }
 
@@ -1158,12 +1160,12 @@ impl Wlan {
     // the firmware's supplicant draws its own, so the station needs none (100004-NET-0103).
     fn no_random(&self) -> bool { self.full.is_none() && !mind::random::available() }
 
-    // The access point the automatic join's try was joining set aside for auto::SET_ASIDE_MS, so that the next try takes
+    // The access point a try or a client's join was joining set aside for auto::SET_ASIDE_MS, so that the next try takes
     // another of the same network first (550-NET-0097); `why` goes into the log.
     fn set_aside_joining(&mut self, now: u64, why: &str) {
         let Some((b, channel)) = self.joining.take() else { return };
         self.set_aside.add(b, now);
-        mind::println!("[WLAN] AUTO-JOIN: THE ACCESS POINT {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} ON CHANNEL {} SET ASIDE FOR {} MIN ({}): THE NETWORK'S OTHERS GO FIRST",
+        mind::println!("[WLAN] AUTO-JOIN: THE ACCESS POINT {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} ON CHANNEL {} TRIED LAST FOR {} MIN ({}): THE NETWORK'S OTHERS GO FIRST",
                        b[0], b[1], b[2], b[3], b[4], b[5], channel, auto::SET_ASIDE_MS / 60_000, why);
     }
 
@@ -1205,8 +1207,15 @@ impl Wlan {
             self.nothing_kept = false;
             return;
         }
-        // A client's join that ended without joining: nothing of it is held.
-        if state != State::Joining { self.offered = None; }
+        // A client's join that ended without joining: nothing of it is held, and an access point that never answered it, or
+        // refused it, waits behind the network's others in the tries after it (550-NET-0101).
+        if state != State::Joining && self.offered.take().is_some() {
+            match self.reason() {
+                Reason::NoAnswer => self.set_aside_joining(now, "A CLIENT'S JOIN GOT NO ANSWER"),
+                Reason::Refused => self.set_aside_joining(now, "A CLIENT'S JOIN WAS REFUSED"),
+                _ => self.joining = None,
+            }
+        }
         match self.trying {
             Some(Try::Scanning(number)) if state != State::Scanning => {
                 self.trying = None;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end QEMU acceptance suite for `264-LBD-0003` (Ladybird Milestones 5.3 & 5.4 on `x86_64` and `aarch64`):
 
-1. Stream-installs the signed `MIND-APP-MANIFEST 2` `ladybird` `.zip` package (`ladybird.elf` +
+1. Stream-installs the signed `MIND-APP-MANIFEST 3` `ladybird` `.zip` package (`ladybird.elf` +
    `helper imagedecoder.elf`, `helper requestserver.elf`, `helper webcontent.elf`) onto `apps:` (`MIND APPS`
    FAT32 volume) through `effector_gw`.
 2. Configures `browse ladybird/requestserver public tcp 80,443 ...` via `netpolicy`, verifies plain-HTTP
@@ -448,7 +448,7 @@ def run_suite(args) -> None:
             until_effector("EFFECTOR: CONNECTED TO 11.0.2.2 (PINNED)", 90)
             qemu_smoke.require(vm.command("dmesg -s effector_gw", raw=True), "[EFFECTOR_GW] PACKAGES ON apps:")
 
-            # 1. Stream-install signed MIND-APP-MANIFEST 2 `ladybird` package onto `apps:` via `effector_gw`.
+            # 1. Stream-install signed MIND-APP-MANIFEST 3 `ladybird` package onto `apps:` via `effector_gw`.
             eff_server.publish(archive_bytes, package_id="ladybird-1.zip", bundle=True)
             cmd_install = eff_server.queue(
                 agent_id,
@@ -658,7 +658,7 @@ def run_suite(args) -> None:
             assert "PANIC" not in vm.log, vm.log[-2000:]
 
             print(
-                f"PASS [{arch}]: 264-LBD-0003 Milestones 5.3 & 5.4 — signed MIND-APP-MANIFEST 2 ladybird package "
+                f"PASS [{arch}]: 264-LBD-0003 Milestones 5.3 & 5.4 — signed MIND-APP-MANIFEST 3 ladybird package "
                 f"stream-installed onto apps: via effector_gw, launched in wm ({surf_w}x{surf_h} pixel window), "
                 f"loaded HTTPS TLS 1.3 page (302 redirect, chunked+gzip HTML, CSS, DOM JS, PNG via imagedecoder.elf) "
                 f"through requestserver.elf under `browse ladybird/requestserver`, verified wm screendump pixels, "

@@ -50,7 +50,7 @@ pub const LINES: [(&[&str], &str); 13] = [
     (&["date"], "date: the date and time from the RTC; date set YYYY-MM-DD HH:MM[:SS]: the shell sets the clock after you agree in its window"),
     (&["time"], "time: the time of day and the uptime"),
     (&["ping"], "ping <host>: the network ping, on console's flow grant (run ping: the IPC demo)"),
-    (&["mkdir", "rm", "mv", "write"], "mkdir <dir>, rm <path>, mv <from> <to>, write <file> <text>: change files on ram:, on log: and in data/"),
+    (&["mkdir", "rm", "mv", "write"], "mkdir <dir>, rm <path>, mv <from> <to>, write <file> <text> (write [file] without a text: the editor of documents): change files on ram:, on log: and in data/"),
     (&["cd", "pwd"], "cd [directory]: the current directory, named in the prompt: paths that name no volume start there (cd: the boot disk's root; cd ..: up); pwd: shows it"),
     (&["list"], "list: the programs on the boot disk"),
     (&["clear", "cls"], "clear, cls (Ctrl+L): clear the screen"),
@@ -85,6 +85,8 @@ pub fn parse(line: &str) -> Command<'_> {
         "pwd" if args.is_empty() => Command::Pwd,
         "run" => { let (name, args) = split(args); Command::Run { name: program(name), args } }
         "date" if args.starts_with("set") => Command::Shell(name),
+        // Without a text it is the program of that name, the editor of documents (258-APP-0339), as in the shell.
+        "write" if !args.contains(char::is_whitespace) => Command::Run { name, args },
         _ if BUILTINS.contains(&name) => Command::Builtin { name, args },
         _ if SHELL_ONLY.contains(&name) => Command::Shell(name),
         _ => Command::Run { name: program(name), args },

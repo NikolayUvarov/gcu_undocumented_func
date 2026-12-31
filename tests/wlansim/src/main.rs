@@ -57,7 +57,10 @@ const SHORT_LEASE_S: u32 = 20;
 
 // The access point goes away for GONE_MS when the station asks (ARP) for GONE_ADDRESS: a network lost (550-NET-0041).
 const GONE_ADDRESS: [u8; 4] = [10, 0, 4, 98];
-const GONE_MS: u64 = 25_000;
+const GONE_MS: u64 = 150_000; // past the first two minutes of a search (550-NET-0126)
+// Asked for: once the station leaves, the access point is away for LEFT_MS, so a client's join gets no answer (550-NET-0101).
+const LEFT_ADDRESS: [u8; 4] = [10, 0, 4, 96];
+const LEFT_MS: u64 = 20_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Expect { Nothing, Message2, Message4 }
@@ -95,6 +98,7 @@ struct Sim {
     discovered: bool, // a DHCP discovery was the last thing answered
     // Until when (uptime, ms) the access point is away: no beacon, no answer to the station.
     gone_until: Option<u64>,
+    away_once_left: bool,
 }
 
 fn mac64(m: &Mac) -> u64 { m.iter().fold(0, |v, &b| v << 8 | b as u64) }
@@ -237,6 +241,10 @@ impl Sim {
                 frame::DEAUTHENTICATION | frame::DISASSOCIATION => {
                     // The station's own goodbye: a change of country leaves the network so (550-NET-0035).
                     if self.associated { mind::println!("[WLANSIM] THE STATION LEFT THE ACCESS POINT"); }
+                    if core::mem::replace(&mut self.away_once_left, false) {
+                        mind::println!("[WLANSIM] THE ACCESS POINT GOES AWAY FOR {} S: THE STATION LEFT", LEFT_MS / 1000);
+                        self.gone_until = Some(mind::time::uptime_ms() as u64 + LEFT_MS);
+                    }
                     self.associated = false; self.tk = None; self.expect = Expect::Nothing;
                 }
                 _ => {}
@@ -304,6 +312,7 @@ impl Sim {
             self.gone_until = Some(mind::time::uptime_ms() as u64 + GONE_MS);
             return;
         }
+        if ethertype == 0x0806 && p.len() >= 28 && p[6..8] == [0, 1] && p[24..28] == LEFT_ADDRESS { self.away_once_left = true; return; }
         #[cfg(feature = "slow")]
         if ethertype == 0x0806 && p.len() >= 28 && p[6..8] == [0, 1] && p[24..28] == SILENT_ADDRESS {
             mind::println!("[WLANSIM] SILENT FOR {} S", SILENT_MS / 1000);
@@ -440,7 +449,7 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut sim = Sim { channel: 0, filter: wlanhw::Filter::default(), queue: Vec::new(), waiters: Vec::new(), beacon_at: 0, sequence: 0,
                         associated: false, authenticator: None, expect: Expect::Nothing, tries: 0, tk: None, replay: Replay::default(), pn: 0,
-                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, gone_until: None };
+                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, gone_until: None, away_once_left: false };
     mind::println!("[WLANSIM] READY: {} ON CHANNEL {}", core::str::from_utf8(SSID).unwrap_or("?"), CHANNEL);
     // 801-NET-0085: as rtw89 on the Ryzen, which took its own channel after a restart: its `info` names the channel the
     // station tuned the one before to, so only the PID that answers tells the station it is a fresh radio.

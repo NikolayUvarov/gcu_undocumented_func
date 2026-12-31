@@ -132,6 +132,7 @@ USER_CRATES=(
     "get:get:get.elf"
     "mgit:mgit:mgit.elf"
     "mbuild:mbuild:mbuild.elf"
+    "mrc:mrc:mrc.elf"
     "telnet:telnet:telnet.elf"
     "sshc:sshc:sshc.elf"
     "windows:windows:windows.elf"
@@ -199,6 +200,7 @@ USER_CRATES=(
     "read:read:read.elf"
     "gallery:gallery:gallery.elf"
     "calc:calc:calc.elf"
+    "write:write:write.elf"
     "panelgrid:panelgrid:panelgrid.elf"
     "skeleton:skeleton:skeleton.elf"
     "lend:lend:lend.elf"
@@ -241,6 +243,7 @@ echo ">>> [2/2] Staging EFI/ELF files..."
 STEP="staging artifacts"
 mkdir -p "$BUILD_SCRIPT_DIR/usb_root/EFI/BOOT"
 
+STAGED=() # every program; the kernel keeps its symbols, which tools/nitrogen_probe reads
 for entry in "${USER_CRATES[@]}"; do
     crate_dir=${entry%%:*}
     rest=${entry#*:}
@@ -252,7 +255,9 @@ for entry in "${USER_CRATES[@]}"; do
     float="$BUILD_SCRIPT_DIR/$crate_dir/target/x86_64-mind-float/release/$bin_name"
     if [ -f "$float" ] && { [ ! -f "$built" ] || [ "$float" -nt "$built" ]; }; then built=$float; fi
     cp "$built" "$BUILD_SCRIPT_DIR/usb_root/$out_name"
+    [ "$crate_dir" = kernel ] || STAGED+=("$BUILD_SCRIPT_DIR/usb_root/$out_name")
 done
+strip_symbols "$BUILD_SCRIPT_DIR" "${STAGED[@]}"
 cp "$BUILD_SCRIPT_DIR/bootloader/target/x86_64-unknown-uefi/release/bootloader.efi" "$BUILD_SCRIPT_DIR/usb_root/EFI/BOOT/BOOTX64.EFI"
 # Licences travel with the image: tts.elf, hear.elf and voice.elf embed third-party dictionaries, the text programs the MIND Mono
 # font, tls.elf and keystore.elf BSD and ISC licensed crypto crates (THIRD_PARTY.md). The voice recognizer reads its

@@ -76,7 +76,10 @@
 /// `<package>/<helper>` identity a helper grant was issued for (`policy-program`); on first direct use or `grant-admit`
 /// (`tls::attach`), the stack checks `loader::program-of(pid)` so the package's entry hub and other helpers are refused
 /// (`denied`) without poisoning the latch, and only the matching helper task latches its PID (`MC-3.1`, `MC-3.8`).
-package mind:socket@2.17.0;
+/// 2.18 (104000-NET-0123): in the proxy-only mode `resolve` with the configured server answers address 0 to a grant that
+/// has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
+/// tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
+package mind:socket@2.18.0;
 
 interface socket {
     /// Why a request failed.
@@ -119,7 +122,8 @@ interface socket {
     /// ICMP echo to `address` with `size` data bytes of `pattern` (2.6). Errors: `invalid` (a size over 1472, a pattern
     /// longer than 16), and those of `ping`.
     ping-with: func(address: u32, timeout-ms: u32, size: u16, pattern: list<u8, 16>) -> result<echo, error>;
-    /// IPv4 address of `name` from DNS server `server` (0: the configured one) on `port` (0: 53).
+    /// IPv4 address of `name` from DNS server `server` (0: the configured one) on `port` (0: 53). 0: the grant's proxy
+    /// looks the name up (2.18).
     resolve: func(name: string<253>, server: u32, port: u16, timeout-ms: u32) -> result<u32, error>;
     /// A UDP socket on local `port` (0: any free port).
     udp-open: func(port: u16) -> result<u32, error>;

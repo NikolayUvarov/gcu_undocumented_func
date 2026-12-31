@@ -94,10 +94,11 @@ Each operation has:
 | `uninstall` | `name` | deletes `apps/<name>` |
 | `log` | `from`, `max_bytes` | the other end's log from a cursor (default 0, 64 KiB); `next` in the result |
 | `reboot` | — | restarts the other end (MIND Core: `init`'s lifecycle client for `link`). At its answer the daemon takes the machine as gone, `online` false, and says hello again once it is back, no sooner than 2 s after (100004-LNK-0052) |
-| `shell` | `line`, `timeout_seconds` | one line for the other end's shell (800-LNK-0015; MIND Core: the shell's client from `init`). Its output becomes the operation's; it fails when the shell refused or failed the line |
+| `shell` | `line`, `timeout_seconds` | one line for the other end's shell (800-LNK-0015; MIND Core: the shell's client from `init`). Its output becomes the operation's; it fails when the shell refused or failed the line. While the line runs, for 60 s at most on MIND Core, the machine is shown online and `busy`: the queue's `hello`, `log`, `list`, `stat` and `get` are done meanwhile, and everything else waits for the line's end, in its order (000-LNK-0069). A machine whose `link` is older answers nothing meanwhile, and is waited for (000-LNK-0066) |
 | `replace` | `unit`; `file` (put first, as `replace/<its name>`) or `name` (one the other end holds); or `back`: true | starts the other end's service again from that file, unverified, or from its boot image (800-LNK-0016; MIND Core: `init`'s lifecycle client for `link`) |
 | `key` | `names` (chords separated by spaces, QEMU's `sendkey` names: `ctrl-alt-f6 alt-0`), `pace_ms` (20) | presses the keys on the other end's machine as its keyboard would, a chord every `pace_ms` (800-LNK-0032; MIND Core: the input capability from `init`). `events` in the result |
 | `type` | `text`, `pace_ms` (20) | types the text there, a character every `pace_ms`; a cancel stops it between characters |
+| `pointer` | `steps` (as `mindlink pointer` takes them: `at 50 25 click`, `move 40 0`, `down … up`, `wheel 3`), `pace_ms` (20) | moves and presses the pointer there, an event every `pace_ms` (800-LNK-0035); a cancel stops it between events. `events` in the result |
 
 **Names on the other end** are paths below its directory: on MIND Core, `data/link/` (protocol, section 5).
 
@@ -116,7 +117,7 @@ JSON over HTTP, as Effector's:
 | `GET /api/v1/operations`, `?status=active`, `&agent_id=<machine>` | all, or those not ended, or one machine's, without their output |
 | `GET /api/v1/operations/output?id=<id>&from=<n>` | the output from byte `n`: `text`, `from`, `next`, `status` |
 | `POST /api/v1/operations/cancel` with `operation_id`, `idempotency_key`, `reason` | the operation. A queued one is cancelled at once; a running one when the daemon next reaches it |
-| `GET /api/v1/endpoints` | each machine on the cable: `agent_id`, `address`, `online`, `name` (its hello's name and protocol, and the note after its name where it gives one: `MIND Core link, protocol 1; files in memory, gone at the next boot`), `last_seen`, `error`, `queued`, `running`; the line's `mode`, `link` or `console` (below); for a machine that does not answer, `hello_held`: why it gets no hello now, `typed`, `printing` or `null` (below); the cable's bytes since the daemon started, `sent_bytes` and `received_bytes`; its lease, `reservation` (`null` when there is none) |
+| `GET /api/v1/endpoints` | each machine on the cable: `agent_id`, `address`, `online`, `name` (its hello's name and protocol, and the note after its name where it gives one: `MIND Core link, protocol 1; files in memory, gone at the next boot`), `last_seen`, `error`, `busy` (why a machine that is online is given nothing but reads now, while its shell runs a line; else `null`), `queued`, `running`; the line's `mode`, `link` or `console` (below); for a machine that does not answer, `hello_held`: why it gets no hello now, `typed`, `printing` or `null` (below); the cable's bytes since the daemon started, `sent_bytes` and `received_bytes`; its lease, `reservation` (`null` when there is none) |
 | `GET`, `POST`, `PATCH`, `DELETE /api/v1/terminal-reservations` | the lease on the machine (below) |
 | `GET /api/v1/api-key` | `valid`: the key is right |
 | `GET /api/v1/version` | `api_version`, `program`; `kinds`, each with its `required` fields and whether it only `reads`; `changes`, what each version brought |
@@ -240,7 +241,7 @@ effector485 release
 
 ## The page in a browser
 
-Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same machine. Task: [800-LNK-0017](../../issues/800-LNK-0017-effector485-page.md).
+Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same machine. Task: [800-LNK-0017](../../issues-done/800-LNK-0017-effector485-page.done).
 
 - **What it shows, live:** the cable's other end (online, its name, when it last answered), the lease (who holds the machine, why, until when), the bytes sent ↑ and received ↓ since the daemon started with the speed each way over the last seconds and how busy the line is, the queue, the newest 200 operations with the reason each waiting one waits, and the output of the one clicked as it comes. The address keeps the operation followed (`#<id>`), so a reload or a link shows it again.
 - **Its buttons:** `hello`, the log (new since the last read, or all of it), the shell's `ip`, `netstat -i` and `ps`, a shell line, a program with arguments, a directory's list, a service replaced or put back, and a reboot. Each is an operation like any other, with its own idempotency key and the reason typed on the page. Those that change the machine ask first.
