@@ -47,7 +47,7 @@ These addresses are the handoff's. Each one is checked against the board's devic
 
 | Where | The line's master (it holds the adapter, drives the board) | The line's slave (it is driven over the line) |
 |---|---|---|
-| Windows, Linux | `effector485` today ([800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)); a line without `link` (U-Boot's prompt): [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md); the Effector agent's serial module ([docs/remote-serial.md](../docs/remote-serial.md), section 4: the Effector project's task 108, handed over by `EFF` in [100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)) | `mindlink serve` |
+| Windows, Linux | `effector485` today ([800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done)); a line without `link` (U-Boot's prompt): [800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done); the Effector agent's serial module ([docs/remote-serial.md](../docs/remote-serial.md), section 4: the Effector project's task 108, handed over by `EFF` in [100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)) | `mindlink serve` |
 | MIND Core | [800-LNK-0042](800-LNK-0042-mind-core-as-the-master-of-a-serial-line.md) (`serialhost`), on the converters of [800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md); MIND Core's `effector` offers it (through `EFF`) | `link` on `usb_serial`, and on the board's UART (`uart_serial`, [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md)) |
 
 **The wiring:** the board's UART0 header to a 3.3 V USB-UART adapter (TX to RX, RX to TX, GND; never VCC), the adapter in the host's USB port.
@@ -68,7 +68,7 @@ These addresses are the handoff's. Each one is checked against the board's devic
 
 - [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md): `link` on each board's UART0, reached by effector485 and through Effector, from a Windows, a Linux and a MIND Core host.
 - **The parts it needs:**
-  - `LNK`: [800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md), [800-LNK-0042](800-LNK-0042-mind-core-as-the-master-of-a-serial-line.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md), the rest of [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md);
+  - `LNK`: [800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md), [800-LNK-0042](800-LNK-0042-mind-core-as-the-master-of-a-serial-line.md), [800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done), the rest of [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md);
   - `EFF`: the Effector project's answer to its task 108 ([100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)), and MIND Core's `effector` as a serial host, the specification's stage S4, now asked for (message `EFF/2026-11-10T…-MOB-…`).
 
 ### Stage 3: the boards as machines

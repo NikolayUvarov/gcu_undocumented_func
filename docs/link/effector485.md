@@ -2,7 +2,7 @@
 
 Russian: [effector485_RU.md](effector485_RU.md).
 
-`effector485` lets an agent hand a machine on the link's cable a batch of work and come back to it, as it does with the maintainer's Effector machines ([docs/effector.md](../effector.md), section 3). Task: [800-LNK-0011](../../issues/800-LNK-0011-effector485.md).
+`effector485` lets an agent hand a machine on the link's cable a batch of work and come back to it, as it does with the maintainer's Effector machines ([docs/effector.md](../effector.md), section 3). Task: [800-LNK-0011](../../issues-done/800-LNK-0011-effector485.done).
 
 - **The daemon** holds the cable as its one master ([protocol](protocol.md)) and keeps a queue of operations.
 - **The command line** submits operations and reads them.
@@ -99,6 +99,20 @@ Each operation has:
 | `key` | `names` (chords separated by spaces, QEMU's `sendkey` names: `ctrl-alt-f6 alt-0`), `pace_ms` (20) | presses the keys on the other end's machine as its keyboard would, a chord every `pace_ms` (800-LNK-0032; MIND Core: the input capability from `init`). `events` in the result |
 | `type` | `text`, `pace_ms` (20) | types the text there, a character every `pace_ms`; a cancel stops it between characters |
 | `pointer` | `steps` (as `mindlink pointer` takes them: `at 50 25 click`, `move 40 0`, `down … up`, `wheel 3`), `pace_ms` (20) | moves and presses the pointer there, an event every `pace_ms` (800-LNK-0035); a cancel stops it between events. `events` in the result |
+| `stage` | `dir` (a release's tree on this machine), `name` (`rel`), `timeout_seconds` (3600, at most 86400; the put and the wait together) | puts a release and follows it to its end (351-LNK-0013, below) |
+
+**`stage`** updates a MIND Core machine in one operation (351-LNK-0013).
+- **The tree** is a server's as `scripts/release.py publish` lays it out: `blobs/`, `channels/`, `keys/`, `releases/`, `timestamps/`. All of it goes over the cable, so give it only what the updater reads, as `scripts/link_update.py` chooses it: an old release's blobs or a voice model cost minutes.
+- **The put:** each directory, then each file, skipped when the other end holds the same bytes. `timestamps/` comes last by its name, and the updater starts when it changes. `put` in the result counts the files (`97 of 162`).
+- **The wait:** the updater's lines are read from the machine's log every second, between the other operations, and become the operation's output. The machine restarts on trial meanwhile; the daemon finds it again and reads the new boot's log from its start. A restarted daemon goes on waiting. A log the other end refuses is asked again, and its last refusal stays in the result as `log_error`.
+- **The end:**
+  - `completed`: `[UPDATER] SLOT … CONFIRMED ON THE DISK`, of the slot this release was staged in; that line is `confirmed` in the result, beside `version`, `slot` and `trial_version`;
+  - `failed`: a step `REFUSED`, the trial boot refused by `init`, a trial that fell back, or a rollback; the updater's line is the `error`. What it refuses beside the update, such as a block of the store, ends nothing;
+  - `timeout`, or `cancelled`: the wait ends, and the release stays there. Its updater may still take it.
+- **Refused at once,** before anything is put: a machine whose updater says it has no source and names no `data/link/<name>` (801-LNK-0044).
+- When every file was there already, the verdict is looked for in the whole of the present boot's log.
+
+`stage` reports what the updater logs. The checks of the release are the updater's (MC-12.3).
 
 **Names on the other end** are paths below its directory: on MIND Core, `data/link/` (protocol, section 5).
 
@@ -129,7 +143,7 @@ JSON over HTTP, as Effector's:
 
 **The output** keeps the last 256 KiB of each operation.
 
-**The API's version** is 1.2 (800-LNK-0043). A change of its fields makes a new one (MC-12.4), and `GET /api/v1/version` lists what each version brought: 1.0 is the operations, the endpoints, the reservations and the page's feed; 1.1 adds the version, the console and `--supervised` (800-LNK-0039); 1.2 adds the line's `mode`, the input written to it as it is with `pace_ms`, the break, and `hello_held`.
+**The API's version** is 1.3 (351-LNK-0013). A change of its fields makes a new one (MC-12.4), and `GET /api/v1/version` lists what each version brought: 1.0 is the operations, the endpoints, the reservations and the page's feed; 1.1 adds the version, the console and `--supervised` (800-LNK-0039); 1.2 adds the line's `mode`, the input written to it as it is with `pace_ms`, the break, and `hello_held`; 1.3 adds the operation `stage`.
 
 **The console** (800-LNK-0039), for an agent's console session ([remote-serial.md](../remote-serial.md), section 4.3):
 - **What it holds:** for each machine, a ring of 1 MiB with absolute byte offsets, the oldest dropped first, each piece with the time it came (`pieces`: `offset`, `time_ms` on the host's clock). It is kept in memory only.
@@ -207,7 +221,7 @@ Several agent sessions share one cable. A job of many steps, such as a slot upda
   - `owner`, free text such as a track's code, and `reason`, required; everyone sees both;
   - `created_at` and `expires_at` (Unix seconds), `remaining_seconds`, `duration_minutes`, `renewal_attempts`.
 - **Its term** is 1 to 60 minutes. A renewal sets its end to now plus the term, as often as the work needs: the term is there so that a forgotten lease frees itself, not to limit the work. At its end it ends by itself, and the daemon's log says `the reservation R-… of <owner> ended: expired` (or `released`).
-- **What waits.** While the lease lasts, another session's `reboot`, `run`, `shell`, `install`, `uninstall`, `replace`, `put`, `mkdir`, `move`, `delete` and `rmdir` stay queued, wherever they write. Each keeps its `queue_position` and shows why, in the API, the feed and the page: `waiting: {"code": "terminal_reserved", "message": "the machine is reserved by EFF (…) until 05:30:00 UTC (R-…)"}`.
+- **What waits.** While the lease lasts, another session's `reboot`, `run`, `shell`, `install`, `uninstall`, `replace`, `put`, `stage`, `mkdir`, `move`, `delete` and `rmdir` stay queued, wherever they write. Each keeps its `queue_position` and shows why, in the API, the feed and the page: `waiting: {"code": "terminal_reserved", "message": "the machine is reserved by EFF (…) until 05:30:00 UTC (R-…)"}`.
 - **What passes:** `hello`, `log`, `list`, `stat` and `get` from anyone, and every operation of the holder's. The daemon starts the first queued operation that may run, so these overtake the ones that wait. A program started before the lease is still followed to its end.
 - **The holder's operations** carry the headers `X-Effector-Reservation-Session` and `X-Effector-Reservation-Pin`; the API shows the session as their `reservation_session_id`. A submission naming a lease that is not held (expired, released, or with a wrong PIN) gets 409 `reservation_not_held`, unless its idempotency key was used already: then it answers that operation.
 - **It outlives a restart:** the daemon keeps it in `reservation.json` beside `operations.json`.
@@ -276,8 +290,9 @@ Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same ma
   - `stop` typed at the countdown: the prompt, then `boot`; the board got only those bytes.
 - bytes the port gives at once when it opens, on a TCP line whose other end sends 860 bytes as it accepts: dropped, said once in the log, and the first hello 3 s after.
 - a restart told by the uptime (100004-LNK-0052): the stand-in board restarts with no line and answers at once. With POLL's uptime the daemon says `its uptime went back` once and finds boot 2; with POLL's answer empty, as from a slave from before, it judges nothing and the machine stays online as boot 1.
+- a release staged (351-LNK-0013), with a log the test writes line by line: the tree put whole, another operation done meanwhile, the other end and the daemon both restarted while it waits, and the confirmation read from the new boot's log, a line written in two parts read as one; the same release again ended by the verdict already in the log; a refusal as the error; a cancel and the limit, which leave the release; an updater without a source, where nothing is put. What the updater does itself the QEMU suite `cable` shows: release 7 put and followed by one `stage` to its confirmation in slot A.
 - a read-only volume (100004-LNK-0053): the stand-in board refuses MKDIR with READ_ONLY, and both `mindlink mkdir` and a `mkdir` operation say `the other end's volume is read-only (code 10)`, the daemon still online.
 
   Unit tests in `console.rs` pace the typed bytes, share the input's numbers, tell when the line last printed outside frames, and tell a console's text from a damaged frame and noise.
 
-`scripts/host_tests.sh` runs it. It says nothing about a real cable or a MIND Core machine (MC-12.1); [800-LNK-0011](../../issues/800-LNK-0011-effector485.md) records what has run on them.
+`scripts/host_tests.sh` runs it. It says nothing about a real cable or a MIND Core machine (MC-12.1); [800-LNK-0011](../../issues-done/800-LNK-0011-effector485.done) records what has run on them.

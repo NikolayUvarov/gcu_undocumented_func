@@ -54,7 +54,10 @@ import sign_manifest  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 DIR = "rel"  # below data/link/: update.txt's `source data/link/rel`
 DONE = re.compile(r"\[UPDATER\] SLOT ([AB]) CONFIRMED ON THE DISK")
-FAILED = re.compile(r"\[UPDATER\] [^\n]*(REFUSED|ROLLBACK)[^\n]*")
+# What ends an update: a step refused, the trial refused or fallen back from, a rollback. The updater refuses other things
+# as well, a block of the store among them, and goes on (800-LNK-0034: the MacBook Pro, 2026-12-31).
+FAILED = re.compile(r"\[UPDATER\] (?:[^:]*: REFUSED: |INIT REFUSED THE TRIAL BOOT|ROLLBACK: VERSION |VERSION (?P<refused>\d+) WAS REFUSED ON TRIAL"
+                    r"|SLOT [AB]'S TRIAL (?:OF VERSION (?P<fell>\d+) )?FELL BACK TO THIS SLOT(?! AT AN EARLIER BOOT))")
 NO_SOURCE = "[UPDATER] NO update.txt: IT ACTS ONLY WHEN ASKED, AND HAS NO SOURCE"  # an updater that reads only update.txt's source
 CHECKED = re.compile(r"\[UPDATER\] CHECK \S+: VERSION (\d+)")
 STAGED = re.compile(r"\[UPDATER\] FETCH: VERSION (\d+) STAGED IN SLOT ([AB])")
@@ -199,7 +202,9 @@ def follow(link, timeout, say=print, pause=5, before="", version=None):
                 continue
             # A check that ran before the channel was whole finds it missing; once the new slot runs on trial, a check
             # finds nothing newer. Neither refusal is the update's.
-            if FAILED.search(line) and "REFUSED: Missing" not in line and not (trial and "REFUSED: Older" in line):
+            failed = FAILED.search(line)
+            of = failed and (failed["refused"] or failed["fell"])  # the version whose trial it was, where the line names it
+            if failed and (of is None or version is None or int(of) == version) and "REFUSED: Missing" not in line and not (trial and "REFUSED: Older" in line):
                 raise RuntimeError(line.strip())
         if current:
             anchor, last, read = lines[-ANCHOR:] or anchor, latest(lines) if lines else last, lines or read

@@ -21,4 +21,4 @@ On a MIND Core machine the multi-device appears as a CDC-ACM port, a vendor bulk
 
 ## Related
 
-[800](800-mind-link.md), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md), `usb_hid`.
+[800](800-mind-link.md), [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done), `usb_hid`.
