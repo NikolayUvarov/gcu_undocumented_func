@@ -1,0 +1,26 @@
+# 310-DEV-0024 — `mbuildd`'s test takes the store's layout number from `blockstore/src/store.rs` — done
+
+**Type:** test (`tools/mbuildd/tests/mbuildd_server.rs`) · **Owner:** `DEV` (`agy/310-DEV-0024-mbuildd-test-store-layout`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track B / [310](../issues/310-the-index-on-the-medium.md), [650](../issues/650-building-on-the-target.md) · **Constitution:** MC-9.1, MC-12.4
+
+**Requested by:** `STO` (`issues/requests-DEV.md` at `45fbef063181`, 2026-12-30) for [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md) (layout 5).
+
+## Problem
+
+`tools/mbuildd/tests/mbuildd_server.rs:131` asserted `read_store_layout(&repo_root()) == 4`, which fails when `blockstore/src/store.rs` advances `pub const LAYOUT: u16` to `5` in [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md).
+
+## Plan
+
+Parse `pub const LAYOUT: u16` directly from `repo_root().join("blockstore/src/store.rs")` in `read_store_layout_reads_real_repo_and_rejects_missing_or_invalid` (without hardcoding `4` in code or comments), while keeping all synthetic fixture cases (`7`, missing declaration, `65536` overflow, hex refusal, conflicting declarations) unchanged.
+
+## Acceptance criteria
+
+- [x] `read_store_layout_reads_real_repo_and_rejects_missing_or_invalid` takes the expected layout number from `blockstore/src/store.rs` instead of hardcoding `4`.
+- [x] `cargo test --manifest-path tools/mbuildd/Cargo.toml` passes with 0 warnings.
+
+## Resolution (2026-12-30)
+
+Updated `tools/mbuildd/tests/mbuildd_server.rs` (`read_store_layout_reads_real_repo_and_rejects_missing_or_invalid`) to read the expected `u16` from `blockstore/src/store.rs` and removed the completed request from [requests-DEV.md](../issues/requests-DEV.md). Verified with `cargo test --manifest-path tools/mbuildd/Cargo.toml` on `LEG9` (`12 passed; 0 failed`).
+
+## Related
+
+[310-DEV-0019](310-DEV-0019-mbuildd-store-layout.done), [310-STO-0064](../issues/310-STO-0064-the-index-kept-on-the-medium.md), [310-UPD-0066](../issues/310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md).
