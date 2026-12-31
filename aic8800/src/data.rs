@@ -35,6 +35,8 @@ pub const DECR_NONE: u32 = 0;
 pub const DECR_WEP: u32 = 1;
 pub const DECR_TKIP: u32 = 2;
 pub const DECR_CCMP128: u32 = 3;
+/// The frame control's bit that more fragments follow; the fragment's number is the sequence control's low four bits.
+const MORE_FRAGMENTS: u16 = 1 << 10;
 const LLC_SNAP: [u8; 6] = [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00];
 const LLC_BRIDGE: [u8; 6] = [0xAA, 0xAA, 0x03, 0x00, 0x00, 0xF8];
 
@@ -85,7 +87,7 @@ impl Received<'_> {
 
 /// The frames of a data record (the bus's `Record::Data`: RX header and MPDU) for the host, in order: one, or an
 /// A-MSDU's (802.11-2020 9.3.2.2). None for what the host does not take: not uploaded, a management frame, a frame with
-/// no data, to the DS, a cipher it does not read. A record shorter than its MPDU is refused.
+/// no data, a fragment, to the DS, a cipher it does not read. A record shorter than its MPDU is refused.
 pub fn receive(record: &[u8]) -> Result<Frames<'_>, Bad> {
     if record.len() < bus::RX_HW_HEADER { return Err(Bad::Param(record.len(), bus::RX_HW_HEADER)); }
     let length = u16::from_le_bytes([record[0], record[1]]) as usize;
@@ -99,6 +101,8 @@ pub fn receive(record: &[u8]) -> Result<Frames<'_>, Bad> {
     let (kind, subtype) = (control >> 2 & 3, control >> 4 & 0xF);
     // Data (type 2) with data in it (subtype bit 2 clear); QoS data has two more header bytes, an HT control four.
     if kind != 2 || subtype & 0x4 != 0 { return Ok(nothing); }
+    // A fragment is no frame, and the chip leaves putting them together to the host (205-DRV-0197): none is taken.
+    if control & MORE_FRAGMENTS != 0 || mpdu[22] & 0xF != 0 { return Ok(nothing); }
     let qos = subtype & 0x8 != 0;
     let mut header = 24 + if qos { 2 } else { 0 };
     if qos && control & 0x8000 != 0 { header += 4; }

@@ -19,17 +19,19 @@ Also, over WPA2 the driver did not ask whether a received data frame had been pr
 3. The receive buffer holds the longest read.
 4. An A-MSDU is taken apart. Each packet in it is judged by its own addresses. An EAPOL frame inside one is not taken. One that begins with an LLC/SNAP header where a destination belongs is an ordinary frame whose bit was changed on the way, and is not taken at all.
 5. Over WPA2 a data frame without protection is not taken. The EAPOL frames of the first exchange are, as they must be.
-6. The driver's lines by minute say how many frames waited at most, were dropped, were taken apart, or came without protection.
+6. A fragment is not taken. The chip leaves putting fragments together to the host, and until now the first piece of a frame went up as a whole one.
+7. The driver's lines by minute say how many frames waited at most, were dropped, were taken apart, or came without protection.
 
 ## Acceptance criteria
 
-- [x] Host tests: the ring against a model with 200000 random steps on three sizes; an aggregate of six packets, a cut one, one that is none, one of another sender; 400 frames of 40 reads, three times what the ring holds, none lost and all in order; a frame without protection over WPA2 and over an open network (`aic8800/src/queue.rs`, `aic8800/src/radio/tests.rs`; 31 tests in all).
+- [x] Host tests: the ring against a model with 200000 random steps on three sizes; an aggregate of six packets, a cut one, one that is none, one of another sender; 400 frames of 40 reads, three times what the ring holds, none lost and all in order; a frame without protection over WPA2 and over an open network; a fragment; 200000 records changed at random or cut, none read past its end (`aic8800/src/queue.rs`, `aic8800/src/radio/tests.rs`; 33 tests in all).
 - [ ] The board: `netbench` over 5 GHz before and after, frames dropped, aggregates seen.
 
 ## Not covered
 
 - The order of frames sent again inside a Block Ack session: a task of its own.
 - Channels wider than 20 MHz: the same.
+- Putting fragments together. No access point here was seen to send any; the driver does not count them.
 - Whether a frame was received twice or replayed. The driver does not look at packet numbers.
 
 ## Related
