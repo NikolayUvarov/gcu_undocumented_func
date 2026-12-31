@@ -3,7 +3,7 @@
 every group of scripts/ci_local.sh, its verdict, and a candidate built, pushed to `main` and announced on throwaway
 repositories (no network, no Effector)."""
 import contextlib
-import importlib.util, json, os, pathlib, subprocess, sys, tempfile
+import importlib.util, json, os, pathlib, subprocess, sys, tempfile, unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("land", ROOT / "scripts/land.py")
@@ -11,6 +11,10 @@ land = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(land)
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "t@t",
        "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "t@t"}
+# The tests of the pool go by build times of their own; the first alone by those of the machines, which change with them.
+MEASURED = dict(land.BUILD_SECONDS)
+land.BUILD_SECONDS.clear()
+land.BUILD_SECONDS.update({"i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500}, "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"x86": 1200}})
 
 
 def test_requests_and_answers():
@@ -164,9 +168,10 @@ def test_a_pool_takes_the_longest_first():
     builds = {g for names in land.BUILDS.values() for g in names}
     queue = [(part_of[g], g) for g in part_of if g not in builds]
     for pool, lanes in land.POOLS.items():
-        taken, minutes, left = land.simulate(lanes, queue, land.SECONDS)
-        # Under three hours on the lanes left after the Ryzen's two went (000-KRN-0422): pool-no-i9 about 132 minutes.
-        assert not left and 0 < minutes < 180, (pool, left, minutes)
+        with unittest.mock.patch.object(land, "BUILD_SECONDS", MEASURED):
+            taken, minutes, left = land.simulate(lanes, queue, land.SECONDS)
+        # Under four hours by the times of 2026-12-29 to 31: the suites and the builds have grown (000-KRN-0487).
+        assert not left and 0 < minutes < 240, (pool, left, minutes)
         assert sorted(g for gs in taken.values() for g in gs) == sorted(g for _, g in queue), pool  # each group once
         for lane, groups in taken.items():
             assert all(part_of[g] in land.POOL_PARTS[lane.split("-")[0]] for g in groups), (pool, lane, groups)
@@ -226,7 +231,7 @@ def test_a_pool_goes_by_each_machines_pace():
     assert land.pick(x("long"), "pcu", built, times, lanes={"pcu": 0, "acc1": 300}, pace=pace) is None
     assert land.pick(x("long"), "acc1", built, times, lanes={"pcu": 0, "acc1": 300}, pace=pace) == ("x86", "long")
     assert land.pick(x("long"), "pcu", built, times, lanes={"pcu": 0}, pace=pace) == ("x86", "long")
-    assert land.pick(x("x86: reproducible build"), "acc2", built, {}, lanes={"acc2": 0, "pcu": 0}, pace={"acc2": 3}) is not None  # kept off PCU
+    assert land.pick(x("x86: an update from the previous release"), "acc2", built, {}, lanes={"acc2": 0, "pcu": 0}, pace={"acc2": 3}) is not None  # kept off PCU
     assert land.pick(x("long"), "acc2", built, times, lanes={"acc2": 0, "acc1": 0}, pace={}) == ("x86", "long")  # as fast as the others
     # A build that is still to come counts: 380 s of acc-2's leave room for the short one alone.
     assert land.pick(x("long", "mid", "short"), "acc2", set(), times, lanes={"acc2": 0, "acc1": 0}, pace={"acc2": 1.1}) == ("x86", "short")
@@ -247,7 +252,7 @@ def test_a_pool_goes_by_each_machines_pace():
         record = pathlib.Path(temp) / "gate-1.json"
         record.write_text(json.dumps({"expected": ["a"], "results": results}))
         (pathlib.Path(temp) / "gate-1-leases.json").write_text("{}")
-        assert land.paces(temp) == {"acc1": 0.8, "x32": 0.8, "i9": 1.2, "pcu": 2.4}, land.paces(temp)
+        assert land.paces(temp) == {**land.PACE, "acc1": 0.8, "x32": 0.8, "i9": 1.2, "pcu": 2.4}, land.paces(temp)
         assert land.paces(pathlib.Path(temp) / "none") == land.PACE
         record.write_text(json.dumps({"expected": ["a"], "results": [*results, row("build (x86)", "acc1", 3), row("build (x86 test programs)", "acc1", 200), row("build (x86)", "pcu", 900)]}))
         assert land.build_times(temp) == {"acc1": {"x86": 5200}, "pcu": {}}, land.build_times(temp)

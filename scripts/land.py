@@ -262,6 +262,11 @@ MACHINES = {
     "acc2": {"agent": "acc-2_a01a5832facb", "run_as": None, "env": ""},
     # x32-128 (i9-14900K, 2026-11-03, the maintainer): the agent runs as gater, in sh; clones under its home.
     "x32": {"agent": "x32-128_f5832ee52625", "run_as": None, "env": "", "home": "/home/gater"},
+    # Ubuntu 26.04, the agent runs as gater (000-KRN-0439, 000-KRN-0485). TMPDIR lies in the home: /tmp is in memory there,
+    # and AppArmor lets swtpm write into the home alone.
+    "uni9": {"agent": "un-i9_5c30140bf806", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
+    "dev26": {"agent": "dev-ubuntu26_76f5ad8dacc7", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
+    "ms7808": {"agent": "un-MS-7808_791569e096e0", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
 }
 # Lanes: one queue of the track on one machine ("x32-2": its second clone there, docs/effector.md, section 3, rule 1).
 BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["build (aarch64)"]}
@@ -271,7 +276,7 @@ BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["buil
 # the models), aarch64 nowhere on i9 (WSL2) and nowhere on PCU, whose clean aarch64 build took up to an hour (r246b,
 # r250); PCU builds x86 and runs its short groups (the maintainer, 2026-12-19, 000-KRN-0419).
 POOL_PARTS = {"i9": {"x86"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"x86"},
-              "x32": {"host", "x86", "aarch64"}}
+              "x32": {"host", "x86", "aarch64"}, "uni9": {"x86", "aarch64"}, "dev26": {"x86", "aarch64"}, "ms7808": {"x86", "aarch64"}}
 # Two lanes on x32-128 (32 threads, PL1 = PL2 = 200 W), each its own clone; the Ryzen's were retired on 2026-12-20
 # (000-KRN-0422).
 POOLS = {
@@ -279,41 +284,43 @@ POOLS = {
     "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2"],
 }
 BUILT_BY = {"host": "x86", "x86": "x86", "aarch64": "aarch64"}  # the image a part's groups read
-# A clean build of each image (and the x86 test programs), round 43; a machine not named here takes acc-1's.
-BUILD_SECONDS = {"i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500},
-                 "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"x86": 1200}}
+# A clean build of each image (and the x86 test programs), 2026-12-30 and 31, both lanes' at once on x32-128 (000-KRN-0487);
+# a machine not named here takes acc-1's.
+BUILD_SECONDS = {"i9": {"x86": 1200}, "acc1": {"x86": 1650, "aarch64": 1430}, "acc2": {"x86": 1970, "aarch64": 1700},
+                 "x32": {"x86": 920, "aarch64": 800}, "pcu": {"x86": 5800}, "uni9": {"x86": 1200, "aarch64": 1330},
+                 "dev26": {"x86": 3100, "aarch64": 2700}, "ms7808": {"x86": 3110, "aarch64": 2900}}
 build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["acc1"][arch])
 DEFAULT_SECONDS = 600
-# Seconds each group took in round 235's gate (bbe1f205fb9e, 2026-12-12: acc-1, acc-2 and x32-128's two lanes), and the
-# groups added since, timed alone. A gate's records replace them, but only records of the same set of groups (estimates),
-# so a gate after groups are added or split plans from these (000-KRN-0364).
+# Seconds each group took on acc-1, acc-2 and x32-128 on 2026-12-29 to 31, the median; the groups split by 000-KRN-0487 by
+# their suites' times on un-i9. A gate's records replace them, but only records of the same set of groups (estimates), so a
+# gate after groups are added or split plans from these (000-KRN-0364).
 SECONDS = {
-    "host tests": 1500, "host tests, crates": 1700, "models (TLC)": 201, "NRL checks": 52, "network driver without legacy": 6,
-    "x86: 16 CPUs": 116, "x86: AVX state": 92, "x86: AVX state, one CPU": 56, "x86: NVMe boot disk": 130,
-    "x86: RAM above 4 GiB": 1516, "x86: Secure Boot with our keys": 23, "x86: TSC measured again": 50,
-    "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
-    "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
-    "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1572,
-    "x86: the editor, tables and readers": 1200, "x86: the documents of write": 1400,
-    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network": 1491, "x86: TLS and Effector": 1637,
-    "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
-    "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
-    "x86: the cable with no words": 899, "x86: the updater and an update through the link": 1696,
-    "x86: the watchdog": 522, "x86: the window manager": 907, "x86: x2APIC": 256,
-    # 000-KRN-0364: COM's and AGT's clients against their stubs, timed alone on 4 CPUs in the kernel session's container.
-    "x86: the communication clients and the agents": 513,
-    "aarch64: 16 CPUs": 165, "aarch64: GICv2 with GICv2m": 997, "aarch64: NVMe boot disk": 99,
-    "aarch64: RAM, ACPI and PCI above 4 GiB": 236, "aarch64: USB image": 216,
-    "aarch64: a developer's release through the Effector agent": 97,
-    "aarch64: a release that loses the server, rolled back": 734, "aarch64: an update from the previous release": 92,
-    "aarch64: an update through the link": 825, "aarch64: boot and fault containment": 165,
-    "aarch64: files and the block store": 1023, "aarch64: network above 4 GiB": 779,
-    "aarch64: network": 1000, "aarch64: TLS and Effector": 1400, "aarch64: programs, shell and four CPUs": 526,
-    "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
-    "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
-    "aarch64: the communication clients and the agents": 476,
-    # 351-ASR-0005, timed on LEG9 beside other work.
-    "x86: power lost during an update": 340, "aarch64: power lost during an update": 455,
+    "NRL checks": 75, "POSIX and cross-toolchain on x86": 28, "host tests": 1190, "host tests, crates": 128,
+    "models (TLC)": 205, "network driver without legacy": 7, "x86: 16 CPUs": 116, "x86: AVX state": 121,
+    "x86: AVX state, one CPU": 72, "x86: Linux programs under linuxrt": 74, "x86: NVMe boot disk": 187,
+    "x86: RAM above 4 GiB": 1812, "x86: Secure Boot with our keys": 22, "x86: TLS and Effector": 1600,
+    "x86: TSC measured again": 50, "x86: USB image": 238,
+    "x86: a developer's release through the Effector agent": 305,
+    "x86: a release that loses the server, rolled back": 824, "x86: an update from the previous release": 356,
+    "x86: boot, display, shell, memory, clock": 1697, "x86: files and block writes": 1560,
+    "x86: git, builds and portable programs": 142, "x86: keys, shell, tools": 1586, "x86: network": 1480,
+    "x86: network benchmark": 72, "x86: no PIT": 140, "x86: one CPU": 304, "x86: padded vector area": 176,
+    "x86: power lost during an update": 278, "x86: protection probes": 54, "x86: reproducible build": 1200,
+    "x86: scheduling, isolation, heap": 268, "x86: services, storage, audio": 2094,
+    "x86: the cable with no words": 1169, "x86: the communication clients and the agents": 463,
+    "x86: the documents of write": 1300, "x86: the editor, tables and readers": 1200,
+    "x86: the updater and an update through the link": 2032, "x86: the watchdog": 517,
+    "x86: the window manager": 1386, "x86: x2APIC": 308, "aarch64: 16 CPUs": 178, "aarch64: GICv2 with GICv2m": 1231,
+    "aarch64: NVMe boot disk": 205, "aarch64: RAM, ACPI and PCI above 4 GiB": 239, "aarch64: TLS and Effector": 1370,
+    "aarch64: USB image": 237, "aarch64: a developer's release through the Effector agent": 224,
+    "aarch64: a release that loses the server, rolled back": 816,
+    "aarch64: an update from the previous release": 1044, "aarch64: an update through the link": 1162,
+    "aarch64: boot and fault containment": 171, "aarch64: files and the block store": 1322,
+    "aarch64: git, builds and portable programs": 233, "aarch64: network": 1000, "aarch64: network above 4 GiB": 1011,
+    "aarch64: power lost during an update": 2061, "aarch64: programs, shell and four CPUs": 764,
+    "aarch64: the board from a device tree, under U-Boot": 124, "aarch64: the cable with no words": 869,
+    "aarch64: the communication clients and the agents": 516, "aarch64: the link": 393,
+    "aarch64: the updater and the modes": 1620, "aarch64: tools": 428,
 }
 
 
@@ -375,8 +382,8 @@ def estimates(work, expected):
 # otherwise run two hours first (round 229's NRL checks); then the longest first (000-KRN-0419).
 FIRST = ("network driver without legacy", "NRL checks", "models (TLC)")
 # How long a machine takes for a group beside the others, until the gates' records say it (`paces`, 000-KRN-0483): PCU's
-# 4 CPUs.
-PACE = {"pcu": 1.6}
+# 4 CPUs, and two of the machines of 000-KRN-0485 (un-i9 is as fast as acc-1).
+PACE = {"pcu": 1.6, "ms7808": 1.4, "dev26": 1.55}
 PACE_GATES, PACE_GROUPS, PACE_SECONDS = 8, 5, 60  # a pace needs this many groups of the last gates, each at least so long
 LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
@@ -388,10 +395,12 @@ LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks a
 # guest, and the update from the previous release builds that release too: 4197 s there held round 257's gate for 21
 # minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
 # and held round 260's pool for 18 minutes (000-KRN-0452). play reads its large cover there for longer than the
-# sound it plays (000-KRN-0439).
+# sound it plays (000-KRN-0439). un-MS-7808's sound breaks up in `rec` in the same way (000-KRN-0485).
+# The reproducible build is two clean builds one after the other: 2437 to 3307 s on acc-1 and acc-2, the longest group of a
+# gate once the others are split, so it goes to a machine that builds in a third of that (000-KRN-0487).
 KEPT_OFF = {"x86: network": {"x32", "i9"}, "x86: TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
-            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"},
-            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu"}}
+            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu", "acc1", "acc2", "dev26", "ms7808"},
+            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu", "ms7808"}}
 
 
 def pool_end(queue, lanes, seconds, pace):
@@ -659,7 +668,7 @@ class Gate:
         machine, _, n = name.partition("-")
         suffix = f"-{n}" if n else ""
         home = f"{MACHINES[machine].get('home', '/home/un')}/mind-core/{TRACK}{suffix}"
-        return MACHINES[machine], f"{home}/gcu_undocumented_func", f"/tmp/mind-{TRACK}{suffix}"
+        return MACHINES[machine], f"{home}/gcu_undocumented_func", f"{MACHINES[machine].get('tmp', '/tmp')}/mind-{TRACK}{suffix}"
 
     def prelude(self, name):
         machine, clone, tmp = self.lane(name)
