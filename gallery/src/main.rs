@@ -31,7 +31,7 @@ mod turns;
 mod view;
 mod wire;
 
-use album::{File, Layout, Order};
+use album::{File, Layout, Wish, TILES};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -76,9 +76,9 @@ const TURN_MS: u32 = 10;
 const CALM_MS: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
+enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Tiles, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
 
-const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("M to a folder", Act::Shelve), ("S slide show", Act::Slides), ("O order", Act::Order), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
+const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("M to a folder", Act::Shelve), ("S slide show", Act::Slides), ("O order", Act::Order), ("+ - size", Act::Tiles), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
 /// While some are marked a press on a picture marks it too.
 const MARKED: Buttons<Act> = &[("Space mark", Act::Mark), ("A all", Act::Every), ("Esc none", Act::NoMarks), ("M to a folder", Act::Shelve), ("D to the trash", Act::Throw), ("Enter view", Act::Open), ("Q close", Act::Quit)];
 const MARKED_TRASH: Buttons<Act> = &[("Space mark", Act::Mark), ("A all", Act::Every), ("Esc none", Act::NoMarks), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("Enter view", Act::Open), ("Q close", Act::Quit)];
@@ -100,7 +100,7 @@ struct Gallery {
     canvas: Canvas,
     /// Where pictures are looked for, and whether in no directory of theirs; whether closing the picture closes the program.
     dirs: Vec<String>, flat: bool, single: bool,
-    pictures: Vec<File>, trash: Vec<File>, in_trash: bool, order: Order,
+    pictures: Vec<File>, trash: Vec<File>, in_trash: bool, wish: Wish,
     /// What is shown of the list, in its order: a thumbnail for each file, how they lie, the one chosen, the first line.
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
@@ -119,7 +119,7 @@ fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
     reading::serve();
-    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, WebP, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF or WebP follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. M puts it into a folder of the name typed, made if there is none, or out of its folder when none is typed. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. Space or the right button marks one in the grid, A all, Esc none; M, D and U are for all that are marked, and a press marks too while some are. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
+    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, WebP, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it; + and - make the tiles larger and smaller. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF or WebP follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. M puts it into a folder of the name typed, made if there is none, or out of its folder when none is typed. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. Space or the right button marks one in the grid, A all, Esc none; M, D and U are for all that are marked, and a press marks too while some are. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
     let typed = mind::process::args_str().trim();
     // A name with a slash at its end is a directory's, whatever is there.
     let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed };
@@ -133,7 +133,7 @@ fn main(boot: &'static BootInfo) {
     };
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
-    let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
+    let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, wish: wish(), thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
         view: None, bars: true, way: 1, ahead: None, marks: Marks::default(), folder: String::new(), turns: turns(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
@@ -188,14 +188,14 @@ impl Gallery {
 
     // The list shown put in its order, with the thumbnails there are, and what of it is where.
     fn arrange(&mut self, mut had: BTreeMap<File, Thumb>) {
-        let order = self.order;
+        let order = self.wish.order;
         for files in [&mut self.pictures, &mut self.trash] { files.sort_by(|a, b| order.compare(a, b)); }
         self.thumbs = self.files().iter().map(|file| had.remove(file).unwrap_or(Thumb::Missing)).collect();
         self.lay();
     }
 
     fn lay(&mut self) {
-        self.layout = Layout::new(self.canvas.width, &album::groups(self.files(), self.order));
+        self.layout = Layout::new(self.canvas.width, &album::groups(self.files(), self.wish.order), self.wish.size(self.canvas.width));
         self.chosen = self.chosen.min(self.files().len().saturating_sub(1));
         self.top = self.layout.reveal(self.chosen, self.top, self.page());
         self.told = false;
@@ -322,7 +322,8 @@ impl Gallery {
         let seen = self.view.is_none() && self.asked.is_none();
         let (top, page) = (self.top, self.page());
         if let Some((x, y)) = self.layout.place(index).filter(|_| seen) {
-            if y + album::TILE.1 > top && y < top + page { self.tile(index); self.canvas.show(x.saturating_sub(4), 0, album::TILE.0 + 8, LINE + page); mind::windowed::flush(); }
+            let tile = self.layout.tile;
+            if y + tile.1 > top && y < top + page { self.tile(index); self.canvas.show(x.saturating_sub(4), 0, tile.0 + 8, LINE + page); mind::windowed::flush(); }
         }
         if self.missing().is_none() && !core::mem::replace(&mut self.told, true) {
             mind::println!("[GALLERY] THUMBNAILS: {} MADE, {} KEPT FROM BEFORE, {} NOT TO BE READ", self.making.made, self.making.kept, self.making.bad);
@@ -413,7 +414,7 @@ impl Gallery {
     // Another picture of the grid is chosen.
     fn go(&mut self, code: Code) {
         let last = self.files().len().saturating_sub(1);
-        let rows = (self.page() / (album::TILE.1 + album::GAP)).max(1) as isize;
+        let rows = (self.page() / (self.layout.tile.1 + album::GAP)).max(1) as isize;
         self.chosen = match code {
             Code::Left => self.chosen.saturating_sub(1), Code::Right => (self.chosen + 1).min(last),
             Code::Up => self.layout.step(self.chosen, -1), Code::Down => self.layout.step(self.chosen, 1),
@@ -435,6 +436,7 @@ impl Gallery {
             Act::Previous => self.next(-1),
             Act::Next => self.next(1),
             Act::All => self.shut(),
+            Act::Larger | Act::Smaller if self.view.is_none() => { let size = self.wish.size(self.canvas.width); self.tiles(if act == Act::Larger { size.saturating_sub(1) } else { (size + 1).min(TILES.len() - 1) }); }
             Act::Larger | Act::Smaller | Act::Fit | Act::Full => self.zoom(act, None),
             Act::Turn => if let (Some(view), Some(file)) = (&mut self.view, if self.in_trash { &self.trash } else { &self.pictures }.get(self.chosen)) {
                 view.turned();
@@ -450,7 +452,8 @@ impl Gallery {
                 let by = if act == Act::FrameOn { 1 } else { -1 };
                 match &mut self.view { Some(View { film: Some(film), .. }) => film.step(by), Some(view) => view.step(by), None => {} }
             }
-            Act::Order => { let (path, had) = (self.path(), self.had()); self.order = self.order.next(); self.arrange(had); self.choose(path); self.said = String::from(self.order.name()); }
+            Act::Order => { let (path, had) = (self.path(), self.had()); self.wish.order = self.wish.order.next(); self.arrange(had); self.choose(path); self.said = String::from(self.wish.order.name()); self.keep_wish(); }
+            Act::Tiles => { let size = self.wish.size(self.canvas.width); self.tiles((size + TILES.len() - 1) % TILES.len()); }
             Act::Again => { let path = self.path(); self.look(); self.choose(path); }
             Act::Trash => { self.in_trash = !self.in_trash; self.marks.clear(); (self.chosen, self.top) = (0, 0); self.arrange(BTreeMap::new()); }
             Act::Rename => if let (Some(path), false) = (self.path(), self.in_trash) {
@@ -534,6 +537,19 @@ impl Gallery {
         self.top = self.layout.clamp(self.top, self.page());
     }
 
+    // The tiles have another of the sizes there are, with the chosen one in sight.
+    fn tiles(&mut self, size: usize) {
+        self.wish.tiles = Some(size);
+        self.lay();
+        self.keep_wish();
+        mind::println!("[GALLERY] TILES OF {}X{}", self.layout.tile.0, self.layout.tile.1);
+    }
+
+    // How the grid is wished is there at the next start too.
+    fn keep_wish(&self) {
+        if let Err(error) = if own::given() { own::write(album::WISH, self.wish.write().as_bytes()) } else { Err(mind::fs::Error::Denied) } { mind::println!("[GALLERY] HOW THE GRID IS WISHED IS NOT KEPT: {:?}", error); }
+    }
+
     // The turns given by hand are written, if there are others.
     fn keep(&mut self) {
         let Some(data) = self.turns.write() else { return };
@@ -613,7 +629,7 @@ impl Gallery {
         self.turns.moved(path, to);
         let (from, other) = if self.in_trash { (&mut self.trash, &mut self.pictures) } else { (&mut self.pictures, &mut self.trash) };
         from.retain(|file| file.path != path);
-        if let Some(file) = to.and_then(|to| files::one(to).ok()) { other.push(file); let order = self.order; other.sort_by(|a, b| order.compare(a, b)); }
+        if let Some(file) = to.and_then(|to| files::one(to).ok()) { other.push(file); let order = self.wish.order; other.sort_by(|a, b| order.compare(a, b)); }
         if self.chosen < self.thumbs.len() { self.thumbs.remove(self.chosen); }
         let shown = self.view.is_some();
         self.lay();
@@ -748,7 +764,7 @@ impl Gallery {
         let rows: Vec<album::Row> = self.layout.shown(self.top, page).to_vec();
         for row in rows {
             if row.count == 0 {
-                if let (Some(file), Some(y)) = (self.files().get(row.first), (LINE + row.y + 10).checked_sub(self.top)) { let text = self.order.heading(file); let left = self.layout.left; self.canvas.text(left, y, width - left, &text, BRIGHT); }
+                if let (Some(file), Some(y)) = (self.files().get(row.first), (LINE + row.y + 10).checked_sub(self.top)) { let text = self.wish.order.heading(file); let left = self.layout.left; self.canvas.text(left, y, width - left, &text, BRIGHT); }
             } else { for index in row.first..row.first + row.count { self.tile(index); } }
         }
         if self.files().is_empty() {
@@ -758,7 +774,7 @@ impl Gallery {
         }
         // Over what of the first row was drawn above the page.
         self.canvas.screen().fill(0, 0, width, LINE, BAR);
-        let mut title = if self.in_trash { format!("The trash: {}", count(&self.trash)) } else { format!("{}, {}", count(&self.pictures), self.order.name()) };
+        let mut title = if self.in_trash { format!("The trash: {}", count(&self.trash)) } else { format!("{}, {}", count(&self.pictures), self.wish.order.name()) };
         if self.marks.count() > 0 { title += &format!("   {} marked, {} KB", self.marks.count(), self.marks.size(self.files()).div_ceil(1024)); }
         self.canvas.text(8, 8, width - 16, &title, TEXT);
         self.foot();
@@ -767,25 +783,28 @@ impl Gallery {
     // A picture's tile: its thumbnail in the middle, a frame round the chosen one.
     fn tile(&mut self, index: usize) {
         let Some((x, y)) = self.layout.place(index) else { return };
-        let (page, (w, h)) = (self.page(), album::TILE);
+        let (page, (w, h)) = (self.page(), self.layout.tile);
         // Only the lines in the page are drawn: `line` gives where one of the tile is in the frame.
         let (top, width) = (self.top, self.canvas.width);
         let line = |row: usize| (y + row).checked_sub(top).filter(|&at| at < page).map(|at| LINE + at);
         let screen = self.canvas.screen();
         let frame = if index == self.chosen { BRIGHT } else { GROUND };
         for row in 0..h { if let Some(at) = line(row) { screen.fill(x, at, w, 1, if row < 2 || row >= h - 2 { frame } else { BAR }); screen.fill(x, at, 2, 1, frame); screen.fill(x + w - 2, at, 2, 1, frame); } }
-        match &self.thumbs[index] {
+        let Self { thumbs, layout, canvas, .. } = self;
+        match &mut thumbs[index] {
             Thumb::Missing => {}
-            Thumb::Ready { size, dots, of } => {
+            Thumb::Ready { size, dots, of, small } => {
                 let length = (of.ms > 0).then(|| format!("► {}", clock(of.ms.max(1000) as u64 * 1000)));
-                let (left, down, pixels) = (x + (w - size.0) / 2, (h - size.1) / 2, self.canvas.pixels());
+                let (own, size) = (*size, layout.fitted(*size));
+                let dots = thumbs::at(own, dots, small, size);
+                let (left, down, pixels) = (x + (w - size.0) / 2, (h - size.1) / 2, canvas.pixels());
                 for (row, dots) in dots.chunks(size.0).enumerate() { if let Some(at) = line(down + row) { let from = at * width + left; let to = (from + size.0).min((at + 1) * width); if from < to { pixels[from..to].copy_from_slice(&dots[..to - from]); } } }
                 if let Some(length) = length {
                     let row = h - 4 - 18;
                     if (0..18).all(|down| line(row + down).is_some()) { if let Some(at) = line(row) { let cells = length.chars().count() * 8; screen.fill(x + 4, at, cells + 8, 18, GROUND); screen.text16(x + 8, at + 1, &length, TEXT, None); } }
                 }
             }
-            Thumb::Bad(_) => if (0..16).all(|row| line(h / 2 - 8 + row).is_some()) { if let Some(at) = line(h / 2 - 8) { screen.text16(x + (w - 12 * 8) / 2, at, "not readable", DIM, None); } },
+            Thumb::Bad(_) => if (0..16).all(|row| line(h / 2 - 8 + row).is_some()) { if let Some(at) = line(h / 2 - 8) { let text = if w > 13 * 8 { "not readable" } else { "broken" }; screen.text16(x + (w - text.len() * 8) / 2, at, text, DIM, None); } },
         }
         self.sign(index);
     }
@@ -842,6 +861,9 @@ fn count(files: &[File]) -> String {
 // The turns kept from before.
 fn turns() -> Turns { Some(turns::NAME).filter(|_| own::given()).and_then(|name| files::kept(name, turns::LARGEST)).map_or(Turns::default(), |data| Turns::read(&data)) }
 
+// How the grid was wished last.
+fn wish() -> Wish { Some(album::WISH).filter(|_| own::given()).and_then(|name| files::kept(name, 1 << 10)).map_or(Wish::default(), |data| Wish::read(&data)) }
+
 fn wants_text(on: bool) { if let Some(surface) = mind::windowed::surface() { surface.set_wants_text(on); } }
 
 // What a letter asks for, in either layout, while a picture is shown or the grid is, of the pictures or the trash.
@@ -856,7 +878,7 @@ fn letter(key: Key, shown: bool, film: bool, moving: bool, in_trash: bool) -> Op
         'N' if !in_trash => Act::Rename,
         _ => return None,
     };
-    let own = match act { Act::Restore => in_trash, Act::Slides => !in_trash || shown, Act::Larger | Act::Smaller | Act::Fit | Act::Full => shown, _ => true };
+    let own = match act { Act::Restore => in_trash, Act::Slides => !in_trash || shown, Act::Fit | Act::Full => shown, _ => true };
     own.then_some(act)
 }
 

@@ -17963,6 +17963,131 @@ def gallery_ahead_check(args):
           f"turned by hand after {waits['turned, read ahead']:.1f} s; another one shown after {max(quick[:2]):.1f} s while its file is read", flush=True)
 
 
+def gallery_sizes_check(args):
+    """267-APP-0399: on a phone's screen in wm (720 x 1650 at 200 %, QEMU's, not the phone's, MC-12.1) gallery's grid has three
+    tiles across that fill its width, each its picture's own colour; a finger opens the one it is on and makes them larger, two
+    across. That size is there after a restart on a screen of 1280 x 800, where + and - go through the three sizes and stop
+    at the ends, a press on the button goes round, and the size and the order are there when gallery is started again."""
+    if not raw_tools():
+        print("SKIP: gallery's sizes need mkfs.fat and mtools", flush=True)
+        return
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (200, 40, 200), (40, 200, 200), (240, 240, 240)]
+    bar, gap, width, height = (0x1C, 0x28, 0x34), 8, 720, 1650
+
+    def bmp(colour, across=320, down=240):
+        return b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + across * down * 3, 0, 54, 40, across, down, 1, 24, 0, 0, 2835, 2835, 0, 0) + bytes(colour[::-1]) * (across * down)
+
+    def tiled(dot, across, tile, left, chosen=0):
+        # Each picture's tile where the grid has it: the thumbnail's first and last dot and its middle, and the room round it.
+        for at, colour in enumerate(colours):
+            x, y = left + at % across * (tile[0] + gap), 64 + at // across * (tile[1] + gap)
+            inner = (min(tile[0] - 8, 160), min(tile[1] - 8, 120))
+            x0, y0 = x + (tile[0] - inner[0]) // 2, y + (tile[1] - inner[1]) // 2
+            for px, py in ((x0 + 1, y0 + 1), (x + tile[0] // 2, y + tile[1] // 2), (x0 + inner[0] - 2, y0 + inner[1] - 2)):
+                if any(abs(a - b) > 6 for a, b in zip(dot(px, py), colour)):
+                    return False
+            if at != chosen and dot(x + 2, y + 2) != bar:
+                return False
+        return dot(left + len(colours) % across * (tile[0] + gap) + tile[0] // 2, 64 + len(colours) // across * (tile[1] + gap) + tile[1] // 2) not in (*colours, bar)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-sizes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/displays.txt": f"mode first {width}x{height}\n".encode(),
+                                                                "data/wm.conf": b"background = none; scale = 200; touch = on\n"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for at, colour in enumerate(colours):
+            (photos / f"{at}.bmp").write_bytes(bmp(colour))
+            seconds = calendar.timegm((2026, 12, 24, 20 - at, 0, 0))
+            os.utime(photos / f"{at}.bmp", (seconds, seconds))
+        disk = f"{image}@@{start * 512}"
+        subprocess.run(["mcopy", "-s", "-m", "-i", disk, str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        logs = []
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, tablet=True, snapshot=False,
+                extra=["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"])
+        try:
+            vm.send("wm gallery\n")
+            out = vm.expect("[WM] READY", timeout=180)
+            vm.logged(" MODE=NORMAL FOCUS=1 ", 0, timeout=60, line=False)
+            x, y, across, down = map(int, re.search(r'"gallery" AT (\d+),(\d+) (\d+)X(\d+)', vm.log).groups())
+            left, top, inside = width % 16 // 2 + (x + 1) * 16, height % 32 // 2 + (y + 1) * 32, ((across - 2) * 8, (down - 2) * 16)
+
+            def shown(settled, what):
+                # Waits until the window's dots are so; each is two by two of the screen's.
+                for _ in range(60):
+                    shot = vm.screenshot()
+                    vm.serial(enter=False)
+                    first = len(shot) - width * height * 3
+                    dot = lambda x, y: tuple(shot[first + ((top + 2 * y) * width + left + 2 * x) * 3:][:3])
+                    if settled(dot):
+                        return
+                    time.sleep(.5)
+                vm.keep("gallery-sizes", shot)
+                raise AssertionError(f"{what}: /tmp/mind-core-gallery-sizes.ppm")
+
+            def tap(x, y):
+                vm.tablet_at(left + 2 * x, top + 2 * y, width, height)
+                time.sleep(.2)
+                vm.tablet_click()
+                vm.tablet_at(width // 2, height - 2, width, height)
+
+            assert inside[0] == 344, inside
+            shown(lambda dot: tiled(dot, 3, (104, 80), 8), "three tiles across")
+            tap(8 + 112 + 52, 64 + 88 + 40)
+            shown(lambda dot: all(dot(x, 200 + y) == colours[4] for x in (20, 172, 324) for y in (0, 60)), "the one under the finger alone")
+            vm.send_bytes(b"g")
+            shown(lambda dot: tiled(dot, 3, (104, 80), 8, chosen=4), "the grid again")
+            tap(38, inside[1] - 128 + 2 * 32 + 16)
+            shown(lambda dot: tiled(dot, 2, (160, 122), 8, chosen=4), "two tiles across")
+            vm.send_bytes(b"q")
+            vm.logged(" WINDOWS= ", len(vm.log) - 200, timeout=30, line=False)
+        finally:
+            vm.close()
+            logs.append(vm.log)
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-sizes.log").write_text("\n".join(logs))
+        subprocess.run(["mdel", "-i", disk, "::/data/displays.txt"], check=True, env=MTOOLS_ENV, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, tablet=True, snapshot=False)
+        try:
+            screen = Painted(vm)
+
+            def grid(across, tile, left, chosen=0):
+                rows = screen.rows(0, 0, 1280, 800)
+                assert tiled(lambda x, y: tuple(rows[y][x * 3:][:3]), across, tile, left, chosen), (across, tile)
+
+            def button(text):
+                for line in range(1, 4):
+                    words = screen.words(800 - line * 32 + 8)
+                    if text in words:
+                        return 8 + words.index(text) * 8 + 20, 800 - line * 32 + 16
+                raise AssertionError(text)
+
+            screen.asked(b"gallery\n", "[GALLERY] THUMBNAILS: ", timeout=120)
+            grid(9, (133, 101), 9)
+            for key, said, there in ((b"+", "168X128", (7, (168, 128), 28)), (b"+", "168X128", (7, (168, 128), 28)), (b"-", "133X101", (9, (133, 101), 9)),
+                                     (b"-", "89X68", (13, (89, 68), 13)), (b"-", "89X68", (13, (89, 68), 13))):
+                screen.asked(key, f"[GALLERY] TILES OF {said}")
+                grid(*there)
+            place, since = button("+ - size"), len(vm.log)
+            screen.click(*place)
+            vm.logged("[GALLERY] TILES OF 133X101", since, timeout=30)
+            time.sleep(.3)
+            grid(9, (133, 101), 9)
+            assert screen.words(8) == "7 pictures, by date", screen.words(8)
+            screen.asked(b"o", "")
+            assert screen.words(8) == "7 pictures, by folder", screen.words(8)
+            screen.asked(b"q", "[GALLERY] DONE")
+            screen.asked(b"gallery\n", "[GALLERY] THUMBNAILS: ", timeout=120)
+            grid(9, (133, 101), 9)
+            assert screen.words(8) == "7 pictures, by folder", screen.words(8)
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            logs.append(vm.log)
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-sizes.log").write_text("\n".join(logs))
+        fsck_volume(image, start, sectors)
+    print("PASS: gallery's tiles in three sizes (267-APP-0399): on 720 x 1650 at 200 % three across fill the window, a finger opened the one it "
+          "was on and made them larger; the size there after a restart on 1280 x 800, gone through by + and - and by a press; the order kept too", flush=True)
+
+
 def flat_jpeg(greys, across):
     """A baseline JPEG of one component whose 8 by 8 blocks are each of one grey: `greys` row by row, `across` in a row."""
     out, bits, before = bytearray(), "", 0
@@ -41009,6 +41134,7 @@ def main():
             gallery_moving_check(args)
             gallery_webp_check(args)
             gallery_marks_check(args)
+            gallery_sizes_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":
