@@ -1,6 +1,6 @@
-# 550-DRV-0182 — `bcm_wifi` logs the microcode's counters beside the radio's traffic
+# 550-DRV-0182 — `bcm_wifi` logs the microcode's counters beside the radio's traffic — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-31: made, host-tested, read on the MacBook Pro) · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), through [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) · **Constitution:** MC-11.4, MC-12.1
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), through [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) · **Constitution:** MC-11.4, MC-12.1
 
 ## Problem
 
@@ -10,7 +10,7 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 
 **Bluetooth beside it is not the cause.** The radio shares its front end with the Bluetooth controller, so the controller was taken in turns of 62 s on 2026-12-31, 02:50 to 03:02 UTC, with every period logged: brought up by `bt_hci` and left idle, 92% to 95% of the beacons were heard; reset and left alone, 92% to 97%. The deaf minutes, about 02:24 to 02:45 UTC, ended before that. An inquiry or a connection beside the radio was not tried.
 
-**2026-12-31, five spells in 4.4 hours, with the counters.** In four of them the receiver begins as many frames, hears as many beacons of other networks and gets as many acknowledgements as between them. Three begin within a minute of the time when a neighbour's beacon, drifting, meets the access point's; the fourth lies where another neighbour's does. So beacons collide in the air, and the radio is not deaf. The fifth is of another kind and stays unexplained. No cure is needed: no data frame was lost in any.
+**2026-12-31, nine spells in 7 hours, with the counters.** In every one the receiver begins about as many frames and gets as many acknowledgements as between them, so the radio is not deaf. In five the other networks' beacons come as before; in four they fall too, and the air is fuller. Three of the nine began as a neighbour's beacon, drifting, met the access point's, which was taken for the cause. A forecast made from that failed at 30600 s: the spell came five minutes early, with the neighbour gone. The cause is not known ([hwdocs](../hwdocs/bcm4331.md)). No cure is needed: no data frame was lost in any.
 
 ## Plan
 
@@ -23,8 +23,16 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 - [x] Host test (`tests/bcm_microcode_host.rs`): each counter from its place in a reading of the board, a counter that wraps, what was counted before the period left out.
 - [x] The MacBook Pro: the counters agree with the driver's own over the same 10 s: beacons 89 and 89, bad FCS 156 and 156, acknowledgements 30 and 30 ([hwdocs](../hwdocs/bcm4331.md)).
 - [x] The MacBook Pro: a deaf spell with the counters in the log, and what they say of it: the receiver hears as before, only the access point's beacons are missing ([hwdocs](../hwdocs/bcm4331.md), "Spells of missed beacons are not deafness").
-- [ ] The x86 build and boot, and all host tests.
+- [x] The x86 build and boot, and all host tests (b1404b168c, x32-128).
 
 ## Related
 
-[550-DRV-0036](../issues-done/550-DRV-0036-the-radios-traffic-in-the-log.done) (the line it extends), [550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done).
+[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done) (the line it extends), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done).
+
+## Resolution
+
+`bcm_wifi` reads the microcode's own counters of what the receiver does (`bcm_wifi/src/microcode.rs`) and logs them beside the traffic, once for each period that lost beacons and once for the mean of those that did not.
+
+They answered the question of this task: in nine spells of missed beacons the radio went on hearing everything else, so it is not deaf. Why the access point's beacons are missing then is not known; a neighbour's drifting beacon, taken for the cause at first, was ruled out as the general one by a forecast that failed (hwdocs/bcm4331.md, "Spells of missed beacons are not deafness"). No data frame was lost in any.
+
+**Evidence** (MC-12.1): b1404b168c on x32-128 (Ubuntu 22.04, QEMU 8.2.2 under TCG), 2026-12-31: the x86 build, all host tests and "x86: boot, display, shell, memory, clock". On the MacBook Pro: seven hours of the log with the counters. QEMU has no such radio.
