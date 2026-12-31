@@ -39,6 +39,7 @@ mod msg;
 mod queue;
 #[allow(dead_code)]
 mod radio;
+mod reorder;
 #[allow(dead_code)]
 mod scan;
 mod serve;
@@ -353,7 +354,7 @@ fn run(args: &str) {
     // again, from its reset, and gets it at 25 MHz (205-DRV-0193).
     let mut limit = sdio::HIGH_HZ;
     // The longest read of the chip, and the frames received until the station takes them (205-DRV-0197).
-    let (Some(mut read), Some(mut frames)) = (Pages::new(msg::RX_MAX), Pages::new(radio::FRAMES_BYTES)) else { say(format_args!("NO MEMORY FOR THE RECEIVED FRAMES")); return };
+    let (Some(mut read), Some(mut frames), Some(mut early)) = (Pages::new(msg::RX_MAX), Pages::new(radio::FRAMES_BYTES), Pages::new(reorder::BYTES)) else { say(format_args!("NO MEMORY FOR THE RECEIVED FRAMES")); return };
     let mut ctl = loop {
         let Some(speed) = select(&mut port, clocks, setup.card_base_hz, limit) else { return };
         let start = mind::time::monotonic_ns();
@@ -383,7 +384,7 @@ fn run(args: &str) {
     let n2 = fw::channels(&fw::CHANNELS_2G4, 20, &mut two);
     let n5 = fw::channels(&fw::CHANNELS_5G, 20, &mut five);
     for c in two.iter_mut().chain(five.iter_mut()) { c.flags |= msg::CHAN_NO_IR; }
-    let config = fw::RadioConfig { tx_power: msg::TxPower::DEFAULT, xtal: None, me: msg::MeConfig::PLAIN, two: &two[..n2], five: &five[..n5], mac: None, coex: true };
+    let config = fw::RadioConfig { tx_power: msg::TxPower::DEFAULT, xtal: None, me: msg::MeConfig::WIDE, two: &two[..n2], five: &five[..n5], mac: None, coex: true };
     let mut stray = 0;
     // Linux's first request comes well after the start, once its probe set function 1 up again: wait, then that set-up,
     // with the registers said at each step (205-DRV-0141, the second bench boot's timeout).
@@ -428,7 +429,7 @@ fn run(args: &str) {
             Err(e) => { say(format_args!("THE CHIP'S LINE NOT BOUND ({:?})", e)); false }
         });
         say(format_args!("THE CHIP IS READ {}", if irq.is_some() { "WHEN ITS INTERRUPT COMES" } else { "EVERY 10 MS: NO LINE" }));
-        serve::run(radio::Radio::new(ctl, frames.as_mut_slice(), radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say), irq);
+        serve::run(radio::Radio::new(ctl, (frames.as_mut_slice(), early.as_mut_slice()), radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say), irq);
     }
     for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
         if band == "5 GHZ" && !radio.five_ghz { continue; }

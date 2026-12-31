@@ -11,6 +11,7 @@
 use crate::bus::{self, Record, Sdio};
 use crate::msg::{self, Channel, Control};
 use crate::queue::{self, Queue};
+use crate::reorder::{self, Reorder};
 use crate::{data, scan};
 use dot11::scan::{own_rsne, security, Security as RsnSecurity};
 use wpa::handshake::{Supplicant, REPLY_MAX};
@@ -22,7 +23,7 @@ pub const ELEMENT_MAX: usize = 80;
 pub const EVENTS_MAX: usize = 8;
 /// The bytes received frames are kept in until the station takes them. While a longest read has no room there the chip is
 /// not read, and keeps what it has.
-pub const FRAMES_BYTES: usize = 128 * 1024;
+pub const FRAMES_BYTES: usize = 384 * 1024;
 pub const CHANNELS_MAX: usize = 64;
 /// The longest EAPOL frame taken from the access point.
 pub const EAPOL_MAX: usize = 512;
@@ -86,12 +87,15 @@ struct State<'b> {
     scanning: Option<u64>,
     link: Link,
     events: [Option<Happening>; EVENTS_MAX],
-    frames: Queue<'b>,
-    /// The association is WPA2's: a data frame that no key protected is not taken.
+    /// The data frames for the station, and before them those that wait for one sent again; the clock's word at the last read.
+    inbox: Inbox<'b>,
+    early: Reorder<'b>,
+    now: u64,
+    /// The association is WPA2's: a data frame that no key protected is not taken; so many were not.
     sealed: bool,
-    /// Frames not taken for that, and aggregates taken apart.
     bare: u32,
-    aggregates: u32,
+    /// How the last data frame of the association came over the air.
+    rate: Option<data::Rate>,
     eapol: [u8; EAPOL_MAX],
     eapol_len: usize,
     connected: Option<msg::Connected>,
@@ -102,6 +106,18 @@ struct State<'b> {
     scan_end: bool,
     note: Note,
     traced: u16,
+}
+
+// The frames of the association that are for this station, in the order they are given to it.
+struct Inbox<'b> { mac: [u8; 6], frames: Queue<'b>, aggregates: u32 }
+
+impl Inbox<'_> {
+    fn take(&mut self, record: &[u8]) {
+        let Ok(frames) = data::receive(record) else { return };
+        self.aggregates = self.aggregates.saturating_add(frames.aggregate as u32);
+        // An EAPOL frame came here inside an aggregate alone: the exchange's are frames of their own.
+        for rx in frames { if rx.ethertype != EAPOL && (rx.dst == self.mac || rx.dst[0] & 1 != 0) { self.frames.push(&rx); } }
+    }
 }
 
 impl State<'_> {
@@ -148,28 +164,33 @@ impl State<'_> {
                 let Ok(frames) = data::receive(bytes) else { return };
                 let (ap, up) = match self.link { Link::Keys { ap, .. } => (ap, false), Link::Up { ap, .. } => (ap, true), _ => return };
                 if frames.transmitter != ap { return; }
-                self.aggregates = self.aggregates.saturating_add(frames.aggregate as u32);
-                for rx in frames { self.frame(&rx, frames.aggregate, ap, up); }
+                if let Some(rx) = frames.clone().next().filter(|rx| rx.ethertype == EAPOL && !frames.aggregate) { return self.eapol(&rx, ap); }
+                if !up { return; }
+                if self.sealed && !frames.protected { self.bare = self.bare.saturating_add(1); return; }
+                self.rate = data::rate(bytes);
+                let (early, inbox) = (&mut self.early, &mut self.inbox);
+                match frames.tid.filter(|_| !frames.group()) {
+                    Some(tid) if frames.ordered => early.take(bytes, tid, frames.number, self.now, &mut |record| inbox.take(record)),
+                    Some(tid) => { early.close(tid, &mut |record| inbox.take(record)); inbox.take(bytes); }
+                    None => inbox.take(bytes),
+                }
             }
             _ => {}
         }
     }
 
-    // A data frame from `ap`, the access point of the join under way or of the link that is up.
-    fn frame(&mut self, rx: &data::Received<'_>, aggregate: bool, ap: [u8; 6], up: bool) {
-        if rx.ethertype == EAPOL {
-            // An EAPOL-Key's key information word, no key material.
-            let info = rx.payload.get(5..7).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-            self.trace(format_args!("JOIN TRACE: EAPOL FROM {:02x?} TO {:02x?}, {} BYTES, KEY INFORMATION {:#06x}", rx.src, rx.dst, rx.payload.len(), info));
-            // Only the access point's own exchange with this station reaches the supplicant, in a frame of its own.
-            if aggregate || rx.src != ap || rx.dst != self.mac || rx.payload.len() > EAPOL_MAX { return; }
-            self.eapol[..rx.payload.len()].copy_from_slice(rx.payload);
-            self.eapol_len = rx.payload.len();
-        } else if up && (rx.dst == self.mac || rx.dst[0] & 1 != 0) {
-            if self.sealed && !rx.protected { self.bare = self.bare.saturating_add(1); return; }
-            self.frames.push(rx);
-        }
+    // An EAPOL frame from `ap`: only the access point's own exchange with this station reaches the supplicant.
+    fn eapol(&mut self, rx: &data::Received<'_>, ap: [u8; 6]) {
+        // An EAPOL-Key's key information word, no key material.
+        let info = rx.payload.get(5..7).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        self.trace(format_args!("JOIN TRACE: EAPOL FROM {:02x?} TO {:02x?}, {} BYTES, KEY INFORMATION {:#06x}", rx.src, rx.dst, rx.payload.len(), info));
+        if rx.src != ap || rx.dst != self.mac || rx.payload.len() > EAPOL_MAX { return; }
+        self.eapol[..rx.payload.len()].copy_from_slice(rx.payload);
+        self.eapol_len = rx.payload.len();
     }
+
+    // The association is over or another begins: nothing received in it goes to the station.
+    fn forget(&mut self) { self.inbox.frames.clear(); self.early.clear(); }
 
     // The join's outcome: associated, the exchange starts (WPA2) or the link is up (open), at once, so that the access
     // point's first EAPOL frame in the same read is taken; a refusal waits for `settle`, which cleans up. Any later one is
@@ -180,6 +201,8 @@ impl State<'_> {
             (self.note)(format_args!("SM_CONNECT_IND WHILE JOINED: STATUS {}, ROAMED {}, CHANNEL {}: {}", c.status, c.roamed, c.ch,
                 if other { "ANOTHER BSS, SO THE LINK ENDS" } else { "THE SAME BSS, THE LINK KEPT" }));
             self.moved |= other;
+            // The access point begins its Block Ack sessions anew.
+            if c.status == 0 { self.early.clear(); }
             return;
         }
         if self.link == Link::Idle { return (self.note)(format_args!("SM_CONNECT_IND WITH NO JOIN: STATUS {}, CHANNEL {}: NOT TAKEN", c.status, c.ch)); }
@@ -248,14 +271,14 @@ pub struct Radio<'b, S: Sdio> {
 impl<'b, S: Sdio> Radio<'b, S> {
     /// `mac` and `vif` from the radio's start; `channels` those it may use (each 2.4 GHz channel 1-14 or a 5 GHz one);
     /// `random` fills a fresh value for each handshake's SNonce, or says it cannot.
-    /// `frames`: FRAMES_BYTES for the received ones.
-    pub fn new(ctl: Control<'b, S>, frames: &'b mut [u8], vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool, note: Note) -> Self {
+    /// `frames`: FRAMES_BYTES for the received ones, and reorder::BYTES for those that wait for their turn.
+    pub fn new(ctl: Control<'b, S>, (frames, early): (&'b mut [u8], &'b mut [u8]), vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool, note: Note) -> Self {
         let mut supported = [0u8; CHANNELS_MAX];
         let n = channels.len().min(CHANNELS_MAX);
         supported[..n].copy_from_slice(&channels[..n]);
         let st = State {
             mac, heard: [NO_BSS; HEARD_MAX], heard_len: 0, scanning: None, link: Link::Idle, events: [None; EVENTS_MAX],
-            frames: Queue::new(frames), sealed: false, bare: 0, aggregates: 0,
+            inbox: Inbox { mac, frames: Queue::new(frames), aggregates: 0 }, early: Reorder::new(early), now: 0, sealed: false, bare: 0, rate: None,
             eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, moved: false, confirmed: None, scan_end: false, note, traced: 0,
         };
         Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None, request: None,
@@ -267,9 +290,13 @@ impl<'b, S: Sdio> Radio<'b, S> {
     /// Whether the radio holds anything of an association: a handshake, a PMK, a key in the firmware.
     pub fn holds_keys(&self) -> bool { self.handshake.is_some() || *self.pmk != [0; 32] || self.keys.iter().any(Option::is_some) }
     /// For the log: the most frames kept at once, those dropped, those without protection not taken, the aggregates.
-    pub fn received(&self) -> (usize, u32, u32, u32) { (self.st.frames.most, self.st.frames.dropped, self.st.bare, self.st.aggregates) }
-    /// Whether the frames of a longest read would find room: the chip is read only then.
-    pub fn room(&self) -> bool { self.st.frames.free() >= msg::RX_MAX + queue::ONE }
+    pub fn received(&self) -> (usize, u32, u32, u32) { (self.st.inbox.frames.most, self.st.inbox.frames.dropped, self.st.bare, self.st.inbox.aggregates) }
+    /// The same of the frames whose order was kept, and how the last frame came.
+    pub fn order(&self) -> (reorder::Counts, Option<data::Rate>) { (self.st.early.counts, self.st.rate) }
+    /// How long, in ms, until a frame waited for is given up, if any is: `pump` is due then.
+    pub fn due_ms(&mut self) -> Option<u32> { let now = self.ctl.sdio.now_ns(); self.st.early.left(now).map(|ns| ns.div_ceil(1_000_000).max(1) as u32) }
+    /// Whether the frames of a longest read, and those that wait for their turn, would find room: the chip is read only then.
+    pub fn room(&self) -> bool { self.st.inbox.frames.free() >= msg::RX_MAX + self.st.early.bytes() + queue::ONE }
 
     pub fn info(&self) -> Info {
         let channel = match self.st.link { Link::Up { channel, .. } => channel, _ => 0 };
@@ -344,7 +371,7 @@ impl<'b, S: Sdio> Radio<'b, S> {
         };
         let param = msg::connect(&connect).map_err(|_| Refusal::Invalid)?;
         (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
-        self.st.frames.clear();
+        self.st.forget();
         self.st.sealed = wpa;
         // Joining before the request: its indication may come with its confirm.
         self.handshake = handshake;
@@ -378,7 +405,7 @@ impl<'b, S: Sdio> Radio<'b, S> {
     }
 
     /// Events and received frames waiting.
-    pub fn waiting(&self) -> (usize, usize) { (self.st.events.iter().filter(|e| e.is_some()).count(), self.st.frames.count()) }
+    pub fn waiting(&self) -> (usize, usize) { (self.st.events.iter().filter(|e| e.is_some()).count(), self.st.inbox.frames.count()) }
 
     /// One Ethernet frame (14 to 1514 bytes) over the link.
     pub fn send(&mut self, frame: &[u8]) -> Result<(), Refusal> {
@@ -396,10 +423,10 @@ impl<'b, S: Sdio> Radio<'b, S> {
 
     /// The oldest received Ethernet frame into `out`: its length.
     pub fn receive(&mut self, out: &mut [u8]) -> Result<usize, Refusal> {
-        let frame = self.st.frames.first().ok_or(Refusal::Empty)?;
+        let frame = self.st.inbox.frames.first().ok_or(Refusal::Empty)?;
         let n = frame.len();
         out.get_mut(..n).ok_or(Refusal::Invalid)?.copy_from_slice(frame);
-        self.st.frames.drop_first();
+        self.st.inbox.frames.drop_first();
         Ok(n)
     }
 
@@ -439,14 +466,17 @@ impl<'b, S: Sdio> Radio<'b, S> {
     /// One read of the chip if its frames have room, what it brought handled, and the deadlines: whether anything was read.
     pub fn pump(&mut self) -> Result<bool, Refusal> {
         let room = self.room();
+        self.st.now = self.ctl.sdio.now_ns();
         let st = &mut self.st;
         let read = room && self.ctl.poll(&mut |r| st.take(r)).map_err(|_| Refusal::Failed)?;
+        self.st.early.due(self.st.now, &mut |record| self.st.inbox.take(record));
         self.settle();
         Ok(read)
     }
 
     // A request and its confirm, the records meanwhile taken.
     fn ask(&mut self, id: u16, param: &[u8], cfm: &mut [u8]) -> Result<usize, bus::Error<S::Fault>> {
+        self.st.now = self.ctl.sdio.now_ns();
         let st = &mut self.st;
         self.ctl.call(id, param, cfm, &mut |r| st.take(r))
     }
@@ -631,7 +661,7 @@ impl<'b, S: Sdio> Radio<'b, S> {
         if !clean { self.broken = true; }
         // What the chip said of the ended association no longer applies.
         (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
-        self.st.frames.clear();
+        self.st.forget();
         self.st.push(Happening { happened: Happened::LinkDown, bssid, channel, cause, reason });
     }
 

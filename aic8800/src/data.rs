@@ -29,7 +29,16 @@ pub const ACKNOWLEDGED: u32 = 1 << 3;
 pub const RX_STATUS_AT: usize = 36;
 pub const RX_FLAGS_AT: usize = 48;
 pub const RX_FLAG_80211_MPDU: u32 = 1 << 1;
+pub const RX_FLAG_ORDER: u32 = 1 << 5;
 pub const RX_FLAG_UPLOAD: u32 = 1 << 6;
+/// How a frame came over the air (hw_rxhdr's vector, bytes 12 to 27): the PHY's format, its width (0: 20 MHz, 1: 40, 2: 80, 3: 160), its MCS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate { pub format: &'static str, pub width: u8, pub mcs: u8 }
+pub fn rate(record: &[u8]) -> Option<Rate> {
+    let v = record.get(12..28)?;
+    let (format, mcs) = match v[0] & 0xF { 0 | 1 => ("802.11A/B/G", v[4] >> 4), 2 | 3 => ("802.11N", v[7] & 0x7F), 4 => ("802.11AC", v[9] & 0xF), 5..=8 => ("802.11AX", v[12] & 0xF), _ => return None };
+    Some(Rate { format, width: v[0] >> 4 & 7, mcs })
+}
 /// The decryption the RX vector reports (RWNX_RX_HD_DECR_*): the security header's length it leaves in the frame.
 pub const DECR_NONE: u32 = 0;
 pub const DECR_WEP: u32 = 1;
@@ -93,7 +102,7 @@ pub fn receive(record: &[u8]) -> Result<Frames<'_>, Bad> {
     let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
     let flags = word(RX_FLAGS_AT);
     let mpdu = &record[bus::RX_HW_HEADER..bus::RX_HW_HEADER + length];
-    let nothing = Frames { aggregate: false, transmitter: [0; 6], dst: [0; 6], src: [0; 6], protected: false, vif: 0, sta: 0, rest: &[] };
+    let nothing = Frames { aggregate: false, tid: None, number: 0, ordered: false, transmitter: [0; 6], dst: [0; 6], src: [0; 6], protected: false, vif: 0, sta: 0, rest: &[] };
     if flags & RX_FLAG_UPLOAD == 0 || flags & RX_FLAG_80211_MPDU != 0 || mpdu.len() < 24 { return Ok(nothing); }
     let control = u16::from_le_bytes([mpdu[0], mpdu[1]]);
     let (kind, subtype) = (control >> 2 & 3, control >> 4 & 0xF);
@@ -119,12 +128,31 @@ pub fn receive(record: &[u8]) -> Result<Frames<'_>, Bad> {
     // An ordinary frame whose A-MSDU bit was set on the way begins with LLC/SNAP where a first destination would be:
     // the bit is not covered by the cipher (802.11-2020 12.5.3.3.3), so such a one is not taken apart.
     if aggregate && rest.starts_with(&LLC_SNAP) { return Ok(nothing); }
-    Ok(Frames { aggregate, transmitter: address(10), dst, src, protected: security != 0, vif: (flags >> 8) as u8, sta: (flags >> 16) as u8, rest })
+    let number = u16::from_le_bytes([mpdu[22], mpdu[23]]) >> 4;
+    Ok(Frames { aggregate, tid: qos.then(|| mpdu[24] & 0xF), number, ordered: flags & RX_FLAG_ORDER != 0, transmitter: address(10), dst, src, protected: security != 0, vif: (flags >> 8) as u8, sta: (flags >> 16) as u8, rest })
 }
 
 /// A data record's frames; those without an LLC/SNAP header are passed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Frames<'a> { pub aggregate: bool, pub transmitter: [u8; 6], dst: [u8; 6], src: [u8; 6], pub protected: bool, pub vif: u8, pub sta: u8, rest: &'a [u8] }
+pub struct Frames<'a> {
+    pub aggregate: bool,
+    /// QoS data's priority (TID); the MPDU's sequence number; whether the chip says that it belongs into a Block Ack session's order.
+    pub tid: Option<u8>,
+    pub number: u16,
+    pub ordered: bool,
+    pub transmitter: [u8; 6],
+    dst: [u8; 6],
+    src: [u8; 6],
+    pub protected: bool,
+    pub vif: u8,
+    pub sta: u8,
+    rest: &'a [u8],
+}
+
+impl Frames<'_> {
+    /// Sent to a group of stations: no Block Ack session has such.
+    pub fn group(&self) -> bool { self.dst[0] & 1 != 0 }
+}
 
 impl<'a> Iterator for Frames<'a> {
     type Item = Received<'a>;
