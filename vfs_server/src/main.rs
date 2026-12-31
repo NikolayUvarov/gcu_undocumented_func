@@ -583,14 +583,17 @@ fn describe(identity: &BootVolume) -> String {
 struct Found { disk: Shared, whole: bool, signature: [u8; 4], starts: Vec<u32> }
 
 // The partitioned disks init gives as windows in SLOT_VFS_PARTS_FIRST.. (307-KRN-0229), from its arguments: `parts`, then
-// for each disk its MBR signature in hex and its windows' first sectors, `S:F,F`, in slot order. Each disk: its
-// signature and its windows' first sectors with their slots.
-fn windowed(args: &str) -> Vec<([u8; 4], Vec<(u64, usize)>)> {
-    let mut disks = Vec::new();
+// for each disk its MBR signature in hex and its windows' first sectors, `S:F,F`, in slot order, and `whole` for a disk
+// given whole past the slots for those (352-KRN-0473). Each windowed disk: its signature and its windows' first sectors
+// with their slots; then the whole disks' slots.
+type Windowed = Vec<([u8; 4], Vec<(u64, usize)>)>;
+fn windowed(args: &str) -> (Windowed, Vec<usize>) {
+    let (mut disks, mut whole) = (Vec::new(), Vec::new());
     let mut words = args.split_ascii_whitespace();
-    if words.next() != Some("parts") { return disks; }
+    if words.next() != Some("parts") { return (disks, whole); }
     let mut slot = SLOT_VFS_PARTS_FIRST;
     for word in words {
+        if word == "whole" { if slot < SLOT_VFS_PARTS_FIRST + VFS_PARTS { whole.push(slot); } slot += 1; continue; }
         let (signature, firsts) = word.split_once(':').unwrap_or(("", ""));
         let mut windows = Vec::new();
         for first in firsts.split(',') {
@@ -599,7 +602,7 @@ fn windowed(args: &str) -> Vec<([u8; 4], Vec<(u64, usize)>)> {
         }
         if let Ok(signature) = u32::from_str_radix(signature, 16) { disks.push((signature.to_le_bytes(), windows)); }
     }
-    disks
+    (disks, whole)
 }
 
 fn device_name(kind: usize) -> &'static str { match kind { BLOCK_KIND_ATA => "ATA", BLOCK_KIND_AHCI => "AHCI", BLOCK_KIND_USB => "USB", BLOCK_KIND_VIRTIO => "VIRTIO", BLOCK_KIND_NVME => "NVME", BLOCK_KIND_MMC => "MMC", mind::block::KIND_RAM => "RAM", _ => "?" } }
@@ -611,7 +614,8 @@ fn main(info: &'static BootInfo) {
     // the starts its MBR lists and the GPT start the firmware named; on a partitioned one, seen through its windows at
     // their places (307-KRN-0229), each window's first sector. One cache for each disk, as before.
     let mut disks = Vec::new();
-    for slot in SLOT_BLOCK_FIRST..SLOT_BLOCK_FIRST + BLOCK_DEVICES {
+    let (windowed, past) = windowed(mind::process::args_str());
+    for slot in (SLOT_BLOCK_FIRST..SLOT_BLOCK_FIRST + BLOCK_DEVICES).chain(past) {
         if mind::dev::cap_info(slot).0 != CAP_KIND_ENDPOINT { continue; }
         let Some(disk) = mind::block::Device::open(Endpoint(slot)).ok().map(Io::Whole).and_then(Disk::new).map(Shared::new) else { continue };
         let mut first = [0u8; fat::SECTOR];
@@ -621,7 +625,7 @@ fn main(info: &'static BootInfo) {
         let starts = gpt.into_iter().chain(fat::fat_starts(&mut disk.clone()).into_iter().flatten()).collect();
         disks.push(Found { disk, whole: true, signature: [first[440], first[441], first[442], first[443]], starts });
     }
-    for (signature, windows) in windowed(mind::process::args_str()) {
+    for (signature, windows) in windowed {
         let devices: Vec<(u64, mind::block::Device)> = windows.iter().filter(|&&(_, slot)| mind::dev::cap_info(slot).0 == CAP_KIND_ENDPOINT)
             .filter_map(|&(first, slot)| mind::block::Device::open(Endpoint(slot)).ok().map(|device| (first, device))).collect();
         let starts = devices.iter().filter_map(|&(first, _)| u32::try_from(first).ok()).collect();
