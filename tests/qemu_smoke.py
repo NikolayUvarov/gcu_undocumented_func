@@ -18479,12 +18479,17 @@ def trial_confirmed_late(args, image, extra):
     copy = image.path.with_name("late.img")
     shutil.copyfile(image.path, copy)
     late = boot_slots.Image(copy)
-    # The loader counts the trial in the other file, so the confirmation comes back to this one.
+    # The loader counts the trial in the other file, so the confirmation comes back to this one. It lies far from the other:
+    # the firmware's FAT driver writes 64 KiB at a time, and would meet the refusals itself.
     boot_slots.write_next(late, slot="B", fallback="A", tries=3)
     file, record = boot_slots.newest(boot_slots.records(copy))
-    data, whole = late.read(boot_slots.FILES[file]), copy.read_bytes()
+    data, other = late.read(boot_slots.FILES[file]), late.read(boot_slots.FILES[1 - file])
+    late.remove(boot_slots.FILES[file])
+    late.write("filler.bin", b"between the two records\n" * (4 << 20 >> 4))
+    late.write(boot_slots.FILES[file], data)
+    whole = copy.read_bytes()
     sector = whole.index(data) // 512
-    assert whole.count(data) == 1 and whole.index(data) % 512 == 0, (file, record)
+    assert whole.index(data) % 512 == 0 and abs(sector - whole.index(other) // 512) > 1024 and whole.count(data, sector * 512 + 1) == 0, (file, record, sector)
     rules = copy.with_name("late.conf")
     rules.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{sector}"\nonce = "on"\n\n' * 2)
     vm = VM(args, f"blkdebug:{rules}:{copy}", raw=True, snapshot=False, reboot=True, ahci=args.arch == "x86_64", extra=[*extra, "-nic", "none"])
