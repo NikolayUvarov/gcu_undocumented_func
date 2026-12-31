@@ -120,18 +120,33 @@ fn recreate(n: usize) {
     mind::println!("[MEMTEST] RECREATED {} TIMES, QUOTA={} REFUSED={} AVERAGE {} NS LONGEST {} US", n, quota, refused, total / n.max(1) as u64, longest / 1000);
 }
 
-// A thread waits on an endpoint while its capability is revoked or dropped: the wait ends with an error (000-KRN-0443).
+// A thread waits on an endpoint while its capability is revoked or dropped: the wait ends with an error (000-KRN-0443). A message
+// sent after the revocation does not reach it, and it is no wait on the next endpoint with that number, which `waits-peer` makes
+// (000-KRN-0461). The first line comes before the wait's end is known, for the test to start the peer meanwhile.
 fn waits(mode: &str) {
     let Ok(own) = Endpoint::create() else { return mind::println!("[MEMTEST] WAITS: NO ENDPOINT") };
     let send = mode == "send";
-    let Ok(child) = ipc::mint(own.0, if send { CAP_WRITE } else { CAP_READ }, 0, 0).map(Endpoint) else { return mind::println!("[MEMTEST] WAITS: NO CHILD") };
-    let thread = mind::thread::spawn(move || if send { child.send_timeout(&Message::new(1, 2), 20_000).err() } else { child.recv_timeout(0, 20_000).err() });
+    let Ok(child) = ipc::mint_badged(own.0, if send { CAP_WRITE } else { CAP_READ }, 77).map(Endpoint) else { return mind::println!("[MEMTEST] WAITS: NO CHILD") };
+    let thread = mind::thread::spawn(move || if send { child.send_timeout(&Message::new(0xF0, 0x26ED), 20_000).err() } else { child.recv_timeout(0, 20_000).err() });
     let Ok(thread) = thread else { return mind::println!("[MEMTEST] WAITS: NO THREAD") };
     mind::time::sleep(300);
     let gone = if mode == "revoke" { ipc::revoke(own.0) == Ok(1) } else { ipc::drop_cap(child.0).is_ok() && ipc::drop_cap(own.0).is_ok() };
     let start = mind::time::monotonic_ns();
+    let taken = mode == "revoke" && own.send_timeout(&Message::new(0x5EC, 0x4E7), 300).is_ok();
+    mind::println!("[MEMTEST] WAITS {} GONE={} TAKEN={}", mode, gone, taken);
     let ended = thread.join();
-    mind::println!("[MEMTEST] WAITS {} GONE={} ENDED={:?} IN TIME={}", mode, gone, ended, mind::time::monotonic_ns() - start < 5_000_000_000);
+    mind::println!("[MEMTEST] WAITS {} ENDED={:?} IN TIME={}", mode, ended, mind::time::monotonic_ns() - start < 5_000_000_000);
+}
+
+// Another program with endpoints of its own, nobody else named to them: nothing is received on one, and nothing sent is taken.
+fn waits_peer() {
+    let (mut made, mut received, mut taken) = (0, 0, 0);
+    while let Ok(own) = Endpoint::create() {
+        made += 1;
+        received += own.recv_timeout(0, 200).is_ok() as usize;
+        taken += own.send_timeout(&Message::new(0x5EC, 0x4E7), 200).is_ok() as usize;
+    }
+    mind::println!("[MEMTEST] WAITS PEER ENDPOINTS={} RECEIVED={} TAKEN={}", made, received, taken);
 }
 
 // Whether the contents are the pattern, and their sum, from one word in every 512 bytes (emulation is slow).
@@ -822,6 +837,7 @@ fn main(_info: &'static BootInfo) {
         "endpoints" => endpoints(),
         "recreate" => recreate(mib),
         "waits" => waits(mind::process::args_str().split_whitespace().nth(1).unwrap_or("")),
+        "waits-peer" => waits_peer(),
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),

@@ -31,6 +31,8 @@ On `claude/000-KRN-0461-the-three-cases-of-a-stale-wait`. In QEMU 8.2.2 under TC
 | `recv` | the peer: 0 taken | the peer: 1 taken |
 | `send` | the peer: 0 received | the peer: 1 received |
 
+These are x86-64's. On aarch64 (AAVMF, 4 CPUs) the check passes too, with the branch's `memtest` on an image of `main` with 205-KRN-0345; there the three cases failed on 2026-12-24 with the kernel of a94c29726e.
+
 ## Related
 
 - [000-KRN-0443](../issues-done/000-KRN-0443-a-wait-ends-with-its-capability.done), [000-KRN-0428](../issues-done/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done).
