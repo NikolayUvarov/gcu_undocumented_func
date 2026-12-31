@@ -4,6 +4,7 @@
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place, Selected};
 use crate::site::{Across, Site};
+use crate::styles::Line;
 use crate::walls::{Ground, Walls};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -27,6 +28,8 @@ impl Boxed {
     }
     /// A new one: at the right, with words beside it.
     pub fn usual() -> Boxed { Boxed { name: String::new(), site: Site { across: Across::Right, ..Site::default() }, wide: USUAL, walls: Self::plain() } }
+    /// One of which only the name is said, as it is read of a file's text.
+    pub fn named(name: String) -> Boxed { Boxed { name, ..Self::usual() } }
     /// How one looks of which nothing is said.
     pub fn plain() -> Walls { Walls { ground: Ground::Bare, ..Walls::default() } }
 }
@@ -35,6 +38,42 @@ impl Boxed {
 pub fn unused(document: &Document) -> String {
     let taken: BTreeSet<String> = document.things.iter().filter_map(|thing| match thing { Thing::Note(name) | Thing::Box(Boxed { name, .. }) => Some(crate::inline::folded(name)), _ => None }).collect();
     (1..).map(|n| format!("box-{n}")).find(|name| !taken.contains(&crate::inline::folded(name))).unwrap_or_default()
+}
+
+/// The boxes of a document that was read stand and look as its file says; `says`: what it says of one.
+pub fn dressed(document: &mut Document, says: impl Fn(&str) -> Boxed) {
+    for (&id, raw) in &document.originals {
+        if let Some(Thing::Box(one)) = document.things.get_mut((id as usize).wrapping_sub(1)) { *one = Boxed { name: core::mem::take(&mut one.name), ..says(raw) }; }
+    }
+}
+
+/// About how high one is with its words, in tenths of a millimetre, for a program that does not reckon that itself.
+pub fn high(document: &Document, words: &[Paragraph], own: &Boxed) -> u16 {
+    let [above, right, below, left] = own.walls.room.map(i64::from);
+    let whole = (i64::from(own.wide) - right - left).max(20);
+    let (mut high, mut gap) = (0, None);
+    let mut columns: BTreeMap<Id, i64> = BTreeMap::new();
+    for frame in words.iter().flat_map(|p| &p.within) { if let Frame::Cell(cell) = frame { let most = columns.entry(cell.table).or_insert(1); *most = (*most).max(i64::from(cell.column) + i64::from(cell.across.max(1))); } }
+    // A row of a table is as high as its highest cell; `row`: which one it is, how high all was above it and how high it is.
+    let mut row: Option<((Id, u32), u16, i64, i64)> = None;
+    for paragraph in words {
+        let cell = paragraph.within.iter().find_map(|frame| if let Frame::Cell(cell) = frame { Some(*cell) } else { None });
+        let wide = (whole / cell.and_then(|cell| columns.get(&cell.table)).copied().unwrap_or(1)).max(20);
+        match (&mut row, cell) {
+            (Some((of, column, above, most)), Some(cell)) if *of == (cell.table, cell.row) => if *column != cell.column { *most = high.max(*most); (*column, high, gap) = (cell.column, *above, None); },
+            (_, cell) => { if let Some((.., most)) = row { high = high.max(most); } row = cell.map(|cell| ((cell.table, cell.row), cell.column, high, high)); if cell.is_some() { gap = None; } }
+        }
+        let manner = document.styles.manner(paragraph);
+        let size = i64::from(paragraph.rich.spans().filter_map(|(_, look)| look.size).max().unwrap_or(0).max(manner.size));
+        let lines: i64 = paragraph.text().split(['\n', HARD]).map(|line| 1 + line.chars().map(crate::tables::breadth).sum::<i64>() * size * 254 / 1_440_000 / wide).sum();
+        let line = match manner.line { Line::Part(part) => size * 122 * i64::from(part) / 10_000, Line::Least(least) => (size * 122 / 100).max(i64::from(least)), Line::Exact(own) => i64::from(own) };
+        // The room between two of them is the larger one of theirs.
+        high += lines * line + gap.map_or(i64::from(manner.above), |gap: i64| gap.max(i64::from(manner.above)));
+        gap = Some(i64::from(manner.below));
+    }
+    if let Some((.., most)) = row { high = high.max(most); }
+    let own = (high + gap.unwrap_or(0)) * 254 / 1440 + above + below + 2;
+    own.clamp(10, i64::from(*crate::walls::HIGH.end())) as u16
 }
 
 /// Whether a paragraph within these may call a box: one that is itself beside the text calls none.
@@ -128,6 +167,7 @@ impl Editor {
         if *was == new { return Ok(()); }
         self.step(|editor| {
             let (selected, new) = (editor.selected, editor.document.thing(Thing::Box(new)));
+            if let Some(said) = editor.document.originals.get(&id).cloned() { editor.document.originals.insert(new, said); }
             for nth in 0..editor.document.paragraphs.len() {
                 let here = &editor.document.paragraphs[nth];
                 if of(here) != Some(id) && !here.rich.runs.iter().any(|run| run.look.object == id) { continue; }

@@ -90,7 +90,7 @@ pub fn guessed(document: &Document, cells: &[(Cell, Range<usize>)], spread: &Spr
 }
 
 /// How wide a letter is, in thousandths of how high its line is.
-fn breadth(c: char) -> i64 {
+pub fn breadth(c: char) -> i64 {
     match c {
         'i' | 'j' | 'l' | 't' | 'f' | 'r' | 'I' | ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '(' | ')' | '[' | ']' | '-' => 330,
         'm' | 'w' | 'M' | 'W' | '@' | '%' | '\u{2014}' | 'ж' | 'м' | 'ш' | 'щ' | 'ы' | 'ю' | 'Ж' | 'М' | 'Ф' | 'Ш' | 'Щ' | 'Ы' | 'Ю' => 890,

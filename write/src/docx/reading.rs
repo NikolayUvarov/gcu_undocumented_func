@@ -1,12 +1,13 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::cells::{given, One};
-use super::{captions, contents, refers};
+use super::{boxes, captions, contents, refers};
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
 use super::{fields, section, spread, Around, Relation, Relations};
 use crate::attributes::{self, Attributes};
+use crate::boxes::Boxed;
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -59,12 +60,13 @@ pub fn parsed(mut content: String, parts: &Stretches, around: &Around) -> Result
 fn counting(content: String, parts: &Stretches, around: &Around, series: &Series) -> Result<Document, &'static str> {
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
-        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), walls: Known::default(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
+        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), walls: Known::default(), linked: Vec::new(), notes: Vec::new(), boxes: Vec::new(), changes: Changes::default(),
         page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, waiting: Vec::new(), codes: false, listing: None, there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
         columns: section::columns(&content[parts[0].clone()]), series,
     };
     reader.codes = reader.fields.all.values().any(|field| field.name().eq_ignore_ascii_case("TC"));
     reader.whole()?;
+    reader.boxes()?;
     reader.foot(parts)?;
     reader.ends(parts)?;
     let Reader { mut document, odd, dresses, .. } = reader;
@@ -128,6 +130,8 @@ struct Reader<'a> {
     /// The notes met: which part each is in, its name there, and its thing.
     notes: Vec<(usize, String, Id)>,
     met: BTreeSet<(usize, String)>,
+    /// The boxes met: the thing of each, and where its words stand.
+    boxes: Vec<(Id, usize)>,
     /// Those that are there: the footnotes and the endnotes.
     there: [BTreeMap<&'a str, Range<usize>>; 2],
     /// A page ended with the paragraph before; how the file has that.
@@ -283,6 +287,31 @@ impl<'a> Reader<'a> {
         };
         for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin::of(block, before + nth)); }
         self.document.source.fragile.extend(self.fragile.drain(..).map(|what| (block, what)));
+    }
+
+    // The words of the boxes that were met, in their order. They are of the block that calls them.
+    fn boxes(&mut self) -> Done {
+        let boxes = core::mem::take(&mut self.boxes);
+        if boxes.is_empty() { return Ok(()); }
+        let blocks: BTreeMap<Id, usize> = self.document.paragraphs.iter().filter_map(|p| Some((p, p.origin?.block()))).flat_map(|(p, block)| p.rich.runs.iter().map(move |run| (run.look.object, block))).collect();
+        for (id, from) in boxes {
+            // One that something kept has, or a program's text, is not called.
+            let Some(&block) = blocks.get(&id) else { continue };
+            self.jump(from);
+            self.within = alloc::vec![Frame::Box(id)];
+            (self.code, self.coded, self.page, self.sign) = (false, false, None, None);
+            self.lists.clear();
+            let first = self.document.paragraphs.len();
+            self.content(b"w:txbxContent", 0)?;
+            if self.document.paragraphs.len() == first { self.document.paragraphs.push(Paragraph { within: self.within.clone(), ..Paragraph::default() }); }
+            let count = &mut self.document.source.blocks[block].paragraphs;
+            for paragraph in &mut self.document.paragraphs[first..] { paragraph.origin = Some(Origin::of(block, *count)); *count += 1; }
+            self.document.source.fragile.extend(self.fragile.drain(..).map(|what| (block, what)));
+        }
+        (self.coded, self.page) = (false, None);
+        self.within.clear();
+        if self.xml.damaged + self.damaged > 0 { return Err(DAMAGED); }
+        Ok(())
     }
 
     // The notes that were met, in their order.
@@ -980,6 +1009,13 @@ impl<'a> Reader<'a> {
                         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
                         continue;
                     }
+                    if let Some(words) = boxes::words(raw).filter(|_| self.part == 0 && crate::boxes::allowed(&self.within)) {
+                        let object = self.document.thing(Thing::Box(Boxed::named(format!("box-{}", self.boxes.len() + 1))));
+                        self.document.originals.insert(object, raw.into());
+                        self.boxes.push((object, self.xml.at() - raw.len() + words.start));
+                        self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
+                        continue;
+                    }
                     self.kept(shape(raw), short(raw), raw, Stands::Object, look);
                 }
                 b"w:ruby" => {
@@ -1206,15 +1242,15 @@ fn sided(side: &str, across: Across, wide: f32, paper: &Paper) -> Wrap {
     }
 }
 /// What a style of the older way of drawing says of one thing.
-fn told<'a>(style: &'a str, name: &str) -> Option<&'a str> { style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map(|(_, value)| value.trim()) }
+pub fn told<'a>(style: &'a str, name: &str) -> Option<&'a str> { style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map(|(_, value)| value.trim()) }
 /// How many of the units of drawings are an inch.
 pub const EMUS: f32 = 914_400.0;
 /// Where the older way of drawing says how a shape looks, and that.
 pub fn styled(raw: &str) -> Option<(Range<usize>, String)> { ["v:shape", "v:rect"].iter().find_map(|name| { let tag = find(raw, name)?.tag; let style = owned(&first(&raw[tag.clone()])?, "style"); Some((tag, style)) }) }
 /// The width and the height said there, in inches.
 pub fn sides(style: &str) -> (f32, f32) { let side = |name: &str| told(style, name).map_or(0.0, length); (side("width"), side("height")) }
-// A length there, in inches.
-fn length(text: &str) -> f32 {
+/// A length there, in inches.
+pub fn length(text: &str) -> f32 {
     let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '-')).unwrap_or(text.len());
     text[..end].parse::<f32>().unwrap_or(0.0) / match &text[end..] { "pt" => 72.0, "in" => 1.0, "cm" => 2.54, "mm" => 25.4, "pc" | "pi" => 6.0, _ => 96.0 }
 }

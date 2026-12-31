@@ -38,8 +38,8 @@ pub fn tail(all: &[Paragraph], there: &[bool], at: usize) -> bool {
     let from = within.iter().rposition(|frame| frame.cages()).map_or(0, |at| at + 1);
     let list = |p: &Paragraph, depth: usize| match p.within.get(depth) { Some(Frame::Item(item)) => Some(item.list), _ => None };
     let Some(outer) = list(&all[at], from) else { return false };
-    // Notes may stand among the paragraphs that point to them.
-    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| if let Frame::Note(id) = frame { Some(*id) } else { None });
+    // Notes and boxes may stand among the paragraphs that call them.
+    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| frame.called());
     let mine = note(&all[at]);
     if all[at + 1..].iter().find(|p| note(p) == mine).is_some_and(|next| list(next, from) == Some(outer)) { return false; }
     let own = list(&all[at], depth);
