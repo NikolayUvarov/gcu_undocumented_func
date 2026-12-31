@@ -51,7 +51,8 @@ One run of each image, four cameras at 1280x720 in Motion JPEG, 30 pictures a se
 ## Acceptance criteria
 
 - [x] `tests/usb_isoch_host.rs`: the ring's length for each kind of stream, and the pool.
-- [ ] QEMU: the suites `normal`, `usb`, `usbaudio`, `usbload`, `cameras`, `hda` on x86; `normal`, `usb`, `usbaudio` on aarch64.
+- [x] QEMU: the suites `normal`, `usb`, `usbaudio`, `usbload`, `cameras`, `hda` on x86; `normal`, `usb`, `usbaudio` on aarch64 (2026-12-31, LEG9, 4 CPUs: 20 and 13 checks passed, none skipped).
+- [ ] The gate's groups.
 - [x] On the A733: the same camera with and without the longer ring, `video_gw` computing.
 
 ## Related
