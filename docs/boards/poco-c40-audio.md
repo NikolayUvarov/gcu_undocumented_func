@@ -68,3 +68,13 @@ physical overlap. Some virtual addresses repeat. The check deliberately
 uses the physical column for the overlap test. This is consistent with
 a section-based transfer. How the OEM software starts and synchronizes
 the DSP still requires evidence. The tool does no loading.
+
+## LEG9 checks, 2026-12-31
+
+The host selector built against the host libfdt from U-Boot v2026.10.
+The six board IDs from the USB investigation were replayed with panel
+and service overlay indices 14 and 17. Board index 16 selected AW87xxx.
+Indices 4 to 8 selected SIA8152, including the recorded 6,14,17.
+The base without overlays returned unknown. All six offline checks
+matched the expected three DSP digests and the allocation totals above.
+These are results for the saved descriptions and files only.
