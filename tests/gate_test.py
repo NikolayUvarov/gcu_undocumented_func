@@ -17,19 +17,23 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # A stand-in: counts its call; fails when the count is $STUB_FAIL; rustc's -o output becomes a test binary that does the same.
-STUB = r'''#!/bin/bash
-n=$(( $(cat "$STUB_DIR/count") + 1 )); echo $n > "$STUB_DIR/count"
-[[ $n == "$STUB_FAIL" ]] && { echo "stand-in call $n fails"; exit 42; }
-while [[ $# -gt 0 ]]; do
-    if [[ $1 == -o && $2 != "$MIND_TEST_OUT"/* ]]; then echo "stand-in told to write $2, outside MIND_TEST_OUT"; exit 99; fi
-    if [[ $1 == -o ]]; then mkdir -p "$(dirname "$2")"; printf '#!/bin/sh\nexec "%s/step"\n' "$STUB_DIR" > "$2"; chmod +x "$2"; fi
+# Plain sh with as few processes as can be: a run makes some 900 calls, and there is a run for each of them (000-KRN-0487).
+STUB = r'''#!/bin/sh
+read -r n < "$STUB_DIR/count"; n=$((n + 1)); echo $n > "$STUB_DIR/count"
+[ $n = "$STUB_FAIL" ] && { echo "stand-in call $n fails"; exit 42; }
+while [ $# -gt 0 ]; do
+    if [ "$1" = -o ]; then
+        case $2 in "$MIND_TEST_OUT"/*) ;; *) echo "stand-in told to write $2, outside MIND_TEST_OUT"; exit 99 ;; esac
+        [ -d "${2%/*}" ] || mkdir -p "${2%/*}"
+        [ -e "$2" ] || ln -s "$STUB_DIR/step" "$2"
+    fi
     shift
 done
 exit 0
 '''
-STEP = '''#!/bin/bash
-n=$(( $(cat "$STUB_DIR/count") + 1 )); echo $n > "$STUB_DIR/count"
-[[ $n == "$STUB_FAIL" ]] && { echo "test binary call $n fails"; exit 1; }
+STEP = '''#!/bin/sh
+read -r n < "$STUB_DIR/count"; n=$((n + 1)); echo $n > "$STUB_DIR/count"
+[ $n = "$STUB_FAIL" ] && { echo "test binary call $n fails"; exit 1; }
 exit 0
 '''
 
