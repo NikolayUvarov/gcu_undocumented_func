@@ -1,10 +1,10 @@
-# 178-DRV-0183 — A whole trained network runs on the A733's NPU
+# 178-DRV-0183 — A whole trained network runs on the A733's NPU — done
 
-**Type:** driver (`a733_npu`), interface · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** 178-DRV-0172 and 178-DRV-0173 (ready to land) · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, H · **Constitution:** MC-1.5, MC-2.4, MC-12.1, MC-12.2, MC-12.4
+**Type:** driver (`a733_npu`), interface · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [178](../issues/178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, H · **Constitution:** MC-1.5, MC-2.4, MC-12.1, MC-12.2, MC-12.4
 
 ## Problem
 
-The A733's NPU has run single layers and jobs of up to four, with made-up weights ([178-DRV-0155](../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done), [178-DRV-0172](../issues-done/178-DRV-0172-npu-wit-tensors-in-lent-memory.done)). No trained network has run on it, and none can through `npu.wit` 2.0. A small MobileNet needs, and the driver lacks:
+The A733's NPU has run single layers and jobs of up to four, with made-up weights ([178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.done), [178-DRV-0172](178-DRV-0172-npu-wit-tensors-in-lent-memory.done)). No trained network has run on it, and none can through `npu.wit` 2.0. A small MobileNet needs, and the driver lacks:
 
 - depthwise layers of stride 2 (Mesa's way, pooling by the first pixel, hung this core in boots 7 and 8 of 178-DRV-0154);
 - up to 256 channels (64 now) and about 30 layers in one job (4 now);
@@ -35,11 +35,13 @@ The A733's NPU has run single layers and jobs of up to four, with made-up weight
 
 ## Acceptance criteria
 
-- [ ] Host tests: the builder's descriptors and streams for the new shapes equal Mesa's byte for byte; the network converted, run on the model core and equal to the integer reference; the converter's refusals.
-- [ ] `npu.wit` 3.0 replaces 2.0; the fuzz list, `docs/idl`, `docs/api` and `docs/profile` say what it is.
-- [ ] On the A733: the network's every layer within the bounds above, its time on the NPU and on the CPU logged.
-- [ ] The aarch64 build and the suites this touches.
-- [ ] `hwdocs/vip9000nanodi.md`, `knowledge/09-npu-vivante-nn-jobs.md` and THIRD_PARTY.md.
+- [x] Host tests: the builder's descriptors and streams for the new shapes equal Mesa's byte for byte; the network converted, run on the model core and equal to the integer reference; the converter's refusals.
+  - Equal to Mesa's with 8-bit weights only. Mesa has no 16-bit weights, which the network runs with: their streams are read back by the tests' model core and were run on the board, and are compared with no other encoder.
+- [x] `npu.wit` 3.0 replaces 2.0; the fuzz list, `docs/idl`, `docs/api` and `docs/profile` say what it is.
+  - `docs/api` names the service and its handoff, not the interface's calls, so nothing in it changed.
+- [x] On the A733: the network's every layer within the bounds above, its time on the NPU and on the CPU logged.
+- [x] The aarch64 build and the suites this touches (Resolution).
+- [x] `hwdocs/vip9000nanodi.md`, `knowledge/09-npu-vivante-nn-jobs.md` and THIRD_PARTY.md.
 
 ## Progress, 2026-12-31: the network runs on the board
 
@@ -66,6 +68,23 @@ It is one board and these pictures (MC-12.1); the comparison is a test, not a pr
 
 **Left open:** each layer costs about 41 µs in a submit whatever it multiplies, so a small network is mostly its layers' starts; where that time goes was not measured. A scale for each channel would need the layout from a compile by the vendor's compiler, which the maintainer allowed only for int16.
 
+## Resolution
+
+The person detection network runs on the A733's NPU as one submit of 27 layers through `npu.wit` 3.0, each byte of each layer equal to the CPU's integer reference on the pictures above. The average pooling, the last 1×1 layer and the softmax are the CPU's.
+
+- **The driver:** `a733_npu/src/{job,first,large,serve,main}.rs` — the core's own stride of 2, up to 256 channels and 128 points a side, 16-bit weights over uint8 tensors, up to 64 layers a job with their tensors' places in the job's arena.
+- **The interface:** `idl/npu.wit` 3.0. It replaces 2.0, which is refused by its version (MC-12.4).
+- **The converter and the client:** `tests/npu_stub/src/{tflite,net,main}.rs`, a test program in no image. The model is in `tests/data/person_detect/`.
+- **Not done as planned:** a scale for each output channel. The core hung in all six layouts tried, so each layer has one scale and 16-bit weights.
+
+**The full run of 2026-12-31, LEG9 (WSL2), at 6ca3ef5e56:**
+- the x86 and the aarch64 build;
+- x86 suites `boot`, `normal`, `services`, `isolation`, `nnd`: 53 passed, none skipped;
+- aarch64's boot smoke, 22 passed, and suites `normal`, `smp`, `nnd`, 19 passed, none skipped;
+- every host test (378 results in the files, 113 in the crates) with no failure. Two functions of `tests/npu_net_host.rs` are marked ignored: the comparison on the 202 photographs, which are not in the repository, and a tool that writes the drawn pictures to a file.
+
+The suites have no NPU: QEMU shows only that nothing else changed. The board ran the driver and the client of a60d750bb. Since then the driver's source is the same, and the converter refuses more files (6ca3ef5e56); that converter has run on the host only.
+
 ## Related
 
-[178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-KRN-0470](178-KRN-0470-nnd-is-the-npus-client.md)
+[178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md), [178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done), [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-KRN-0470](../issues/178-KRN-0470-nnd-is-the-npus-client.md)
