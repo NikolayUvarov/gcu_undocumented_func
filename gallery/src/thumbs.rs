@@ -34,7 +34,7 @@ impl Thumbs {
     /// That of a file, when it was kept or there can be none; else it is being made from now on.
     pub fn get(&mut self, file: &File, by_hand: u8) -> Option<Thumb> {
         if let Some(thumb) = kept(file) { self.kept += 1; return Some(thumb); }
-        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: room(by_hand), upright: true })) };
+        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { Work::file(&file.path, Ask::Picture { most: room(by_hand), upright: true }) };
         match work { Ok(work) => { self.work = Some((file.clone(), by_hand, work)); None } Err(why) => Some(self.bad(file, why)) }
     }
     pub fn busy(&self) -> bool { self.work.is_some() }

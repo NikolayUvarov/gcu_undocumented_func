@@ -49,7 +49,7 @@ use film::{clock, Film};
 use marks::Marks;
 use turns::Turns;
 use thumbs::{Thumb, Thumbs};
-use view::View;
+use view::{Ahead, View};
 
 // A screen or a window, the user's client of the files, given up for one of the pictures' directory alone, and the
 // program's own directory for the thumbnails; one worker, which reads what is in the files.
@@ -72,6 +72,8 @@ const STEP: i64 = 5_000_000;
 const THUMBS: usize = 600;
 /// How long a file is waited for before the user is asked again.
 const TURN_MS: u32 = 10;
+/// So long nothing is asked for before the next picture is read: who goes on fast does not wait for it.
+const CALM_MS: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
@@ -102,6 +104,8 @@ struct Gallery {
     /// What is shown of the list, in its order: a thumbnail for each file, how they lie, the one chosen, the first line.
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
+    /// The way gone last from picture to picture, and the one read before it is come to.
+    way: isize, ahead: Option<Ahead>,
     /// Those marked in the list shown, and the folder that pictures were put into last.
     marks: Marks, folder: String, /** The turns given by hand. */ turns: Turns,
     asked: Option<InputLine>, asks: Asks, /** The buttons under it. */ foot: Foot, /** The files that go for good when it is asked for once more. */ sure: Option<Vec<String>>,
@@ -130,7 +134,7 @@ fn main(boot: &'static BootInfo) {
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
-        view: None, bars: true, marks: Marks::default(), folder: String::new(), turns: turns(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
+        view: None, bars: true, way: 1, ahead: None, marks: Marks::default(), folder: String::new(), turns: turns(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
     thumbs::cut();
@@ -207,7 +211,11 @@ impl Gallery {
             let reads = self.making.busy() || self.view.as_ref().is_some_and(View::busy);
             // A video of the slide show plays to its end; a picture gives way to the next, whether it moves or not.
             let slide = self.slide.filter(|_| plays.is_none() || self.moves());
-            let wait = if reads || making.is_some() { 0 } else { plays.unwrap_or(60_000).min(slide.map_or(60_000, |at| at.saturating_sub(now_ms()))) };
+            let next = if plays.is_none() && !reads { self.after() } else { None };
+            if next.is_some() { self.ahead = None; }
+            let ahead = self.ahead.as_ref().is_some_and(Ahead::busy);
+            let calm = if next.is_some() { CALM_MS } else { 60_000 };
+            let wait = if reads || making.is_some() || ahead { 0 } else { calm.min(plays.unwrap_or(60_000).min(slide.map_or(60_000, |at| at.saturating_sub(now_ms())))) };
             match input(wait as usize) {
                 Some(Input::Key(event)) => {
                     let Some(key) = Key::from_event(event.to_word()) else { continue };
@@ -223,9 +231,20 @@ impl Gallery {
                     if let Some(index) = making { self.make(index); }
                     else if reads { self.wait(); }
                     else if slide.is_some_and(|at| now_ms() >= at) { self.next(1); self.slide(); self.draw(); }
+                    else if let Some(ahead) = self.ahead.as_mut().filter(|ahead| ahead.busy()) { ahead.wait(TURN_MS); }
+                    else if let Some(file) = next { self.ahead = Some(Ahead::new(file.clone(), self.area(), self.turns.of(&file))); }
                 }
             }
         }
+    }
+
+    // The picture to be read before it is asked for: the one after that shown, the way last gone, if it is not read yet. Beside a picture
+    // larger than the frame, or one that moves, none is: it has the memory, and the time.
+    fn after(&self) -> Option<File> {
+        self.view.as_ref().filter(|view| !view.busy() && view.look.fitted() && view.film.is_none() && view.moving.is_none())?;
+        let count = self.files().len() as isize;
+        let file = self.files().get((self.chosen as isize + self.way).rem_euclid(count.max(1)) as usize).filter(|_| count > 1)?;
+        (!self.ahead.as_ref().is_some_and(|ahead| ahead.is(file, self.area(), self.turns.of(file)))).then(|| file.clone())
     }
 
     // What is being read is waited for a while, and shown once it is there.
@@ -327,7 +346,9 @@ impl Gallery {
         self.making.stop();
         (self.sure, self.plays) = (None, false);
         self.keep();
-        self.view = Some(View::open(&file, self.area(), self.turns.of(&file)));
+        let (area, by_hand) = (self.area(), self.turns.of(&file));
+        let ahead = self.ahead.take().filter(|ahead| ahead.is(&file, area, by_hand));
+        self.view = Some(View::open(&file, area, by_hand, ahead));
         self.canvas.title(&format!("gallery {}", names::part(&file.path).1));
         self.draw();
         self.shown();
@@ -346,11 +367,12 @@ impl Gallery {
     fn next(&mut self, by: isize) {
         let count = self.files().len() as isize;
         if count == 0 { return; }
+        self.way = by.signum();
         self.chosen = (self.chosen as isize + by).rem_euclid(count) as usize;
         self.open();
     }
 
-    fn shut(&mut self) { self.view = None; self.single = false; self.slide = None; self.bars = true; self.canvas.title("gallery"); self.lay(); self.keep(); }
+    fn shut(&mut self) { (self.view, self.ahead) = (None, None); self.single = false; self.slide = None; self.bars = true; self.canvas.title("gallery"); self.lay(); self.keep(); }
 
     fn key(&mut self, key: Key) -> Option<Act> {
         if let Some(line) = &mut self.asked {
@@ -375,8 +397,8 @@ impl Gallery {
             Code::Tab if shown => (None, Act::Bars),
             Code::PageDown if shown => (None, Act::Next), Code::PageUp | Code::Backspace if shown => (None, Act::Previous),
             Code::PageDown | Code::PageUp | Code::Home | Code::End if !shown => { self.go(key.code()); return None; }
-            Code::Home if shown => { self.chosen = 0; self.open(); return None; }
-            Code::End if shown => { self.chosen = self.files().len().saturating_sub(1); self.open(); return None; }
+            Code::Home if shown => { (self.chosen, self.way) = (0, 1); self.open(); return None; }
+            Code::End if shown => { (self.chosen, self.way) = (self.files().len().saturating_sub(1), -1); self.open(); return None; }
             Code::Char => (None, letter(key, shown, film, moving, self.in_trash)?),
             _ => return None,
         };
@@ -472,6 +494,8 @@ impl Gallery {
     }
 
     fn zoom(&mut self, act: Act, at: Option<(usize, usize)>) {
+        // More dots of this one are read before the next one.
+        self.ahead = None;
         let Some(view) = &mut self.view else { return };
         match act { Act::Larger => view.look.larger(at), Act::Smaller => view.look.smaller(at), Act::Full => view.look.set(Some(100), at), _ => view.look.set(None, None) }
         view.sharpen();
