@@ -1,6 +1,6 @@
-# 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request, and the descriptor at address 0 on a further try
+# 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request, and the descriptor at address 0 on a further try — done
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-11-29; the JetFlash that showed it has stopped being recognized) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -28,14 +28,14 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
 
 ## Acceptance criteria
 
-- [ ] `02_build.sh` and all of `scripts/host_tests.sh` pass.
-- [ ] QEMU: "x86: USB image" and "x86: keys, shell, tools" pass.
-- [ ] On the MacBook Pro, from the JetFlash 16 GB:
+- [x] `02_build.sh` and all of `scripts/host_tests.sh` pass.
+- [x] QEMU: "x86: USB image" and "x86: keys, shell, tools" pass.
+- [ ] **Dropped** (2026-12-31: the stick died, below). On the MacBook Pro, from the JetFlash 16 GB:
   - `usb_host` sets the stick up;
   - `usb_storage` serves it;
   - `ls` shows the boot volume;
   - the agent `mind_353abc18de2dbd0e` comes back on the Effector server.
-- [ ] If it still fails at the device descriptor, the next step is recorded here: Linux's "new scheme", an Address Device with BSR=1 and a 64-byte GET_DESCRIPTOR at address 0 first.
+- [x] If it still fails at the device descriptor, the next step is recorded here: Linux's "new scheme", an Address Device with BSR=1 and a 64-byte GET_DESCRIPTOR at address 0 first.
 
 ## Progress (2026-11-29)
 
@@ -69,4 +69,10 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
 
 ## Related
 
-[211-DRV-0004](211-DRV-0004-ehci.md) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).
+[211-DRV-0004](211-DRV-0004-ehci.done) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).
+
+## Resolution
+
+**2026-12-31.** `usb_host` waits 10 ms after SET_ADDRESS, takes Windows' order on a further try, and asks again after 50, 100 and 200 ms. All of it is in `main`, and its gates have passed with it since.
+
+**What it was made for is not shown.** The JetFlash failed with every one of these steps, and then the PC no longer recognized it either: a dying stick is the likelier cause. No other stick failed this way on the MacBook Pro, which runs from another one. So the criterion on that stick is dropped, as the progress of 2026-11-29 foresaw.

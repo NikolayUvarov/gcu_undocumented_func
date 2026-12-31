@@ -81,6 +81,9 @@ What the project has learned: verified findings about the code, the hardware and
 | [67-holding-back-a-disks-answers-in-qemu.md](67-holding-back-a-disks-answers-in-qemu.md) | A disk that answers later than its driver waits, made with QEMU's throttling over QMP: how to set it, what QEMU 8.2.2's NVMe, VirtIO, IDE and AHCI disks do when the guest resets them meanwhile (AHCI: QEMU ends with SIGSEGV), and why a stand-in reads the lent buffer volatile (000-DRV-0174) |
 
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver did not until 100005-DRV-0162: an error the card reports only then; how long a card may stay busy, and what Linux does after a failed write |
+
+| [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver did not until 100005-DRV-0162: an error the card reports only then; how long a card may stay busy, and what Linux does after a failed write |
+| [67-holding-back-a-disks-answers-in-qemu.md](67-holding-back-a-disks-answers-in-qemu.md) | A disk that answers later than its driver waits, made with QEMU's throttling over QMP: how to set it, what QEMU 8.2.2's NVMe, VirtIO, IDE and AHCI disks do when the guest resets them meanwhile (AHCI: QEMU ends with SIGSEGV), and why a stand-in reads the lent buffer volatile (000-DRV-0174) |
 | [68-errors-injected-into-a-qemu-disk.md](68-errors-injected-into-a-qemu-disk.md) | Errors injected into a QEMU disk with `blkdebug`: a rule without `iotype` is used up by reads; what OVMF writes to a FAT volume before the system, the FAT in whole pages to every copy |
 | [64-stage4-on-target-rust-compiler-and-reproducible-elf.md](64-stage4-on-target-rust-compiler-and-reproducible-elf.md) | Stage 4 on-target Rust compilation (`650-DEV-0022`): evaluation of `rustc + LLVM + lld` (1.5 GiB sysroot, `> 1 GiB` RAM), `rustc + Cranelift` and Redox/relibc against MIND Core's limits, and `mrc` (`#![no_std]`, `#![forbid(unsafe_code)]`, 609 KiB on `x86_64`, 544 KiB on `aarch64`) compiling `libmind.rs` + multi-file Rust offline on target into `W^X` static-PIE ELF64 (`MINDREQ2`, Cortex-A53 843419-clean) matching host `tools/mrc` byte-for-byte (0 B diff on `x86_64` and `aarch64`) |
 | [65-one-virtual-cpu-held-back.md](65-one-virtual-cpu-held-back.md) | How to make on purpose what an overloaded host does to a guest: one virtual CPU's thread stopped through `ptrace` while the others and the clock run on; what it showed that stopping the whole QEMU did not |
@@ -91,6 +94,8 @@ What the project has learned: verified findings about the code, the hardware and
 
 
 | [71-the-firmware-under-the-gates-machines.md](71-the-firmware-under-the-gates-machines.md) | The firmware under the gate's virtual machines: AAVMF stops now and then before it loads anything, how often and for how long; OVMF 2025.11 has no network boot without a random source |
+
+| [70-usb-devices-made-in-python-for-qemu.md](70-usb-devices-made-in-python-for-qemu.md) | USB devices of our own in QEMU through `usb-redir`, for what its own never do (a refused or an unanswered request), and how long a control request may take: the standard's limits, and what a silent device did to every other one |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

@@ -1,6 +1,7 @@
 // The radio as a service (550-DRV-0027): idl/wlanhw.wit 2.0 served on the service endpoint, which init lends to the
 // station `wlan` alone (MC-2.3). Received frames are polled from the ring every few milliseconds; `wait` answers when
 // one is queued. No shared ring yet: frames go by `receive`, as the station takes them.
+use crate::microcode::{Counters, Growth, TAKE_MS};
 use crate::radio::{Counts, Error, Filter, Radio, Sent, FRAME_MAX, OFDM_RATES, RADIO_HEADER};
 use mind::idl::codec::List;
 use mind::idl::{wire, wlanhw};
@@ -12,16 +13,14 @@ use mind::network::{BAND_2GHZ, BAND_2GHZ_OFDM};
 const RECEIVED_CAP: usize = 9;
 const POLL_MS: u32 = 2;
 const WAITERS: usize = 4;
-// 2.4 GHz with OFDM there too (idl/wlanhw.wit 1.1, 550-NET-0028): OFDM is received up to 54 Mbit/s with core 2's front
-// end off (550-DRV-0029), so the station offers 802.11g's rates.
-// 802.11g is offered to the station only when asked (data/wifi-ofdm.txt, 550-DRV-0037): OFDM from the MacBook Pro's
-// access point did not come through (550-DRV-0036), so the station keeps to 802.11b's rates and the access point to CCK.
-// With 802.11g, frames with a bad FCS reach bcm_wifi too, to be counted by rate and length (550-DRV-0029), unless no
+// 2.4 GHz with 802.11g's rates (idl/wlanhw.wit 1.1, 550-NET-0028): OFDM is received at every rate and length since
+// 2026-12-30 (550-DRV-0029).
+const BANDS: u8 = BAND_2GHZ | BAND_2GHZ_OFDM;
+// For a test (data/wifi-ofdm.txt), frames with a bad FCS reach bcm_wifi too, to be counted by rate and length, unless no
 // good frame comes for STARVED_MS: then they are no longer kept, so the station keeps its network.
-static OFDM: AtomicBool = AtomicBool::new(false);
+static COUNTING: AtomicBool = AtomicBool::new(false);
 const STARVED_MS: u64 = 5000;
-pub fn offer_ofdm(on: bool) { OFDM.store(on, Ordering::Relaxed); }
-fn bands() -> u8 { BAND_2GHZ | if OFDM.load(Ordering::Relaxed) { BAND_2GHZ_OFDM } else { 0 } }
+pub fn count_ofdm(on: bool) { COUNTING.store(on, Ordering::Relaxed); }
 // The radio's own channels.
 use crate::country::{Country, CHANNELS};
 
@@ -35,19 +34,22 @@ fn channel_list(c: Option<Country>) -> List<u8, 64> {
 /// The radio's traffic over a period (550-DRV-0036), logged when unicast data went out in it and something was lost, so
 /// a ping's loss can be placed: the data frames sent to the access point, acknowledged or not and after how many tries,
 /// by rate; and what came in meanwhile, by modulation and outcome. Periods without a loss are summed in one line every
-/// QUIET_MS: each line logged is a save of the system log to the boot disk (211-DRV-0053).
-struct Tally { start: u64, sent: u32, acked: u32, retried: u32, tries: u32, rates: [(u8, u16, u16); 8], seen: Counts, quiet: Quiet }
+/// QUIET_MS: each line logged is a save of the system log to the boot disk (211-DRV-0053). The microcode's counters over the
+/// same time (550-DRV-0182): in a period with beacons missed they tell whether the receiver was busy with something else.
+struct Tally { start: u64, sent: u32, acked: u32, retried: u32, tries: u32, rates: [(u8, u16, u16); 8], seen: Counts, quiet: Quiet, microcode: Growth, taken: u64 }
 const TALLY_MS: u64 = 10_000;
 const QUIET_MS: u64 = 600_000;
 
-// The periods with data sent and nothing lost since `since`: how many, their data frames and those retried.
+// The periods with data sent and nothing lost since `since`: how many, their data frames and those retried, and the false
+// starts in them, OFDM's and CCK's: what a period with a loss is compared with.
 #[derive(Clone, Copy)]
-struct Quiet { since: u64, periods: u32, sent: u32, retried: u32 }
+struct Quiet { since: u64, periods: u32, sent: u32, retried: u32, false_starts: [u32; 2] }
 
 impl Tally {
     fn new(radio: &Radio) -> Self {
         let now = mind::time::uptime_ms() as u64;
-        Tally { start: now, sent: 0, acked: 0, retried: 0, tries: 0, rates: [(0, 0, 0); 8], seen: radio.counts, quiet: Quiet { since: now, periods: 0, sent: 0, retried: 0 } }
+        Tally { start: now, sent: 0, acked: 0, retried: 0, tries: 0, rates: [(0, 0, 0); 8], seen: radio.counts, quiet: Quiet { since: now, periods: 0, sent: 0, retried: 0, false_starts: [0; 2] },
+                microcode: Growth::from(radio.microcode()), taken: now }
     }
 
     fn sent(&mut self, frame: &[u8], rate: u8, s: &Sent) {
@@ -65,9 +67,12 @@ impl Tally {
 
     fn tick(&mut self, radio: &Radio) {
         let now = mind::time::uptime_ms() as u64;
-        if now < self.start + TALLY_MS { return; }
-        // In the 802.11g test the receiving side is logged even when nothing was sent.
-        let test = OFDM.load(Ordering::Relaxed);
+        let over = now >= self.start + TALLY_MS;
+        if over || now >= self.taken + TAKE_MS { self.microcode.take(radio.microcode()); self.taken = now; }
+        if !over { return; }
+        let own = self.microcode.counters();
+        // In the counting test the receiving side is logged even when nothing was sent.
+        let test = COUNTING.load(Ordering::Relaxed);
         let (k, b) = (radio.counts, self.seen);
         // A loss: a frame not acknowledged, a DMA error, the ring full, or five beacons or more missed in a row (half a
         // second deaf). Runs of two to four come every few periods on the MacBook Pro with nothing lost (211-DRV-0053).
@@ -76,6 +81,7 @@ impl Tally {
             self.quiet.periods += 1;
             self.quiet.sent += self.sent;
             self.quiet.retried += self.retried;
+            for (sum, n) in self.quiet.false_starts.iter_mut().zip([own.false_ofdm, own.false_cck]) { *sum = sum.saturating_add(n); }
         } else if self.sent > 0 || test {
             let f = |kind: usize, outcome: usize| k.frames[kind][outcome].wrapping_sub(b.frames[kind][outcome]);
             let mut rates = [0u8; 96];
@@ -95,18 +101,31 @@ impl Tally {
                            k.queued.wrapping_sub(b.queued), k.filtered.wrapping_sub(b.filtered), k.bad.wrapping_sub(b.bad),
                            k.acks_cck.wrapping_sub(b.acks_cck), k.acks_ofdm.wrapping_sub(b.acks_ofdm), k.dma_errors.wrapping_sub(b.dma_errors));
             beacon_line(seconds, (mind::time::uptime_ms() as u64 - self.start) as u32, &k, &b);
+            microcode_line(seconds, &own);
+            if let Some(p) = radio.power() { power_line(seconds, &p); }
             if test { ofdm_lines(seconds, &k, &b); }
         }
         if now >= self.quiet.since + QUIET_MS {
             let q = self.quiet;
             if q.periods > 0 {
-                mind::println!("[BCM] {} S: {} PERIODS OF {} S WITH DATA SENT AND NOTHING LOST ({} DATA, {} RETRIED); THEIRS NOT LOGGED ONE BY ONE",
-                               (now - q.since) / 1000, q.periods, TALLY_MS / 1000, q.sent, q.retried);
+                mind::println!("[BCM] {} S: {} PERIODS OF {} S WITH DATA SENT AND NOTHING LOST ({} DATA, {} RETRIED; {} OFDM AND {} CCK FALSE STARTS EACH); THEIRS NOT LOGGED ONE BY ONE",
+                               (now - q.since) / 1000, q.periods, TALLY_MS / 1000, q.sent, q.retried, q.false_starts[0] / q.periods, q.false_starts[1] / q.periods);
             }
-            self.quiet = Quiet { since: now, periods: 0, sent: 0, retried: 0 };
+            self.quiet = Quiet { since: now, periods: 0, sent: 0, retried: 0, false_starts: [0; 2] };
         }
         *self = Tally { quiet: self.quiet, ..Tally::new(radio) };
     }
+}
+
+/// The power asked of each core, that of its last frames, and its gain entry (a higher entry is a lower gain).
+fn power_line(seconds: u64, (target, sent, entries): &(u8, [Option<i8>; 3], [u16; 3])) {
+    mind::println!("[BCM] {} S POWER: {} QUARTER DBM ASKED A CORE; {:?} SENT AT GAIN ENTRIES {:?}", seconds, target, sent.map(|v| v.unwrap_or(i8::MIN)), entries);
+}
+
+/// What the microcode counted over a period.
+fn microcode_line(seconds: u64, c: &Counters) {
+    mind::println!("[BCM] {} S MICROCODE: {} FRAMES BEGUN; FALSE STARTS {} OFDM, {} CCK; BAD PLCP {}, {}; BEACONS {} OF THE NETWORK, {} OF OTHERS; {} ACKS, {} NOT COME; {} OVERFLOWS",
+                   seconds, c.begun, c.false_ofdm, c.false_cck, c.bad_plcp_ofdm, c.bad_plcp_cck, c.beacons, c.others_beacons, c.acks, c.no_answer, c.overflows);
 }
 
 /// OFDM received over a period, good and with a bad FCS, by rate and by length, and the mean powers of each by core: a
@@ -180,7 +199,7 @@ pub fn run(radio: &mut Radio) -> ! {
     let mut out = [0u8; RADIO_HEADER + FRAME_MAX];
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut country: Option<Country> = None;
-    let mut keeping = OFDM.load(Ordering::Relaxed);
+    let mut keeping = COUNTING.load(Ordering::Relaxed);
     if keeping { radio.keep(false, true); mind::println!("[BCM] FRAMES WITH A BAD FCS KEPT, TO COUNT OFDM BY RATE AND LENGTH; NOT IF NO GOOD FRAME COMES FOR {} S", STARVED_MS / 1000); }
     let good = |r: &Radio| r.counts.frames.iter().map(|k| k[0]).fold(0u32, u32::wrapping_add);
     let mut last_good = (good(radio), mind::time::uptime_ms() as u64);
@@ -200,6 +219,7 @@ pub fn run(radio: &mut Radio) -> ! {
                                STARVED_MS / 1000, k.frames[1][1], k.frames[0][1]);
             }
         }
+        radio.hold_power();
         tally.tick(radio);
         if radio.lna_was.is_some() && mind::time::uptime_ms() as u64 >= say_lna_at { radio.say_lna(); }
         if radio.waiting() != 0 {
@@ -213,7 +233,7 @@ pub fn run(radio: &mut Radio) -> ! {
         let _ = match request {
             wlanhw::Request::Info => wlanhw::reply_info(call, Ok(&info(radio, country))),
             wlanhw::Request::SetChannel { channel } if !Country::allows(country, channel) => wlanhw::reply_set_channel(call, Err(wlanhw::Error::Invalid)),
-            wlanhw::Request::SetChannel { channel } => wlanhw::reply_set_channel(call, radio.set_channel(channel).map_err(error)),
+            wlanhw::Request::SetChannel { channel } => wlanhw::reply_set_channel(call, radio.set_channel(channel, Country::limit(country, channel)).map_err(error)),
             wlanhw::Request::SetFilter { filter } => {
                 let f = Filter { all_beacons: filter.all_beacons, bssid: mac(filter.bssid), own: mac(filter.own) };
                 wlanhw::reply_set_filter(call, radio.set_filter(f).map_err(error))
@@ -244,21 +264,21 @@ pub fn run(radio: &mut Radio) -> ! {
             // No shared ring yet: frames go by `receive`.
             wlanhw::Request::Attach { ring } => { let _ = mind::ipc::drop_cap(ring); wlanhw::reply_attach(call, Err(wlanhw::Error::Invalid)) }
             wlanhw::Request::Kick => wlanhw::reply_kick(call, Err(wlanhw::Error::Invalid)),
-            wlanhw::Request::SetCountry { code, limits, .. } => match Country::from(code.as_str(), limits.as_slice().iter().map(|l| (l.channel, l.listen))) {
+            wlanhw::Request::SetCountry { code, limits, .. } => match Country::from(code.as_str(), limits.as_slice().iter().map(|l| (l.channel, l.eirp, l.listen))) {
                 None => wlanhw::reply_set_country(call, Err(wlanhw::Error::Invalid)),
                 Some(c) => {
                     country = Some(c);
                     let list = limits.as_slice();
-                    mind::println!("[BCM] COUNTRY {}: {} CHANNELS, {} TO LISTEN ON ONLY; EIRP NOT APPLIED (THE TRANSMIT GAIN IS FIXED, NOT CALIBRATED IN DBM)",
-                                   code.as_str(), list.len(), list.iter().filter(|l| l.listen).count());
-                    // 801-DRV-0071's 75 % cap needs a power in dBm, which this driver does not set (550-DRV-0028).
-                    if code.as_str() == "00" {
-                        mind::println!("[BCM] COUNTRY UNKNOWN (00): THE 75 % POWER CAP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY ({}), ITS POWER IN DBM NOT KNOWN (550-DRV-0028)",
-                                       crate::radio::TX_GAIN);
+                    let power = radio.limit_power(Country::limit(country, radio.channel()));
+                    mind::println!("[BCM] COUNTRY {}: {} CHANNELS, {} TO LISTEN ON ONLY", code.as_str(), list.len(), list.iter().filter(|l| l.listen).count());
+                    match power {
+                        Some(p) => mind::println!("[BCM] TRANSMIT POWER ON CHANNEL {}: {}.{:02} DBM A CORE{}", radio.channel(), p / 4, p % 4 * 25,
+                                                  if code.as_str() == "00" { " (NO COUNTRY KNOWN: 75 % OF THE SPROM'S)" } else { "" }),
+                        None => mind::println!("[BCM] THE COUNTRY'S EIRP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY ({}), ITS POWER NOT KNOWN", crate::power::START),
                     }
                     // Off a channel the country does not allow, to its first one.
                     if !Country::allows(country, radio.channel()) {
-                        if let Some(&first) = channel_list(country).as_slice().first() { let _ = radio.set_channel(first); }
+                        if let Some(&first) = channel_list(country).as_slice().first() { let _ = radio.set_channel(first, Country::limit(country, first)); }
                     }
                     wlanhw::reply_set_country(call, Ok(&info(radio, country)))
                 }
@@ -268,7 +288,7 @@ pub fn run(radio: &mut Radio) -> ! {
 }
 
 fn info(radio: &Radio, country: Option<Country>) -> wlanhw::Info {
-    wlanhw::Info { mac: mac64(&radio.mac), bands: bands(), channels: channel_list(country), supported: supported(), frame_max: FRAME_MAX as u16, channel: radio.channel() }
+    wlanhw::Info { mac: mac64(&radio.mac), bands: BANDS, channels: channel_list(country), supported: supported(), frame_max: FRAME_MAX as u16, channel: radio.channel() }
 }
 
 // The radio's own channels, whatever the limits (wlanhw.wit 2.0, 550-NET-0059).
@@ -331,7 +351,7 @@ fn busy(request: &mind::ipc::Received, scratch: &mut [u8; wlanhw::REQUEST_MAX]) 
     let busy = wlanhw::Error::Busy;
     let _ = match request {
         wlanhw::Request::Info => {
-            wlanhw::reply_info(call, Ok(&wlanhw::Info { mac: HOLD_MAC.load(Ordering::Relaxed), bands: bands(), channels: supported(), supported: supported(), frame_max: FRAME_MAX as u16, channel: 0 }))
+            wlanhw::reply_info(call, Ok(&wlanhw::Info { mac: HOLD_MAC.load(Ordering::Relaxed), bands: BANDS, channels: supported(), supported: supported(), frame_max: FRAME_MAX as u16, channel: 0 }))
         }
         wlanhw::Request::SetChannel { .. } => wlanhw::reply_set_channel(call, Err(busy)),
         wlanhw::Request::SetFilter { .. } => wlanhw::reply_set_filter(call, Err(busy)),

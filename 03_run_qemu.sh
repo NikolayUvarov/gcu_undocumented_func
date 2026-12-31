@@ -36,10 +36,15 @@ done
 # In -drive a comma separates options; commas in the path are doubled.
 USB_ROOT_PATH="${RUN_SCRIPT_DIR//,/,,}/usb_root"
 
-# Sound: audio_gw drives an AC97 controller, so without one `beep`, `say` and `listen` find no device. The host
+# Sound: the card is an AC97, or Intel HD Audio with MIND_AUDIO_HW=hda; audio_gw drives both. The host
 # backend is the first of PipeWire, PulseAudio, ALSA and SDL that this QEMU has and that starts on this host (QEMU
 # stops at once when a backend cannot reach its sound server); MIND_AUDIO=<driver> picks one, none turns the card off.
 AUDIO=()
+case "${MIND_AUDIO_HW:-ac97}" in
+    ac97) SOUND_CARD=(-device AC97,audiodev=snd0) ;;
+    hda) SOUND_CARD=(-device intel-hda -device hda-duplex,audiodev=snd0) ;;
+    *) printf 'ERROR: MIND_AUDIO_HW is ac97 or hda, not %s.\n' "$MIND_AUDIO_HW" >&2; exit 2 ;;
+esac
 available="$("$QEMU_BIN" -audiodev help 2>/dev/null || true)"
 works() { # the backend starts: QEMU is still running when the timeout ends it
     timeout 2 "$QEMU_BIN" -nodefaults -machine none -display none -monitor none -S -audiodev "$1,id=probe" >/dev/null 2>&1
@@ -57,11 +62,11 @@ if [[ -z "$driver" ]]; then
     [[ -n "$driver" ]] || printf 'WARNING: no sound: none of pipewire, pa, alsa, sdl starts here (set MIND_AUDIO=<driver>).\n' >&2
 fi
 if [[ -n "$driver" && "$driver" != none ]]; then
-    AUDIO=(-audiodev "$driver,id=snd0" -device AC97,audiodev=snd0)
+    AUDIO=(-audiodev "$driver,id=snd0" "${SOUND_CARD[@]}")
 fi
 # Network: a VirtIO card on QEMU's user networking (MIND_NET=none: no card). CPU: RDRAND for the TLS and key services
 # (MIND_CPU=<model> to change it).
-NET=()
+NET=(-nic none) # without it QEMU adds a card of its own
 [[ "${MIND_NET:-user}" == none ]] || NET=(-nic "user,model=virtio-net-pci")
 # A VirtIO tablet: the system's pointer follows the host's, so it reaches every edge of the screen and the host never
 # takes the pointer back halfway (issue 161; MIND_POINTER=ps2: the PS/2 mouse only).

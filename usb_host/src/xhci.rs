@@ -93,6 +93,8 @@ pub struct Stream {
     tds: usize, state: [Td; STREAM_TDS], next: usize, oldest: usize,
     /// TDs the controller missed, times its ring ran dry, packets that came with an error.
     missed: u32, dry: u32, damaged: u32, moved: u64, reported: bool,
+    // An isochronous IN stream lost packets since its last good one: the next carries the error's mark (205-DRV-0170).
+    gap: bool,
     // When a TD last ended, the completion codes already logged (a bit each, below 64), and when a stall was last said.
     ended_ms: u64, codes: u64, said_ms: u64,
     // The microframe the next TD runs in (MFINDEX's count, 14 bits: 2048 frames), None until the first TD or after the
@@ -154,6 +156,7 @@ pub struct Xhci {
     command: Ring, event: Ring, free: u64, completion: Option<(u32, u32)>, done: [Option<Done>; MAX_DONE], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
     streams: [Option<Stream>; MAX_STREAMS],
     pub last: u32, // completion code of the last command or transfer (0: no answer), for reports
+    pub brief: bool, // the control requests are a HID interface's: `control_attempts`
     /// A command had no answer: the controller is set up again, and no command waits on it until then (000-DRV-0075).
     pub stuck: bool,
     pub number: u8, // which of usb_host's xHCI controllers, for the log (213-DRV-0048)
@@ -198,6 +201,9 @@ pub(crate) fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool 
     done()
 }
 const SPIN_NS: u64 = 20_000_000;
+/// `wait_for`'s attempts for a control request: 5 s, USB 2.0 9.2.6.1's limit for any; about 1 s for a `brief` one. usb_host
+/// serves nobody else meanwhile, and a device that answers nothing held every keyboard and disk for minutes (211-DRV-0008).
+pub(crate) fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
 
 impl Xhci {
     pub fn init(mmio: Mmio, mut dma: Dma, number: u8, dwc3: bool) -> Option<Self> {
@@ -244,7 +250,7 @@ impl Xhci {
         mmio.write64(op + 0x30, dma.physical(DCBAA));
         let mut xhci = Self { mmio, dma, op, runtime, doorbells, context, ports: (hcs1 >> 24) as usize, slots,
             command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: RING_TRBS, index: 0, cycle: 1 },
-            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
+            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, brief: false, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
         xhci.link(xhci.command);
         xhci.mmio.write64(op + 0x18, xhci.dma.physical(COMMAND_RING) | 1);
         let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, RING_TRBS as u32);
@@ -427,17 +433,18 @@ impl Xhci {
         let data = self.dma.physical(SMALL);
         let setup_trb = (setup, 8, TYPE_SETUP << 10 | IDT | transfer_type << 16);
         let status_trb = (0, 0, TYPE_STATUS << 10 | IOC | ((!input || length == 0) as u32) << 16);
-        // At most 5 s (USB 2.0 9.2.6.4). A device that stalls a request (SET_IDLE, often) halts endpoint 0 on the
+        // At most `control_attempts` a stage. A device that stalls a request (SET_IDLE, often) halts endpoint 0 on the
         // controller, and one that does not answer leaves it running: either way it is reset to after this transfer, or
         // every later request would wait in vain (211-DRV-0003).
         let trbs = [setup_trb, (data, length as u32, TYPE_DATA << 10 | (input as u32) << 16 | if input { ISP } else { 0 }), status_trb];
-        let result = if length == 0 { self.transfer_for(1_500, slot, 1, ring, &[setup_trb, status_trb]) } else { self.transfer_for(1_500, slot, 1, ring, &trbs) };
+        let attempts = control_attempts(self.brief);
+        let result = if length == 0 { self.transfer_for(attempts, slot, 1, ring, &[setup_trb, status_trb]) } else { self.transfer_for(attempts, slot, 1, ring, &trbs) };
         // The transfer's own completion code stays for the report: the commands that put the endpoint right have theirs.
         let residue = result.inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?;
         // A short IN data stage reports its residue on the data TRB (ISP), and the status stage completes after it. The
         // length is what came, not what was asked: a report descriptor read with room to spare came with the bytes of
         // earlier transfers after it, and a mouse's layout was lost (211-DRV-0008).
-        if self.last == SHORT_PACKET { self.completion_for(1_500, slot, 1).inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?; }
+        if self.last == SHORT_PACKET { self.completion_for(attempts, slot, 1).inspect_err(|&code| { self.restart(slot, 1, ring, code != 0); self.last = code; })?; }
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 
@@ -551,7 +558,7 @@ impl Xhci {
         }
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input, bulk: false, halted: false, ring, packet: bytes, single: (packet & 0x7FF) as usize, size, pages, tds, state: [Td::Free; STREAM_TDS], next: 0, oldest: 0,
-            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
+            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, gap: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, largest: 0, wide: 0, closing: false, in_close: 0, close_code: 0 });
         Some(ring)
     }
@@ -567,7 +574,7 @@ impl Xhci {
         }
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input: true, bulk: true, halted: false, ring, packet: PAGE, single: PAGE, size: PAGE, pages, tds, state: [Td::Free; STREAM_TDS],
-            next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
+            next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, gap: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, largest: 0, wide: 0, closing: false, in_close: 0, close_code: 0 });
         self.take_stream(at, &mut []);
         Some(tds)
@@ -659,7 +666,7 @@ impl Xhci {
         }
         // A ring that ran dry starts again from the controller's frame with its next TD, which says how long it stood empty.
         if matches!(code, RING_UNDERRUN | RING_OVERRUN) {
-            t.dry += 1; t.uframe = None;
+            t.dry += 1; t.uframe = None; t.gap |= t.input && t.reported;
             if t.dry_seen.is_none() { t.dry_seen = Some(Dry { at_ms: mind::time::uptime_ms() as u64, at_ns: mind::time::monotonic_ns(), end_ns: t.end_ns, call_ns: t.call_ns, wait: self.wait }); }
             return;
         }
@@ -677,7 +684,10 @@ impl Xhci {
             t.moved += got as u64;
             t.largest = t.largest.max(got);
             if got > t.single { t.wide += 1; }
-            Td::Done(got as u16, !good && code != MISSED_SERVICE)
+            if !good { t.gap |= t.reported; }
+            // An empty packet is left out: the mark waits for one with bytes.
+            let gap = got > 0 && core::mem::take(&mut t.gap);
+            Td::Done(got as u16, gap)
         } else { if good { t.moved += 1; } Td::Free };
     }
 
@@ -891,6 +901,27 @@ impl Xhci {
         let _ = self.command(dequeue, TYPE_SET_DEQUEUE << 10 | (dci as u32) << 16 | (slot as u32) << 24);
     }
 
+    /// Endpoint `dci`'s data toggle (its sequence number at SuperSpeed) back at its beginning, as the device's is after
+    /// CLEAR_FEATURE(ENDPOINT_HALT): stopped, then dropped and added as it was by one Configure Endpoint (xHCI 4.6.6;
+    /// Linux's xhci_endpoint_reset), or by Reset Endpoint if it is halted. Nothing may be queued on it. `output`: the
+    /// device's context.
+    pub fn rewind(&mut self, slot: u8, output: usize, dci: u8, ring: &Ring) -> bool {
+        match self.endpoint_state(output, dci) {
+            2 => { self.restart(slot, dci, ring, true); return true; }
+            1 => { let _ = self.command(0, TYPE_STOP_ENDPOINT << 10 | (dci as u32) << 16 | (slot as u32) << 24); }
+            _ => {}
+        }
+        let from = output + self.context * dci as usize;
+        let (first, second, last) = (self.dma.read32(from) & !7, self.dma.read32(from + 4), self.dma.read32(from + 16));
+        let (entries, dequeue) = (self.dma.read32(output) >> 27, self.dma.physical(ring.page + ring.index * TRB) | ring.cycle as u64);
+        self.input_reset(1 | 1 << dci);
+        self.input_drop(1 << dci);
+        self.slot_context_from(output, entries);
+        let at = INPUT + self.context * (1 + dci as usize);
+        self.dma.write32(at, first); self.dma.write32(at + 4, second); self.dma.write64(at + 8, dequeue); self.dma.write32(at + 16, last);
+        self.configure(slot).is_some()
+    }
+
     /// Starts polling IN endpoint `dci` (interrupt, or with `lossless` bulk) on its ring with `ARMED` transfers of up to a
     /// packet each.
     pub fn arm(&mut self, slot: u8, dci: u8, ring: Ring, packet: u16, lossless: bool) -> bool {
@@ -907,9 +938,12 @@ impl Xhci {
     /// Drops the reports queued so far; the endpoint keeps polling (its transfers stay on the ring) for the next owner.
     pub fn forget(&mut self, slot: u8, dci: u8) { if let Some(i) = self.armed(slot, dci) { if let Some(e) = self.interrupts[i].as_mut() { e.count = 0; } } }
 
+    /// The completion code polled endpoint `dci` of `slot` failed with, or None while it is polled.
+    pub fn failure(&self, slot: u8, dci: u8) -> Option<u32> { self.interrupts[self.armed(slot, dci)?].as_ref().filter(|i| i.failed).map(|i| i.code) }
+
     /// A polled endpoint that failed is polled again for its next owner (213-DRV-0131): Reset Endpoint (its toggle kept
     /// after a transaction error), its dequeue past the transfers it left, ARMED transfers queued anew. The code it
-    /// failed with and the times it was revived, or None if it had not failed. The device's halt (a stall) is the caller's.
+    /// failed with and the times it was revived, or None if it had not failed. The caller has cleared the device's halt.
     pub fn revive(&mut self, slot: u8, dci: u8) -> Option<(u32, u32)> {
         let index = self.armed(slot, dci)?;
         let interrupt = self.interrupts[index].as_mut().filter(|i| i.failed)?;
@@ -937,7 +971,8 @@ impl Xhci {
     // A completed interrupt transfer: its report goes to the queue (the oldest is dropped when full) and the ring gets
     // a transfer in its place; an error stops the endpoint (the device went away or stalled it).
     fn report(&mut self, index: usize, pointer: u64, status: u32) {
-        let Some(interrupt) = self.interrupts[index].as_mut() else { return };
+        // A failed endpoint is halted and brings nothing more; the usbpolls suite's failure, which halts none, must not either.
+        let Some(interrupt) = self.interrupts[index].as_mut().filter(|i| !i.failed) else { return };
         interrupt.in_flight = interrupt.in_flight.saturating_sub(1);
         let code = status >> 24;
         // The first report and a failure are logged: a keyboard that sends nothing shows which (211-DRV-0003).
@@ -962,6 +997,7 @@ impl Xhci {
         let bytes = self.dma.bytes(buffer, length);
         interrupt.queue[slot][..length].copy_from_slice(bytes);
         interrupt.lengths[slot] = length as u8;
+        if revive::lost(interrupt.revivals) { (interrupt.failed, interrupt.code) = (true, revive::TRANSACTION_ERROR); return; }
         if interrupt.lossless && interrupt.in_flight + interrupt.count >= QUEUE { return; }
         interrupt.in_flight += 1;
         let (slot, dci) = (interrupt.slot, interrupt.dci);

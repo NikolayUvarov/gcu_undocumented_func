@@ -5,6 +5,9 @@
 mod uac;
 use uac::*;
 
+// A device whose descriptors are read as they stand.
+const ANY: (u16, u16) = (0x1234, 0x5678);
+
 fn le16(v: u16) -> [u8; 2] { v.to_le_bytes() }
 
 // The STM-Speaker's configuration (firmware/usb/sp_usb_descriptors.c, the mono capture build): control interface 0,
@@ -36,10 +39,10 @@ fn speakerphone() -> Vec<u8> {
 
 #[test]
 fn the_speakerphones_settings() {
-    let f = parse(&speakerphone()).expect("an audio function");
+    let f = parse(&speakerphone(), ANY).expect("an audio function");
     assert_eq!(f.control, 0);
-    assert_eq!(f.playback, Some(Setting { interface: 1, alternate: 1, channels: 2, endpoint: 0x01, packet: 196, interval: 1, sync: 1, feedback: Some((0x82, 3)), rated: false }));
-    assert_eq!(f.capture, Some(Setting { interface: 2, alternate: 1, channels: 1, endpoint: 0x81, packet: 98, interval: 1, sync: 1, feedback: None, rated: false }));
+    assert_eq!(f.playback, Some(Setting { interface: 1, alternate: 1, channels: 2, endpoint: 0x01, packet: 196, interval: 1, sync: 1, feedback: Some((0x82, 3)), rated: false, split: false }));
+    assert_eq!(f.capture, Some(Setting { interface: 2, alternate: 1, channels: 1, endpoint: 0x81, packet: 98, interval: 1, sync: 1, feedback: None, rated: false, split: false }));
     assert_eq!(f.playback.unwrap().frame(), 4);
     assert!(f.capture.unwrap().input());
 }
@@ -52,7 +55,7 @@ fn an_endpoint_that_takes_its_rate_by_request_is_marked() {
     let mut c = speakerphone();
     let at = c.windows(3).position(|w| w == [7, 0x25, 1]).unwrap();
     c[at + 3] = 0x01;
-    let f = parse(&c).unwrap();
+    let f = parse(&c, ANY).unwrap();
     assert!(f.playback.unwrap().rated);
     assert!(!f.capture.unwrap().rated);
     // The bit in a class descriptor that follows the feedback endpoint is not the data endpoint's.
@@ -60,11 +63,11 @@ fn an_endpoint_that_takes_its_rate_by_request_is_marked() {
     let feedback = c.windows(4).position(|w| w == [9, 5, 0x82, 0x01]).unwrap();
     c.splice(feedback + 9..feedback + 9, [7, 0x25, 1, 0x01, 0, 0, 0]);
     let len = c.len() as u16; c[2..4].copy_from_slice(&le16(len));
-    assert!(!parse(&c).unwrap().playback.unwrap().rated);
+    assert!(!parse(&c, ANY).unwrap().playback.unwrap().rated);
     // Other bits (pitch, packets of the largest size only) are not this one.
     let mut c = speakerphone();
     c[at + 3] = 0x82;
-    assert!(!parse(&c).unwrap().playback.unwrap().rated);
+    assert!(!parse(&c, ANY).unwrap().playback.unwrap().rated);
 }
 
 #[test]
@@ -73,16 +76,16 @@ fn settings_it_cannot_use_are_left_out() {
     let mut c = speakerphone();
     let at = c.windows(4).position(|w| w == [11, 0x24, 2, 1]).unwrap();
     c[at + 5] = 3; c[at + 6] = 24;
-    assert_eq!(parse(&c).unwrap().playback, None);
+    assert_eq!(parse(&c, ANY).unwrap().playback, None);
     let mut c = speakerphone();
     c[at + 8..at + 11].copy_from_slice(&[0x44, 0xAC, 0]);
-    assert_eq!(parse(&c).unwrap().playback, None);
+    assert_eq!(parse(&c, ANY).unwrap().playback, None);
     let mut c = speakerphone();
     c.splice(at..at + 11, [14, 0x24, 2, 1, 2, 2, 16, 0, 0x40, 0x1F, 0, 0x00, 0x77, 1]);
     let len = c.len() as u16; c[2..4].copy_from_slice(&le16(len));
-    assert_eq!(parse(&c).unwrap().playback.map(|s| s.endpoint), Some(0x01));
+    assert_eq!(parse(&c, ANY).unwrap().playback.map(|s| s.endpoint), Some(0x01));
     // No audio control interface, or nothing usable: not a function.
-    assert_eq!(parse(&[9, 2, 9, 0, 0, 1, 0, 0x80, 0]), None);
+    assert_eq!(parse(&[9, 2, 9, 0, 0, 1, 0, 0x80, 0], ANY), None);
 }
 
 #[test]
@@ -124,4 +127,54 @@ fn samples_to_and_from_one_channel() {
     let mut same = [0u8; 8];
     assert_eq!(to_wire(&stereo, 2, &mut same), 8);
     assert_eq!(same, stereo);
+}
+
+// The MS2109 HDMI capture stick's audio interfaces, as its configuration descriptor has them (read from one on the
+// A733 board, 2026-12-30): one channel of 16 bits at 96000 Hz, an asynchronous endpoint of 256 bytes.
+const CAPTURE_STICK: &[u8] = &[
+    9, 2, 0, 0, // the length is set in the test
+    2, 1, 0, 0x80, 250,
+    8, 0x0B, 2, 2, 1, 1, 0, 4,
+    9, 4, 2, 0, 0, 1, 1, 0, 4,
+    9, 0x24, 1, 0, 1, 0x26, 0, 1, 3,
+    12, 0x24, 2, 1, 2, 6, 0, 2, 3, 0, 0, 0,
+    8, 0x24, 6, 2, 1, 1, 1, 0,
+    9, 0x24, 3, 3, 1, 1, 0, 2, 0,
+    9, 4, 3, 0, 0, 1, 2, 0, 4,
+    9, 4, 3, 1, 1, 1, 2, 0, 4,
+    7, 0x24, 1, 3, 0, 1, 0,
+    11, 0x24, 2, 1, 1, 2, 16, 1, 0x00, 0x77, 0x01,
+    9, 5, 0x82, 5, 0, 1, 4, 0, 0,
+    7, 0x25, 1, 0, 0, 0, 0,
+];
+
+#[test]
+fn a_capture_stick_that_describes_one_channel_at_96_khz_sends_two_at_48() {
+    let mut c = CAPTURE_STICK.to_vec();
+    let len = c.len() as u16; c[2..4].copy_from_slice(&le16(len));
+    let f = parse(&c, uac::MS2109).unwrap();
+    assert_eq!((f.control, f.playback), (2, None));
+    assert_eq!(f.capture, Some(Setting { interface: 3, alternate: 1, channels: 2, endpoint: 0x82, packet: 256, interval: 4, sync: 1, feedback: None, rated: false, split: true }));
+    // The same descriptors on another device are what they say: no 48 kHz there.
+    assert_eq!(parse(&c, ANY), None);
+}
+
+#[test]
+fn a_split_capture_gives_whole_frames_whatever_its_packets_lengths() {
+    // 2 bytes that belong to no frame, then frames numbered on both channels, cut into packets of any even length.
+    let mut wire = vec![0xAA, 0xBB];
+    for i in 0..500u16 { wire.extend(le16(i)); wire.extend(le16(!i)); }
+    for sizes in [vec![192usize], vec![190, 194], vec![2, 0, 6, 256, 10], vec![1, 3, 5]] {
+        let (mut framer, mut at, mut got) = (Framer::new(), 0, Vec::new());
+        for size in sizes.iter().cycle() {
+            if at == wire.len() { break; }
+            let end = (at + size).min(wire.len());
+            let mut out = [0u8; 260];
+            let n = framer.whole(&wire[at..end], &mut out);
+            assert_eq!(n % 4, 0);
+            got.extend_from_slice(&out[..n]);
+            at = end;
+        }
+        assert_eq!(got, wire[2..], "packets of {sizes:?}");
+    }
 }
