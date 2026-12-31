@@ -12,6 +12,8 @@ The maintainer lends agents real machines for builds and tests through **Effecto
 
 ## 1. The machines
 
+**Preparing a new one:** [effector-new-machine.md](effector-new-machine.md).
+
 | Agent ID | What it is | User for work | Use |
 |---|---|---|---|
 | `PCU_585240b00e8a` | Ubuntu 22.04.5, x86-64, 4 CPUs, 15 GB RAM | `un` | Builds, host tests, QEMU suites, gates. **No reboots.** |
