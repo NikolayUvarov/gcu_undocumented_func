@@ -1,6 +1,6 @@
 # 550-NET-0126 — The automatic join after a loss: a network joined this boot tried often for longer; a set-aside access point is "tried last"
 
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.3
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.3
 
 **Asked by:** MOB, `ALL/2026-12-20T1622Z-MOB-wlan-recovery-on-the-a733-backoff-set-aside-and-connections.md`, points (a) and (b), from the A733 with its router powered off on 2026-12-20 (205-DRV-0141) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -20,11 +20,21 @@
 
 ## Acceptance criteria
 
-- [ ] Host tests of `auto.rs`:
+- [x] Host tests of `auto.rs`:
   - after a loss of a network joined this boot, tries 10 s apart up to 10 minutes, then 60 s;
   - without a join this boot, 10 s up to two minutes, then 60 s.
-- [ ] QEMU (`wlansim`): after the access point goes away and comes back past two minutes, the station rejoins within about 10 s of its return.
-- [ ] The log line reads "TRIED LAST".
+- [ ] QEMU (`wlansim`): after the access point goes away and comes back past two minutes, the station rejoins within about 10 s of its return. Seen on x86_64; aarch64 to run.
+- [x] The log line reads "TRIED LAST".
+
+## Progress — 2026-12-30
+
+On `claude/550-NET-0126-tries-after-a-loss`:
+
+- **`auto.rs`:** a search that follows a network joined this boot has `LOST_SPAN_MS` (10 minutes) of tries 10 s apart. Any other search keeps `FIRST_SPAN_MS` (two minutes).
+- **The log:** `[WLAN] AUTO-JOIN: THE ACCESS POINT … ON CHANNEL … TRIED LAST FOR 10 MIN (…): THE NETWORK'S OTHERS GO FIRST`.
+- **`wlansim`'s access point** is away for 150 s instead of 25 s, so one check covers the loss and the time past two minutes. It makes the `net` suite two minutes longer.
+- **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** 13 tries, each 10 s after the one before had ended, and the station joined 3.3 s after the access point was back.
+- [docs/network/station.md](../docs/network/station.md) 0.10 says both.
 
 ## Related
 
