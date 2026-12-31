@@ -127,6 +127,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
     "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 1076 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
+    "an LPSS I2C function's BAR0 (registers only), where the ACPI tables put GDIX1002 on it; input",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
@@ -2464,6 +2465,36 @@ impl Init {
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
                 self.lend(&mut grants, SLOT_RTC, "rtc")?;
             }
+            // UN-F9B's touch screen (100006-KRN-0417, made by DRV under KRN's delegation, for 100006-DRV-0159): on x86 only, the
+            // device GDIX1002 the DSDT or an SSDT puts on an I2C bus, whose controller's `_ADR` (bus 0) is an Intel LPSS I2C
+            // function, 8086:54E8 to 54EB; its BAR0 as registers only (no mastering, no DMA) and the input privilege; polled,
+            // no line. Arguments: the function's index, then what the tables give as constants (the address, the HID
+            // descriptor register, the bus speed and the controller's counts); the driver finds the rest.
+            "i2c_hid" if cfg!(target_arch = "x86_64") => {
+                let place = hardware::i2c_place(b"GDIX1002").ok_or(Error::NotFound)?;
+                let d = place.device;
+                let controller = core::str::from_utf8(&d.controller).unwrap_or("?");
+                let found = place.adr.filter(|adr| adr >> 16 < 32 && adr & 0xFFFF < 8).and_then(|adr| hardware::function_at((adr >> 16) as u8, (adr & 7) as u8));
+                let device = match found {
+                    Some((device, id)) if (0x54E8_8086..=0x54EB_8086).contains(&id) && id & 0xFFFF == 0x8086 => device,
+                    other => {
+                        mind::println!("[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON {} (_ADR {:X?}), WHERE NO INTEL LPSS I2C FUNCTION IS ({:X?})", controller, place.adr, other.map(|f| f.1));
+                        self.waits_for = Some("ITS CONTROLLER IS NO LPSS I2C FUNCTION");
+                        return Err(Error::NotFound);
+                    }
+                };
+                self.devices[index] = Some(device);
+                let registers = minted.mint(PLATFORM_DEVICE_BAR_IDLE, device, 0)?;
+                if cap_info(registers).0 != CAP_KIND_MMIO { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, registers, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", device));
+                if let Some(address) = d.address { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" addr={:#x}", address)); }
+                if let Some(register) = d.hid_register { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hid={:#x}", register)); }
+                if let Some(speed) = d.speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hz={}", speed)); }
+                if let Some((h, l, hold)) = place.counts { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}={},{},{}", if d.speed == Some(100_000) { "sscn" } else { "fmcn" }, h, l, hold)); }
+                mind::println!("[INIT] i2c_hid: GDIX1002 ON {} (_ADR {:X?}): DEVICE {}; ADDRESS {:X?}, HID REGISTER {:X?}, {:?} HZ, COUNTS {:?} FROM THE TABLES", controller, place.adr, device, d.address, d.hid_register, d.speed, place.counts);
+            }
             // The proxy of the proxy-only mode (104000-KRN-0359): the flow the policy gives program `unred`, its own lines
             // and the `proxy-only` line's listening grant on loopback; a TLS client with the right to the device
             // certificate when tls runs, for its HTTPS front end and upstreams, as httpd's; a read-only scope of
@@ -3794,7 +3825,8 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 
 fn not_found(name: &str) -> &'static str {
     match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" | "msgd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
-                 "unred" => "NO LINE OF THE POLICY NAMES IT", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
+                 "unred" => "NO LINE OF THE POLICY NAMES IT", "i2c_hid" => "NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES",
+                 "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 
