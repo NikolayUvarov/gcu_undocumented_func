@@ -22,6 +22,14 @@ The stack still processes at most 64 incoming packets per visited card,
 followed by an egress pass if time remains. A pending frame waits until the
 next loop's poll; there is no second full poll between client receives.
 
+A frame ends that client receive wait where the card's driver answers `wait`
+(205-NET-0146): a thread of the stack holds the call, one a card in use, and
+then calls the stack's own endpoint. It carries no frame. The loop accepts the
+call from its own PID alone, and answers it after the card's next visit, so a
+card passed over because its budget is spent is not asked for again meanwhile.
+A failed `wait`, or four wakes in a row that found nothing, is followed by a
+10 ms pause. `wlan` holds a FullMAC radio's `wait` in the same way.
+
 A driver that acknowledged its shared ring can receive one wake for up to
 four successive large TCP payloads (at least 1024 bytes each) within the
 same millisecond as the previous wake. The next tick, a smaller or control

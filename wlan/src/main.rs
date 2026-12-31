@@ -20,6 +20,7 @@ use dot11::scan::{Bss, Security};
 use dot11::station::{Allowed, Out, Reason, Secret, State, Station, ETHERNET_MAX, FRAME_MAX};
 use mind::abi::BootInfo;
 use mind::deadline::Deadline;
+use mind::held_wait::HeldWaits;
 use mind::idl::codec::{List, Text};
 use mind::idl::{keystore, net, wifi, wire, wlanfm, wlanhw};
 use mind::ipc::Endpoint;
@@ -1370,6 +1371,10 @@ fn main(_info: &'static BootInfo) {
     let mut scratch = [0u8; net::REQUEST_MAX];
     let mut last = State::Off;
     let (mut asked, mut waited) = (0u64, false);
+    // A FullMAC radio's `wait` is held by a thread, so that an event or a frame is read when it comes (205-NET-0146); an event alone
+    // answers it with no frames.
+    let mut waits = HeldWaits::<1>::new(Endpoint::SERVICE, |_| wlanfm::wait(RADIO).is_ok());
+    let mut woken = false;
     loop {
         let now = mind::time::uptime_ms() as u64;
         // Pump and client dispatch share the remaining time, including radio and key-store calls.
@@ -1404,7 +1409,9 @@ fn main(_info: &'static BootInfo) {
             }
         }
         let busy = now.saturating_sub(wlan.busy_ms) < BUSY_MS || wlan.holding() > 0;
-        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if busy { BUSY_POLL_MS } else { POLL_MS });
+        if waits.want(0, wlan.radio && wlan.full.is_some()).is_err() { mind::println!("[WLAN] NO THREAD FOR THE RADIO'S WAIT: ASKED EVERY {} MS", POLL_MS); }
+        let mut received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if busy { BUSY_POLL_MS } else { POLL_MS });
+        if received.as_ref().is_ok_and(|request| waits.take(request)) { passed(); wlan.asking.told(); received = Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)); }
         // Dispatch accepted calls before bulk work; a long handler cannot renew the shared two-second deadline.
         service_turn::run(&mut wlan, received, |wlan, received| {
             let Ok(request) = received else { return };
@@ -1421,6 +1428,11 @@ fn main(_info: &'static BootInfo) {
                 }
             }
         }, |wlan| wlan.radio && wlan.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some(), Wlan::pump);
+        // Answered once the radio was asked and while there is room: a full queue leaves its frames in the radio, and the thread here.
+        if waits.held(0) && wlan.queue.count < QUEUE { if let Some(brought) = wlan.asking.told() {
+            if brought && !core::mem::replace(&mut woken, true) { mind::println!("[WLAN] WOKEN BY THE RADIO WHEN AN EVENT OR A FRAME COMES"); }
+            waits.read(0, brought);
+        } }
         // Each with a deadline of its own: a turn whose radio calls spent theirs still checks the radio and the automatic
         // join, which a hung radio would otherwise starve for ever without a line (801-NET-0083).
         wlan.deadline = Deadline::after(mind::time::monotonic_ns() / 1_000_000, RADIO_MS);

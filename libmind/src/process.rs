@@ -204,6 +204,16 @@ fn spawn_call(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: 
 
 pub fn alive(pid: u64) -> bool { call(SYSCALL_TASK_ALIVE, pid as usize, 0) == 1 }
 
+/// This process's own PID: the sender of a message that a thread of it sends over an endpoint nobody else holds.
+#[cfg(feature = "alloc")]
+pub fn own_pid() -> Result<u64> {
+    let own = crate::ipc::Endpoint::create()?;
+    let sender = crate::thread::spawn_with_stack(0, move || { let _ = own.send_timeout(&crate::ipc::Message::new(0, 0), 1000); });
+    let pid = sender.and_then(|sender| { let received = own.recv_timeout(0, 1000).map(|message| message.sender); sender.join(); received });
+    let _ = crate::ipc::drop_cap(own.0);
+    pid
+}
+
 /// Sends the exit notice of `pid` (a task this process spawned) to `endpoint`, which this process can receive on.
 pub fn watch(pid: u64, endpoint: crate::ipc::Endpoint) -> Result<()> { crate::sys::check(crate::sys::call(SYSCALL_TASK_WATCH, pid as usize, endpoint.0)).map(drop) }
 

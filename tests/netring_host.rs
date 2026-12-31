@@ -23,7 +23,9 @@ fn frames_keep_order_through_many_wraps() {
         assert!(r.sending());
         assert_eq!(r.take_sent(&mut out), Some(Frame { len: f.len(), start: 34, offset: 16 }));
         assert_eq!(&out[..f.len()], &f[..]);
+        assert!(!r.receiving());
         assert!(r.deliver(&f));
+        assert!(r.receiving());
         assert_eq!(r.receive(&mut out), Some(Frame { len: f.len(), start: 0, offset: 0 }));
     }
     assert!(!r.sending());

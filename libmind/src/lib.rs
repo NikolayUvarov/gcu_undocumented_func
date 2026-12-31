@@ -46,6 +46,8 @@ pub mod fs;
 pub mod firmware;
 pub mod gfx;
 pub mod gpio;
+#[cfg(feature = "alloc")]
+pub mod held_wait; // a driver's `wait` held by a thread that wakes the service's loop (205-NET-0146)
 pub mod heap;
 pub mod hostname;
 pub mod hid;

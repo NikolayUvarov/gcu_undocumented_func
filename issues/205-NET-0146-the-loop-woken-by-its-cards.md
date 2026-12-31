@@ -1,0 +1,45 @@
+# 205-NET-0146 — The network stack and `wlan` are woken by their cards, not only by a look every 10 ms
+
+**Type:** improvement (`netstack`, `wlan`, `virtio_net`, `rtl8168`, `a733_gmac`, `libmind`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T1731Z-NET-two-waits-and-the-discover-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** 205, 100 · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+
+## Problem
+
+A frame that comes while the machine is idle waits for a look, twice for a FullMAC radio:
+
+- `netstack` waits up to `POLL_MS`, 10 ms, for a client and only then reads its cards.
+- `wlan` asks a FullMAC radio for events and frames 10 ms after an ask that found nothing (100004-NET-0108).
+- The drivers' `wait` calls of `net.wit` and `wlanfm.wit`, answered when a frame is there, were used by nothing. `virtio_net`, `rtl8168` and `a733_gmac` left the frames they had put into the stack's shared ring out of it.
+
+**Measured** on the Orange Pi 4 Pro (A733) on 2026-12-31, the gateway pinged with 1400 bytes one after another, 18 s a round, in ms a ping:
+
+| Image | Wired | 5 GHz | 2.4 GHz |
+|---|---|---|---|
+| The services as in `main`; wired: BT6, wireless: RI1 | about 8 | 13.8 to 16.3 | 16.7 and 17.4 |
+| Both look every 1 ms for 50 ms after a frame (RI2) | 3.0 to 3.1 | 7.6 to 8.4 | 11.6 to 13.4 |
+| A thread holds each `wait` (RI4, this change's prototype) | 2.0 | 6.5 to 6.6 | 10.2 |
+
+Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 has 000-KRN-0484 as well. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
+
+## Plan
+
+NET's conditions are in the message named above.
+
+1. **`mind::held_wait`** (`libmind/src/held_wait.rs`): one thread for each driver a service reads. It holds the driver's `wait`, then calls the service's own endpoint, then waits again. It carries no frame and decides nothing.
+2. **Whose call it is.** The loop takes a wake only from its own PID, which `process::own_pid` learns over an endpoint nobody else holds. The capability's badge is 0, the service's own endpoint as `init` gave it. No grant has that badge: they are 1 to `0xFFFD`. `netpolicy` holds an unbadged client too, so the PID decides, not the badge. `netstack` has no right to badge its endpoint, and needs none for this.
+3. **When it is answered.** `netstack` answers after the card's next visit. A card passed over because its budget is spent keeps its thread in the call. `wlan` answers after it asked the radio, and not while the stack's queue is full.
+4. **No spinning.** A `wait` that fails is followed by 10 ms of sleep, and so are four wakes in a row that brought nothing. A card out of use, or a radio that is gone, has its thread parked on a word.
+5. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
+6. The look every 10 ms stays, for drivers whose `wait` does not answer. A longer look for the others is a task of its own.
+
+## Acceptance criteria
+
+- [x] Host tests: only a call of the service itself is a wake; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms (`tests/held_wait_host.rs`, 5 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
+- [ ] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1.
+- [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
+- [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
+- [ ] The A733 with this change, not its prototype: the table above and the visits passed over in a minute.
+- [ ] How often each service wakes with no traffic, before and after.
+
+## Related
+
+[205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt) (the radio's interrupt); 550-NET-0147 (the lost DISCOVER, found in the same runs); [205-NET-0120](../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) (the wired card under load).
