@@ -6,10 +6,10 @@ mod iso_ring;
 use iso_ring::{Descriptors, Ring};
 
 // The controller: in frame `now` it runs iTD now % frames if that one is armed, and stamps it with the frame.
-struct Model { frames: usize, now: u64, active: Vec<bool>, stamp: Vec<Option<u64>>, collected: Vec<u64>, too_near: usize }
+struct Model { frames: usize, now: u64, active: Vec<bool>, stamp: Vec<Option<u64>>, collected: Vec<u64>, gaps: Vec<usize>, too_near: usize }
 
 impl Model {
-    fn new(frames: usize, now: u64) -> Self { Self { frames, now, active: vec![false; frames], stamp: vec![None; frames], collected: Vec::new(), too_near: 0 } }
+    fn new(frames: usize, now: u64) -> Self { Self { frames, now, active: vec![false; frames], stamp: vec![None; frames], collected: Vec::new(), gaps: Vec::new(), too_near: 0 } }
     fn run_frame(&mut self) {
         let k = self.now as usize % self.frames;
         if self.active[k] { self.active[k] = false; self.stamp[k] = Some(self.now); }
@@ -21,6 +21,7 @@ impl Model {
 
 impl Descriptors for Model {
     fn active(&self, k: usize) -> bool { self.active[k] }
+    fn lost(&mut self) { self.gaps.push(self.collected.len()); }
     fn collect(&mut self, k: usize) { if let Some(s) = self.stamp[k].take() { self.collected.push(s); } }
     fn arm(&mut self, k: usize) {
         // The controller may hold the iTD of this frame and the next: arming one of those races it.
@@ -72,6 +73,7 @@ fn looked_at_too_late_frames_are_lost_but_the_order_holds() {
         let got = &model.collected;
         assert!(got.windows(2).all(|w| w[1] > w[0]), "{frames} frames: out of order or twice");
         assert_eq!(model.too_near, 0, "{frames} frames: an iTD armed where the controller may hold it");
+        assert_eq!(model.gaps, (1..got.len()).filter(|&i| got[i] != got[i - 1] + 1).collect::<Vec<_>>(), "{frames} frames: the losses said where they are");
         assert!(got.len() as u64 >= least, "{frames} frames: {} delivered, at least {least} could be", got.len());
         // Frames the controller ran unarmed since the first delivered one. The last look has not yet counted those of the
         // two iTDs it could not arm again (a few at most).
@@ -92,4 +94,32 @@ fn a_look_in_the_same_frame_changes_nothing() {
     for _ in 0..3 { model.run_frame(); }
     ring.pump(model.frame(), &mut model);
     assert_eq!(model.collected, vec![102], "frame 102 ran; 100 and 101 were never armed");
+}
+
+// A controller that runs `hurry` frames between the look's reading of the frame and its first question about an iTD: the
+// driver was kept from the processor there (205-DRV-0170, seen in QEMU on a loaded machine).
+struct Hurried { model: std::cell::RefCell<Model>, hurry: std::cell::Cell<u64> }
+impl Descriptors for Hurried {
+    fn active(&self, k: usize) -> bool { for _ in 0..self.hurry.take() { self.model.borrow_mut().run_frame(); } self.model.borrow().active(k) }
+    fn lost(&mut self) { self.model.get_mut().lost(); }
+    fn collect(&mut self, k: usize) { self.model.get_mut().collect(k); }
+    fn arm(&mut self, k: usize) { self.model.get_mut().arm(k); }
+}
+
+#[test]
+fn an_itd_that_ran_during_the_look_keeps_its_place_and_counts_none_lost() {
+    for (frames, high, hurry) in [(8usize, 2u64, 2u64), (32, 10, 7), (64, 30, 16)] {
+        let (mut gap, mut late) = (gaps(frames as u64, 1, high), gaps(9, 0, hurry));
+        let mut ring = Ring::new(frames, 40);
+        let mut hurried = Hurried { model: std::cell::RefCell::new(Model::new(frames, 40)), hurry: Default::default() };
+        for _ in 0..2000 {
+            hurried.hurry.set(late());
+            let frame = hurried.model.get_mut().frame();
+            ring.pump(frame, &mut hurried);
+            for _ in 0..gap() { hurried.model.get_mut().run_frame(); }
+        }
+        let model = hurried.model.into_inner();
+        assert!(model.collected.len() > 2000 && model.collected.windows(2).all(|w| w[1] == w[0] + 1), "{frames} frames: a frame lost or out of order");
+        assert_eq!((ring.late, model.too_near, model.gaps.len()), (0, 0, 0), "{frames} frames");
+    }
 }

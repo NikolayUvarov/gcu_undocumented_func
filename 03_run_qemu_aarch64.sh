@@ -61,7 +61,7 @@ fi
 # network card is a -device: QEMU gives a -nic card on virt no MSI-X.
 DISPLAY_ARGS=(-display none)
 [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" && "${MIND_DISPLAY:-}" != none ]] && DISPLAY_ARGS=()
-NET=()
+NET=(-nic none) # without it QEMU adds a card of its own
 [[ "${MIND_NET:-user}" == none ]] || NET=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0)
 
 printf 'Starting MIND CORE (aarch64) in QEMU: %s, %s, %s of RAM, %s; Ctrl+A X leaves\n' "$QEMU_BIN" "$WHAT" "$MEMORY" "${ACCEL[*]}"

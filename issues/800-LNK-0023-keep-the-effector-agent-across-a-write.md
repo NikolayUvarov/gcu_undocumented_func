@@ -42,4 +42,4 @@ The saved files may hold the agent's token: never printed, logged or committed.
 
 ## Related
 
-[800-LNK-0014](800-LNK-0014-build-and-write-in-the-repository.md), 750-EFF-0012, 750-EFF-0013.
+[800-LNK-0014](../issues-done/800-LNK-0014-build-and-write-in-the-repository.done), 750-EFF-0012, 750-EFF-0013.

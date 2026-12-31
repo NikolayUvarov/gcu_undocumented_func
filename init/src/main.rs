@@ -2,6 +2,8 @@
 #![no_main]
 #[path = "../../common/a733_mmc.rs"]
 mod a733_mmc;
+#[path = "../../common/a733_audio.rs"]
+mod a733_audio;
 #[path = "../../common/a733_twi.rs"]
 mod a733_twi;
 mod r_pio;
@@ -92,7 +94,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "VirtIO input BARs and MSI-X vectors (or IRQs), up to two devices; 24 KiB DMA; input", "framebuffer; display", "ports 0x1F0-0x1F7, 0x3F6", "AHCI registers; 128 KiB DMA",
     "xHCI registers; 512 KiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
     "8 MiB of memory", "write clients of the block devices", "a USB client for serial converters", "the console UART (COM1's ports, the console's node, or the kernel's console channel) and its line, with link.conf's `uart`", "the serial line's client (a converter's, or the console UART's); a VFS client confined to data/link/; a log reader; an application's loader client", "a write client of its own disk (else of ramdisk#1) and of its copy's when there is one; keystore's client for its own secrets", "pin controller registers; a VFS client", "the embedded controller's two ports (ECDT)",
-    "spawn privilege; a VFS client of system/own/ for the programs' own directories; the key service's client for the programs' secrets clients", "HD Audio registers and line, a second function's too; or AC97 ports and IRQ; or the H5's codec and DMA engine pages, init having opened its clocks and analog path; DMA", "an audio client; a read-only scope of models: with the model disk; its quota by its line of data/memory.conf, read at each start", "a VFS client (video/synthetic) and a display client (the camera mark)",
+    "spawn privilege; a VFS client of system/own/ for the programs' own directories; the key service's client for the programs' secrets clients", "HD Audio registers and line, a second function's too; or AC97 ports and IRQ; or the H5's codec and DMA engine pages, init having opened its clocks and analog path; or the A733's I2S4 and DMA engine pages, init having opened their clocks and pins, and a client of sunxi_i2c#2 for its codec's registers; DMA", "an audio client; a read-only scope of models: with the model disk; its quota by its line of data/memory.conf, read at each start", "a VFS client (video/synthetic) and a display client (the camera mark)",
     "network card BAR and MSI-X vector (or ports and IRQ); 160 KiB DMA",
     "RTL8168 BAR2 initially non-mastering; 2 MiB DMA; MSI if available; net endpoint",
     "RTL8852BE BAR2 initially non-mastering; retained 8 MiB disjoint command/RX DMA; read-only VFS; MAC/RX diagnostic, no radio endpoint",
@@ -117,7 +119,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
-    "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2), init having opened its clock, reset and pins; badged clients; polled",
+    "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2, S_TWI0 and TWI7), init having opened its clock, reset and pins; badged clients; polled",
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
@@ -129,6 +131,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
     "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 1076 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
+    "an LPSS I2C function's BAR0 (registers only), where the ACPI tables put GDIX1002 on it; input",
     "the A733 video engine's decoder page after init powered, reset and clocked it; its line, SPI 49; a 5 MiB pool below 4 GiB; its own endpoint for picture.wit",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -1141,6 +1144,35 @@ impl Init {
         Ok((bldo5, cldo1))
     }
 
+    // The A733 codec's supply, BLDO4, on once a boot (205-KRN-0399): the switches and its voltage read, the one value written,
+    // read back. The firmware leaves it off, and the codec then does not acknowledge.
+    fn codec_rail(&mut self) -> Result<()> {
+        if !self.running(service_index("sunxi_i2c#1")) { mind::println!("[INIT] A733 CODEC'S RAIL: NO S_TWI0 SERVICE"); return Err(Error::NotFound); }
+        let keeper = self.keeper("sunxi_i2c#1")?;
+        let client = ipc::mint_badged(keeper, CLIENT, sunxi_i2c_clients::BADGE_ES8389_RAIL)?;
+        let ask = |write: &[u8], back: &mut [u8]| match mind::idl::i2c::transfer(Endpoint(client), a733_rails::AXP8191, write, back.len() as u8, back) {
+            Ok(Ok(n)) if n as usize == back.len() => Ok(()),
+            other => { mind::println!("[INIT] A733 CODEC'S RAIL: AXP8191 {:02X?} FAILED ({:?})", write, other.map(|r| r.map(|_| ()))); Err(Error::NotFound) }
+        };
+        let done = (|| {
+            let [switches, voltage] = a733_rails::CODEC_REGISTERS;
+            let (mut was, mut level, mut now) = ([0u8; 1], [0u8; 1], [0u8; 1]);
+            ask(&[switches], &mut was)?; ask(&[voltage], &mut level)?;
+            match a733_rails::codec_rail(was[0], level[0]) {
+                a733_rails::CodecRail::On => return Ok(()),
+                a733_rails::CodecRail::Refused => { mind::println!("[INIT] A733 CODEC'S RAIL LEFT ALONE: AXP8191 SWITCHES {:#04X}, BLDO4 {:#04X} ARE NOT AS KNOWN", was[0], level[0]); return Err(Error::NotFound); }
+                a733_rails::CodecRail::SwitchOn => ask(&sunxi_i2c_clients::ES8389_RAIL_ON, &mut [])?,
+            }
+            ask(&[switches], &mut now)?;
+            mind::println!("[INIT] A733 CODEC'S RAIL: AXP8191 SWITCHES {:#04X} -> {:#04X}, BLDO4 1.8 V", was[0], now[0]);
+            if now[0] != a733_rails::SWITCHES_CODEC { return Err(Error::NotFound); }
+            mind::time::sleep(a733_rails::CODEC_RAIL_MS);
+            Ok(())
+        })();
+        let _ = ipc::drop_cap(client);
+        done
+    }
+
     // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
     fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
@@ -1836,6 +1868,14 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
+            // The A733's TWI7 (205-KRN-0399): the third instance, on the ES8389's bus, for audio_gw's client alone.
+            "sunxi_i2c" if instance == 2 => {
+                let b = self.nodes.a733_audio.ok_or(Error::NotFound)?;
+                if let Err(why) = b.open_bus(node_update) { mind::println!("[INIT] A733 TWI7 NOT OPENED ({:X?})", why); return Err(Error::NotFound); }
+                let _ = b.bus_args(&mut args);
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+            }
             "sunxi_i2c" => {
                 let bus = if let Some(b) = self.nodes.a733_twi {
                     match self.r_pio.open_rtc_bus(&b, node_update) {
@@ -2193,8 +2233,8 @@ impl Init {
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }
             "audio_gw" => {
-                // On aarch64 it has only the H5's codec to drive (100004-KRN-0316); elsewhere there, no device.
-                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() { return Err(Error::NotFound); }
+                // On aarch64 it has the H5's codec to drive (100004-KRN-0316) or the A733's (205-KRN-0399); elsewhere there, no device.
+                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() && self.nodes.a733_audio.is_none() { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "audio_gw")?, ALL);
                 // Intel HD Audio (class 04:03, 551-DRV-0010): BAR0's registers, its line where it has one below 16 (else
                 // the gateway polls) and a DMA region. Every PC has it; it wins over AC97.
@@ -2232,6 +2272,21 @@ impl Init {
                     grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, self.nodes.dma.ok_or(Error::NotFound)?, 0)?, 0);
                     grants.copy(SLOT_MEM, self.dma(index, AUDIO_DMA_BYTES)?, 0);
                     let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} reg={:#x}", core::str::from_utf8(sunxi_codec_setup::CODEC).unwrap_or(""), base));
+                }
+                // The A733's ES8389 behind I2S4 (205-KRN-0399, for 205-DRV-0156): the codec's bus first, which starts before
+                // this; its supply; then the audio PLL, clocks and pins, each masked write read back, I2S4's page, the DMA engine's and a
+                // region; it polls, no line. Whatever is missing costs the codec alone: the gateway still serves a USB device.
+                else if let Some(b) = self.nodes.a733_audio {
+                    if !self.running(service_index("sunxi_i2c#2")) { mind::println!("[INIT] audio_gw: NO SERVICE ON THE CODEC'S I2C BUS: NO CODEC"); }
+                    else if self.codec_rail().is_err() { mind::println!("[INIT] audio_gw: THE CODEC HAS NO SUPPLY: NO CODEC"); }
+                    else if let Err(why) = b.open(node_update, || { mind::time::sleep(1); }) { mind::println!("[INIT] audio_gw: THE A733'S AUDIO CLOCKS AND PINS NOT OPENED ({:X?}): NO CODEC", why); }
+                    else {
+                        grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.i2s, 0)?, 0);
+                        grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, b.dma, 0)?, 0);
+                        grants.copy(SLOT_MEM, self.dma(index, AUDIO_DMA_BYTES)?, 0);
+                        grants.add(a733_audio::BUS_SLOT, self.badged(&mut minted, "sunxi_i2c#2", sunxi_i2c_clients::BADGE_ES8389)?, CLIENT);
+                        let _ = b.args(&mut args);
+                    }
                 }
                 // The compositor's client for the microphone mark, and for nothing else (205-KRN-0429).
                 if self.running(service_index("compositor")) { grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_MICROPHONE)?, CLIENT); }
@@ -2485,6 +2540,36 @@ impl Init {
                 self.lend(&mut grants, SLOT_TLS, "tls")?;
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
                 self.lend(&mut grants, SLOT_RTC, "rtc")?;
+            }
+            // UN-F9B's touch screen (100006-KRN-0417, made by DRV under KRN's delegation, for 100006-DRV-0159): on x86 only, the
+            // device GDIX1002 the DSDT or an SSDT puts on an I2C bus, whose controller's `_ADR` (bus 0) is an Intel LPSS I2C
+            // function, 8086:54E8 to 54EB; its BAR0 as registers only (no mastering, no DMA) and the input privilege; polled,
+            // no line. Arguments: the function's index, then what the tables give as constants (the address, the HID
+            // descriptor register, the bus speed and the controller's counts); the driver finds the rest.
+            "i2c_hid" if cfg!(target_arch = "x86_64") => {
+                let place = hardware::i2c_place(b"GDIX1002").ok_or(Error::NotFound)?;
+                let d = place.device;
+                let controller = core::str::from_utf8(&d.controller).unwrap_or("?");
+                let found = place.adr.filter(|adr| adr >> 16 < 32 && adr & 0xFFFF < 8).and_then(|adr| hardware::function_at((adr >> 16) as u8, (adr & 7) as u8));
+                let device = match found {
+                    Some((device, id)) if (0x54E8_8086..=0x54EB_8086).contains(&id) && id & 0xFFFF == 0x8086 => device,
+                    other => {
+                        mind::println!("[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON {} (_ADR {:X?}), WHERE NO INTEL LPSS I2C FUNCTION IS ({:X?})", controller, place.adr, other.map(|f| f.1));
+                        self.waits_for = Some("ITS CONTROLLER IS NO LPSS I2C FUNCTION");
+                        return Err(Error::NotFound);
+                    }
+                };
+                self.devices[index] = Some(device);
+                let registers = minted.mint(PLATFORM_DEVICE_BAR_IDLE, device, 0)?;
+                if cap_info(registers).0 != CAP_KIND_MMIO { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, registers, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", device));
+                if let Some(address) = d.address { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" addr={:#x}", address)); }
+                if let Some(register) = d.hid_register { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hid={:#x}", register)); }
+                if let Some(speed) = d.speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hz={}", speed)); }
+                if let Some((h, l, hold)) = place.counts { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}={},{},{}", if d.speed == Some(100_000) { "sscn" } else { "fmcn" }, h, l, hold)); }
+                mind::println!("[INIT] i2c_hid: GDIX1002 ON {} (_ADR {:X?}): DEVICE {}; ADDRESS {:X?}, HID REGISTER {:X?}, {:?} HZ, COUNTS {:?} FROM THE TABLES", controller, place.adr, device, d.address, d.hid_register, d.speed, place.counts);
             }
             // The proxy of the proxy-only mode (104000-KRN-0359): the flow the policy gives program `unred`, its own lines
             // and the `proxy-only` line's listening grant on loopback; a TLS client with the right to the device
@@ -3828,7 +3913,8 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 
 fn not_found(name: &str) -> &'static str {
     match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" | "msgd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
-                 "unred" => "NO LINE OF THE POLICY NAMES IT", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
+                 "unred" => "NO LINE OF THE POLICY NAMES IT", "i2c_hid" => "NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES",
+                 "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 

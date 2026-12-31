@@ -201,7 +201,7 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    // nvt_ts, unred, msgd, a733_npu, aic8800, then sunxi_ve follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
+    // nvt_ts, unred, msgd, a733_npu, aic8800, i2c_hid, then sunxi_ve follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
@@ -215,6 +215,17 @@ fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
     assert!(at(&units, "shell") > at(&units, "nvt_ts"));
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts"));
+}
+
+#[test]
+fn the_touch_screen_on_i2c_starts_after_the_compositor_and_can_be_turned_off() {
+    // 100006-KRN-0417: i2c_hid after a733_npu (aic8800 starts before wlan), sunxi_ve right after it (205-KRN-0477); long
+    // after the compositor, whose pointer it moves.
+    let units = units();
+    assert_eq!(at(&units, "i2c_hid"), at(&units, "a733_npu") + 1);
+    assert_eq!(at(&units, "sunxi_ve"), at(&units, "i2c_hid") + 1);
+    assert!(at(&units, "i2c_hid") > at(&units, "compositor"));
+    assert!(configurable("i2c_hid"));
 }
 
 #[test]
@@ -245,18 +256,26 @@ fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_tu
 }
 
 #[test]
-fn the_a733s_npu_and_video_engine_start_last_before_the_shell_and_can_be_turned_off() {
-    // 178-KRN-0341 part B, 205-KRN-0477: a733_npu after msgd, sunxi_ve after it and the shell right after that, as aic8800
-    // starts before wlan; configurable, and neither needs another service. video_gw, sunxi_ve's one client, starts before it.
+fn the_a733s_npu_and_video_engine_can_be_turned_off_and_need_nothing() {
+    // 178-KRN-0341 part B: a733_npu after msgd, as aic8800 starts before wlan. 205-KRN-0477: sunxi_ve last before the shell;
+    // video_gw, its one client, starts before it. Configurable, and neither needs another service.
     let units = units();
     assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
-    assert_eq!(at(&units, "sunxi_ve"), at(&units, "a733_npu") + 1);
     assert_eq!(at(&units, "shell"), at(&units, "sunxi_ve") + 1);
-    assert!(at(&units, "video_gw") < at(&units, "sunxi_ve"));
+    assert!(at(&units, "video_gw") < at(&units, "sunxi_ve") && at(&units, "a733_npu") < at(&units, "sunxi_ve"));
     for name in ["a733_npu", "sunxi_ve"] {
         assert!(configurable(name), "{name}");
         assert!(!NEEDS.iter().any(|(needs, _)| *needs == name), "{name}");
     }
+}
+
+#[test]
+fn the_a733s_codec_bus_starts_before_the_gateway() {
+    // 205-KRN-0399: sunxi_i2c#2 after vfs_server and before audio_gw, which gets its client; nothing else moves for it.
+    let units = units();
+    assert!(at(&units, "sunxi_i2c#2") > at(&units, "vfs_server") && at(&units, "sunxi_i2c#2") < at(&units, "audio_gw"));
+    assert_eq!((at(&units, "sunxi_i2c#1") + 1, at(&units, "aic8800") + 1), (at(&units, "aic8800"), at(&units, "sunxi_i2c#2")));
+    assert!(configurable("sunxi_i2c#2"));
 }
 
 #[test]
@@ -410,8 +429,8 @@ fn the_a733s_radio_and_its_pmic_bus_start_after_vfs_server_and_before_wlan() {
     assert!(at(&units, "aic8800") < at(&units, "wlan"));
     assert!(BEFORE.contains(&("wlan", "aic8800")));
     // Nothing else moves: the other units keep the order they had with images alone moved.
-    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
-    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "sunxi_i2c#2" | "aic8800")).collect();
+    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "sunxi_i2c#2" | "aic8800")).collect();
     assert_eq!(others, before);
     // A file may still order or turn it off; wlan after it is init's own rule.
     let (plan, refused) = parsed("disable aic8800\n");

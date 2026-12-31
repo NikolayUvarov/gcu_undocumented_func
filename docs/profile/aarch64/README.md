@@ -87,6 +87,18 @@ claimed ([tcb.md](tcb.md)). Narrowing the grant to PM1's bit is a kernel task
 to come (KRN's review of 2026-12-20). The host tests and the board runs
 named in 205-DRV-0141 are its evidence, each for its own build.
 
+The A733's analogue sound (205-KRN-0399, 205-DRV-0156): on the exact tuple of the
+ES8389 on TWI7, I2S4, the card's wiring and the DMA engine, `init` switches on
+the codec's rail (one value of one PMIC register, from one known state), opens
+the clocks and pins once a boot and lends `audio_gw` I2S4's page, the DMA
+engine's page, a region below 4 GiB and a client for the codec's address. No
+line: it polls. The engine has no IOMMU in the tree, so **`audio_gw` and the
+engine are in the TCB for memory on this board**, and the engine's page holds
+the other channels too ([tcb.md](tcb.md)). Shown on the board on 2026-12-30
+for its bench builds (`hwdocs/a733-audio.md`): the digital path both ways, a
+restart, a kill while it played and captured. Nobody has listened to the
+output yet, and 48 kHz is the only rate.
+
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
 The experimental A733 SD path (205-MOB-0025, 205-KRN-0344) binds only the
@@ -124,7 +136,7 @@ The A733 thermal path (100004-KRN-0371, 205-DRV-0153) binds `sunxi_ths` only on 
 
 ## Programs
 
-The same sources, built for `aarch64-unknown-none-softfloat` as static PIEs with 4 KiB segments (`.cargo/config.toml` of each program); the loaders accept `R_AARCH64_RELATIVE`. `scripts/build_aarch64.sh` builds the bootloader and every crate of `02_build.sh` except the ISA drivers (`ata`, `ps2_kbd`, `audio_gw`), into `aarch64_root/`; `virtio_net` without its legacy (port I/O) interface. The bootloader leaves out the boot images it does not find, and init reports them as `NOT STARTED: NO IMAGE`.
+The same sources, built for `aarch64-unknown-none-softfloat` as static PIEs with 4 KiB segments (`.cargo/config.toml` of each program); the loaders accept `R_AARCH64_RELATIVE`. `scripts/build_aarch64.sh` builds the bootloader and every crate of `02_build.sh` except the ISA drivers (`ata`, `ps2_kbd`), into `aarch64_root/`; `virtio_net` without its legacy (port I/O) interface. The bootloader leaves out the boot images it does not find, and init reports them as `NOT STARTED: NO IMAGE`.
 
 ## Devices and their services
 
@@ -156,7 +168,7 @@ The same sources, built for `aarch64-unknown-none-softfloat` as static PIEs with
 | Article 4 storage | partial | As on x86: the block store runs at boot over `ramdisk#1`, or over a partition of its own through window 1 of its driver (307-KRN-0177; tested in QEMU on the USB stick's partition and on an NVMe and an AHCI partition, 307-STO-0044), with names that keep their history and can be removed, commits of several names, pins, quotas per owner and collection by reachability; its records are sealed (308-STO-0021), a RAM disk's volume key in the clear in its superblock, a store disk's kept by `keystore` and never on the medium (308-STO-0022); memory domains with keys from RNDR, one forgotten and collected (308-STO-0023); a scrub, a damaged chunk found by `blocks scrub` before any read (309-STO-0025); directories as objects and a working tree published by compare-and-swap, through `blocks tree` (311-STO-0027, 0029); copies of named roots in a file, imported back and repairing a damaged chunk (309-STO-0031); copies of chosen names on the second disk `init` lends in QEMU, replying `copied`, a chunk damaged on either disk repaired from the other by a scrub and by a read after a reboot (309-STO-0040); a store whose disk was replaced by a blank one rebuilt from its copy, a name the copy holds incomplete reported and left there (309-STO-0041); a journal checked from its head, also in a memory domain (312-STO-0034); a text index of a journal, told stale after an append and rebuilt equal, also in a memory domain (312-STO-0035); assertions about an object in a journal, one withdrawn, the other still listed after the object was collected, also in a memory domain (312-STO-0038); `storefs` through `fsstep`: two writers, the second told of the conflict and nothing of it published, a writer killed while it held data, a read-only scope refused every change and a writable one confined to its directory (311-STO-0032, 0037). Evidence: `store` and `storefaults` suites on `virt`; `tls` suite's TPM check (`tpm-tis-device`, swtpm) with a store disk: it mounts under the device key TPM A sealed and not under TPM B's. |
 | Article 9 boot and update | partial | As on x86: `scripts/build_aarch64.sh` signs `aarch64_root/`, and `BOOTAA64.EFI` checks the manifest's signature and every image it loads (the services built for this platform) before loading. Evidence: every aarch64 suite and `aarch64_smoke.py` boot from signed volumes; the refusal cases run on x86 only. Slots A and B as on x86, tested by `aarch64_smoke.py` (a trial and its confirmation, an unconfirmed trial's fallback, a damaged slot, a torn record, a slot's own loader: 351-UPD-0010). The trust model and what is not met are x86's. |
 | FP/SIMD state | met (`virt`) | Every exception entry saves V0–V31, FPCR and FPSR after the frame's words and the exit loads them from the frame it resumes, so a task's vector registers are its own (250-KRN-0056). Evidence: the busy fixture keeps both halves of V8 and V31 and FPCR's rounding mode across preemption, with tasks on the same CPU (`busy` and `smp` suites); `cpus` reports `FPU=FP/SIMD`. Programs are still built soft-float, except those that use the registers themselves. |
-| Legacy devices | none | No port I/O, no ISA devices, no legacy VirtIO interface: `ata`, `ps2_kbd` and `audio_gw` are not built; `docs/legacy.md` lists nothing for this platform. |
+| Legacy devices | none | No port I/O, no ISA devices, no legacy VirtIO interface: `ata` and `ps2_kbd` are not built; `audio_gw` starts only with an Allwinner codec (the H5's, the A733's ES8389); `docs/legacy.md` lists nothing for this platform. |
 
 ## Not yet
 

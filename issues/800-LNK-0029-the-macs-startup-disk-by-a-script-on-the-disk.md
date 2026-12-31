@@ -30,4 +30,4 @@ The maintainer (2026-10-28): put this on the disk as a script, so that only `mkd
 
 ## Related
 
-[800-LNK-0014](800-LNK-0014-build-and-write-in-the-repository.md) (`build_and_write.sh`), [351-UPD-0010](../issues-done/351-UPD-0010-updating-the-bootloader.done) (the loader `bless` names stays at `EFI/BOOT/`), [211-PRT-0004](211-PRT-0004-first-run-on-an-intel-pc.md).
+[800-LNK-0014](../issues-done/800-LNK-0014-build-and-write-in-the-repository.done) (`build_and_write.sh`), [351-UPD-0010](../issues-done/351-UPD-0010-updating-the-bootloader.done) (the loader `bless` names stays at `EFI/BOOT/`), [211-PRT-0004](211-PRT-0004-first-run-on-an-intel-pc.md).

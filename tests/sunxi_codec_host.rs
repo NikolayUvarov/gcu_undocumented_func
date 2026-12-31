@@ -21,6 +21,8 @@ mod nodes;
 mod sunxi_codec;
 #[path = "../audio_gw/src/sunxi_dma.rs"]
 mod sunxi_dma;
+#[path = "../audio_gw/src/tail.rs"]
+mod tail;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -390,7 +392,7 @@ struct Region(*mut u8, usize);
 impl sunxi_codec::Memory for Region { fn bytes(&mut self) -> &mut [u8] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
 struct Clock(Rc<RefCell<Model>>);
 impl sunxi_codec::Clock for Clock { fn now_ms(&mut self) -> u64 { self.0.borrow().now / 1_000_000 } }
-type Driver = Codec<Port, Region, Clock>;
+type Driver = Codec<sunxi_codec::Digital<Port>, Port, Region, Clock>;
 
 impl Bench {
     // The kernel's NODE_UPDATE (100004-KRN-0305): the register's mask bits set to the value's, read back.
@@ -551,7 +553,7 @@ fn playback_at_44_1_khz() {
     let b = bench();
     b.open(44_100, &[]);
     let mut c = b.start(44_100);
-    assert_eq!(c.rate.hz, 44_100);
+    assert_eq!(c.rate(), 44_100);
     let pcm = pcm(44_100, 5);
     let mut g = Gateway::new(pcm.clone());
     g.run(&b, &mut c, 2_000, 20, false);
@@ -561,6 +563,33 @@ fn playback_at_44_1_khz() {
     assert!(after.iter().all(|&f| f == (0, 0)));
     assert_eq!(m.underruns, 0);
     assert!(m.faults.is_empty(), "{:?}", m.faults);
+}
+
+#[test]
+fn pieces_shorter_than_a_buffer_are_heard_without_a_gap() {
+    for piece in [480, 1000, 1500] {
+        let b = bench();
+        b.open(48_000, &[]);
+        let mut c = b.start(48_000);
+        let pcm = pcm(96_000, 3);
+        let mut fed = 0;
+        // At most three pieces and two buffers ahead, a look every 10 ms.
+        for tick in 0..300 {
+            while fed < pcm.len() && fed < tick * 1920 + 3 * piece * 4 + 2 * BUFFER_BYTES {
+                let n = c.play(&pcm[fed..(fed + piece * 4).min(pcm.len())]);
+                if n == 0 { break; }
+                fed += n;
+            }
+            b.advance(10_000_000);
+            c.update();
+        }
+        let m = b.model.borrow();
+        let (data, after) = heard(&m.line_out, 96_000);
+        assert!(data == frames(&pcm), "{piece} frames a piece");
+        assert!(after.iter().all(|&f| f == (0, 0)));
+        assert_eq!(m.underruns, 0);
+        assert!(m.faults.is_empty(), "{:?}", m.faults);
+    }
 }
 
 #[test]

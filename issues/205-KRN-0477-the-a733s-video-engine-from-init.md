@@ -21,7 +21,7 @@
 
    A grant that fails switches the engine off again.
 3. **The stop,** before a restart or a power-off: through the page `init` keeps, as it has no platform privilege after READY. The picture in work is waited for, since a reset under it hung the whole board ([hwdocs/a733-ve.md](../hwdocs/a733-ve.md)). A stop that does not take keeps the pool and starts nothing.
-4. **A boot image:** `sunxi_ve` after `aic8800`, last before the shell. The handoff becomes 64: 63 is `i2c_hid`'s (100006-KRN-0417, on its way to `main`), and 61 and 62 are written by bench branches of the POCO C40; a loader of theirs must not pass for this one.
+4. **A boot image:** `sunxi_ve` after `i2c_hid`, last before the shell: 73 images, `BootInfo` 1720 bytes. The handoff becomes 65, on top of `i2c_hid`'s 63 (100006-KRN-0417, whose branch this one holds since 2026-12-31). 64 is what this branch and the engine's bench images were numbered before that merge, with 72 images; 61 and 62 are written by bench branches of the POCO C40. No loader of theirs may pass for this one.
 5. **`video_gw`:**
    - Its USB client was in slot 3, where its `vfs_server` client is as well, and the last grant wins. So with a USB controller in the machine `video/synthetic` was never found. The USB client moves to slot 8.
    - 48 MiB in place of the default 16: on image AP the fourth camera did not open at 1280×720.
@@ -35,7 +35,7 @@ The engine reads and writes the physical addresses its registers name, as the fi
 ## Acceptance criteria
 
 - [x] On the host: another tuple is refused; the steps in the vendor's order; a failed step undoes what came before it; the stop on a model engine that fails if it is reset under a picture (`tests/a733_ve_host.rs`); the boot order and the handoff (`tests/boot_abi_host.rs`, `tests/services_host.rs`).
-- [ ] In QEMU, which has no such engine: `sunxi_ve` not started, `NO DEVICE`; `video/synthetic` served beside a USB controller (`cameras`), which fails with the client back in slot 3.
+- [x] In QEMU, which has no such engine: `sunxi_ve` not started, `NO DEVICE`; `video/synthetic` served beside a USB controller (`cameras`), which fails with the client back in slot 3. Run on x32 on 2026-12-31 at 29c686e7f8 (x86_64, QEMU under TCG): `normal` and `cameras` pass; with `SLOT_VIDEO` set back to 3 and nothing else changed, `cameras` fails: `[VIDEO] NO CAMERA ON USB NOW` where the synthetic source should be named.
 - [ ] On the A733: the engine started by `init` from its own boot image; restarted and killed while a camera streams, with the pictures going on; four cameras at 1280×720 at once.
 - [ ] The whole suites on both architectures.
 - [x] `docs/api` and `docs/profile` name the handoff, the grants and the trust.
