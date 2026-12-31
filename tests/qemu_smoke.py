@@ -35,6 +35,7 @@ import textwrap
 import threading
 import time
 import wave
+import urllib.request
 import zipfile
 import zlib
 
@@ -9161,6 +9162,7 @@ def link_suite(args):
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, prompt=False, serial="pty")
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "serial0")
+            effector485_over_a_uart(mindlink, port, Path(temp))
             # No prompt to wait for: the first hello is asked again until the boot has started link.
             deadline = time.monotonic() + 180
             while '"MIND Core link"' not in (out := link(port, "hello", ok=None)):
@@ -16488,6 +16490,37 @@ def effector485_batch(mindlink, port, program, temp):
         again = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
         assert again["id"] == first["id"] and again["status"] == "completed", (first, again)
         submit("rmdir", "rmdir", "name=batch", "recursive=true")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
+def effector485_over_a_uart(mindlink, port, temp):
+    """100000-LNK-0038: effector485 on the console UART from the machine's start: the boot's own lines are its console's
+    text, then `link` answers on the same line, and a hello, the log and a line for the shell go through uart_serial."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+    try:
+        def call(*command, want=0):
+            r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+            assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+            return r.stdout + r.stderr
+
+        deadline = time.monotonic() + 240
+        while '"online":true' not in call("endpoints"):
+            assert time.monotonic() < deadline, (temp / "e485.log").read_text()[-2000:]
+            time.sleep(1)
+        text, at_byte = "", 0
+        while True:
+            with urllib.request.urlopen(f"http://{at}/api/v1/console?agent_id=link&from={at_byte}", timeout=20) as answer:
+                piece = json.loads(answer.read())
+            if piece["next"] == at_byte:
+                break
+            text, at_byte = text + piece["text"], piece["next"]
+        require(text, "MIND CORE KERNEL: INIT STARTED")
+        require(call("submit", "hello", "--key", "u-hello", "--reason", "the link suite: a UART", "--wait"), "MIND Core link")
+        require(call("submit", "log", "--key", "u-log", "--reason", "the link suite: a UART", "--wait"), "[INIT] usb_serial NOT STARTED: LINK.CONF SAYS `uart`")
+        require(call("submit", "shell", "line=ps", "--key", "u-shell", "--reason", "the link suite: a UART", "--wait"), "uart_serial")
     finally:
         daemon.kill()
         daemon.wait()
