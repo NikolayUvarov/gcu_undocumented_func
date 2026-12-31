@@ -143,7 +143,7 @@ fn files_the_converter_cannot_take_are_refused() {
     for cut in (0..FILE.len()).step_by(997) { if let Some(m) = Model::read(&FILE[..cut]) { let _ = Net::convert(&m, true); } }
     let mut v = 7u32;
     let mut taken = 0;
-    for _ in 0..400 {
+    for _ in 0..1000 {
         let mut file = FILE.to_vec();
         for _ in 0..6 {
             v = v.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -152,9 +152,10 @@ fn files_the_converter_cannot_take_are_refused() {
             let at = if v & 1 == 0 { at } else { FILE.len() - 1 - at % 40_000 };
             file[at] = (v >> 24) as u8;
         }
-        if let Some(m) = Model::read(&file) { taken += Net::convert(&m, true).is_ok() as u32; }
+        // What is converted runs, on the CPU here.
+        if let Some(net) = Model::read(&file).and_then(|m| Net::convert(&m, true).ok()) { taken += 1; if net.layers[0].in_bytes() == 9216 { net.tail.run(&net.run(&net::picture(0), |_, _| {})); } }
     }
-    println!("{taken} OF 400 CHANGED FILES CONVERTED");
+    println!("{taken} OF 1000 CHANGED FILES CONVERTED");
     assert!(Model::read(b"").is_none() && Model::read(&[0; 64]).is_none());
     let refused = |change: &dyn Fn(&mut Model)| { let mut m = Model::read(FILE).unwrap(); change(&mut m); Net::convert(&m, true).err().map(|r| (r.op, r.why)) };
     assert_eq!(refused(&|_| {}), None);
@@ -170,6 +171,10 @@ fn files_the_converter_cannot_take_are_refused() {
     assert_eq!(refused(&|m| m.ops[27].filter = (2, 2)), Some((27, "THE POOLING")));
     // Weights so far apart from their biases that a sum would pass 32 bits.
     assert_eq!(refused(&|m| { let t = m.ops[1].inputs[2]; m.tensors[t].data = &[0x7f; 32]; }), Some((1, "A SUM PAST 32 BITS")));
+    // Numbers whose products would pass the integers that hold them.
+    assert_eq!(refused(&|m| { let t = m.ops[1].inputs[1]; m.tensors[t].scales[0] = f32::MAX; }), Some((1, "A SCALE OF 1 OR MORE")));
+    assert_eq!(refused(&|m| { let t = m.ops[2].inputs[1]; m.tensors[t].shape = vec![16, 1 << 17, 1 << 17, 8]; }), Some((2, "THE WEIGHTS' SHAPE")));
+    assert_eq!(refused(&|m| { let t = m.ops[0].output; m.tensors[t].shape = vec![1, 8192, 8192, 8192]; }), Some((0, "NOT AN INT8 IMAGE")));
 }
 
 #[test]

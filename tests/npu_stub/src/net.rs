@@ -106,10 +106,11 @@ fn exp(x: f64) -> f64 {
     sum / (1u64 << halvings) as f64
 }
 
-// A tensor of the file as an int8 image: height, width, channels, its scale, and its zero point as uint8.
+// A tensor of the file as an int8 image of at most 1 MiB, the service's pool: height, width, channels, its scale, and its
+// zero point as uint8.
 fn image(t: &Tensor) -> Option<(u32, u32, u32, Quant)> {
     let (&[1, h, w, ch], &[scale], &[zero]) = (&t.shape[..], &t.scales[..], &t.zeros[..]) else { return None };
-    (t.kind == tflite::INT8 && scale.is_finite() && scale > 0.0 && (-128..=127).contains(&zero) && [h, w, ch].iter().all(|n| (1..=8192).contains(n))).then_some((h, w, ch, Quant { scale, zero: (zero + 128) as u8 }))
+    (t.kind == tflite::INT8 && scale.is_finite() && scale > 0.0 && (-128..=127).contains(&zero) && [h, w, ch].iter().all(|n| (1..=8192).contains(n)) && h as u64 * w as u64 * ch as u64 <= 1 << 20).then_some((h, w, ch, Quant { scale, zero: (zero + 128) as u8 }))
 }
 // A layer's constants: weights, a scale each output channel (one for all repeated), biases.
 fn constants<'a>(weights: &Tensor<'a>, bias: &Tensor<'a>, count: usize, channels: usize) -> Option<(&'a [u8], Vec<f64>, Vec<i32>)> {
@@ -131,8 +132,8 @@ fn widened(weight: impl Fn(usize, usize) -> i8, each: usize, scales: &[f64], bia
         let to = s / scale as f64;
         weights.extend((0..each).map(|i| job::libm_round(weight(o, i) as f64 * to) as i16));
         let bias = job::libm_round(biases[o] as f64 * to);
-        let reach = weights[o * each..].iter().map(|&w| (w as i64).abs()).sum::<i64>() * far + bias as i64 * if bias < 0.0 { -1 } else { 1 };
-        if reach > i32::MAX as i64 { return None; }
+        let reach = weights[o * each..].iter().map(|&w| (w as i64).abs()).sum::<i64>() * far;
+        if !(bias.abs() + reach as f64 <= i32::MAX as f64) { return None; }
         sums.push(bias as i32);
     }
     Some((scale, weights, sums))
@@ -153,7 +154,7 @@ impl Net {
             let split = op.kind == Kind::DepthwiseConv;
             // One channel that every output reads is an ordinary convolution, whatever the file calls it.
             let depthwise = split && in_ch != 1;
-            if kernel != across || op.stride.0 != op.stride.1 || (first, last) != if split { (1, out_ch) } else { (out_ch, in_ch) } || (depthwise && in_ch != out_ch) { return Err(no("THE WEIGHTS' SHAPE")); }
+            if kernel != across || !(1..=7).contains(&kernel) || op.stride.0 != op.stride.1 || (first, last) != if split { (1, out_ch) } else { (out_ch, in_ch) } || (depthwise && in_ch != out_ch) { return Err(no("THE WEIGHTS' SHAPE")); }
             let (each, channels) = ((kernel * kernel * if split { 1 } else { in_ch }) as usize, out_ch as usize);
             let Some((data, scales, biases)) = constants(weights, &t[bias], each * channels, channels) else { return Err(no("THE WEIGHTS OR BIASES")) };
             // The core clamps at 255 and, with `relu`, at the output's zero: a limit of 6 must be the first.
@@ -162,9 +163,11 @@ impl Net {
             let (squares, inputs) = ((kernel * kernel) as usize, if split { 1 } else { in_ch as usize });
             let weight = |o: usize, i: usize| data[if split { (i % squares) * channels + o } else { (o * squares + i % squares) * inputs + i / squares }] as i8;
             let Some((scale, weights, biases)) = widened(weight, each, &scales, &biases, (from.zero as i64).max(255 - from.zero as i64)) else { return Err(no("A SUM PAST 32 BITS")) };
+            let whole = (from.scale * scale) / to.scale;
+            if !(whole >= f32::MIN_POSITIVE && whole < 1.0) { return Err(no("A SCALE OF 1 OR MORE")); }
             let layer = Layer { width, height, in_ch, out_ch, kernel, stride: op.stride.0, pad: op.same && kernel > 1, relu: op.activation != 0, depthwise, input_at: 0, output_at: 0,
                 input: from, weight: Quant { scale, zero: 0 }, output: to, weights, biases };
-            if !(1..=2).contains(&layer.stride) || kernel == 0 || (!layer.pad && kernel > width.min(height)) || (layer.out_width(), layer.out_height()) != (out_w, out_h) { return Err(no("THE OUTPUT'S SHAPE")); }
+            if !(1..=2).contains(&layer.stride) || (!layer.pad && kernel > width.min(height)) || (layer.out_width(), layer.out_height()) != (out_w, out_h) { return Err(no("THE OUTPUT'S SHAPE")); }
             layers.push(layer);
             at = op.output;
         }
