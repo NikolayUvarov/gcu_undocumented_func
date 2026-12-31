@@ -299,6 +299,9 @@ impl Sectors for Disk {
             let chunk = &data[at * SECTOR..(at + want) * SECTOR];
             let written = |tag: u32| tag >= from && tag - from < want as u32;
             self.identity.retain(|&(sector, _)| !written(sector)); // as `write` does: the medium may not hold them yet
+            // An unchanged copy goes before the request: a driver that dies in the middle of it leaves part of the run on
+            // the medium, and the copy would make it another one, or be read as the sector's data after a failure.
+            for index in 0..LINES { if written(self.tags[index]) && !self.dirty[index] { self.tags[index] = u32::MAX; } }
             if self.ask(|device| (device.write(from as u64, chunk) == Ok(want)).then_some(())).is_none() { return false; }
             for index in 0..LINES { if written(self.tags[index]) { (self.tags[index], self.dirty[index]) = (u32::MAX, false); } }
             at += want;

@@ -36,11 +36,17 @@ fn device_name(_: usize) -> &'static str { "test" }
 #[derive(Default)]
 struct Trace {
     writes: Vec<(u64, Vec<u8>)>,
+    reads: usize,
     flushes: usize,
     fail_write: Option<u64>,
     slow: bool,
     fail_flush: bool,
     changed: bool,
+    /// The driver is killed by its next write with this many sectors of it on the medium; init starts another.
+    killed: Option<usize>,
+    /// The next write puts this many sectors on the medium and fails; the driver lives.
+    halfway: Option<usize>,
+    returned: bool,
 }
 
 mod block {
@@ -49,13 +55,14 @@ mod block {
     pub struct Device(pub Rc<RefCell<Trace>>, pub Vec<u8>);
     impl Device {
         pub fn check_returns(&mut self) {}
-        pub fn returned(&self) -> bool { false }
-        pub fn reattach(&mut self) -> Result<()> { Ok(()) }
+        pub fn returned(&self) -> bool { self.0.borrow().returned }
+        pub fn reattach(&mut self) -> Result<()> { self.0.borrow_mut().returned = false; Ok(()) }
         pub fn kind(&self) -> usize { 1 }
         pub fn model(&self) -> Text<MODEL_MAX> { Text }
         pub fn read_only(&self) -> bool { false }
         pub fn sectors(&self) -> u64 { (self.1.len() / SECTOR) as u64 }
         pub fn read(&mut self, at: u64, n: usize) -> Result<&[u8]> {
+            self.0.borrow_mut().reads += 1;
             if self.0.borrow().changed { self.1[0] = 1; }
             self.1.get(at as usize * SECTOR..(at as usize + n) * SECTOR).ok_or(Error::Invalid)
         }
@@ -66,6 +73,12 @@ mod block {
                 return Err(Error::Peer);
             }
             let start = at as usize * SECTOR;
+            let (killed, halfway) = (trace.killed.take(), trace.halfway.take());
+            if let Some(done) = killed.or(halfway) {
+                self.1[start..start + done * SECTOR].copy_from_slice(&data[..done * SECTOR]);
+                trace.returned = killed.is_some();
+                return Err(Error::Peer);
+            }
             let n = data.len().min(self.1.len().saturating_sub(start));
             if n == 0 { return Err(Error::Invalid); }
             self.1[start..start + n].copy_from_slice(&data[..n]);
@@ -88,6 +101,14 @@ fn full() -> (Disk, Rc<RefCell<Trace>>) {
     disk.mounted();
     for n in 1..=64 { assert!(disk.write(n, &[n as u8; SECTOR])); }
     trace.borrow_mut().fail_write = Some(1);
+    (disk, trace)
+}
+
+/// A disk of 256 sectors, each filled with 7.
+fn sevens() -> (Disk, Rc<RefCell<Trace>>) {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut disk = Disk::new(Io::Whole(block::Device(trace.clone(), vec![7; 256 * SECTOR]))).unwrap();
+    disk.mounted();
     (disk, trace)
 }
 
@@ -195,4 +216,93 @@ fn clipping_during_eviction_reports_the_loss_but_flushes_the_rest() {
     assert_eq!(trace.borrow().flushes, 3);
     assert_eq!(trace.borrow().writes[1], (193, vec![9; 63 * SECTOR]));
     assert_eq!(trace.borrow().writes[2], (80, vec![8; SECTOR]));
+}
+
+#[test]
+fn a_driver_killed_in_the_middle_of_a_run_over_cached_sectors_is_not_taken_for_another_medium() {
+    let (mut disk, trace) = sevens();
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(100, &mut sector)); // read-ahead: 100 to 131 are cached
+    trace.borrow_mut().killed = Some(5);
+    let data = vec![9; 16 * SECTOR];
+    assert!(disk.write_run(104, &data));
+    let mut back = vec![0; 16 * SECTOR];
+    assert!(disk.read_run(104, &mut back));
+    assert_eq!(back, data);
+    assert!(disk.read(100, &mut sector) && sector == [7; SECTOR]);
+}
+
+#[test]
+fn a_run_that_failed_halfway_leaves_no_older_copy_of_its_sectors() {
+    let (mut disk, trace) = sevens();
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(100, &mut sector));
+    trace.borrow_mut().halfway = Some(5);
+    assert!(!disk.write_run(104, &[9; 16 * SECTOR]));
+    assert!(disk.read(104, &mut sector) && sector == [9; SECTOR]);
+    assert!(disk.read(109, &mut sector) && sector == [7; SECTOR]);
+}
+
+#[test]
+fn a_long_run_that_failed_keeps_the_copies_its_requests_had_not_reached() {
+    let (mut disk, trace) = sevens();
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(20, &mut sector) && disk.read(150, &mut sector)); // 20 to 51 and 150 to 181 are cached
+    trace.borrow_mut().halfway = Some(15);
+    assert!(!disk.write_run(10, &[9; 200 * SECTOR])); // two requests: 10 to 137, which fails, and 138 to 209
+    let reads = trace.borrow().reads;
+    assert!(disk.read(150, &mut sector) && sector == [7; SECTOR]);
+    assert_eq!(trace.borrow().reads, reads, "the copy of a sector no request reached is still there");
+    assert!(disk.read(24, &mut sector) && sector == [9; SECTOR]);
+    assert_eq!(trace.borrow().reads, reads + 1, "the copy of a sector the failed request held is not");
+}
+
+#[test]
+fn a_changed_copy_under_a_failed_run_stays_and_is_written_by_the_next_flush() {
+    let (mut disk, trace) = sevens();
+    assert!(disk.write(105, &[3; SECTOR]));
+    trace.borrow_mut().fail_write = Some(104);
+    assert!(!disk.write_run(104, &[9; 16 * SECTOR]));
+    trace.borrow_mut().fail_write = None;
+    let (mut sector, reads) = ([0; SECTOR], trace.borrow().reads);
+    assert!(disk.read(105, &mut sector) && sector == [3; SECTOR]);
+    assert_eq!(trace.borrow().reads, reads);
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().writes, [(105, vec![3; SECTOR])]);
+}
+
+#[test]
+fn a_changed_copy_under_a_run_whose_driver_was_killed_goes_once_the_run_is_written() {
+    let (mut disk, trace) = sevens();
+    assert!(disk.write(105, &[3; SECTOR]));
+    trace.borrow_mut().killed = Some(5);
+    assert!(disk.write_run(104, &[9; 16 * SECTOR]));
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(105, &mut sector) && sector == [9; SECTOR]);
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().writes, [(104, vec![9; 16 * SECTOR])]);
+}
+
+#[test]
+fn a_driver_killed_while_the_changed_lines_are_written_is_not_taken_for_another_medium() {
+    let (mut disk, trace) = sevens();
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(100, &mut sector)); // unchanged copies of the same sectors first
+    for n in 104..120 { assert!(disk.write(n, &[9; SECTOR])); }
+    trace.borrow_mut().killed = Some(5);
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().writes, [(104, vec![9; 16 * SECTOR])]);
+    for (n, value) in [(103, 7), (104, 9), (119, 9), (120, 7)] { assert!(disk.read(n, &mut sector) && sector == [value; SECTOR]); }
+}
+
+#[test]
+fn a_medium_that_was_changed_while_a_run_was_written_is_still_closed() {
+    let (mut disk, trace) = sevens();
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(100, &mut sector));
+    trace.borrow_mut().killed = Some(5);
+    trace.borrow_mut().changed = true;
+    assert!(!disk.write_run(104, &[9; 16 * SECTOR]));
+    assert!(!disk.read(100, &mut sector));
+    assert!(trace.borrow().writes.is_empty());
 }
