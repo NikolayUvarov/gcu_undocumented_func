@@ -1,6 +1,6 @@
 # Новая машина для гейта: что подготовить и как передать
 
-**Версия:** 1.0 (2026-12-31) · English: [effector-new-machine.md](effector-new-machine.md) · **Владелец:** трек ядра (`KRN`) · **Служит:** MC-12.1, MC-12.9
+**Версия:** 1.1 (2026-12-31): пакеты ставит `gater_addon.sh`, нагрузку даёт `gater_diag.sh` (000-KRN-0485); 1.0 (2026-12-31) · English: [effector-new-machine.md](effector-new-machine.md) · **Владелец:** трек ядра (`KRN`) · **Служит:** MC-12.1, MC-12.9
 
 Для того, кто готовит компьютер к прогонам гейта: человека или агента, которому его поручил сопровождающий. Цель — состояние, в котором работает `x32-128`: пользователь `gater` без прав root, и агент Effector запущен его собственной службой. Остальное делает сессия ядра (раздел 7). Как машинами пользуются, описано в [effector_RU.md](effector_RU.md).
 
@@ -69,13 +69,12 @@ loginctl enable-linger gater
 apt-get update && apt-get install -y git ca-certificates
 runuser -u gater -- git clone https://github.com/NikolayUvarov/gcu_undocumented_func /home/gater/setup-clone
 NEEDRESTART_SUSPEND=1 /home/gater/setup-clone/scripts/setup_build_env.sh gater /home/gater/setup-clone
-apt-get install -y --no-install-recommends g++-aarch64-linux-gnu ffmpeg rsync smartmontools stress-ng
-apt-mark hold qemu-system-x86 qemu-system-arm qemu-utils ovmf qemu-efi-aarch64 swtpm swtpm-tools
+bash /home/gater/setup-clone/scripts/gater_addon.sh
 ```
 
 - Сценарий ставит QEMU, прошивки, `swtpm`, Java, инструменты Secure Boot и `openssh-server`, а для `gater` — `rustup` с версией Rust, закреплённой в репозитории. Он ничего не перезагружает, запускать его можно повторно. Последней строкой должно быть `>>> Ready: …`.
-- **Того, что ставит предпоследняя команда, в сценарии нет.** Сборке aarch64 нужен `aarch64-linux-gnu-g++`. Без `ffmpeg` проверки камеры пропускают часть работы и всё равно считаются пройденными.
-- **`apt-mark hold`** не даёт автоматическому обновлению сменить QEMU или прошивку посреди гейта. К ним привязаны доказательства (MC-12.9), поэтому они меняются только намеренно. Остальные пакеты по-прежнему получают обновления безопасности.
+- **[`scripts/gater_addon.sh`](../scripts/gater_addon.sh)** ставит то, что ещё нужно нашим сборкам и проверкам, и его можно запускать снова в любое время. Это дополнение к `check-gater.sh`, сценарию другого проекта. С `--check`, от имени `gater`, он только смотрит. Сборке aarch64 нужен `aarch64-linux-gnu-g++`. Без `ffmpeg` проверки камеры пропускают часть работы и всё равно считаются пройденными.
+- **Он закрепляет QEMU и прошивки** (`apt-mark hold`). Это не даёт автоматическому обновлению сменить QEMU или прошивку посреди гейта. К ним привязаны доказательства (MC-12.9), поэтому они меняются только намеренно. Остальные пакеты по-прежнему получают обновления безопасности.
 - **Без прокси** для `gater`. Если он необходим, задайте и `NO_PROXY=127.0.0.1,localhost,::1`: тесты поднимают серверы на самой машине.
 - **По HTTPS доступны:** `github.com`, `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org`, архивы Ubuntu и сервер Effector.
 
@@ -96,26 +95,19 @@ apt-mark hold qemu-system-x86 qemu-system-arm qemu-utils ovmf qemu-efi-aarch64 s
 
 ## 6. Час нагрузки перед передачей
 
-Две машины отказывали только под нагрузкой: i9-13900K и `dev-ubuntu26`, у которого диск через 12 минут терял питание. Поэтому, от root и без другой работы на машине:
+Две машины отказали только под нагрузкой: i9-13900K и `dev-ubuntu26`, у которой диск терял питание через 12 минут. Поэтому, когда на машине больше ничего не работает:
 
 ```bash
-D=$(lsblk -nslo NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" {print $1; exit}'); echo "disk: $D"
-smartctl -a /dev/$D > /root/smart-before.txt
-BEGUN=$(date '+%F %T')
-head -c 4G /dev/urandom > /dev/shm/load.src
-stress-ng --cpu 0 --vm 2 --vm-bytes 50% --verify --metrics-brief --timeout 60m & LOAD=$!
-while kill -0 $LOAD 2>/dev/null; do
-    cp /dev/shm/load.src /var/tmp/load.bin && sync /var/tmp/load.bin && echo 1 > /proc/sys/vm/drop_caches && cmp /dev/shm/load.src /var/tmp/load.bin || echo "DISK FAULT at $(date)"
-    sleep 60
-done
-wait $LOAD; echo "stress-ng ended with $?"
-rm -f /dev/shm/load.src /var/tmp/load.bin
-smartctl -a /dev/$D > /root/smart-after.txt
-diff /root/smart-before.txt /root/smart-after.txt
-journalctl -k --since "$BEGUN" | grep -iE "mce|hardware error|ata[0-9]+.*(error|reset|down)|nvme.*(timeout|reset)|I/O error|segfault|thermal|throttl"
+sudo bash gater_diag.sh           # осмотр, меньше минуты
+sudo bash gater_diag.sh --load    # час нагрузки, терминал можно закрыть
+tail /var/log/mind-gater/report.txt
 ```
 
-Всего записывается около 200 ГБ. **Хорошо:** нет строк `DISK FAULT`, `stress-ng` закончился с 0, последняя команда не вывела ничего, кроме разве что строк о снижении частоты, и не выросло ни число ошибок, ни число включений питания, ни число переназначенных секторов. **Всё остальное** идёт в отчёт как есть, и машина не передаётся.
+[`scripts/gater_diag.sh`](../scripts/gater_diag.sh) — один файл, клон ему не нужен. Он нагружает процессоры и память через `stress-ng`, раз в минуту пишет файл на системный диск, читает его с диска и сравнивает. До и после он смотрит SMART, журнал ядра, запоздавшие запросы диска, нагрев и настройки из разделов 2 и 3. Всего записывает около 200 ГБ.
+
+- **От root он видит всё.** От другого пользователя делает то же, но без SMART, журнала ядра и записей о сбоях. Об этом он говорит до и после работы и называет команду, которая их покажет.
+- **Хорошо:** отчёт кончается строкой `GATER_DIAG_OK`. У другого пользователя — `GATER_DIAG_OK_BUT_UNSEEN`, и одной её мало.
+- **Всё остальное** идёт в отчёт как есть, и машина не передаётся.
 
 ## 7. Отчёт
 

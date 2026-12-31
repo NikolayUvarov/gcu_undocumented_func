@@ -30,8 +30,8 @@ def main():
     parser.add_argument("--image", type=Path, help="default: dist/mind-core-usb.img (dist/mind-core-usb-aarch64.img)")
     parser.add_argument("--qemu", default=os.environ.get("QEMU"))
     parser.add_argument("--firmware", default="OVMF.fd")
-    parser.add_argument("--aavmf-code", default="/usr/share/AAVMF/AAVMF_CODE.fd")
-    parser.add_argument("--aavmf-vars", default="/usr/share/AAVMF/AAVMF_VARS.fd")
+    parser.add_argument("--aavmf-code", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_CODE.fd")
+    parser.add_argument("--aavmf-vars", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_VARS.fd")
     parser.add_argument("--cpus", type=int, default=4)
     args = parser.parse_args()
     args.image = args.image or ROOT / ARCHES[args.arch]["image"]

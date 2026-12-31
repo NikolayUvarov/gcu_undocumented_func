@@ -24,7 +24,7 @@ request's own track takes it back with a **Withdraws:** line naming it.
 State: $LAND_WORK (default $TMPDIR/mind-land). Effector's API key: the file $EFFECTOR_KEY_FILE, sent only in the
 X-API-Key header and never printed (docs/effector.md, section 2). $LAND_TRAILER is appended to the merge messages.
 """
-import argparse, datetime, hashlib, json, os, pathlib, re, subprocess, sys, threading, time, urllib.error, urllib.request
+import argparse, datetime, hashlib, json, os, pathlib, re, statistics, subprocess, sys, threading, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(os.environ.get("LAND_REPO") or pathlib.Path(__file__).resolve().parent.parent)
 WORK = pathlib.Path(os.environ.get("LAND_WORK") or pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / "mind-land")
@@ -316,28 +316,67 @@ SECONDS = {
 }
 
 
-def estimates(work, expected):
-    """{group: seconds}: SECONDS, then the passes recorded by each gate in $LAND_WORK of these very groups, oldest first
-    (a group that keeps its name after a split is not timed by its former suites)."""
-    seconds = dict(SECONDS)
+def recorded(work):
+    """The results of each gate's record in $LAND_WORK, oldest first: [(expected, [result])]."""
+    out = []
     for record in sorted(pathlib.Path(work).glob("gate-*.json"), key=lambda p: p.stat().st_mtime):
         try:
             data = json.loads(record.read_text())
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or set(data.get("expected", [])) != set(expected):
-            continue
-        seconds.update({r["group"]: r["seconds"] for r in data.get("results", []) if r.get("state") == "PASS" and r.get("seconds")})
+        if isinstance(data, dict) and "results" in data:
+            passed = [r for r in data["results"] if r.get("state") == "PASS" and r.get("seconds") and r.get("lane", "-") != "-"]
+            out.append((data.get("expected", []), passed))
+    return out
+
+
+def paces(work):
+    """{machine: factor}: how long each takes for a group beside the median of all, over the groups that it and another
+    have passed in the gates' records; PACE where fewer than PACE_GROUPS tell it (000-KRN-0483)."""
+    times, builds = {}, {b for names in BUILDS.values() for b in names}
+    for _, results in recorded(work):
+        for r in results:
+            if r["group"] not in builds and r["seconds"] >= PACE_SECONDS:
+                times.setdefault(r["group"], {}).setdefault(r["lane"].split("-")[0], []).append(r["seconds"])
+    ratios = {}
+    for machines in times.values():
+        if len(machines) > 1:
+            own = {machine: statistics.median(taken) for machine, taken in machines.items()}
+            for machine, taken in own.items():
+                ratios.setdefault(machine, []).append(taken / statistics.median(own.values()))
+    return {**PACE, **{machine: round(statistics.median(found), 2) for machine, found in ratios.items() if len(found) >= PACE_GROUPS}}
+
+
+def build_times(work):
+    """{machine: {image: seconds}} of the last build of each in the gates' records; one that found its tree built says
+    nothing (000-KRN-0483)."""
+    last = {}
+    for _, results in recorded(work):
+        for r in results:
+            if r["group"].startswith("build") and r["seconds"] >= PACE_SECONDS:
+                last.setdefault(r["lane"].split("-")[0], {})[r["group"]] = r["seconds"]
+    return {machine: {arch: sum(done[name] for name in names) for arch, names in BUILDS.items() if all(name in done for name in names)}
+            for machine, done in last.items()}
+
+
+def estimates(work, expected):
+    """{group: seconds}: SECONDS, then the passes recorded by each gate in $LAND_WORK of these very groups, oldest first
+    (a group that keeps its name after a split is not timed by its former suites)."""
+    seconds = dict(SECONDS)
+    for groups, results in recorded(work):
+        if set(groups) == set(expected):
+            seconds.update({r["group"]: r["seconds"] for r in results})
     return seconds
 
 
 # The quick checks a pool runs before any other group a lane can take: each takes minutes and fails a round that would
 # otherwise run two hours first (round 229's NRL checks); then the longest first (000-KRN-0419).
 FIRST = ("network driver without legacy", "NRL checks", "models (TLC)")
-# A machine much slower than the others takes only groups it ends within SLOW_CAP seconds by its factor, so that it never
-# holds the gate's last group (000-KRN-0419): PCU's 4 CPUs.
-SLOW = {"pcu": 1.5}
-SLOW_CAP = 1200
+# How long a machine takes for a group beside the others, until the gates' records say it (`paces`, 000-KRN-0483): PCU's
+# 4 CPUs.
+PACE = {"pcu": 1.6}
+PACE_GROUPS, PACE_SECONDS = 5, 60  # a pace needs this many groups, each at least so long
+LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
 # Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
@@ -353,18 +392,38 @@ KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured 
             "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu"}}
 
 
-def pick(queue, lane, ready, seconds, broken=()):
+def pool_end(queue, lanes, seconds, pace):
+    """When the pool would end if the work left were shared out exactly: {lane: when it is free} in, the same clock out."""
+    left = sum(seconds.get(group, DEFAULT_SECONDS) for _, group in queue)
+    rate = lambda lane: 1 / pace.get(lane.split("-")[0], 1)
+    working, speed, done = sorted(lanes, key=lanes.get), 0, 0
+    end = 0
+    for index, lane in enumerate(working):
+        speed, done = speed + rate(lane), done + lanes[lane] * rate(lane)
+        end = (left + done) / speed
+        if index + 1 == len(working) or end <= lanes[working[index + 1]]:
+            break
+    return end
+
+
+def pick(queue, lane, ready, seconds, broken=(), lanes=None, pace=None):
     """The (part, group) `lane` takes next from `queue`: a quick check of FIRST, else the longest it can run, so the long
     groups start first and the short ones fill the ends (in simulation this beat preferring a part already built, by 2 to
-    3 minutes); a SLOW machine only what it ends within SLOW_CAP. An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF its machine goes to another."""
+    3 minutes). An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF
+    its machine goes to another. With `lanes`, {lane: when it is free}, and each machine's `pace`: one that it would end
+    later than the whole pool, its build included, is left to a faster lane, if one is there to run it (000-KRN-0483)."""
     machine = lane.split("-")[0]
-    able = [entry for entry in queue if entry[0] in POOL_PARTS[machine] and BUILT_BY[entry[0]] not in broken
-            and machine not in KEPT_OFF.get(entry[1], ())]
-    if machine in SLOW:
-        able = [e for e in able if seconds.get(e[1], DEFAULT_SECONDS) * SLOW[machine] <= SLOW_CAP]
+    runs = lambda entry, other: entry[0] in POOL_PARTS[other] and other not in KEPT_OFF.get(entry[1], ())
+    able = [entry for entry in queue if runs(entry, machine) and BUILT_BY[entry[0]] not in broken]
     first = [e for e in able if e[1] in FIRST]
     if first:
         return min(first, key=lambda e: FIRST.index(e[1]))
+    if lanes and able:
+        pace = PACE if pace is None else pace
+        own, end = pace.get(machine, 1), pool_end(queue, lanes, seconds, pace)
+        cost = lambda e: (0 if BUILT_BY[e[0]] in ready else build_seconds(lane, BUILT_BY[e[0]])) + seconds.get(e[1], DEFAULT_SECONDS) * own
+        faster = {other.split("-")[0] for other in lanes if pace.get(other.split("-")[0], 1) < own}
+        able = [e for e in able if lanes[lane] + cost(e) <= end or not any(runs(e, other) for other in faster)]
     return max(able, key=lambda e: (seconds.get(e[1], DEFAULT_SECONDS), e[1]), default=None)
 
 
@@ -400,8 +459,9 @@ def lane_minutes(results):
     return {lane: (round(minutes), groups) for lane, (minutes, groups) in out.items()}
 
 
-def simulate(lanes, queue, seconds):
+def simulate(lanes, queue, seconds, pace=None):
     """{lane: [group]} and the minutes until the last ends, as a pool would run `queue` if every estimate held."""
+    pace = PACE if pace is None else pace
     queue, free = list(queue), {lane: 0.0 for lane in lanes}
     ready, taken = {lane: set() for lane in lanes}, {lane: [] for lane in lanes}
     # The lanes of one machine build every image they may read before either's suites (000-KRN-0397).
@@ -412,14 +472,14 @@ def simulate(lanes, queue, seconds):
             for lane in shared:
                 ready[lane] = set(archs); free[lane] = max(sum(build_seconds(l, a) for a in archs) for l in shared)
     while queue:
-        lane = min((l for l in lanes if pick(queue, l, ready[l], seconds)), key=lambda l: (free[l], lanes.index(l)), default=None)
+        lane = min((l for l in lanes if pick(queue, l, ready[l], seconds, lanes=free, pace=pace)), key=lambda l: (free[l], lanes.index(l)), default=None)
         if lane is None:
             break
-        part, group = pick(queue, lane, ready[lane], seconds)
+        part, group = pick(queue, lane, ready[lane], seconds, lanes=free, pace=pace)
         queue.remove((part, group))
         if BUILT_BY[part] not in ready[lane]:
             ready[lane].add(BUILT_BY[part]); free[lane] += build_seconds(lane, BUILT_BY[part])
-        free[lane] += seconds.get(group, DEFAULT_SECONDS) * SLOW.get(lane.split("-")[0], 1)
+        free[lane] += seconds.get(group, DEFAULT_SECONDS) * pace.get(lane.split("-")[0], 1)
         taken[lane].append(group)
     return taken, round(max(free.values(), default=0) / 60), queue
 
@@ -588,6 +648,8 @@ class Gate:
         self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
         self.rerun_lane = None
         self.treeless = set()  # the pool's lanes that took groups in an earlier run and have no tree yet (000-KRN-0455)
+        # {machine: factor} and {lane: when it is free}, for `pick` (000-KRN-0483).
+        self.pace, self.free = dict(PACE), {}
 
     def lane(self, name):
         machine, _, n = name.partition("-")
@@ -774,6 +836,8 @@ class Gate:
             shared = [lane for lane in lanes if lane.split("-")[0] == machine]
             if len(shared) > 1:
                 self.building[machine] = set(shared)
+        archs = {lane: {BUILT_BY[part] for part, _ in queue if part in POOL_PARTS[lane.split("-")[0]]} for lane in lanes}
+        self.free = {lane: time.monotonic() + sum(build_seconds(lane, arch) for arch in archs[lane]) for lane in lanes}
         confirm = threading.Thread(target=self.confirm, args=(lanes, part_of))
         confirm.start()
         threads = [threading.Thread(target=self.pool_lane, args=(lane, queue, part_of, seconds, taken, taken_path)) for lane in lanes]
@@ -869,6 +933,9 @@ class Gate:
         try:
             self.pool_lane_work(name, queue, part_of, seconds, taken, taken_path)
         finally:
+            with self.held:
+                self.free.pop(name, None)
+                self.held.notify_all()
             self.drop_lease(name)
 
     def pool_lane_work(self, name, queue, part_of, seconds, taken, taken_path):
@@ -906,14 +973,20 @@ class Gate:
                 part = part_of[group]
             else:
                 with self.held:
-                    entry = pick(queue, name, ready, seconds, broken)
+                    now = time.monotonic()
+                    free = {lane: now if lane == name else max(now, at) for lane, at in self.free.items()}
+                    entry = pick(queue, name, ready, seconds, broken, free, self.pace)
                     if entry is None:
-                        if not self.treeless:
+                        if not self.treeless and pick(queue, name, ready, seconds, broken) is None:
                             return
-                        self.held.wait_for(lambda: not self.treeless or self.red)  # one of them may give its groups back
+                        # A lane without its tree may give its groups back, and a faster lane that is to take what is left
+                        # here may be lost or late: looked at again each LOOK_AGAIN.
+                        self.free[name] = now
+                        self.held.wait(timeout=LOOK_AGAIN)
                         continue
                     queue.remove(entry)
                     part, group = entry
+                    self.free[name] = now + (0 if BUILT_BY[part] in ready else build_seconds(name, BUILT_BY[part])) + seconds.get(group, DEFAULT_SECONDS) * self.pace.get(machine, 1)
                     taken.setdefault(name, []).append(group)
                     taken_path.write_text(json.dumps(taken, indent=1))
             arch = BUILT_BY[part]
@@ -953,7 +1026,11 @@ def cmd_gate(args):
     pool_lanes = [lane for lane in POOLS[args.preset] if not lanes or lane in lanes]
     queue = [(part_of[g], g) for g in expected if g not in builds]
     seconds = estimates(WORK, expected)
-    taken, minutes, left = simulate(pool_lanes, queue, seconds)
+    pace = paces(WORK)
+    for machine, times in build_times(WORK).items():
+        BUILD_SECONDS.setdefault(machine, {}).update(times)
+    print("paces: " + ", ".join(f"{machine} {pace.get(machine, 1):.2f}" for machine in dict.fromkeys(lane.split("-")[0] for lane in pool_lanes)))
+    taken, minutes, left = simulate(pool_lanes, queue, seconds, pace)
     for lane, groups in taken.items():
         print(f"{lane} (estimated): " + "; ".join(groups))
     print(f"pool {args.preset}: about {minutes} minutes if the estimates hold" + (f"; no lane runs {left}" if left else ""))
@@ -968,7 +1045,7 @@ def cmd_gate(args):
     out = WORK / f"gate-{commit[:12]}.json"
     effector = Effector()
     gate = Gate(commit, tag, effector, out, exact)
-    gate.rerun_lane = args.rerun_lane
+    gate.rerun_lane, gate.pace = args.rerun_lane, pace
     # The lanes' reservations: those an earlier run of this gate kept are renewed, not taken again (000-KRN-0419).
     gate.leases_path = WORK / f"gate-{commit[:12]}-leases.json"
     try:
