@@ -39,11 +39,14 @@ if ! {
     echo "!!! aarch64 build failed: the failed builds are named above" >&2; exit 1
 fi
 cp "$ROOT/bootloader/target/aarch64-unknown-uefi/release/bootloader.efi" "$OUT/EFI/BOOT/BOOTAA64.EFI"
+STAGED=() # every program; the kernel keeps its symbols, which tools/nitrogen_probe reads
 for entry in "${CRATES[@]}"; do
     crate=${entry%%:*}; rest=${entry#*:}; bin=${rest%%:*}; out=${rest#*:}
     [[ "$X86_ONLY" == *" $crate "* ]] && continue
     cp "$ROOT/$crate/target/$TARGET/release/$bin" "$OUT/$out"
+    [[ "$crate" == kernel ]] || STAGED+=("$OUT/$out")
 done
+strip_symbols "$ROOT" "${STAGED[@]}"
 cp "$ROOT"/LICENSE-MIT "$ROOT"/LICENSE-APACHE "$ROOT"/THIRD_PARTY.md "$ROOT"/LICENSES/*.txt "$OUT/LICENSES/"
 cp "$ROOT"/voice/model.bin "$ROOT"/voice/commands.txt "$OUT/voice/"
 cp "$ROOT"/diag/*.msh "$OUT/diag/"

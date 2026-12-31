@@ -1,6 +1,6 @@
 # 000-KRN-0466 — Programs without symbols in the images
 
-**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
+**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -15,6 +15,19 @@ APP's request of 2026-12-30, for 000-APP-0368 and round 262's answer on the size
 - [ ] No program in either image has a `.symtab`; the loaded parts are the same byte for byte; `.mind_request` and `.mind_about` are read as before.
 - [ ] The two builds of the reproducible-build group still agree.
 - [ ] The size of each release before and after is recorded here.
+
+## Progress
+
+**Made on `claude/000-KRN-0466-programs-without-symbols`, 2026-12-30:** `strip_symbols` in `scripts/build_jobs.sh`, called by both build scripts once every program is in the volume. It uses the pinned toolchain's `rust-objcopy` and stops the build if that is missing or fails.
+
+**Tried on programs built before it** (MC-12.1), in the session's container:
+
+| Image | Programs | Before | After |
+|---|---|---|---|
+| x86-64, 2026-12-30 06:06 UTC, with APP's 33 programs built with symbols too | 155 | 60,347,744 bytes with the kernel | 51,458,400 |
+| aarch64, with the test fixtures | 162 | 61,446,488 with the kernels | 47,664,640 |
+
+In each program the entry, every program header and every loaded byte are the same, and so is every section but `.symtab`, `.strtab` and `.comment`, which are gone. `scripts/check_a53.py` finds nothing in the aarch64 ones. An image built by the scripts themselves is still to be tested.
 
 ## Related
 
