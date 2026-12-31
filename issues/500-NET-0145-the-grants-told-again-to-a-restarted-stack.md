@@ -56,10 +56,10 @@ In `svckill`'s runs of 33 stops, 6 of them `netstack`'s, the next whole connecti
 
 - [x] A program that runs over a restart of `netstack` connects again under the same grant (`svckill`).
 - [x] A grant revoked while the stack is down does not come back with it (`svckill`'s end), x86-64: seeds 5020 and 702.
-- [ ] The same on aarch64.
+- [x] The same on aarch64: `svckill`, seed 5020, 64 whole transfers and 6 broken ones, the next whole one within 4.0 s of each stop.
 - [x] `policy-set` keeps the tie, and a dropped grant leaves none (`tests/netstack_policy_host.rs`).
 - [x] A helper's grant goes back to its task, ends with it, or waits for the name (`tests/netpolicy_tie_host.rs`, `tests/netstack_policy_host.rs`).
-- [x] NET's review (`ASR/2026-12-31T1533Z-NET-0145-reviewed-a-helpers-grant.md`): accepted, with the helper's grant changed as it asked.
+- [x] NET's review (`ASR/2026-12-31T1533Z-NET-0145-reviewed-a-helpers-grant.md`): accepted, with the helper's grant changed as it asked; the new form accepted too (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`).
 - [ ] The gate's groups with `svckill`, `net` and `tls`.
 
 ## Related

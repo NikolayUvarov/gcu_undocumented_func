@@ -37,7 +37,7 @@ At the end the suite looks at five things:
 - [x] The boot disk's driver is stopped in the middle of its work on every kind of disk the tests can start from, on x86-64 and aarch64.
 - [x] The program meets no error and no byte that is not its own; the volume is clean and every file whole on the host.
 - [x] A stopped driver's memory comes back.
-- [ ] The mend in `vfs_server` (000-KRN-0486) is reviewed by KRN.
+- [x] The mend in `vfs_server` (000-KRN-0486) is reviewed by KRN: accepted, 2026-12-31.
 - [ ] The suite passes in the gate's groups "x86: files and block writes" and "aarch64: files and the block store".
 
 ## Not covered

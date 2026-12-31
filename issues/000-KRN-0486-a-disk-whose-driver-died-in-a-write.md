@@ -1,6 +1,6 @@
 # 000-KRN-0486 — A disk whose driver died in the middle of a write is not taken for another one
 
-**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** in review (2026-12-31) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
+**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** accepted (2026-12-31), waits for the landing round · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
 
 ## Problem
 
@@ -34,7 +34,7 @@ A medium that really was changed while its driver was away is still closed: the 
 
 - [x] `tests/vfs_cache_host.rs`, seven new cases. Three of them fail without the change: the driver killed in the middle of a run over cached sectors; a run that failed halfway; a long run whose first request failed. Four hold what was right before: a changed copy under a failed run, a changed copy under a run whose driver was killed, a driver killed while changed lines are written, and a medium that really was changed.
 - [x] QEMU: `drvkill` on every kind of disk that the tests start from, x86-64 and aarch64 (500-ASR-0004).
-- [ ] KRN's review.
+- [x] KRN's review (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`): accepted.
 - [ ] The gate's groups with `drvkill`.
 
 ## Related
