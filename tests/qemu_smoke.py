@@ -31129,10 +31129,14 @@ def slow_radio_check(args):
                 time.sleep(1)
             else:
                 raise AssertionError(("the radio never answered", radio))
-            require(vm.service_logs("wlan", "[WLAN] RADIO "), "[WLAN] RADIO 02:00:00:57:4C:01")
+            station = until("wlan", r"\[WLAN\] RADIO ", 30)
+            require(station, "[WLAN] RADIO 02:00:00:57:4C:01")
             # 550-NET-0035 stage B: once the radio answers, the station's first scan listens for the country, and a join
-            # meanwhile is refused as busy; so the check waits for the country the access point announces.
-            require(vm.service_logs("wlan", "[WLAN] COUNTRY "), "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
+            # meanwhile is refused as busy; so the check waits for the country the access point announces. `logs` drains the
+            # log, so on a slow host the country may have come with the radio's line.
+            if "[WLAN] COUNTRY " not in station:
+                station += until("wlan", r"\[WLAN\] COUNTRY ", 60)
+            require(station, "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
             # Where the station's last scan missed the network, the join scans by itself, up to three times 3 s apart,
             # then joins (550-APP-0098, 550-APP-0251): the last scan it made heard the network.
             join = "wifi join MIND-TEST --passphrase-file data/wifijoin.txt"
