@@ -31,4 +31,6 @@ The device: USB 2.0, class FF/01/01, 64 bytes on endpoint 0, release 0x0156, one
 - **Read Local Version Information:** HCI 6 revision 0x171E, LMP 6 subversion 0x229C, manufacturer 0x000F: Bluetooth 4.0, Broadcom.
 - **Local name:** `Apple Bluetooth Device`. Read BD_ADDR gives an address of its own.
 - **Broadcom's build number** in the subversion is 001.002.156, build 1822 in the ROM. No firmware (PatchRAM) was loaded, and it answers without one. Which chip it is `bt_hci` does not know.
-- **Not shown:** whether the radio hears or sends. No scan was made.
+- **The radio hears** without firmware: with a bench build of `bt_hci` that listens (release 202612310233, 2026-12-31, 02:42 UTC, log SHA-256 165807df…), one round of 20 s heard 4 Bluetooth LE devices at −83 to −99 dBm and one BR/EDR device at −89 dBm. The inquiry ended after 10.3 s with status 00.
+- **What the controller says it can do:** Secure Simple Pairing and LE; buffers for 6 BR/EDR packets of 1021 bytes and 15 LE packets of 27 bytes.
+- **Not shown:** a connection or a pairing. The Mac's Wi-Fi was joined during the round, but its traffic was not measured.
