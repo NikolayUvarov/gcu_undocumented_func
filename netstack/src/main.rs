@@ -79,15 +79,20 @@ static OFFLOAD: AtomicBool = AtomicBool::new(false);
 
 // The same whole-ms clock as Turn charges, including a failed or late card call.
 static IPC_MS: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
+// The longest of them since the last minute's line.
+static LONGEST_MS: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
 
 #[derive(Clone, Copy)]
 struct CardDeadline { index: usize, deadline: Deadline }
 impl CardDeadline {
-    fn remaining(self, now: u64) -> Option<u32> { self.deadline.remaining(now) }
+    // No call is begun with less time than a card may take to answer: one given up on is a frame lost, and TCP is silent for a second after it.
+    fn remaining(self, now: u64) -> Option<u32> { self.deadline.remaining(now).filter(|left| *left >= turn::CALL_MS) }
     fn call<T>(self, f: impl FnOnce() -> mind::sys::Result<T>) -> mind::sys::Result<T> {
         let start = now_ms();
         let value = self.deadline.call(f);
-        IPC_MS[self.index].fetch_add(now_ms().saturating_sub(start), Ordering::Relaxed);
+        let took = now_ms().saturating_sub(start);
+        IPC_MS[self.index].fetch_add(took, Ordering::Relaxed);
+        LONGEST_MS[self.index].fetch_max(took, Ordering::Relaxed);
         value
     }
 }
@@ -215,7 +220,7 @@ impl Card {
         if !self.wake.due(now.saturating_sub(self.kicked), shared.ring.sending(), shared.answered && !self.silent) { return; }
         self.kicked = now;
         let left = self.deadline.remaining(now);
-        match self.deadline.call(|| net::kick(self.endpoint)) {
+        match left.ok_or(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)).and_then(|_| self.deadline.call(|| net::kick(self.endpoint))) {
             Ok(Ok(())) if !shared.answered => { shared.answered = true; self.silent = false; mind::println!("[NETSTACK] CARD {}: THE DRIVER HAS OUR RING (A LATE ANSWER)", self.index); }
             Ok(Ok(())) => self.silent = false,
             Ok(Err(_)) => { self.silent = false; mind::println!("[NETSTACK] CARD {}: DRIVER WITHOUT OUR RING, ATTACHING AGAIN", self.index); self.attach(); }
@@ -1029,6 +1034,8 @@ impl Stack {
                                card, minute, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
             }
             // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
+            let longest = LONGEST_MS[card].swap(0, Ordering::Relaxed);
+            if longest >= turn::CALL_MS as u64 / 2 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: A CALL TO ITS DRIVER TOOK {} MS (NONE IS BEGUN WITH LESS THAN {} MS LEFT)", card, longest, turn::CALL_MS); }
             if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
