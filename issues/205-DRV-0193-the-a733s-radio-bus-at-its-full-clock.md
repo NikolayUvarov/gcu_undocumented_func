@@ -29,16 +29,18 @@ SDR104 with tuning is not part of this. It needs the 1.8 V signalling of the hos
 
 ## What it brought
 
-The gateway pinged with 1400 bytes over 5 GHz, one after another, on one board and one evening. 205-DRV-0192 is in every row, 205-NET-0146 in the last three.
+The gateway pinged with 1400 bytes, over 5 GHz but for RI8, one after another, on one board and one evening. 205-DRV-0192 is in every row, 205-NET-0146 in the last three.
 
-| Image | Bus | 5 GHz, mean of each round | Bytes to a running firmware |
+| Image | Bus | Mean of each round | Bytes to a running firmware |
 |---|---|---|---|
 | RI1 | 6 MHz | 13.8 to 16.3 ms | not noted |
 | RI4 (a prototype of 205-NET-0146) | 6 MHz | 6.5, 6.5, 6.6 ms | not noted |
-| RI8 | 25 MHz | 9.2, 11.3, 9.6 ms | 1652 ms |
+| RI8 | 25 MHz | 9.2, 11.3, 9.6 ms, **over 2.4 GHz** | 1652 ms |
 | RI10 | 50 MHz | 5.6, 5.3, 7.7 ms | 1336 ms |
 
-The air differs from run to run: RI8, on a faster bus than RI4, was slower than it. So these means show that nothing got worse, and they do not say how much of an answer the bus is. The quickest of 50 pings depends far less on the air. Its median over the rounds the logs show was 4.0 ms at 6 MHz (RI4), 3.2 at 25 MHz (RI8) and 2.8 at 50 MHz (RI10); RI4 had the prototype of 205-NET-0146 and the other two its first form.
+RI8 joined the same network at 2.4 GHz (channel 8): `wlan` takes the access point it hears better, and in that boot it was that one. This table gave its rounds as 5 GHz until 2026-12-31 20:50 UTC, when the channels of all runs were read from their logs; the others' were right. So 25 MHz was not measured at 5 GHz.
+
+The air differs from round to round, so these means show that nothing got worse, and they do not say how much of an answer the bus is. The quickest of 50 pings depends far less on the air. Its median over the rounds the logs show was 4.0 ms at 6 MHz (RI4) and 2.8 at 50 MHz (RI10), both at 5 GHz; RI4 had the prototype of 205-NET-0146 and RI10 its first form.
 
 What can be said of the bus alone is the driver's own time for handing a frame of 1400 bytes to the chip: 0.63 ms at 6 MHz and 0.20 ms at 25 MHz (RI4 and RI6). It was not measured at 50 MHz.
 
