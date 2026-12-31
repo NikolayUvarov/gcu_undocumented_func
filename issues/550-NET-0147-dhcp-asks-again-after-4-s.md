@@ -25,7 +25,7 @@ At 5 GHz the first one was answered in 4 joins of 4. A person sees it as "joined
 
 ## Acceptance criteria
 
-- [ ] QEMU x86-64: the DISCOVER comes again 4 s after the first one, and the card has its lease (`slowradio`).
+- [x] QEMU x86-64: the DISCOVER comes again 4 s after the first one, and the card has its lease (`slowradio`, 2026-12-31: again after 4002 ms, with its lease).
 - [ ] The gate's group "x86: network, TLS and Effector".
 
 ## Related
