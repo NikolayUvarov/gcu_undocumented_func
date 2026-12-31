@@ -34435,7 +34435,7 @@ def proxied_tools_check(args, disk):
         vm.send(f"telnet --raw mind.test {closed}\n")
         vm.logged(f"[TELNET] mind.test:{closed} NOT CONNECTED: THE PROXY REFUSED IT: HTTP/1.1 403", since, timeout=60)
         telnet_ended(vm)
-        require(vm.command("ssh un@mind.test true", timeout=60), "SSH: mind.test:22: THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT")
+        require(vm.command("ssh un@mind.test true", timeout=60), "SSH: un@mind.test:22: THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT")
         proxied = vm.command("dmesg -s unred", raw=True)
         for target in (f"mind.test:{page}", f"10.0.2.2:{page}", f"mind.test:{talk}"):
             require(proxied, target)

@@ -166,7 +166,7 @@ On the caller's existing loader-bound `SLOT_SECRETS` client (already isolated pe
 
 ## SSH through the proxy in the proxy-only mode (from `APP`, 2026-12-31)
 
-**For:** [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md) · **Priority:** P3
+**For:** [104000-APP-0183](../issues-done/104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.done) · **Priority:** P3
 
 In the proxy-only mode `sshc` reaches nothing past this machine: the SSH service connects over the flow lent to it, and that flow reaches the proxy alone. `sshc` says so and names the line.
 

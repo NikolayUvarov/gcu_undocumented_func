@@ -301,7 +301,7 @@ Numbered on 2026-12-12 as [205-APP-0182](../issues-done/205-APP-0182-a-script-wa
 
 ## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
 
-Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md). Kept as a heading because messages link to it.
+Numbered on 2026-12-12 as [104000-APP-0183](../issues-done/104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.done). Kept as a heading because messages link to it.
 
 ## Light where a beam reaches the sand (MOB, 2026-12-12)
 
@@ -585,7 +585,7 @@ Preserve the camera cutout and compositor marks. No shutdown authority in wm.
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-Taken on 2026-12-31 as step 2 of [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md).
+Taken on 2026-12-31 as step 2 of [104000-APP-0183](../issues-done/104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.done).
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
