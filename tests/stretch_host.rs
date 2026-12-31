@@ -97,6 +97,15 @@ fn the_speed_may_change_and_the_place_too() {
 }
 
 #[test]
+fn what_is_opposite_in_the_channels_keeps_its_pitch() {
+    let samples: Vec<i16> = tone(440.0, 3 * RATE).chunks_exact(2).flat_map(|f| [f[0], -f[0]]).collect();
+    for percent in [50, 75, 150, 200] {
+        let got = hz(&left(&run(&mut Stretch::new(RATE as u32, percent), &samples, 1024)));
+        assert!((got / 440.0 - 1.0).abs() < 0.003, "{percent} %: {got:.2} Hz");
+    }
+}
+
+#[test]
 fn the_speeds_a_key_goes_through() {
     let walk = |faster: bool| { let mut percent = 100; (0..5).map(|_| { percent = stretch::step(percent, faster); stretch::times(percent) }).collect::<Vec<_>>().join(" ") };
     assert_eq!((stretch::times(100), walk(true), walk(false)), ("1".into(), "1.25 1.5 1.75 2 2".into(), "0.75 0.5 0.5 0.5 0.5".into()));
