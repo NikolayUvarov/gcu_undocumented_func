@@ -14,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:vfs";
-pub const VERSION: (u8, u8, u8) = (2, 6, 0);
+pub const VERSION: (u8, u8, u8) = (2, 7, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `conflict` (2.6, 311-KRN-0189): another writer published the file first, so the caller reads
@@ -321,6 +321,18 @@ pub fn adopt(endpoint: Endpoint, scope: u16, task: u64) -> Result<core::result::
     Ok(Ok(()))
 }
 
+/// Writes the system log's last lines and what is cached for every volume, then takes no more changes: each is refused
+/// (read-only) until the service starts again, so a client still writing cannot leave a volume half changed. An error
+/// is the first volume that could not be written; no change is taken then either. Only `init` may ask, before it stops
+/// this service, others are refused (denied) (2.7, 100005-KRN-0459).
+pub fn settle(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [19 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 16394;
 
@@ -345,6 +357,7 @@ pub enum Request<'a> {
     Format { handle: u32, label: Text<11> },
     Fill { file: u32, offset: u64, target: usize },
     Adopt { scope: u16, task: u64 },
+    Settle,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -489,6 +502,10 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             wire::body(request, cap, [0xffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
             Ok((Request::Adopt { scope: wire::field(&words, 0, 16, 16) as u16, task: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
         }
+        19 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Settle, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -563,6 +580,10 @@ pub fn reply_fill(call: Call, value: core::result::Result<u64, Error>) -> Result
     wire::finish(call, [0, ((value) as usize) << 0])
 }
 pub fn reply_adopt(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_settle(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
 }

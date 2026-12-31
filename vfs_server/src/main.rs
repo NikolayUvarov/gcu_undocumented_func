@@ -58,6 +58,7 @@ const FILL_WINDOW: usize = 64 << 20; // `fill` maps the lent object this much at
 const SCOPE_UNUSED_MS: u64 = 60_000; // a scope nobody took up ends after a minute
 // Badges of scoped clients start here (below: applications 0, the user 1).
 const SCOPE_BADGE_FIRST: u16 = 0x100;
+const INIT_PID: u64 = 1; // the kernel's first task: the kernel names the sender of a request
 // The label of the boot disk's log partition, which every computer can read and write (211-PRT-0006).
 const LOG_LABEL: &str = "MIND LOG";
 // A data partition or disk for large signed application packages off the 504 MiB FAT16 boot volume (264-UPD-0058).
@@ -100,6 +101,23 @@ impl Server {
         // A drive that is gone is not asked every SAVE_MS: requests would wait behind each try (211-KRN-0050).
         journal.due = now_ms + if journal.failing { journal::RETRY_MS } else { journal::SAVE_MS };
         if let Some(node) = saved { self.refresh(index, node); }
+    }
+
+    // A volume held in the middle of a change says why, once (100005-KRN-0465).
+    fn tell_doubts(&mut self) {
+        for m in self.volumes.iter_mut() {
+            let Some((sector, what)) = m.volume.take_doubt() else { continue };
+            mind::println!("[VFS] FAT{} AT LBA {}: FAT SECTOR {} READ WRONG: {}. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START", m.volume.bits(), m.volume.start(), sector, what);
+        }
+    }
+
+    // The log saved, every volume written and closed to changes; the log's file is not written after it either.
+    fn settle(&mut self) -> Result<(), Error> {
+        self.save_journal(true);
+        self.journal = None;
+        let mut result = Ok(());
+        for v in self.volumes.iter_mut() { if let Err(e) = v.volume.settle() { result = result.and(Err(error(e))); } }
+        result
     }
 
     fn get(&self, id: u32, sender: u64, badge: u16) -> Result<&Handle, Error> {
@@ -431,6 +449,10 @@ impl Server {
                 };
                 vfs::reply_adopt(call, result)
             }
+            Request::Settle => {
+                let result = if sender == INIT_PID { self.settle() } else { Err(Error::Denied) };
+                vfs::reply_settle(call, result)
+            }
             Request::Fill { file, offset, target } => {
                 // The lent object is mapped a window at a time (a child capability of each part), so vfs_server never
                 // holds more of it than one window and the bytes stay the client's (262-KRN-0162).
@@ -497,7 +519,9 @@ fn checked_if_dirty(volume: &mut Volume<Shared>) {
     if !volume.left_dirty() { return; }
     let (bits, start) = (volume.bits(), volume.start());
     mind::println!("[VFS] FAT{} AT LBA {} WAS LEFT DIRTY: CHECKING", bits, start);
-    match volume.check_at_mount() {
+    let report = volume.check_at_mount();
+    if let Ok(Some((kept, gone))) = report.as_ref().map(|r| r.renamed.as_ref()) { mind::println!("[VFS] LBA {}: A RENAME CUT SHORT, ONE FILE UNDER TWO NAMES: {} KEPT, {} DROPPED", start, kept, gone); }
+    match report {
         Ok(r) => mind::println!("[VFS] CHECK OF LBA {}: {} FILES, {} DIRECTORIES, {} LOST CLUSTERS, {} CROSS-LINKED, {} BAD CHAINS, {} BAD ENTRIES, {} SIZES{}{}",
                                 start, r.files, r.directories, r.lost, r.cross_linked, r.bad_chains, r.bad_entries, r.sizes, if r.first.is_empty() { "" } else { "; FIRST: " }, r.first),
         Err(e) => mind::println!("[VFS] CHECK OF LBA {}: NOT FINISHED ({:?})", start, e),
@@ -705,6 +729,7 @@ fn main(info: &'static BootInfo) {
             None => Endpoint::SERVICE.recv(RECEIVED),
         };
         server.save_journal(false);
+        server.tell_doubts();
         let Ok(request) = request else { continue };
         let _ = if request.badge == BADGE_INSTALL {
             match inst::decode(&request, RECEIVED) {
@@ -717,5 +742,6 @@ fn main(info: &'static BootInfo) {
                 Err(reason) => if request.is_call { wire::reject(reason) } else { Ok(()) },
             }
         };
+        server.tell_doubts();
     }
 }

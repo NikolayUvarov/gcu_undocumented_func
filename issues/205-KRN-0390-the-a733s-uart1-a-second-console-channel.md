@@ -33,4 +33,4 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 
 ## Related
 
-[100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+[100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

@@ -32,7 +32,7 @@ The log (`logs/r184b/i9-11` on i9) tells which: whether `CLOCK` reported a secon
 
 ## Related
 
-- [000-KRN-0100](../issues-done/000-KRN-0100-the-tsc-measured-again.done) (the measure again on the PM timer), [000-KRN-0293](000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.md) (the other group that failed on i9 in the same gate).
+- [000-KRN-0100](../issues-done/000-KRN-0100-the-tsc-measured-again.done) (the measure again on the PM timer), [000-KRN-0293](../issues-done/000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.done) (the other group that failed on i9 in the same gate).
 
 ## Ten runs on i9 (2026-11-29)
 

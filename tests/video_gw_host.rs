@@ -185,3 +185,63 @@ fn the_settling_learns_from_a_late_probe() {
     assert!(!s.opened(3), "a prompt probe keeps it");
     assert_eq!(s.ms, 400);
 }
+
+#[test]
+fn a_stream_is_followed_by_three_programs_at_most_and_never_by_its_owner() {
+    let (a, b, c) = (Key::Camera(0x0101), Key::Pattern(0), Key::Pattern(1));
+    let held = [(a, vec![7]), (b, vec![8, 20, 21])];
+    assert_eq!(follow(&held, 9, Some(a)), Ok(()));
+    assert_eq!(follow(&held, 9, Some(b)), Ok(()), "the third of three");
+    assert_eq!(follow(&held, 7, Some(a)), Err(Unfollowed::Own));
+    assert_eq!(follow(&held, 7, Some(b)), Ok(()), "an owner may leave its stream to follow another");
+    assert_eq!(follow(&held, 9, Some(c)), Err(Unfollowed::NotOpen), "nobody streams it");
+    assert_eq!(follow(&held, 9, None), Err(Unfollowed::NotFound));
+    let full = [(b, vec![8, 20, 21, 22])];
+    assert_eq!(follow(&full, 9, Some(b)), Err(Unfollowed::Full));
+    assert_eq!(follow(&full, 21, Some(b)), Ok(()), "a follower takes its own place again");
+}
+
+// One stream and its readers as main.rs moves them: a read gets the unseen frame, else makes the next one.
+struct Shared { made: Option<u32>, torn: bool, seen: Vec<u32>, produced: u32 }
+
+impl Shared {
+    fn read(&mut self, r: usize, due: u32) -> u32 {
+        if !at_once(self.made, self.seen[r], self.torn) {
+            self.made = Some(number(due, self.made.unwrap_or(0)));
+            (self.torn, self.produced) = (false, self.produced + 1);
+        }
+        self.seen[r] = self.made.unwrap();
+        self.seen[r]
+    }
+}
+
+#[test]
+fn readers_of_one_stream_get_the_same_frames_and_none_twice() {
+    let mut s = Shared { made: None, torn: false, seen: vec![0, 0], produced: 0 };
+    for n in 1..=20 {
+        // Whoever asks first makes the frame, the other has it at once.
+        let order = if n % 3 == 0 { [1, 0] } else { [0, 1] };
+        for r in order { assert_eq!(s.read(r, n), n); }
+    }
+    assert_eq!(s.produced, 20, "a frame is made once for both");
+    // The owner stalls: the follower goes on, and the owner then has the newest, not the ones it was late for.
+    for n in 21..=30 { assert_eq!(s.read(1, n), n); }
+    assert_eq!(s.read(0, 31), 30);
+    assert_eq!(s.produced, 30);
+}
+
+#[test]
+fn a_new_follower_has_the_last_picture_at_once_unless_a_dropped_frame_tore_it() {
+    assert!(at_once(Some(5), 0, false));
+    assert!(!at_once(Some(5), 5, false), "seen already");
+    assert!(!at_once(None, 0, false), "nothing made yet");
+    assert!(!at_once(Some(5), 0, true), "a dropped frame's rows are in the pixels");
+}
+
+#[test]
+fn numbers_only_grow_when_two_reads_were_promised_the_same_frame() {
+    assert_eq!(number(6, 5), 6);
+    assert_eq!(number(9, 5), 9, "frames nobody was there for are passed over");
+    assert_eq!(number(6, 6), 7, "another reader's read made 6 while this one waited");
+    assert_eq!(number(6, 8), 9);
+}

@@ -39,7 +39,7 @@ pub mod mind {
 #[path = "../netstack/src/policy.rs"]
 mod policy;
 
-use mind::idl::socket::{Error, Protocol, Rule};
+use mind::idl::socket::{Error, Protocol, Proxy, Rule};
 use policy::Policy;
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> u32 { u32::from_be_bytes([a, b, c, d]) }
@@ -75,6 +75,21 @@ fn browse_grant_resolves_only_at_configured_resolver_and_refuses_raw_udp_and_pri
     // A grant without `browse` or `dns` cannot resolve.
     p.set(8, &[Rule { address: ip(93, 184, 216, 34), port: 443, protocol: Protocol::Tcp }], 600, 1_000_000, 1000).unwrap();
     assert_eq!(p.allows_resolve(8, 0, 0, resolver, 1500), Err(Error::Denied));
+}
+
+// 104000-NET-0123: `tls` asks on a flow lent to it, so a grant bound to its task still says where its proxy is; another
+// task's own use of it stays refused. A grant without a proxy, or one that ended, has none.
+#[test]
+fn a_grant_says_where_its_proxy_is_on_a_lent_flow_too() {
+    let mut p = Policy::default();
+    let way = Proxy { address: ip(127, 0, 0, 1), port: 3128 };
+    p.set(5, &[Rule { address: way.address, port: way.port, protocol: Protocol::Tcp }], 600, 1_000_000, 0).unwrap();
+    assert!(!p.has_proxy(5, 0) && p.proxy(5, 0) == Ok(Proxy::default()));
+    p.set_proxy(5, way).unwrap();
+    p.bind(5, 77).unwrap();
+    assert_eq!(p.check_caller(5, 12, false, 0).and_then(|()| p.proxy(5, 0)), Ok(way));
+    assert_eq!(p.check_caller(5, 12, true, 0), Err(Error::Denied));
+    assert!(p.has_proxy(5, 0) && !p.has_proxy(5, 601_000) && !p.has_proxy(6, 0));
 }
 
 #[test]
@@ -140,4 +155,25 @@ fn package_helper_program_binding_refuses_hub_and_siblings_without_poisoning_lat
     assert_eq!(p.check_caller_with(9, 72, true, 20, lookup), Err(Error::Denied));
     assert_eq!(p.admit(9, 70, 20, lookup), Err(Error::Denied));
     assert_eq!(p.admit(9, 72, 20, lookup), Err(Error::Denied));
+}
+
+#[test]
+fn a_connection_moved_off_the_default_card_is_said_to_its_owner() {
+    // 550-NET-0127: card 0 wired on 10.0.2.0/24, card 2 the Wi-Fi station on 192.168.1.0/24, a server elsewhere.
+    let ip = |a: u8, b: u8, c: u8, d: u8| u32::from_be_bytes([a, b, c, d]);
+    let networks = [(0u8, ip(10, 0, 2, 15), 24u8), (2, ip(192, 168, 1, 7), 24)];
+    let moved = |card: u8, remote: u32, default: Option<u8>| network_impl::moved(card, remote, default, networks.iter().copied());
+    let server = ip(203, 0, 113, 5);
+    assert!(!moved(0, server, Some(0)), "on the default card");
+    assert!(moved(0, server, Some(2)), "the default went to Wi-Fi");
+    assert!(!moved(2, server, Some(2)), "made again, it is on the default card");
+    // A peer on the card's own network stays there whichever card is the default: connecting anew would change nothing.
+    assert!(!moved(0, ip(10, 0, 2, 2), Some(2)));
+    assert!(moved(0, ip(192, 168, 1, 9), Some(2)), "a peer on the other card's network");
+    // No default card: nowhere to go. Loopback is no card's.
+    assert!(!moved(0, server, None));
+    assert!(!moved(3, ip(127, 0, 0, 1), Some(0)));
+    // A card with no address, or a prefix out of range, holds nobody.
+    assert!(network_impl::moved(0, server, Some(2), [(0u8, server, 0u8), (0, server, 33)].into_iter()));
+    assert!(!network_impl::moved(0, server, Some(2), [(0u8, server, 32u8)].into_iter()));
 }

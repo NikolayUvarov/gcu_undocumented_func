@@ -1,0 +1,737 @@
+//! A document as sheets of paper on a desk (258-APP-0344): the pages its PDF file has, seen at a size, with the cursor, what is
+//! selected and the pictures; which of them are seen, moves along their lines, and what is at a point. A page is made when it
+//! is asked for; the pages before a far place are made later, while nothing else is to be done. No system calls: tested on
+//! the host by tests/write_desk_host.rs.
+pub mod drawing;
+pub mod leaves;
+pub mod pictures;
+pub mod ruler;
+pub mod spots;
+
+use crate::comments::{self, Extent};
+use crate::doc::*;
+use crate::editing::{Editor, Place};
+use crate::ends;
+use crate::pages::flow::unseen;
+use crate::pages::margins::Rooms;
+use crate::pages::{Known, Setting, Sheet, POINT};
+use crate::spelling::Spelling;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::Range;
+use drawing::{Easel, Paper};
+use leaves::Run;
+use mind::faces::{Dots, Fonts, PIXEL};
+use pictures::{Load, Shelf};
+use spots::{Caret, Leaf, Part, Spot};
+
+/// The dots between two sheets, and how wide a picture's handles are.
+pub const GAP: i32 = 12;
+pub const HANDLE: i32 = 8;
+/// So many pages are made at once to get to a place. For one farther away pages are begun a little before it, and what
+/// number they have is known later.
+const AHEAD: usize = 30;
+/// So many characters before a place pages are begun there.
+const BEFORE: usize = 12_000;
+/// The pages looked through for the next line.
+const LONG: usize = 40;
+
+/// How large the sheets are seen, in hundredths: at 100 an inch is 96 dots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zoom { /** The text is as wide as the screen, but no larger than at 100. */ Text, /** The sheet is as wide as the screen. */ Wide, /** All of a sheet is seen. */ Whole, Of(u16) }
+pub const LEAST: u16 = 25;
+pub const MOST: u16 = 400;
+const ZOOMS: [u16; 13] = [25, 50, 60, 75, 90, 100, 110, 125, 150, 200, 250, 300, 400];
+
+/// Lengths of a page as dots, and the other way round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scale(pub u16);
+impl Scale {
+    // A point is 4/3 dots at 100.
+    const DOT: i64 = 75 * POINT as i64;
+    pub fn px(self, n: i32) -> i32 { (n as i64 * self.0 as i64 + Self::DOT / 2).div_euclid(Self::DOT) as i32 }
+    /// In parts of a dot.
+    pub fn fine(self, n: i32) -> i32 { (n as i64 * self.0 as i64 * PIXEL as i64 / Self::DOT) as i32 }
+    pub fn back(self, px: i32) -> i32 { (px as i64 * Self::DOT / self.0 as i64) as i32 }
+}
+
+/// A picture that is selected, with the box it is in on its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chosen { pub thing: Id, pub place: Place, page: usize, pub frame: [i32; 4] }
+
+pub struct Desk {
+    pub zoom: Zoom,
+    pub(crate) scale: Scale,
+    size: (i32, i32),
+    pub(crate) sheet: Sheet,
+    styles: crate::styles::Styles,
+    known: Known,
+    version: u64,
+    // How often the pages of headings became others.
+    leaded: u32,
+    pub(crate) main: Run,
+    // Pages begun before a place that the others have not come to yet; they are the ones seen.
+    pub(crate) near: Option<Run>,
+    // The page at the top, and how many of its dots are above the screen; less than none in the gap before it.
+    pub(crate) top: (usize, i32),
+    // How far a sheet wider than the screen is moved to the left; none: its text is in the middle.
+    aside: Option<i32>,
+    /// The screen goes where the cursor is; the wheel leaves it.
+    pub follow: bool,
+    // The place across the page that moves up and down keep to, while the cursor is where the last one left it.
+    wished: Option<(Place, i32)>,
+    // The page the cursor was on last, and the first place of the text there: of all pages that have a head it is seen on this one.
+    ended: (usize, Place),
+    pub(crate) fonts: Fonts,
+    pub shelf: Shelf,
+    /// A picture is being made larger or smaller: how wide it would be.
+    pub sizing: Option<i32>,
+    /// Something is moved across the page.
+    pub guide: Option<ruler::Guide>,
+    // What was drawn last.
+    drawn: Option<Drawn>,
+}
+
+// All that makes one picture of a desk another one than the last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Drawn { version: u64, leaded: u32, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, guide: Option<ruler::Guide>, numbered: bool, total: Option<usize>, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
+
+/// What the comments show on the pages: where they are and whether it is the one at the cursor, and how far down the line to its
+/// card is.
+#[derive(Default)]
+pub struct Talks { pub tints: Vec<(Id, Extent, bool)>, pub thread: Option<(usize, u32)> }
+
+/// A line of a page, whatever page it comes to: by its first place, or that of a list of contents by the list's title, the heading and which
+/// of its lines it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held { Place(Place), Listed(usize, usize, usize) }
+
+/// A page on the screen: which one, and where its sheet's upper left corner is.
+pub(crate) struct Seen { pub(crate) nth: usize, pub(crate) x: i32, pub(crate) y: i32, pub(crate) leaf: Rc<Leaf> }
+
+impl Desk {
+    pub fn new(editor: &Editor, load: Load, dir: String) -> Self {
+        let document = &editor.document;
+        let mut known = Known::new(document);
+        let shelf = Shelf::new(load, dir);
+        let sheet = Sheet::of(&document.paper);
+        let mut fonts = Fonts::new();
+        let main = { let size = shelf.sizes(document); let set = Setting::of(document, sheet, &size, known.clone()).roomed(&mut fonts); known.rooms = set.rooms; Run::new(&set, 0) };
+        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, styles: document.styles, known, version: editor.version, leaded: 0, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, ended: (0, Place::default()), fonts, shelf, sizing: None, guide: None, drawn: None }
+    }
+
+    // The document as it is set, for as long as `make` needs it.
+    pub(crate) fn with<R>(&mut self, document: &Document, make: impl FnOnce(&mut Self, &Setting) -> R) -> R {
+        let size = self.shelf.sizes(document);
+        let set = Setting::of(document, self.sheet, &size, self.known.clone());
+        let made = make(self, &set);
+        // All pages are made: where the headings are is known, and lines that say it are set again. No line gets another place by that.
+        if let Some(leads) = self.main.leads.take().filter(|leads| *leads != self.known.leads) {
+            self.known.leads = leads;
+            self.leaded = self.leaded.wrapping_add(1);
+            for run in core::iter::once(&mut self.main).chain(&mut self.near) { run.redressed(); }
+        }
+        made
+    }
+    // The same once the changes since are known.
+    fn on<R>(&mut self, editor: &Editor, make: impl FnOnce(&mut Self, &Setting) -> R) -> R { self.with_changes(editor); self.with(&editor.document, make) }
+    fn run(&mut self) -> &mut Run { self.near.as_mut().unwrap_or(&mut self.main) }
+    pub(crate) fn leaf(&mut self, nth: usize, set: &Setting) -> Option<Rc<Leaf>> { self.near.as_mut().unwrap_or(&mut self.main).leaf(nth, set, &mut self.fonts) }
+
+    // --- What is seen ---
+
+    /// The screen is of this size, and the document may be another one.
+    pub fn fit(&mut self, editor: &Editor, (width, height): (usize, usize)) {
+        let size = (width.max(1) as i32, height.max(1) as i32);
+        let scale = Scale(match self.zoom {
+            Zoom::Of(of) => of.clamp(LEAST, MOST),
+            Zoom::Text => self.fitting(size.0 - 2 * GAP, self.sheet.wide()).min(100),
+            Zoom::Wide => self.fitting(size.0 - 2 * GAP, self.sheet.width),
+            Zoom::Whole => self.fitting(size.0 - 2 * GAP, self.sheet.width).min(self.fitting(size.1 - 2 * GAP, self.sheet.height)),
+        });
+        if scale != self.scale { (self.top.1, self.aside) = (if self.top.1 < 0 { self.top.1 } else { scale.px(self.scale.back(self.top.1)) }, None); self.scale = scale; }
+        self.size = size;
+        self.on(editor, |desk, set| {
+            if desk.follow { desk.show(set, editor.cursor()); }
+            desk.settles(set);
+        });
+    }
+    // The hundredths at which a length takes so many dots.
+    fn fitting(&self, dots: i32, of: i32) -> u16 { (dots as i64 * Scale::DOT / of.max(1) as i64).clamp(LEAST as i64, MOST as i64) as u16 }
+    /// The number of an item.
+    pub fn item(&self, item: Id) -> Option<u32> { self.known.numbers.of(item) }
+    pub fn percent(&self) -> u16 { self.scale.0 }
+    /// The next size up or down.
+    pub fn zoomed(&mut self, larger: bool) {
+        let now = self.scale.0;
+        let next = if larger { ZOOMS.into_iter().find(|&of| of > now) } else { ZOOMS.into_iter().rev().find(|&of| of < now) };
+        self.zoom = Zoom::Of(next.unwrap_or(now));
+    }
+
+    // The pages before a change stay.
+    fn with_changes(&mut self, editor: &Editor) {
+        if self.version == editor.version { return; }
+        let document = &editor.document;
+        let known = self.known.again(document);
+        let changed = editor.changed_since(self.version).unwrap_or(0..document.paragraphs.len());
+        let mut first = changed.start;
+        self.version = editor.version;
+        // A list whose numbers have more figures now is set anew from its beginning.
+        let wider = self.known.numbers.otherwise(&known.numbers);
+        if !wider.is_empty() { first = document.paragraphs[..first].iter().position(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if wider.contains(&item.list)))).unwrap_or(first); }
+        // So is the text from the first heading on that has another number.
+        if let Some(head) = self.known.numbers.apart(&known.numbers) { first = first.min(head); }
+        // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
+        let lists = if !known.contents.any() { None } else if !self.known.contents.any() { Some(0) } else { known.contents.places.first().copied().filter(|_| !known.contents.same(&self.known.contents)) };
+        let listed = lists.filter(|&list| list < first);
+        let held = if listed.is_some() && self.near.is_none() { self.shows_still(first) } else { None };
+        let old = core::mem::replace(&mut self.known, known);
+        let notes = self.known.notes.clone();
+        // The notes that are another one now, and those that name them.
+        let moved = notes.iter().any(|(id, new)| old.notes.get(id).is_some_and(|old| old.1 != new.1));
+        let mut others: BTreeSet<Id> = old.notes.keys().chain(notes.keys()).copied().filter(|id| match (old.notes.get(id), notes.get(id)) { (Some(old), Some(new)) => old.0 != new.0 || new.1.is_empty() != old.1.is_empty() || !new.1.is_empty() && new.1.start <= changed.end && changed.start <= new.1.end, _ => true }).collect();
+        while !others.is_empty() {
+            let named = |range: &Range<usize>| document.paragraphs[range.clone()].iter().flat_map(|p| &p.rich.runs).any(|run| others.contains(&run.look.object));
+            let more: Vec<Id> = notes.iter().filter(|(id, note)| !others.contains(id) && named(&note.1)).map(|(id, _)| *id).collect();
+            if more.is_empty() { break; }
+            others.extend(more);
+        }
+        let another = |id: Id| others.contains(&id);
+        // On other paper, or if a kind of paragraphs looks otherwise, all pages are made anew.
+        let sheet = Sheet::of(&document.paper);
+        let turned = sheet != self.sheet || document.styles != self.styles;
+        (self.sheet, self.styles) = (sheet, document.styles);
+        self.known.rooms = self.with(document, |desk, set| Rooms::new(set, &mut desk.fonts));
+        if turned || self.known.rooms != old.rooms {
+            // Where on the sheet what is seen is stays as it was.
+            if turned { (self.aside, self.sizing) = (None, None); }
+            (self.near, self.drawn) = (None, None);
+            self.main = self.with(document, |_, set| Run::new(set, 0));
+            return;
+        }
+        // Heads and feet of the same height leave the pages as they are.
+        let others = *old.ends != *self.known.ends || self.known.ends.meets(&changed);
+        self.with(document, |desk, set| {
+            desk.main.changed(listed.unwrap_or(first), &another, moved, set);
+            if others { for run in core::iter::once(&mut desk.main).chain(&mut desk.near) { run.redressed(); } }
+            let Some(near) = &mut desk.near else {
+                let Some((place, _)) = held else { return };
+                if desk.top.0 > AHEAD { desk.near = Some(Run::new(set, Self::begins(set, place.paragraph))); }
+                desk.holds(set, held.map(|(place, y)| (Held::Place(place), y)));
+                return;
+            };
+            // Pages that began after the change are where they were no more.
+            if first <= near.origin { desk.near = None; desk.top = (desk.main.count().saturating_sub(1), 0); desk.follow = true; return; }
+            near.changed(first, &another, moved, set);
+        });
+    }
+
+    // Where a place that is not on a page is shown: at the nearest one that is.
+    pub(crate) fn seen_place(document: &Document, place: Place) -> Place {
+        let paragraphs = &document.paragraphs;
+        if !unseen(&paragraphs[place.paragraph]) { return place; }
+        let next = (place.paragraph + 1..paragraphs.len()).find(|&nth| !unseen(&paragraphs[nth])).map(|paragraph| Place { paragraph, at: 0 });
+        next.or_else(|| (0..place.paragraph).rev().find(|&nth| !unseen(&paragraphs[nth])).map(|paragraph| Place { paragraph, at: paragraphs[paragraph].text().len() })).unwrap_or(place)
+    }
+    // The note a place is in, and the first place in the text that names it, or a note that does.
+    fn named(set: &Setting, place: Place) -> Option<(Id, Place)> {
+        let paragraphs = &set.document.paragraphs;
+        let own = |nth: usize| match paragraphs[nth].within.first() { Some(&Frame::Note(id)) => Some(id), _ => None };
+        let id = own(place.paragraph)?;
+        let mut all = BTreeSet::from([id]);
+        loop {
+            let names = |nth: &usize| paragraphs[*nth].rich.runs.iter().any(|run| all.contains(&run.look.object));
+            let more: Vec<Id> = set.notes.iter().filter(|(id, note)| !all.contains(id) && note.1.clone().any(|nth| names(&nth))).map(|(id, _)| *id).collect();
+            if !more.is_empty() { all.extend(more); continue; }
+            let paragraph = (0..paragraphs.len()).find(|nth| own(*nth).is_none() && ends::of(&paragraphs[*nth]).is_none() && !unseen(&paragraphs[*nth]) && names(nth))?;
+            return paragraphs[paragraph].rich.spans().find(|(_, look)| all.contains(&look.object)).map(|(range, _)| (id, Place { paragraph, at: range.start }));
+        }
+    }
+
+    // The page and the line a place is on, among the pages that are seen from now on.
+    pub(crate) fn reach(&mut self, set: &Setting, place: Place) -> Option<(usize, usize)> {
+        if ends::of(&set.document.paragraphs[place.paragraph]).is_some() { return self.reach_end(set, place); }
+        let named = if set.is_note(place.paragraph) { Some(Self::named(set, place)?) } else { None };
+        let at = named.map_or(place, |named| named.1);
+        // Pages begun near it have it or come to it soon.
+        let near = self.near.as_ref().is_some_and(|near| near.origin <= at.paragraph && (near.passed(at) || set.document.paragraphs[near.origin..at.paragraph].iter().map(|p| p.text().len()).sum::<usize>() < 4 * BEFORE));
+        if !near { for _ in 0..AHEAD { if self.main.passed(at) || !self.main.more(set, &mut self.fonts) { break; } } }
+        if self.main.passed(at) {
+            if self.near.is_some() { self.joins(set); }
+        } else if !near {
+            self.near = Some(Run::new(set, Self::begins(set, at.paragraph)));
+        }
+        let run = self.near.as_mut().unwrap_or(&mut self.main);
+        match named { Some((id, named)) => run.find_note(id, named, place, set, &mut self.fonts), None => run.find(place, set, &mut self.fonts) }
+    }
+    // A place in a head or a foot is on every page that has it: seen on the one where the cursor was, or on one near what is seen.
+    fn reach_end(&mut self, set: &Setting, place: Place) -> Option<(usize, usize)> {
+        loop {
+            let (top, soon) = (self.top.0, self.run().count() + AHEAD);
+            for page in [Some(self.ended.0), Some(top), Some(top + 1), Some(top + 2), top.checked_sub(1), top.checked_sub(2), Some(0), Some(1), Some(2)].into_iter().flatten().filter(|page| *page < soon) {
+                if let Some(spot) = self.leaf(page, set).and_then(|leaf| leaf.spot_of(place)) { return Some((page, spot)); }
+            }
+            if self.near.is_none() && self.ended.0 >= soon {
+                // The pages up to there are to be made anew.
+                let at = self.ended.1;
+                let mut near = Run::new(set, Self::begins(set, at.paragraph.min(ends::last(&set.document.paragraphs))));
+                self.ended.0 = near.find(at, set, &mut self.fonts).map_or(0, |found| found.0);
+                self.near = Some(near);
+                continue;
+            }
+            // Which numbers the pages have that are begun near is not known.
+            self.near.take()?;
+            (self.top, self.ended) = ((0, -GAP), (0, Place::default()));
+        }
+    }
+    // Where pages are begun to come to a paragraph soon: not within a table.
+    fn begins(set: &Setting, paragraph: usize) -> usize {
+        let (mut at, mut count) = (paragraph, 0);
+        while at > 0 && count < BEFORE { at -= 1; count += set.document.paragraphs[at].text().len() + 80; }
+        crate::containers::first(set.document, at)
+    }
+    // The pages from the document's beginning have come so far: what is seen stays where it is.
+    fn joins(&mut self, set: &Setting) {
+        let held = self.held(set);
+        self.near = None;
+        self.holds(set, held);
+    }
+    // Pages begun before those that are begun near.
+    fn earlier(&mut self, set: &Setting) {
+        let origin = self.near.as_ref().map_or(0, |near| near.origin);
+        let from = if origin == 0 { 0 } else { Self::begins(set, origin) };
+        self.near = (from > 0).then(|| Run::new(set, from));
+    }
+    // The first line on the screen, and how far down it is.
+    pub(crate) fn held(&mut self, set: &Setting) -> Option<(Held, i32)> {
+        let seen = self.seen(set);
+        seen.iter().find_map(|seen| self.first_line(seen))
+    }
+    fn first_line(&self, seen: &Seen) -> Option<(Held, i32)> {
+        let scale = self.scale;
+        let texts = seen.leaf.spots.iter().filter(|spot| spot.part == Part::Text).map(|spot| (Held::Place(spot.first()), seen.y + scale.px(spot.y))).find(|(_, y)| *y >= 0);
+        let listed = seen.leaf.listed.iter().map(|one| (Held::Listed(one.paragraph, one.head, one.line), seen.y + scale.px(one.y))).find(|(_, y)| *y >= 0);
+        match (texts, listed) { (Some(a), Some(b)) => Some(if a.1 <= b.1 { a } else { b }), (a, b) => a.or(b) }
+    }
+    // The first line on the screen of a paragraph before this one, by the pages that were made already.
+    fn shows_still(&mut self, before: usize) -> Option<(Place, i32)> {
+        let (step, mut y, mut nth) = (self.step(), -self.top.1, self.top.0);
+        while y < self.size.1 {
+            let seen = Seen { nth, x: 0, y, leaf: self.main.kept(nth)? };
+            if let Some((Held::Place(place), y)) = self.first_line(&seen) { return Some((place, y)).filter(|(place, _)| place.paragraph <= before); }
+            (nth, y) = (nth + 1, y + step);
+        }
+        None
+    }
+    fn holds(&mut self, set: &Setting, held: Option<(Held, i32)>) {
+        let apart = self.ended.0 as i64 - self.top.0 as i64;
+        self.top = (0, -GAP);
+        let Some((held, y)) = held else { return };
+        let run = self.near.as_mut().unwrap_or(&mut self.main);
+        let found = match held { Held::Place(place) => run.find(place, set, &mut self.fonts), Held::Listed(paragraph, head, line) => run.find_listed((paragraph, head, line), set, &mut self.fonts) };
+        let Some((page, nth)) = found else { return };
+        let Some(leaf) = self.leaf(page, set) else { return };
+        self.top = (page, self.scale.px(if matches!(held, Held::Place(_)) { leaf.spots[nth].y } else { leaf.listed[nth].y }) - y);
+        self.ended.0 = (page as i64 + apart).max(0) as usize;
+        self.settles(set);
+    }
+
+    pub(crate) fn step(&self) -> i32 { self.scale.px(self.sheet.height) + GAP }
+    // Where in the document the screen is.
+    fn stands(&self) -> ((usize, i32), Option<usize>) { (self.top, self.near.as_ref().map(|near| near.origin)) }
+    // The top is on a page that there is, and the last page is not higher than it has to be.
+    fn settles(&mut self, set: &Setting) {
+        let step = self.step();
+        while self.top.1 < -GAP {
+            if self.top.0 == 0 && self.near.is_some() {
+                // Pages begun before those.
+                let held = self.held(set);
+                let far = self.top.1;
+                self.earlier(set);
+                match held { Some(_) => self.holds(set, held), None => { self.top = (0, if self.near.is_some() { far } else { -GAP }); return; } }
+                if self.top.1 >= -GAP { break; }
+                continue;
+            }
+            if self.top.0 == 0 { self.top.1 = -GAP; break; }
+            self.top = (self.top.0 - 1, self.top.1 + step);
+        }
+        while self.top.1 >= step - GAP { self.top = (self.top.0 + 1, self.top.1 - step); }
+        // Past the end.
+        if self.leaf(self.top.0, set).is_none() { let count = self.run().count(); self.top = (count.saturating_sub(1), step); }
+        let mut below = -self.top.1;
+        let mut nth = self.top.0;
+        while below < self.size.1 { if self.leaf(nth, set).is_none() { break; } nth += 1; below += step; }
+        if below < self.size.1 {
+            let mut up = self.size.1 - below;
+            while up > 0 && self.top != (0, -GAP) {
+                let more = up.min(self.top.1 + GAP);
+                self.top.1 -= more;
+                up -= more;
+                if up > 0 && self.top.0 > 0 { self.top = (self.top.0 - 1, self.top.1 + step); }
+            }
+        }
+    }
+
+    // The sheet's left edge on the screen.
+    fn left(&self) -> i32 {
+        let wide = self.scale.px(self.sheet.width);
+        let most = wide + 2 * GAP - self.size.0;
+        if most <= 0 { return (self.size.0 - wide) / 2; }
+        // The text in the middle of the screen, or from its left edge.
+        let own = self.scale.px(self.sheet.left) + GAP - ((self.size.0 - self.scale.px(self.sheet.wide())) / 2).max(GAP);
+        GAP - self.aside.unwrap_or(own).clamp(0, most)
+    }
+    pub(crate) fn seen(&mut self, set: &Setting) -> Vec<Seen> {
+        let (mut all, mut nth, mut y) = (Vec::new(), self.top.0, -self.top.1);
+        let (x, step) = (self.left(), self.step());
+        while y < self.size.1 {
+            let Some(leaf) = self.leaf(nth, set) else { break };
+            all.push(Seen { nth, x, y, leaf });
+            (nth, y) = (nth + 1, y + step);
+        }
+        all
+    }
+
+    pub(crate) fn caret(&mut self, set: &Setting, place: Place) -> Option<(usize, Caret)> {
+        let (page, spot) = self.reach(set, place)?;
+        let leaf = self.leaf(page, set)?;
+        Some((page, leaf.spots[spot].caret(place.at, &mut self.fonts)))
+    }
+    // The cursor's line comes on the screen: at its edge if it is near, else with what is before it.
+    fn show(&mut self, set: &Setting, cursor: Place) {
+        let Some((page, caret)) = self.caret(set, Self::seen_place(set.document, cursor)) else { return };
+        self.ended = (page, self.run().first(page));
+        let (top, bottom) = (self.scale.px(caret.top), self.scale.px(caret.bottom));
+        let (step, height) = (self.step(), self.size.1);
+        // How far down the screen the page is now.
+        let at = (page as i64 - self.top.0 as i64) * step as i64 - self.top.1 as i64;
+        let room = (height / 8).min(24);
+        let (from, to) = (at + top as i64, at + bottom as i64);
+        let by = if from < room as i64 { from - room as i64 } else if to > (height - room) as i64 { (to - (height - room) as i64).min(from - room.min(height / 2) as i64) } else { 0 };
+        if by.unsigned_abs() > height as u64 { self.top = (page, top - height / 3); } else { self.top.1 += by as i32; }
+        // Across, where the sheet is wider than the screen.
+        let x = self.left() + self.scale.px(caret.x);
+        let most = self.scale.px(self.sheet.width) + 2 * GAP - self.size.0;
+        if most > 0 && (x < GAP || x > self.size.0 - GAP) { let now = GAP - self.left(); self.aside = Some((now + x - self.size.0 / 2).clamp(0, most)); }
+        self.settles(set);
+    }
+
+    /// The wheel: so many dots down. Whether anything moved.
+    pub fn scroll(&mut self, editor: &Editor, by: i32) -> bool {
+        self.follow = false;
+        self.on(editor, |desk, set| {
+            let was = desk.stands();
+            desk.top.1 += by;
+            desk.settles(set);
+            was != desk.stands()
+        })
+    }
+    /// The part of the document so far from its start, of `of`.
+    pub fn part(&mut self, editor: &Editor, nth: usize, of: usize) {
+        self.follow = false;
+        let document = &editor.document;
+        let place = Self::seen_place(document, Place { paragraph: (document.paragraphs.len() - 1) * nth.min(of) / of.max(1), at: 0 });
+        self.on(editor, |desk, set| {
+            let Some((page, spot)) = desk.reach(set, place) else { return };
+            let Some(leaf) = desk.leaf(page, set) else { return };
+            desk.top = (page, if nth == 0 { -GAP } else { desk.scale.px(leaf.spots[spot].y) - GAP });
+            desk.settles(set);
+        });
+    }
+    /// So many dots to the right, where the sheet is wider than the screen.
+    pub fn across(&mut self, by: i32) -> bool {
+        self.follow = false;
+        let was = self.left();
+        let most = self.scale.px(self.sheet.width) + 2 * GAP - self.size.0;
+        if most > 0 { self.aside = Some((GAP - was + by).clamp(0, most)); }
+        self.left() != was
+    }
+    /// How far down the screen a line is moved by the keys.
+    pub fn line(&self) -> i32 { self.scale.px(15 * POINT).max(8) }
+
+    /// Which part of the document is on the screen: from which paragraph to which.
+    pub fn shown(&mut self, editor: &Editor) -> (usize, usize) {
+        self.on(editor, |desk, set| {
+            let (scale, height) = (desk.scale, desk.size.1);
+            let (mut from, mut to) = (usize::MAX, 0);
+            for seen in desk.seen(set) { for spot in seen.leaf.spots.iter().filter(|spot| spot.part == Part::Text) {
+                let y = seen.y + scale.px(spot.y);
+                if y + scale.px(spot.high) > 0 && y < height { (from, to) = (from.min(spot.paragraph), to.max(spot.paragraph + 1)); }
+            } }
+            if from == usize::MAX { (0, 0) } else { (from, to) }
+        })
+    }
+
+    /// The page the cursor is on from 1 on, and how many there are, as far as that is known.
+    pub fn number(&mut self, editor: &Editor) -> (Option<usize>, Option<usize>) {
+        let all = self.main.complete.then(|| self.main.count());
+        if self.near.is_some() { return (None, all); }
+        let place = Self::seen_place(&editor.document, editor.cursor());
+        (self.on(editor, |desk, set| if desk.near.is_none() && !set.is_note(place.paragraph) && ends::of(&set.document.paragraphs[place.paragraph]).is_none() && !desk.main.passed(place) { None } else { desk.reach(set, place) }).map(|(page, _)| page + 1), all)
+    }
+
+    /// Makes one more of the pages that are not asked for yet; none: there are no more. Whether what is seen is another one now.
+    pub fn works(&mut self, editor: &Editor) -> Option<bool> {
+        if self.version != editor.version { return None; }
+        self.on(editor, |desk, set| {
+            if !desk.main.more(set, &mut desk.fonts) { if desk.near.is_none() { return None; } desk.joins(set); return Some(true); }
+            if desk.near.is_some() && desk.held(set).is_some_and(|(held, _)| desk.main.passed(match held { Held::Place(place) => place, Held::Listed(paragraph, ..) => Place { paragraph, at: usize::MAX } })) { desk.joins(set); return Some(true); }
+            Some(false)
+        })
+    }
+
+    // --- Moves ---
+
+    /// Where the cursor comes to a line up or down, or so many screens.
+    pub fn along(&mut self, editor: &Editor, down: bool) -> Place {
+        let cursor = editor.cursor();
+        let wished = self.wished;
+        let found = self.on(editor, |desk, set| {
+            let place = Self::seen_place(set.document, cursor);
+            let (mut page, mut nth) = desk.reach(set, place)?;
+            // There are lines before the first page that is begun near.
+            if !down && page == 0 && desk.near.is_some() {
+                let held = desk.held(set);
+                desk.earlier(set);
+                desk.holds(set, held);
+                (page, nth) = desk.reach(set, place)?;
+            }
+            let leaf = desk.leaf(page, set)?;
+            let spot = &leaf.spots[nth];
+            let x = match wished { Some((place, x)) if place == cursor => x, _ => spot.caret(place.at, &mut desk.fonts).x };
+            let next = Self::beside(set.document, &leaf, Some(nth), spot.part, x, down).map(|nth| (page, nth));
+            // On the page after it or before it; the notes at a page's foot are gone over while there is more text.
+            let next = match next {
+                Some(next) => next,
+                None => {
+                    // So many pages away; of the words of a picture that is not there whole pages may be.
+                    let ways = match (spot.part, down) {
+                        (Part::Text, true) => [(Part::Text, 1..LONG), (Part::Note, 0..LONG), (Part::Note, 0..0)],
+                        (Part::Note, false) => [(Part::Text, 0..1), (Part::Note, 1..LONG), (Part::Text, 1..LONG)],
+                        // Out of a head or a foot one comes into the text beside it.
+                        (Part::Head, true) | (Part::Foot, false) => [(Part::Text, 0..LONG), (Part::Note, 0..LONG), (Part::Note, 0..0)],
+                        _ => [(Part::Text, 1..LONG), (Part::Note, 1..LONG), (Part::Note, 0..0)],
+                    };
+                    ways.into_iter().flat_map(|(part, away)| away.map(move |away| (part, away))).find_map(|(part, away)| {
+                        let page = if down { page + away } else { page.checked_sub(away)? };
+                        let leaf = desk.leaf(page, set)?;
+                        Self::beside(set.document, &leaf, None, part, x, down).map(|nth| (page, nth))
+                    })?
+                }
+            };
+            let leaf = desk.leaf(next.0, set)?;
+            Some((leaf.spots[next.1].place(x, &mut desk.fonts), x))
+        });
+        let (place, x) = found.unwrap_or((cursor, 0));
+        if found.is_some() { self.wished = Some((place, x)); }
+        place
+    }
+    // The line above or below one, or the first or last of a page: the nearest to `x` of those that are as far.
+    fn beside(document: &Document, leaf: &Leaf, from: Option<usize>, part: Part, x: i32, down: bool) -> Option<usize> {
+        let own = from.map(|nth| &leaf.spots[nth]);
+        let rows = |paragraph: usize| document.paragraphs[paragraph].within.iter().filter_map(|frame| if let Frame::Cell(cell) = frame { Some(*cell) } else { None });
+        // Cells of a row are beside one another, not below.
+        let level = |a: usize, b: usize| rows(a).zip(rows(b)).find(|(a, b)| (a.table, a.row, a.column) != (b.table, b.row, b.column)).is_some_and(|(a, b)| a.table == b.table && a.row < b.row + b.down.max(1) as u32 && b.row < a.row + a.down.max(1) as u32);
+        let fits = |nth: &usize| {
+            let spot = &leaf.spots[*nth];
+            if spot.part != part || !spot.held() { return false; }
+            let Some(own) = own else { return true };
+            (if down { spot.y >= own.y + own.high / 2 } else { spot.y + spot.high <= own.y + own.high / 2 }) && !level(own.paragraph, spot.paragraph)
+        };
+        let far = |spot: &spots::Spot| if x < spot.from { spot.from - x } else { (x - spot.to).max(0) };
+        // As far as the nearest one: beside it for half of the lower of the two.
+        let way = |spot: &spots::Spot| if down { spot.y } else { -(spot.y + spot.high) };
+        let edge = &leaf.spots[(0..leaf.spots.len()).filter(fits).min_by_key(|&nth| way(&leaf.spots[nth]))?];
+        let beside = |spot: &spots::Spot| (spot.y + spot.high).min(edge.y + edge.high) - spot.y.max(edge.y) >= spot.high.min(edge.high) / 2;
+        (0..leaf.spots.len()).filter(fits).filter(|&nth| beside(&leaf.spots[nth])).min_by_key(|&nth| (far(&leaf.spots[nth]), if down { leaf.spots[nth].y } else { -leaf.spots[nth].y }))
+    }
+
+    // The page a place is on, and how far down on it its line is.
+    fn line_of(&mut self, set: &Setting, place: Place) -> Option<(usize, i32)> { let (page, nth) = self.reach(set, place)?; Some((page, self.leaf(page, set)?.spots[nth].y)) }
+
+    /// A screen up or down: the cursor stays where it is on it.
+    pub fn turned(&mut self, editor: &Editor, down: bool) -> Place {
+        let cursor = editor.cursor();
+        let wished = self.wished;
+        let height = self.size.1;
+        let by = (height - 2 * self.line()).max(self.line());
+        let found = self.on(editor, |desk, set| {
+            desk.show(set, cursor);
+            let (page, caret) = desk.caret(set, Self::seen_place(set.document, cursor))?;
+            let x = match wished { Some((place, x)) if place == cursor => x, _ => caret.x };
+            let y = desk.scale.px((caret.top + caret.bottom) / 2) + (page as i64 - desk.top.0 as i64) as i32 * desk.step() - desk.top.1;
+            let was = desk.stands();
+            desk.top.1 += if down { by } else { -by };
+            desk.settles(set);
+            // At the end of all, the last line or the first one.
+            if desk.stands() == was {
+                let seen = desk.seen(set);
+                let mut on = |seen: &Seen, part: Part| Self::beside(set.document, &seen.leaf, None, part, x, !down).map(|nth| seen.leaf.spots[nth].place(x, &mut desk.fonts));
+                let place = if down { seen.iter().rev().find_map(|seen| on(seen, Part::Note).or_else(|| on(seen, Part::Text))) } else { seen.iter().find_map(|seen| on(seen, Part::Text).or_else(|| on(seen, Part::Note))) };
+                return place.map(|place| (place, x, true));
+            }
+            let left = desk.left();
+            let Some((place, _)) = desk.at(set, left + desk.scale.px(x), y, &|spot| !spot.part.end()) else { return Some((cursor, x, false)) };
+            // A cursor is not as high beside every letter of a line: the lines tell which of the places is below.
+            let (there, here) = (desk.line_of(set, place)?, desk.line_of(set, Self::seen_place(set.document, cursor))?);
+            Some((place, x, if down { there > here } else { there < here }))
+        });
+        match found {
+            Some((place, x, true)) => { self.wished = Some((place, x)); place }
+            // Between two pages a small screen has no line but this one.
+            Some((_, x, _)) => { self.wished = Some((cursor, x)); self.along(editor, down) }
+            None => cursor,
+        }
+    }
+
+    /// The first or the last place of the line the cursor is on.
+    pub fn edge(&mut self, editor: &Editor, end: bool) -> Place {
+        let cursor = editor.cursor();
+        self.on(editor, |desk, set| {
+            let (page, spot) = desk.reach(set, cursor)?;
+            let leaf = desk.leaf(page, set)?;
+            Some(if end { leaf.spots[spot].last() } else { leaf.spots[spot].first() })
+        }).unwrap_or(cursor)
+    }
+
+    // --- The mouse ---
+
+    // The place at a point of the screen, and whether a sheet is there.
+    fn at(&mut self, set: &Setting, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<(Place, bool)> {
+        let (seen, x, y, on) = self.point(set, x, y)?;
+        // A line of a list of contents is a part of its title.
+        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text }));
+        if let Some(paragraph) = title { return Some((Place { paragraph, at: set.document.paragraphs[paragraph].text().len() }, on)); }
+        let spot = seen.leaf.spot_at(x, y, among)?;
+        self.ended = (seen.nth, self.run().first(seen.nth));
+        Some((seen.leaf.spots[spot].place(x, &mut self.fonts), on))
+    }
+    // The sheet at a point or the nearest one, and the place on it.
+    fn point(&mut self, set: &Setting, x: i32, y: i32) -> Option<(Seen, i32, i32, bool)> {
+        let high = self.scale.px(self.sheet.height);
+        let seen = self.seen(set).into_iter().min_by_key(|seen| if y < seen.y { seen.y - y } else { (y - seen.y - high).max(0) })?;
+        let on = (0..high).contains(&(y - seen.y)) && (0..self.scale.px(self.sheet.width)).contains(&(x - seen.x));
+        let (x, y) = (self.scale.back(x - seen.x), self.scale.back(y - seen.y));
+        Some((seen, x, y, on))
+    }
+    /// The place at a point of the screen. What is selected from a place on stays in the text, or in the head or the foot it
+    /// began in.
+    pub fn place(&mut self, editor: &Editor, x: i32, y: i32, from: Option<Place>) -> Option<Place> {
+        let end = |paragraph: usize| ends::of(&editor.document.paragraphs[paragraph]);
+        self.on(editor, |desk, set| desk.at(set, x, y, &|spot| from.is_none_or(|from| end(from.paragraph) == end(spot.paragraph))).map(|at| at.0))
+    }
+    /// The heading that a line of a list of contents at a point is of.
+    pub fn listed_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.listed_at(x, y).and_then(|one| set.contents.heads.get(one.head)).map(|head| head.paragraph) }) }
+    /// The item whose box is at a point.
+    pub fn box_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.box_at(x, y) }) }
+    /// The picture at a point: where it is in the text.
+    pub fn picture_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<Place> {
+        self.on(editor, |desk, set| {
+            let (seen, x, y, _) = desk.point(set, x, y)?;
+            seen.leaf.spots.iter().find_map(|spot| spot.pictures(&mut desk.fonts).into_iter().find(|(_, _, [left, top, wide, high])| (*left..left + wide).contains(&x) && (*top..top + high).contains(&y)).map(|(_, at, _)| Place { paragraph: spot.paragraph, at }))
+        })
+    }
+    /// The picture that is selected alone.
+    pub fn chosen(&mut self, editor: &Editor) -> Option<Chosen> {
+        let (from, to) = editor.selection()?;
+        let thing = drawing::alone(&editor.document, from, to)?;
+        self.on(editor, |desk, set| {
+            // One at the text's edge is beside the paragraph's first line, wherever it is among its words.
+            [from, Place { at: 0, ..from }].into_iter().find_map(|place| {
+                let (page, spot) = desk.reach(set, place)?;
+                let leaf = desk.leaf(page, set)?;
+                let (_, _, frame) = leaf.spots[spot].pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
+                Some(Chosen { thing, place: from, page, frame })
+            })
+        })
+    }
+    /// Whether a point is on a handle of the picture that is selected; and how wide it is made by one that is drawn to a point.
+    pub fn handle(&mut self, editor: &Editor, x: i32, y: i32) -> Option<(Chosen, bool)> {
+        let chosen = self.chosen(editor)?;
+        let (left, top) = self.corner(editor, chosen.page)?;
+        let [fx, fy, wide, high] = chosen.frame;
+        let near = |at: i32, of: i32| (at - of).abs() <= HANDLE;
+        let (sides, ends) = ([left + self.scale.px(fx), left + self.scale.px(fx + wide)], [top + self.scale.px(fy), top + self.scale.px(fy + high)]);
+        let side = sides.iter().position(|&side| near(x, side))?;
+        ends.iter().any(|&end| near(y, end)).then_some((chosen, side == 0))
+    }
+    fn corner(&mut self, editor: &Editor, page: usize) -> Option<(i32, i32)> { self.on(editor, |desk, set| desk.seen(set).into_iter().find(|seen| seen.nth == page).map(|seen| (seen.x, seen.y))) }
+    /// How wide a picture is that takes so many hundredths of the text's width.
+    pub fn wide_of(&self, hundredths: u8) -> i32 { (self.sheet.wide() as i64 * hundredths as i64 / 100) as i32 }
+    /// How wide the picture is whose handle was drawn so many dots to the right, in hundredths of the text's width.
+    pub fn sized(&self, chosen: &Chosen, by: i32, left: bool) -> u8 {
+        let wide = chosen.frame[2] + self.scale.back(if left { -by } else { by });
+        ((wide as i64 * 100 + self.sheet.wide() as i64 / 2) / self.sheet.wide() as i64).clamp(1, 100) as u8
+    }
+
+    /// How far down the screen the middle of the first line is that some of these words are on, for each of which one is seen.
+    pub fn lines_of(&mut self, editor: &Editor, all: &[(Id, Extent)]) -> Vec<(Id, i32)> {
+        let (scale, height) = (self.scale, self.size.1);
+        self.on(editor, |desk, set| {
+            let mut found: BTreeMap<Id, i32> = BTreeMap::new();
+            for seen in desk.seen(set) { for spot in &seen.leaf.spots {
+                let (from, to) = (seen.y + scale.px(spot.y), seen.y + scale.px(spot.y + spot.high));
+                if to <= 0 || from >= height { continue; }
+                for (id, _) in all.iter().filter(|(_, extent)| spot.has(extent.from, extent.to)) { found.entry(*id).or_insert(((from + to) / 2).clamp(0, height - 1)); }
+            } }
+            found.into_iter().collect()
+        })
+    }
+
+    // --- Drawing ---
+
+    fn numbered(&self, editor: &Editor) -> bool { self.near.is_none() && self.main.count() > 1 && !editor.document.source.dressed }
+    /// Whether it is to be drawn again: something is another one than at the last call.
+    pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>, talks: &Talks) -> bool {
+        let words = words.map(|words| (words.stamp, editor.typing_at()));
+        let now = Some(Drawn { version: editor.version, leaded: self.leaded, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(editor), total: self.main.total.filter(|_| self.known.ends.counts), night, caret, words, talks: (talks.tints.len(), talks.thread) });
+        core::mem::replace(&mut self.drawn, now) != now
+    }
+    /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not
+    /// known are marked.
+    pub fn draw(&mut self, editor: &Editor, to: &mut Dots, paper: Paper, cursor: bool, mut words: Option<&mut Spelling>, talks: &Talks) {
+        to.dots.fill(paper.ground);
+        let selection = editor.selection();
+        let chosen = self.chosen(editor);
+        self.on(editor, |desk, set| {
+            let caret = if cursor && chosen.is_none() { desk.caret(set, editor.cursor()) } else { None };
+            let numbered = desk.numbered(editor);
+            for seen in desk.seen(set) {
+                let (mut grounds, mut spots) = (Vec::new(), Vec::new());
+                // That of the comment at the cursor lies over the others.
+                for over in [false, true] { for &(_, Extent { from, to }, _) in talks.tints.iter().filter(|tint| tint.2 == over) {
+                    for spot in seen.leaf.spots.iter().filter(|spot| spot.has(from, to)) {
+                        if comments::spot(&editor.document, editor.document.paragraphs[from.paragraph].rich.look(from.at).object).is_some() && to.paragraph == from.paragraph && to.at == from.at + OBJECT.len_utf8() { spots.push(spot.caret(from.at, &mut desk.fonts)); continue; }
+                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], if over { paper.saying } else { paper.said })); }
+                    }
+                } }
+                if let (Some((from, to)), None) = (selection, chosen) {
+                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], paper.selected)); } }
+                }
+                let mut wrong = Vec::new();
+                if let Some(words) = &mut words {
+                    for spot in &seen.leaf.spots {
+                        let y = seen.y + desk.scale.px(spot.y);
+                        if spot.line.is_none() || y >= desk.size.1 || y + desk.scale.px(spot.high) <= 0 { continue; }
+                        let held = spot.held_bytes();
+                        wrong.extend(words.marked(editor, spot.paragraph, held.start, held.end).iter().filter_map(|word| spot.under(word, &mut desk.fonts)));
+                    }
+                }
+                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None };
+                easel.page(&seen.leaf.page, &grounds, &wrong, numbered);
+                for spot in spots { easel.spot(spot); }
+                if let Some((y, colour)) = talks.thread.filter(|&(y, _)| (seen.y..seen.y + desk.scale.px(desk.sheet.height)).contains(&(y as i32))) { easel.thread(y as i32, colour); }
+                if let Some((_, caret)) = caret.filter(|(page, _)| *page == seen.nth) { easel.cursor(caret); }
+                if let Some(chosen) = chosen.filter(|chosen| chosen.page == seen.nth) {
+                    let [x, y, wide, high] = chosen.frame;
+                    let now = desk.sizing.map_or(chosen.frame, |now| [x, y, now, (high as i64 * now as i64 / wide.max(1) as i64) as i32]);
+                    easel.handles(now);
+                }
+            }
+            // Where what is moved would be, on all the pages.
+            if let Some(guide) = desk.guide { let x = desk.left() + desk.scale.px(guide.x); for y in (0..to.height as i32).step_by(6) { to.fill(x, y, 1, 4, paper.colour(crate::pages::LINK, None)); } }
+        });
+    }
+}

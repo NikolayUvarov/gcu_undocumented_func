@@ -205,3 +205,121 @@ fn a_proposal_answered_from_the_command_line() {
     let thread = api(&mut track, "GET", "/hub/agent/v1/requests/1", "");
     assert!(thread.contains(&format!(r#""answers":{p2},"consent":"correct""#)) && thread.contains(&format!(r#""answers":{p},"consent":"accept""#)), "{thread}");
 }
+
+fn openssl(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("openssl").args(args).current_dir(dir).output().expect("openssl");
+    assert!(out.status.success(), "openssl {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn issued_tls_hub(root: &Path, ca: &str, kind: &str) -> (PathBuf, u16) {
+    let dir = root.join(format!("tls-{ca}-{kind}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ca_pem = dir.join(format!("{ca}.pem"));
+    let ca_key = dir.join(format!("{ca}.key"));
+    openssl(&dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca_key.to_str().unwrap(),
+                    "-out", ca_pem.to_str().unwrap(), "-days", "2", "-subj", &format!("/CN=test {ca}"),
+                    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"]);
+    let key_file = dir.join(format!("{kind}.key"));
+    match kind {
+        "rsa" => openssl(&dir, &["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key_file.to_str().unwrap()]),
+        _ => openssl(&dir, &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key_file.to_str().unwrap()]),
+    }
+    std::fs::write(dir.join("names.cnf"), "subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n").unwrap();
+    let csr = dir.join(format!("{kind}.csr"));
+    let crt = dir.join(format!("{kind}.crt"));
+    openssl(&dir, &["req", "-new", "-key", key_file.to_str().unwrap(), "-out", csr.to_str().unwrap(), "-subj", "/CN=localhost"]);
+    openssl(&dir, &["x509", "-req", "-in", csr.to_str().unwrap(), "-CA", ca_pem.to_str().unwrap(), "-CAkey", ca_key.to_str().unwrap(),
+                    "-CAcreateserial", "-out", crt.to_str().unwrap(), "-days", "2", "-extfile", "names.cnf"]);
+
+    let data = dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("hub.conf"), format!("admin maintainer {}\nagent APP intake {}\n", public(1), public(2))).unwrap();
+    let tls = httpd::tls::Reloading::start(crt, key_file, true, std::time::Duration::from_secs(3600)).unwrap();
+    let shared = server::open(&data).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || server::serve(listener, Arc::new(Mutex::new(shared)), Options { tls: Some(tls), ..Options::new() }));
+    (ca_pem, port)
+}
+
+fn connect_proxy() -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else { continue };
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") { if client.read(&mut byte).unwrap_or(0) == 0 { return; } head.push(byte[0]); }
+                let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string();
+                let target = line.strip_prefix("CONNECT ").and_then(|r| r.split(' ').next()).unwrap_or("").to_string();
+                seen.lock().unwrap().push(target.clone());
+                let Ok(upstream) = TcpStream::connect(&target) else { let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n"); return; };
+                client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+                let (mut a, mut b) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                let (mut c, mut d) = (client, upstream);
+                std::thread::spawn(move || { let _ = std::io::copy(&mut a, &mut b); let _ = b.shutdown(Shutdown::Write); });
+                let _ = std::io::copy(&mut d, &mut c);
+                let _ = c.shutdown(Shutdown::Write);
+            });
+        }
+    });
+    (addr, asked)
+}
+
+#[test]
+fn setup_with_ca_bundle_and_proxy_reaches_rsa_and_p256_tls_hubs() {
+    let root = temp();
+    let (other_ca, _) = issued_tls_hub(&root.0, "other", "p256");
+    let bad_pem = root.0.join("not-a-ca.pem");
+    std::fs::write(&bad_pem, "not a pem certificate\n").unwrap();
+
+    for kind in ["rsa", "p256"] {
+        let (ca_pem, port) = issued_tls_hub(&root.0, &format!("ca-{kind}"), kind);
+        let url = format!("https://localhost:{port}");
+        let (proxy_addr, asked) = connect_proxy();
+        let dev1 = root.0.join(format!("dev1-{kind}"));
+        let dev2 = root.0.join(format!("dev2-{kind}"));
+
+        // Setup refusals: both --pin and --ca, bad CA bundle, --proxy on plain HTTP, unsupported proxy schemes.
+        refused(&dev1, &["setup", "--hub", &url, "--pin", &"ab".repeat(32), "--ca", ca_pem.to_str().unwrap()], "not both");
+        refused(&dev1, &["setup", "--hub", &url, "--ca", bad_pem.to_str().unwrap()], "no certificate");
+        refused(&dev1, &["setup", "--hub", "http://127.0.0.1:8443", "--proxy", &proxy_addr], "https alone");
+        refused(&dev1, &["setup", "--hub", &url, "--ca", ca_pem.to_str().unwrap(), "--proxy", "https://proxy.local:3128"], "not supported");
+        refused(&dev1, &["setup", "--hub", &url, "--ca", ca_pem.to_str().unwrap(), "--proxy", "http://u:p@proxy.local:3128"], "not supported");
+
+        // Wrong CA fails TLS verification.
+        ok(&dev1, &["setup", "--hub", &url, "--ca", other_ca.to_str().unwrap(), "--proxy", "none"]);
+        refused(&dev1, &["register", "--display-name", "WrongCA"], "cannot be reached");
+
+        // Right CA + explicit HTTP CONNECT proxy works end-to-end against RSA-fronted and P-256 hubs.
+        ok(&dev1, &["setup", "--hub", &url, "--ca", ca_pem.to_str().unwrap(), "--proxy", &format!("http://{proxy_addr}")]);
+        let conf = std::fs::read_to_string(dev1.join("hub.conf")).unwrap();
+        assert!(conf.contains(&format!("ca {}", ca_pem.display())) && conf.contains(&format!("proxy {proxy_addr}")), "{conf}");
+        let reg = ok(&dev1, &["register", "--name", "workstation", "--display-name", "RSA Tester"]);
+        assert!(reg.contains(": pending"), "{reg}");
+        assert!(asked.lock().unwrap().iter().any(|t| t == &format!("localhost:{port}")), "{:?}", asked.lock().unwrap());
+
+        let roots = mindhub::client::roots(&ca_pem).unwrap();
+        let mut admin = Client::connect(&url, mindhub::client::Trust::Roots(roots), None, key(1)).unwrap();
+        let dev_prefix = reg.split_whitespace().nth(1).unwrap().trim_end_matches(':');
+        let full = api(&mut admin, "GET", "/hub/admin/v1/devices", "").split('"').find(|w| w.starts_with(dev_prefix) && w.len() == 64).unwrap().to_string();
+        api(&mut admin, "POST", &format!("/hub/admin/v1/devices/{full}/decision"), r#"{"api":"hub-api 3","decision":"approve","text":"Welcome"}"#);
+
+        // Pair a second device using --ca and --proxy none; verify 30-minute pairing output.
+        let pair_out = ok(&dev1, &["pair"]);
+        assert!(pair_out.contains("(30 minutes, once)"), "{pair_out}");
+        let code = pair_out.split_whitespace().nth(2).unwrap().to_string();
+        ok(&dev2, &["setup", "--hub", &url, "--ca", ca_pem.to_str().unwrap(), "--proxy", "none"]);
+        let conf2 = std::fs::read_to_string(dev2.join("hub.conf")).unwrap();
+        assert!(conf2.contains("proxy none"), "{conf2}");
+        assert!(ok(&dev2, &["register", "--name", "laptop", "--pair", &code]).contains(": approved"));
+        assert!(ok(&dev2, &["new", "--title", "RSA CA works", "--text", "Filed over --ca", "--yes"]).contains("request 1: new"));
+    }
+}

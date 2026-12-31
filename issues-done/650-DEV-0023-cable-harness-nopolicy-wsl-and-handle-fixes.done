@@ -1,0 +1,42 @@
+# 650-DEV-0023 — `verify_dev_com_cable.py`: WSL2-to-Windows `effector485` staging, `NoPolicy` reporting, `msh` `ram:` wipe, and `link` stale-handle recovery — done
+
+**Type:** hardware verification harness fix & host suite (`scripts/hardware/verify_dev_com_cable.py`, `tests/hardware_cable_harness_host.rs`) · **Owner:** `DEV` (`agy/650-DEV-0001-950-COM-0003-mbp-cable-verified`) · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [650](../issues/650-building-on-the-target.md) stage 1, [950](../issues/950-our-own-micro-messenger.md) · **Constitution:** MC-3.1, MC-10.3, MC-11.6, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+During the first physical RS-485 / USB-serial runs of `scripts/hardware/verify_dev_com_cable.py` ([650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done)) on `LEG9` (`COM17`, Windows `effector485.exe` `ea07414d0`) against MacBook Pro A1398 `mind-core-i7-3615qm` (booted release `202612130732`, commit `e1dca78729d1`, ABI 46) on `2026-12-30`, six real-hardware faults surfaced:
+
+1. **Invalid `rm(...)` call in `remove_target_tree`'s `msh` wipe script:** `wipe_msh` called `rm(child)?` and `rm(p)?` as `msh` functions, whereas `rm` is a shell command (`rm {child}`, `rm {p}`), causing `MSH: ...: no function rm` without emitting `__HARNESS_DONE__`; and when `target_dir` had never been created, `files(p)?` failed instead of returning cleanly.
+2. **Cleanup failure masking the primary `mgit` error & missing structured `NoPolicy` (`MC-11.6`) report:** `finally: runner.remove_target_tree(...)` replaced `mgit-clone`'s `NETWORK FOR mgit: NoPolicy` error and aborted before writing `--report-out`.
+3. **`link` `Store::open` stale VFS handle slot reuse (`REFUSED CHANNEL 2 KIND 14: CODE 2`):** deleting a file immediately after `get`ting it (`delete_work_file(out_rel)`) freed its VFS handle slot `H` in `vfs_server` while `link` still held `self.get = Some(File { handle: H })`, causing subsequent `GET_OPEN` calls to allocate `H` and immediately close `H` when `self.get = Some(file)` dropped the old `File` ([requests-LNK.md](../issues/requests-LNK.md)).
+4. **WSL2 Linux <-> Windows `effector485.exe` `put`/`get` file path mismatch:** running the harness from WSL2 passed POSIX `/tmp/...` paths that a Windows `effector485.exe` daemon on `COM17` cannot open without `/mnt/<drive>/...` -> `<DRIVE>:\...` staging translation.
+5. **`logd` ring-buffer cursor lag & `--mgit-dest auto` `free` parsing:** a single `64 KiB` `log` read from cursor `0` lagged behind `358 KiB` multi-day `logd` rings, and `free` on MIND Core prints `MEMORY:` (without a `RAM:` line), causing `--mgit-dest auto` to fall back to the `8 MiB` `ram:` disk instead of `data/link/mgit_hw` (`413 MiB` free).
+6. **Avoidable `keystore` account key creation when `msg` has no `netpolicy` rule:** running `msg register` when `netpolicy` had no `msg` grant minted `k2.<account>` in `keystore` before failing with exit `4` (`MC-11.6`).
+
+## Plan
+
+1. **Fix `scripts/hardware/verify_dev_com_cable.py`:**
+   - Auto-detect Windows `effector485.exe` (`COM\d+` endpoint on POSIX hosts, overrideable via `--effector485-paths {auto,native,windows}` and `--stage-dir`), stage temporary files under a writable `/mnt/c/...` directory, translate `/mnt/<drive>/...` -> `<DRIVE>:\...` for `put`/`get`, and delete the host staging directory in `finally:`.
+   - Drain `log` to the live `logd` tail at startup and during `_poll_and_answer_once_grants`, deduplicating answered question IDs.
+   - Default `--mgit-dest` to `"auto"` and select `data/link/mgit_hw` on `"mindcore"` targets when `ram_free_bytes` is `None` or `<= 16 MiB`; fix `wipe_msh` to `let entries = files(p) or { return nil }` + `rm {child}` / `rm {p}`, use 8.3 filenames (`sNNN.msh`/`sNNN.out`), fail fast on `MSH: ` errors, and send `ctrl-c` on Console-2 command timeouts.
+   - Keep `.out` files until `cleanup_workspace()` (`rmdir _hw`) so `link`'s `self.get` handle is never freed mid-run, and add `_unstick_stale_link_get_handle()` (holding one VFS slot from Console 2 during a 3-byte prime `get`, `0` leaked handles) when a prior run left `link` on a stale VFS handle (`code 2`).
+   - Preserve primary exceptions across `finally:` cleanup, emit structured `status: "blocked_by_netpolicy_mc_11_6"` for `mgit` `NoPolicy` refusals, and pre-check `netpolicy` for `msg` (running read-only `msg --help` instead of `msg register` when `msg` has no policy line so `keystore` stays untouched).
+2. **Extend `tests/hardware_cable_harness_host.rs` and verify live on `COM17`:**
+   - Add `verify_mindcore_nopolicy_refusal_ram_wipe_and_wsl_windows_path_mapping` covering WSL2/Windows path mapping, multi-page `> 64 KiB` `logd` tail draining, `link` `code 2` stale-handle recovery, `ram:mgit_hw` `rm {child}` wipe without `rm(...)`, `msg` `netpolicy` precheck, and structured `NoPolicy` JSON output.
+   - Execute the fixed harness live from WSL2 against `http://127.0.0.1:8485` (`COM17`, MacBook Pro A1398 `202612130732` at `e1dca78729d1`) and record the findings in [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md) and [issues/requests-LNK.md](../issues/requests-LNK.md).
+
+## Acceptance criteria
+
+- [x] `tests/hardware_cable_harness_host.rs` passes all 3 integration and state-machine tests (`3 passed; 0 failed`).
+- [x] Live run from WSL2 on `LEG9` against Windows `effector485.exe` (`http://127.0.0.1:8485`, `COM17`, MacBook Pro A1398 `mind-core-i7-3615qm`, release `202612130732` at `e1dca78729d1`) completes cleanly without wrapper scripts or hangs, recovers from `link`'s stale `GET` handle, writes the `MC-12.1` JSON report, leaves `netpolicy.txt` and `keystore` untouched, removes `data/link/_hw`, restores Console 1, and releases its reservation (`reservation: null`).
+- [x] Board findings and `link` `Store::open` root cause are recorded in [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [docs/communications/msgd.md](../docs/communications/msgd.md) / [msgd_RU.md](../docs/communications/msgd_RU.md), and [issues/requests-LNK.md](../issues/requests-LNK.md).
+
+## Resolution
+
+- Fixed all six real-hardware issues in `scripts/hardware/verify_dev_com_cable.py` and added regression coverage in `tests/hardware_cable_harness_host.rs` (`3/3` tests pass).
+- Verified live from WSL2 on `LEG9` over `COM17` (`http://127.0.0.1:8485`, reservation `R-RH5XVWSK`, `2026-12-30T09:42:01Z`) against MacBook Pro A1398 (`202612130732`, `e1dca78729d1`, ABI 46): `MC-12.1` JSON report SHA-256 `7b12f9f05686a5b581d36e2646928563007376e091bedb7768d73c7c8df355cc`, `lease_released: true`, `cleaned_up: true`, `netpolicy` SHA-256 `b60dfd60c5fd04e08487276540e1dc46499e7e3a439cbe4ab9f6c8404eedefdf` unchanged.
+- Recorded verified hardware facts and `NoPolicy` / `link` findings in [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [950-COM-0003](950-COM-0003-msg-console-client.done), and [issues/requests-LNK.md](../issues/requests-LNK.md).
+
+## Related
+
+[650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0001](650-DEV-0001-mini-git.done), [950-COM-0003](950-COM-0003-msg-console-client.done), [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [issues/requests-LNK.md](../issues/requests-LNK.md).

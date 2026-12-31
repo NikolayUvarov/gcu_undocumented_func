@@ -19,10 +19,8 @@ mod sound;
 mod place;
 #[path = "../camera/src/shots.rs"]
 mod shots;
-#[path = "../gallery/src/exif.rs"]
+#[path = "../libmind/src/exif.rs"]
 mod exif;
-#[path = "../gallery/src/turn.rs"]
-mod turn;
 #[path = "../libmind/src/jpeg.rs"]
 mod jpeg;
 #[path = "../libmind/src/jpegdec.rs"]
@@ -292,7 +290,7 @@ fn a_photo_says_its_camera_and_time_and_still_decodes() {
         assert_eq!(&photo[..20], &plain[..20], "the JFIF segment stays the first");
         assert_eq!(&photo[photo.len() - (plain.len() - 20)..], &plain[20..], "and nothing else changes");
         let said = exif::read(&photo);
-        assert_eq!((said.camera.as_str(), said.taken, said.turn), (camera, taken.map(|(day, _)| (day, (4, 5, 6))), turn::Turn::of(1)));
+        assert_eq!((said.camera.as_str(), said.taken, said.turn), (camera, taken.map(|(day, _)| (day, (4, 5, 6))), exif::Turn::of(1)));
         assert_eq!(decoded(&photo), decoded(&plain));
     }
 }

@@ -2,14 +2,14 @@
 //! on, and the way to the next and the one before. A page is of cells, or of pixels and set in fonts (266-APP-0325).
 //! No system calls: tested on the host by tests/read_host.rs and read_page_host.rs.
 use crate::book::{self, Book, Look, Place};
-use crate::fonts::Fonts;
-use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Line};
 use crate::typeset::{self, Measures};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use mind::faces::Fonts;
+use mind::hyphen::Hyphens;
 
 /// Chapters kept laid out.
 const KEPT: usize = 4;

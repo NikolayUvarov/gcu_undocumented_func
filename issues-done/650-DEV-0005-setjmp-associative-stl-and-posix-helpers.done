@@ -49,4 +49,4 @@ Real-world C11 and C++23 libraries targeted by [650](../issues/650-building-on-t
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

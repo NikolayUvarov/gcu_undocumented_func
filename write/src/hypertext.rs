@@ -1,9 +1,24 @@
 //! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
+use crate::attributes::{self, Attributes};
+use crate::changes::clean;
+use crate::contents::{self, Contents};
 use crate::doc::*;
+use crate::headings::Gap;
 use crate::layers::{steps, Layer, Step};
+use crate::paper::{millimetres as tenths, numbers, Paper};
+use crate::{refers, stops};
+use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use crate::pictures::within;
+use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
+use crate::usual;
+use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Told, Walls, USUAL};
 use alloc::string::String;
 use alloc::vec::Vec;
+
+/// What writes the files, as they say it.
+pub const GENERATOR: &str = "MIND Core write";
 
 /// `&`, `<`, `>` and `"` as a page has them.
 pub fn escaped(text: &str) -> String {
@@ -12,19 +27,21 @@ pub fn escaped(text: &str) -> String {
     out
 }
 
-/// Where a link leads, with what an address may not have written by its bytes.
-pub fn address(to: &str) -> String {
+/// An address with what it may not have written by its bytes.
+pub fn plain(to: &str) -> String {
     let bytes = to.as_bytes();
     let mut out = String::with_capacity(to.len());
     for (at, &byte) in bytes.iter().enumerate() {
         let said = byte == b'%' && bytes.get(at + 1..at + 3).is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
         if said || byte.is_ascii_alphanumeric() || b";/?:@&=+$,-_.!~*'()#".contains(&byte) { out.push(byte as char); } else { out.push_str(&format!("%{byte:02X}")); }
     }
-    escaped(&out)
+    out
 }
+/// Where a link leads, as a page has it.
+pub fn address(to: &str) -> String { escaped(&plain(to)) }
 
 /// Whether a link may be followed from a page: one that runs a program is written without its address.
-fn harmless(to: &str) -> bool {
+pub fn harmless(to: &str) -> bool {
     let scheme: String = to.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take_while(|&c| c != ':').collect::<String>().to_ascii_lowercase();
     !matches!(scheme.as_str(), "javascript" | "vbscript" | "data")
 }
@@ -33,30 +50,41 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id> }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, out: String::new(), notes: Vec::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
+        // Code goes on where nothing but what is said of it changes.
+        let mut code = false;
         for step in steps(rich) {
+            let goes_on = core::mem::take(&mut code);
             match step {
                 Step::Open(Layer::Mark(mark)) => self.out.push_str(&format!("<{}>", tag(mark))),
                 Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
                 Step::Open(Layer::Colour([r, g, b])) => self.out.push_str(&format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">")),
                 Step::Open(Layer::Behind([r, g, b])) => self.out.push_str(&format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">")),
-                Step::Close(Layer::Colour(_) | Layer::Behind(_)) => self.out.push_str("</span>"),
+                Step::Open(Layer::Font(font)) => self.out.push_str(&format!("<span style=\"font-family:{}\">", if font == Font::Sans { "Arimo,Arial,sans-serif" } else { "'PT Serif',serif" })),
+                Step::Open(Layer::Size(size)) => self.out.push_str(&format!("<span style=\"font-size:{}pt\">", points(size))),
+                Step::Close(Layer::Colour(_) | Layer::Behind(_) | Layer::Font(_) | Layer::Size(_)) => self.out.push_str("</span>"),
                 Step::Open(Layer::Link(id)) => if let Some(Thing::Link { to, title: words }) = document.get(id) {
                     let to = if harmless(to) { address(to) } else { String::new() };
                     self.out.push_str(&format!("<a href=\"{to}\"{}>", title(words)));
                 },
+                Step::Open(Layer::Change(_)) | Step::Close(Layer::Change(_)) => {}
                 Step::Close(Layer::Link(_)) => self.out.push_str("</a>"),
                 Step::Words(range, look) => {
                     let text = &rich.text[range];
                     if look.object != 0 { for _ in text.chars() { self.object(look.object); } continue; }
-                    let text = escaped(text).replace(HARD, "<br />\n");
-                    if look.marks & CODE != 0 { self.out.push_str(&format!("<code>{text}</code>")); } else { self.out.push_str(&text); }
+                    let mut text = escaped(text).replace(HARD, "<br />\n");
+                    // Browsers take a tab for a space, but where they are told to keep it.
+                    if self.leads.is_some() && text.contains('\t') { text = text.replace('\t', TAB); }
+                    if look.marks & CODE == 0 { self.out.push_str(&text); continue; }
+                    if goes_on { self.out.truncate(self.out.len() - "</code>".len()); } else { self.out.push_str("<code>"); }
+                    self.out.push_str(&format!("{text}</code>"));
+                    code = true;
                 }
             }
         }
@@ -64,15 +92,30 @@ impl<'a> Html<'a> {
 
     fn object(&mut self, id: Id) {
         match self.document.get(id) {
-            Some(Thing::Image { from, words, title: more, width }) => {
-                let width = if *width > 0 { format!(" style=\"width:{width}%\"") } else { String::new() };
-                self.out.push_str(&format!("<img src=\"{}\" alt=\"{}\"{}{width} />", address(from), escaped(words), title(more)));
+            Some(Thing::Image { from, words, title: more, width, align }) => {
+                let mut style = if *width > 0 { format!("width:{width}%") } else { String::new() };
+                // With the room beside it that it has on the pages here.
+                match align { Align::Left => style.push_str(";float:left;margin:0 9pt 4pt 0"), Align::Right => style.push_str(";float:right;margin:0 0 4pt 9pt"), _ => {} }
+                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_start_matches(';')) };
+                // One that is in the document's file goes into the page.
+                let from = match within(&self.document.source, from) {
+                    None => address(&self.leads.map_or_else(|| from.clone(), |leads| leads(from))),
+                    Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
+                    Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
+                };
+                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{style} />", escaped(words), title(more)));
             }
             Some(Thing::Note(_)) => {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
                 self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
             }
+            Some(Thing::Nth { of, is }) => self.out.push_str(&format!("<span {NUMBER}=\"{}\">{}</span>", escaped(of), crate::series::shown(*is))),
+            Some(Thing::Refer { to, by, is }) => match self.leads.and(self.places.get(to.as_str())).and_then(|nth| self.heads.get(nth)) {
+                Some(place) => { let to = format!("<a href=\"{}\" {REFER}=\"{to} {}\">{}</a>", address(&format!("#{place}")), refers::WAYS[*by as usize].3, escaped(is)); self.out.push_str(&to); }
+                None => self.out.push_str(&escaped(refers::shown(*by, is))),
+            },
             Some(Thing::Tag(tag)) if self.tags => self.out.push_str(tag),
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Words => self.out.push_str(&escaped(&kept.words)),
             _ => {}
         }
     }
@@ -93,6 +136,7 @@ impl<'a> Html<'a> {
                     if next.is_none() { self.out.push_str("</table>\n"); }
                 }
                 Frame::Note(_) => self.out.push_str("</li>\n"),
+                Frame::End(_) => {}
             }
         }
         for (depth, frame) in next.iter().enumerate().skip(kept) {
@@ -106,28 +150,40 @@ impl<'a> Html<'a> {
                 }
                 Frame::Cell(cell) => {
                     let before = match before { Some(Frame::Cell(before)) => Some(before), _ => None };
-                    if before.is_none() { self.out.push_str("<table>\n"); }
+                    if before.is_none() { match self.document.spread(cell.spread) { Some(spread) => self.out.push_str(&spreads(spread)), None => self.out.push_str("<table>\n") } }
                     if before.is_none_or(|before| before.head != cell.head) { self.out.push_str(if cell.head { "<thead>\n" } else { "<tbody>\n" }); }
                     // Rows that only cells of those above stand in.
                     for _ in before.map_or(0, |before| before.row + 1)..cell.row { self.out.push_str("<tr></tr>\n"); }
                     if before.is_none_or(|before| before.row != cell.row) { self.out.push_str("<tr>\n"); }
-                    let align = side(cell.align).map_or(String::new(), |side| format!(" style=\"text-align:{side}\""));
+                    let walls = self.document.walls(cell.walls);
+                    let style: Vec<String> = side(cell.align).map(|side| format!("text-align:{side}")).into_iter().chain(walled(&walls)).collect();
+                    let align = if style.is_empty() { String::new() } else { format!(" style=\"{}\"", style.join(";")) } + &if cell.walls == 0 { String::new() } else { format!(" {STANDS}=\"{}\"", attributes::written(&Attributes { walls: Told::between(&Walls::default(), &walls), ..Attributes::default() })) };
                     let across = if cell.across > 1 { format!(" colspan=\"{}\"", cell.across) } else { String::new() };
                     let down = if cell.down > 1 { format!(" rowspan=\"{}\"", cell.down) } else { String::new() };
                     self.out.push_str(&format!("<{}{align}{across}{down}>", if cell.head { "th" } else { "td" }));
                 }
                 Frame::Note(id) => { let nth = self.notes.iter().position(|note| note == id).unwrap_or(0) + 1; self.out.push_str(&format!("<li id=\"note-{nth}\">")); }
+                Frame::End(_) => {}
             }
         }
     }
 
-    fn paragraph(&mut self, paragraph: &Paragraph, alone: bool) {
+    fn paragraph(&mut self, nth: usize, paragraph: &Paragraph, alone: bool) {
         let mut style = String::new();
         if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
+        let own = allowed(paragraph, paragraph.own);
+        if own != Says::default() {
+            for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
+        }
+        let walls = self.document.boxed(paragraph.walls);
+        if paragraph.walls != 0 { for said in surrounded(&walls) { if !style.is_empty() { style.push(';'); } style.push_str(&said); } }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
+        let stops = Attributes { walls: Told::between(&walls::PLAIN, &walls), name: if self.leads.is_some() { paragraph.name.text() } else { String::new() }, contents: contents::levels(paragraph).unwrap_or(0), own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
+        let words = attributes::written(&stops);
+        if !words.is_empty() { style.push_str(&format!(" {STANDS}=\"{words}\"")); }
         let name = match paragraph.kind {
-            Kind::Matter => return,
+            Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
             Kind::Rule => { self.out.push_str("<hr />\n"); return; }
             Kind::Code => {
@@ -139,38 +195,59 @@ impl<'a> Html<'a> {
             Kind::Body if alone && style.is_empty() => "",
             Kind::Body => "p",
             Kind::Title => "p class=\"title\"",
+            Kind::Contents(_) => "p class=\"contents\"",
+            Kind::Caption => "p class=\"caption\"",
             Kind::Heading(level) => ["h1", "h2", "h3", "h4", "h5", "h6"][usize::from(level.clamp(1, 6)) - 1],
         };
         if name.is_empty() { self.words(&paragraph.rich); self.out.push('\n'); return; }
+        if let Some(place) = self.heads.get(&nth) { style.insert_str(0, &format!(" id=\"{}\"", escaped(place))); }
         self.out.push_str(&format!("<{name}{style}>"));
         if paragraph.text().is_empty() && !matches!(paragraph.kind, Kind::Heading(_)) { self.out.push_str("&nbsp;"); }
+        if let Some(number) = self.numbers.get(&nth) { self.out.push_str(&format!("<span {HEAD}=\"\">{}{}</span>", escaped(number), if crate::headings::gap(self.document, paragraph) == Gap::Tab { "\u{2003}" } else { crate::headings::gap(self.document, paragraph).sign() })); }
         self.words(&paragraph.rich);
         self.out.push_str(&format!("</{}>\n", if name.starts_with('p') { "p" } else { name }));
+        if let Some(levels) = contents::levels(paragraph).filter(|_| self.contents.any()) { self.listed(levels); }
+    }
+    // The lines of a list of contents: links to the headings.
+    fn listed(&mut self, levels: u8) {
+        self.out.push_str("<nav class=\"contents\">\n");
+        for head in self.contents.heads.iter().filter(|head| head.level <= levels) {
+            let aside = i32::from(head.level - 1) * contents::STEP;
+            let style = if aside > 0 { format!(" style=\"margin-left:{}mm\"", millimetres(aside as i16)) } else { String::new() };
+            let place = self.heads.get(&head.paragraph).map_or("", String::as_str);
+            self.out.push_str(&format!("<p{style}><a href=\"{}\">{}</a></p>\n", address(&format!("#{place}")), escaped(&head.line())));
+        }
+        self.out.push_str("</nav>\n");
     }
 
-    fn row(&mut self, paragraphs: &[Paragraph]) {
+    // `from`: the number of the first one in the document.
+    fn row(&mut self, from: usize, paragraphs: &[Paragraph]) {
         let mut open: &[Frame] = &[];
         for (nth, paragraph) in paragraphs.iter().enumerate() {
             self.frames(open, &paragraph.within);
             open = &paragraph.within;
+            if self.document.alone(paragraph).is_some() { continue; }
             let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, open) == open.len());
             let only = !with(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !with(paragraphs.get(nth + 1));
             if only && paragraph.kind == Kind::Body && paragraph.text().is_empty() && !open.is_empty() { continue; }
-            let alone = match open.last() { Some(Frame::Item(item)) => !item.loose, Some(Frame::Cell(_)) => only, _ => false };
-            self.paragraph(paragraph, alone);
+            // Two of one item would run together, and an empty one would not be seen.
+            let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.kind == Kind::Body && other.within.len() == open.len() && shared(&other.within, open) == open.len());
+            let alone = match open.last() { Some(Frame::Item(item)) => !item.loose && !paragraph.text().is_empty() && !beside(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !beside(paragraphs.get(nth + 1)), Some(Frame::Cell(_)) => only, _ => false };
+            self.paragraph(from + nth, paragraph, alone);
         }
         self.frames(open, &[]);
     }
 
     /// What stands between the page's `<body>` tags.
-    pub fn body(mut self) -> String {
+    pub fn body(self) -> String { self.whole().text }
+    fn whole(mut self) -> Page {
         let document = self.document;
-        if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return self.out; }
+        if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return Page { text: self.out, left: self.left }; }
         let (mut from, count) = (0, document.paragraphs.len());
         let note = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
         while from < count {
             let to = from + document.paragraphs[from..].iter().take_while(|p| note(p).is_none()).count();
-            self.row(&document.paragraphs[from..to]);
+            self.row(from, &document.paragraphs[from..to]);
             from = to + document.paragraphs[to..].iter().take_while(|p| note(p).is_some()).count();
         }
         // A note may name others: they are added as they are met.
@@ -178,21 +255,208 @@ impl<'a> Html<'a> {
         while let Some(&id) = self.notes.get(nth) {
             if nth == 0 { self.out.push_str("<hr />\n<ol class=\"notes\">\n"); }
             let paragraphs: Vec<Paragraph> = document.paragraphs.iter().filter(|p| note(p) == Some(id)).cloned().collect();
-            self.row(&paragraphs);
+            // Nothing leads to a heading in a note.
+            self.row(count, &paragraphs);
             nth += 1;
         }
         if nth > 0 { self.out.push_str("</ol>\n"); }
-        self.out
+        Page { text: self.out, left: self.left }
     }
 }
 
+/// Gives the address of a picture as it leads from the page.
+pub type Leads<'a> = &'a dyn Fn(&str) -> String;
+/// The longest page that is made with pictures in it.
+pub const LIMIT: usize = 64 << 20;
+
+/// A web page, and what it has not of the document.
+pub struct Page { pub text: String, pub left: Left }
+
 fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None, Align::Left => Some("left"), Align::Centre => Some("center"), Align::Right => Some("right"), Align::Both => Some("justify") } }
 
-const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
+/// A tab for a browser.
+const TAB: &str = "<span style=\"white-space:pre\">&#9;</span>";
+const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}.caption{font-size:.9em;font-style:italic}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
-/// The document as a page of its own. Tags of HTML it was read with stay out: they could bring a program or another's page.
-pub fn page(document: &Document, name: &str) -> String {
+/// Where a page says how it looks, and the paper it is for if that is not the usual one.
+const SHEET: &str = "<style>";
+const PAPER: &str = "@page{size:";
+/// The paper that a page written here is for.
+pub fn paper(page: &str) -> Option<Paper> {
+    let said = page.split(SHEET).nth(1)?.strip_prefix(PAPER)?.split('}').next()?;
+    let (size, margins) = said.split_once(";margin:")?;
+    let [wide, high] = numbers(size)?[..] else { return None };
+    Paper { wide, high, margins: numbers(margins)?.try_into().ok()?, ..Paper::default() }.sound()
+}
+
+/// What the line of a page's head that says how a kind of paragraphs looks begins with; the same words are in a file of Markdown.
+const LOOKS: &str = "<meta name=\"write-";
+/// How the kinds of paragraphs look in a page written here.
+pub fn styles(page: &str) -> Styles {
+    let mut styles = Styles::default();
+    for line in page.split("<body>").next().unwrap_or("").split(LOOKS).skip(1) {
+        let Some((name, words)) = line.split('>').next().and_then(|line| line.strip_suffix("\" /")).and_then(|line| line.split_once("\" content=\"")) else { continue };
+        let was = styles;
+        if styles.takes(name, &plainly(words)).is_none() { styles = was; }
+    }
+    styles
+}
+/// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
+pub const STANDS: &str = "data-write";
+/// The series that a number in a caption is of.
+pub const NUMBER: &str = "data-number";
+/// What a reference leads to, by its name, and what it says of it.
+pub const REFER: &str = "data-reference";
+/// What stands around the number of a heading, which is made anew.
+pub const HEAD: &str = "data-heading";
+/// What `escaped` was made of.
+fn plainly(text: &str) -> String { let mut out = String::with_capacity(text.len()); mind::xml::unescape(text, &mut out); out }
+/// Those words read; none if one of them is not known.
+pub fn standing(words: &str) -> Option<Attributes> {
+    let mut all = Attributes::default();
+    for word in words.split_ascii_whitespace() {
+        if let Some(name) = word.strip_prefix('#') { all.name = Some(name).filter(|name| refers::sound(name))?.into(); }
+        else if let Some(stops) = word.strip_prefix("tabs=") { all.stops = stops::read(stops)?; }
+        else if word == ".contents" { all.contents = contents::USUAL; }
+        else if let Some(levels) = word.strip_prefix("levels=").filter(|_| all.contents > 0) { all.contents = levels.parse().ok().filter(|levels| (1..=6).contains(levels))?; }
+        else if all.own.takes(word).is_none() { let (name, value) = word.split_once('=')?; all.walls.takes(name, value)?; }
+    }
+    all.own.sound().then_some(all)
+}
+// The same for a browser; `manner`: how the paragraph looks with it.
+fn stands(own: &Says, manner: &Manner) -> Vec<String> {
+    let page = own.page.map(|_| String::from("break-before:auto"));
+    let (pt, mm) = (|name: &str, n: Option<u16>| n.map(|n| format!("{name}:{}pt", points(n))), |name: &str, n: Option<i16>| n.map(|n| format!("{name}:{}mm", millimetres(n))));
+    let not = |name: &str, on: Option<bool>| on.map(|_| format!("{name}:normal"));
+    [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
+}
+
+// The lines around a paragraph and what is behind it.
+fn surrounded(walls: &Walls) -> Vec<String> {
+    let mut all = Vec::new();
+    for ((line, room), side) in walls.lines.iter().zip(walls.room).zip(["top", "right", "bottom", "left"]) {
+        if line.thick > 0 { all.extend([format!("border-{side}:{}", drawn(line)), format!("padding-{side}:{}mm", tenths(room))]); }
+    }
+    if let Ground::Ink(ink) = walls.ground { all.extend(behind(ink)); }
+    all
+}
+fn drawn(line: &Stroke) -> String {
+    let ([r, g, b], double) = (line.ink, line.drawn == Drawn::Double);
+    format!("{}pt {} #{r:02x}{g:02x}{b:02x}", walls::points(line.thick.saturating_mul(if double { 3 } else { 1 })), ["solid", "dotted", "dashed", "double"][line.drawn as usize])
+}
+fn behind(ink: [u8; 3]) -> impl Iterator<Item = String> {
+    let [r, g, b] = ink;
+    [format!("background:#{r:02x}{g:02x}{b:02x}")].into_iter().chain(walls::dark(ink).then(|| "color:#fff".into()))
+}
+// How a cell looks, where that is not what the page's own style says of all.
+fn walled(walls: &Walls) -> Vec<String> {
+    let mm = |n: u16| format!("{}mm", tenths(n));
+    let mut all = Vec::new();
+    for (line, side) in walls.lines.iter().zip(["top", "right", "bottom", "left"]) {
+        if line.thick == 0 { all.push(format!("border-{side}:none")); }
+        else if *line != USUAL { all.push(format!("border-{side}:{}", drawn(line))); }
+    }
+    match walls.ground {
+        Ground::Own => {}
+        Ground::Bare => all.push("background:none".into()),
+        Ground::Ink(ink) => all.extend(behind(ink)),
+    }
+    match walls.stand { Stand::Top => {} Stand::Middle => all.push("vertical-align:middle".into()), Stand::Bottom => all.push("vertical-align:bottom".into()) }
+    if let High::Least(high) | High::Exact(high) = walls.high { all.push(format!("height:{}", mm(high))); }
+    if walls.room != walls::ROOM { all.push(format!("padding:{}", walls.room.map(mm).join(" "))); }
+    all
+}
+
+// A table begins that is spread out so.
+fn spreads(spread: &Spread) -> String {
+    let mm = |tenths: i64| format!("{}{}.{}mm", if tenths < 0 { "-" } else { "" }, tenths.abs() / 10, tenths.abs() % 10);
+    let mut style = String::new();
+    let wide = |tenths: u32| if spread.part { format!("{}.{}%", tenths / 10, tenths % 10) } else { mm(i64::from(tenths)) };
+    if !spread.columns.is_empty() { style += &format!("table-layout:fixed;width:{};", wide(spread.whole())); }
+    if matches!(spread.align, Align::Centre | Align::Right) { style += "margin-left:auto;"; }
+    if spread.align == Align::Centre { style += "margin-right:auto;"; }
+    if spread.indent != 0 { style += &format!("margin-left:{};", mm(i64::from(spread.indent))); }
+    let mut out = format!("<table {STANDS}=\"{}\" style=\"{}\">\n", attributes::written(&Attributes::of_table(spread)), style.trim_end_matches(';'));
+    if !spread.columns.is_empty() { out += "<colgroup>"; for &own in &spread.columns { out += &format!("<col style=\"width:{}\" />", wide(own.into())); } out += "</colgroup>\n"; }
+    out
+}
+// The letters of a font for a browser.
+fn face(font: Font) -> &'static str { match font { Font::Serif => "\"PT Serif\",serif", Font::Sans => "Arimo,Arial,sans-serif", Font::Mono => "monospace" } }
+// How high a line is there.
+fn high(manner: &Manner) -> String {
+    let (need, whole) = if manner.font == Font::Sans { (1242, 108) } else { (1375, 120) };
+    let part = |hundredths: u16| need * u32::from(hundredths) / whole;
+    let line = |line: u32| format!("{}.{:03}", line / 1000, line % 1000);
+    match manner.line {
+        Line::Part(hundredths) => line(part(hundredths)),
+        Line::Least(high) if u32::from(high) * 1000 <= u32::from(manner.size) * part(100) => line(part(100)),
+        Line::Least(high) | Line::Exact(high) => points(high) + "pt",
+    }
+}
+// The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
+fn letters(manner: &Manner) -> String {
+    let (face, line) = (face(manner.font), high(manner));
+    let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
+    format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
+}
+fn block(manner: &Manner) -> String {
+    let mut out = format!("margin:{}pt {}mm {}pt {}mm;text-indent:{}mm", points(manner.above), millimetres(manner.right), points(manner.below), millimetres(manner.left), millimetres(manner.first.max(-manner.left)));
+    if manner.page { out.push_str(";break-before:page"); }
+    out
+}
+fn sheet(styles: &Styles) -> String {
+    let body = styles.of(BODY);
+    let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}}}", letters(&body), block(&body));
+    for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title"), (looks::CAPTION, ".caption")] {
+        let manner = styles.of(sort);
+        out.push_str(&format!("{tag}{{{};{}}}", letters(&manner), block(&manner)));
+    }
+    out + "li p,td p,th p{margin-left:0;margin-right:0;text-indent:0}code{font-family:monospace}pre code{font:inherit}pre{overflow-x:auto;background:#f4f4f4;padding:5pt;text-indent:0}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.82em}"
+}
+
+// The headings that a link or a list of contents leads to, and what their places are called: their words, as such links say them.
+fn heads(document: &Document, contents: &Contents) -> BTreeMap<usize, String> {
+    let wanted: BTreeSet<String> = document.things.iter().filter_map(|thing| if let Thing::Link { to, .. } = thing { to.strip_prefix('#').map(str::to_lowercase) } else { None }).collect();
+    let (mut all, mut met) = (BTreeMap::new(), BTreeSet::new());
+    let led = refers::wanted(document);
+    if wanted.is_empty() && led.is_empty() && !contents.any() { return all; }
+    for (nth, paragraph) in document.paragraphs.iter().enumerate().filter(|(_, p)| matches!(p.kind, Kind::Title | Kind::Heading(_))) {
+        let name = slug(&crate::clip::words(document, paragraph));
+        // Links lead to the first one of such words; the others have a number behind them.
+        let first = !met.contains(&name);
+        if !(first && wanted.contains(&name) || contents.of(nth).is_some()) { met.insert(name); continue; }
+        let own = if first && !name.is_empty() { name.clone() } else { (1..).map(|count| format!("{name}-{count}")).find(|other| !met.contains(other) && !wanted.contains(other)).unwrap_or_default() };
+        met.extend([name, own.clone()]);
+        all.insert(nth, own);
+    }
+    // What references lead to and has no place yet.
+    for (name, nth) in refers::places(document).into_iter().filter(|(name, _)| led.contains(name)) {
+        if all.contains_key(&nth) { continue; }
+        let own = core::iter::once(String::from(name)).chain((1..).map(|count| format!("{name}-{count}"))).find(|other| !met.contains(other) && !wanted.contains(other)).unwrap_or_default();
+        met.insert(own.clone());
+        all.insert(nth, own);
+    }
+    all
+}
+
+/// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
+pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
+    let (mut document, led, mut lacks) = (clean(document), document.source.format != Format::Markdown, Left::new());
+    if let Some(other) = crate::ends::without(&document, &mut lacks) { document = Cow::Owned(other); }
+    if led {
+        let mut paragraphs = document.paragraphs.clone();
+        let styles = usual::led(&document.styles, &mut paragraphs);
+        if styles != document.styles { document = Cow::Owned(Document { paragraphs, styles, paper: document.paper, things: document.things.clone(), comments: document.comments.clone(), originals: document.originals.clone(), ..Document::default() }); }
+    }
+    let document = &*document;
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
-    format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{}</body>\n</html>\n", escaped(title.trim()), Html::new(document, false).body())
+    let contents = Contents::new(document);
+    // The title of a list of contents looks as a heading, and its lines stand close.
+    let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner), block(&manner)) } else { String::new() };
+    let Page { mut text, mut left } = Html { leads: Some(leads), heads: heads(document, &contents), places: if refers::any(document) { refers::places(document) } else { BTreeMap::new() }, contents, ..Html::new(document, false) }.whole();
+    left.append(&mut lacks);
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
+    text.push_str("</body>\n</html>\n");
+    Page { text, left }
 }

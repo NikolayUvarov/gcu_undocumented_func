@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
 use mind::abi::BootInfo;
+use mind::arrow;
 use mind::gfx::Screen;
 use mind::tui::{Cell, Grid, Style};
 
@@ -18,12 +19,6 @@ pub const BRIGHT: u32 = 0x80_D0FF;
 /// The height of a line of buttons, tall enough for a finger, and of a line of text.
 pub const LINE: usize = 32;
 pub const TEXT_LINE: usize = 20;
-
-/// The pointer on a screen of its own: a row's bits from the left, its edge and its inside.
-const ARROW: [(u16, u16); 16] = [
-    (0x8000, 0), (0xC000, 0), (0xA000, 0x4000), (0x9000, 0x6000), (0x8800, 0x7000), (0x8400, 0x7800), (0x8200, 0x7C00), (0x8100, 0x7E00),
-    (0x8080, 0x7F00), (0x87C0, 0x7800), (0x9400, 0x6800), (0xB400, 0x4800), (0xCA00, 0x0400), (0x0A00, 0x0400), (0x0500, 0x0200), (0x0600, 0)];
-const ARROW_WIDTH: usize = 12;
 
 // A cell a dialog did not draw.
 const CLEAR: Cell = Cell { ch: '\u{FFFF}', style: Style { fg: 0, bg: 0 } };
@@ -64,26 +59,16 @@ impl Canvas {
         let (right, bottom) = ((x + w).min(self.width), (y + h).min(self.height));
         if x >= right { return; }
         for y in y..bottom { unsafe { core::ptr::copy_nonoverlapping(self.dots.add(y * self.width + x), self.fb.add(y * self.stride + x), right - x) } }
-        if let Some(at) = self.arrow { if at.0 < right && at.0 + ARROW_WIDTH > x && at.1 < bottom && at.1 + ARROW.len() > y { self.draw_arrow(at); } }
+        if let Some(at) = self.arrow { if at.0 < right && at.0 + arrow::SIZE.0 > x && at.1 < bottom && at.1 + arrow::SIZE.1 > y { arrow::draw(&self.glass(), at); } }
     }
     pub fn show_all(&mut self) { self.show(0, 0, self.width, self.height); }
-
-    fn draw_arrow(&self, (x, y): (usize, usize)) {
-        let screen = self.glass();
-        for (row, (edge, inside)) in ARROW.into_iter().enumerate() {
-            for column in 0..ARROW_WIDTH {
-                let bit = 0x8000 >> column;
-                if edge & bit != 0 { screen.pixel(x + column, y + row, 0); } else if inside & bit != 0 { screen.pixel(x + column, y + row, 0xFF_FFFF); }
-            }
-        }
-    }
 
     /// The pointer moved; `wm` draws one itself.
     pub fn point(&mut self) {
         if self.windowed { return; }
         let at = mind::input::pointer_pixel();
-        if let Some((x, y)) = core::mem::replace(&mut self.arrow, at) { self.show(x, y, ARROW_WIDTH, ARROW.len()); }
-        if let Some(at) = at { self.draw_arrow(at); }
+        if let Some((x, y)) = core::mem::replace(&mut self.arrow, at) { self.show(x, y, arrow::SIZE.0, arrow::SIZE.1); }
+        if let Some(at) = at { arrow::draw(&self.glass(), at); }
     }
 
     /// The pixel a pointer's event is at.

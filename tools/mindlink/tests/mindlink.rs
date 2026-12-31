@@ -56,6 +56,10 @@ fn session(spec: &str, tag: &str) {
     assert!(!ok && out.contains("does not serve this"), "{out}");
     let (ok, out) = run(p, &["type", "hi"], b"");
     assert!(!ok && out.contains("does not serve this"), "{out}");
+    let (ok, out) = run(p, &["pointer", "at", "50", "25", "click", "move", "-300", "0"], b""); // 800-LNK-0035
+    assert!(!ok && out.contains("does not serve this"), "{out}");
+    let (ok, out) = run(p, &["pointer", "down"], b"");
+    assert!(!ok && out.contains("add up"), "{out}");
     let (ok, out) = run(p, &["key", "ctrl-nope"], b"");
     assert!(!ok && out.contains("\"nope\" is not a key name"), "{out}");
     let (ok, out) = run(p, &["put", big.to_str().unwrap()], b"");

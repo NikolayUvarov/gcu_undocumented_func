@@ -10,11 +10,14 @@ use core::cell::UnsafeCell;
 const CHUNK: usize = 16 * 1024;
 
 /// The badge of the audio_gw client that may change the levels: init gives it to the shell alone (audio.wit 1.2,
-/// 000-KRN-0118); programs get the loader's plain client.
+/// 000-KRN-0118); programs get the loader's plain client. The audio badges are bits: a client may carry several (1.4).
 pub const BADGE_LEVELS: u16 = 1;
 /// The badge of the client that may take the gateway's output for a Bluetooth sink (audio.wit 1.3, 700-DRV-0110): init
 /// gives it to bt_hci alone.
 pub const BADGE_SINK: u16 = 2;
+/// The badge of a client that may capture the microphone (audio.wit 1.4, 205-DRV-0165): init gives it to the shell alone,
+/// which lends it to a program started for the microphone (205-KRN-0429).
+pub const BADGE_CAPTURE: u16 = 4;
 
 struct Channel { pages: Pages, cap: usize }
 struct Shared(UnsafeCell<Option<Channel>>);
@@ -101,19 +104,26 @@ impl Stream {
     }
 }
 
-/// Starts microphone capture (48 kHz stereo); Err(NotFound) without a capture-capable device.
-pub fn record_start() -> Result<()> { idl::record_start(Endpoint::AUDIO) }
+// The client that captures (205-KRN-0429): lent apart from SLOT_AUDIO's to a program that asks for more::MICROPHONE.
+fn microphone() -> Result<Endpoint> {
+    if crate::dev::cap_info(SLOT_MICROPHONE).0 == CAP_KIND_ENDPOINT { Ok(Endpoint(SLOT_MICROPHONE)) } else { Err(Error::Rights) }
+}
+
+/// Starts microphone capture (48 kHz stereo); Err(Rights) for a program that was lent no microphone
+/// (`mind::request!(…, more: more::MICROPHONE)`), Err(NotFound) without a capture-capable device.
+pub fn record_start() -> Result<()> { idl::record_start(microphone()?) }
 
 /// Stops microphone capture.
-pub fn record_stop() -> Result<()> { idl::record_stop(Endpoint::AUDIO) }
+pub fn record_stop() -> Result<()> { idl::record_stop(microphone()?) }
 
 /// Copies captured interleaved L/R samples into `out`; returns (samples, overflow). 0 samples means nothing new yet.
 pub fn record_read(out: &mut [i16]) -> Result<(usize, bool)> {
+    let microphone = microphone()?;
     let channel = channel()?;
     let capacity = (out.len() * 2).min(CHUNK) & !4095;
     if capacity == 0 { return Ok((0, false)); }
     let before = idl::overflows(Endpoint::AUDIO)?;
-    let bytes = lend(channel, true, |buffer| idl::record_read(Endpoint::AUDIO, capacity as u32, buffer))? as usize;
+    let bytes = lend(channel, true, |buffer| idl::record_read(microphone, capacity as u32, buffer))? as usize;
     let overflow = idl::overflows(Endpoint::AUDIO)? != before;
     let samples = (bytes / 2).min(out.len());
     let data = channel.pages.as_slice();

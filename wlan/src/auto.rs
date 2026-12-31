@@ -1,15 +1,18 @@
 // The automatic join (550-NET-0041): when the station tries a remembered network by itself, and which one. No I/O.
-/// The first two minutes of a search: a try every 10 s; then one a minute.
+/// The first two minutes of a search, ten after the loss of a network joined this boot (550-NET-0126): a try every 10 s;
+/// then one a minute.
 pub const FIRST_MS: u64 = 10_000;
 pub const FIRST_SPAN_MS: u64 = 120_000;
+pub const LOST_SPAN_MS: u64 = 600_000;
 pub const LATER_MS: u64 = 60_000;
 
 /// Whether the station joins by itself (on at start; `wifi leave` turns it off until the station next joins), and the
-/// search under way: its tries since the network was last joined, when it began, and when the next try is due.
-pub struct Auto { pub on: bool, pub tries: u32, pub since: u64, pub next: u64 }
+/// search under way: its tries since the network was last joined, when it began, when the next try is due, and whether
+/// it follows a network joined this boot.
+pub struct Auto { pub on: bool, pub tries: u32, pub since: u64, pub next: u64, pub lost: bool }
 
 impl Auto {
-    pub const fn new() -> Self { Self { on: true, tries: 0, since: 0, next: 0 } }
+    pub const fn new() -> Self { Self { on: true, tries: 0, since: 0, next: 0, lost: false } }
 
     /// Whether a try is due at `now`.
     pub fn due(&self, now: u64) -> bool { self.on && now >= self.next }
@@ -23,7 +26,8 @@ impl Auto {
 
     /// A try ended without a join: how long until the next one.
     pub fn ended(&mut self, now: u64) -> u64 {
-        let wait = if now.saturating_sub(self.since) < FIRST_SPAN_MS { FIRST_MS } else { LATER_MS };
+        let span = if self.lost { LOST_SPAN_MS } else { FIRST_SPAN_MS };
+        let wait = if now.saturating_sub(self.since) < span { FIRST_MS } else { LATER_MS };
         self.next = now + wait;
         wait
     }
@@ -32,7 +36,7 @@ impl Auto {
     pub fn idle(&mut self, now: u64) { self.next = now + FIRST_MS; }
 
     /// The station joined a network: on again, and a loss starts a new search at once.
-    pub fn joined(&mut self) { *self = Self::new(); }
+    pub fn joined(&mut self) { *self = Self { lost: true, ..Self::new() }; }
 
     /// `wifi leave`: no try until the station next joins.
     pub fn left(&mut self) { self.on = false; }

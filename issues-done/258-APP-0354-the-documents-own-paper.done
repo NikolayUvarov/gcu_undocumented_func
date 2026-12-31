@@ -1,0 +1,71 @@
+# 258-APP-0354 — The document's own paper in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has a document's page with its size and margins.
+
+## Problem
+
+Every document of `write` was on A4 with the same margins, on the screen's pages and in a PDF. A `.docx` or `.odt` file made for another sheet was shown on the wrong one, and there was no way to choose. What the file said of its paper stayed in it unseen.
+
+## Plan
+
+- A document has a paper: a size, which way it lies, four margins. One step changes it, and one takes that back.
+- The pages on the screen, the PDF and the web page's sheet for printing are made for it.
+- It is read from `.docx` and `.odt` files, and another one is written there with everything else left as it was. Markdown gets words of its own for it.
+- What a file cannot take is told before the save (MC-11.5).
+
+## Acceptance criteria
+
+- The paper read from real files is the one LibreOffice shows.
+- A file whose paper was changed has pages of the new size in LibreOffice, and nothing else in it is another.
+- Any paper goes through every kind of file and comes back the same.
+- No page of any size has words outside of its margins.
+- QEMU: a paper changed in the dialog in a `.docx`, an `.odt` and a Markdown text, seen on the screen and in a PDF.
+
+## Resolution
+
+**In the program** (`write/src/paper.rs`, `screen.rs`):
+
+- "The paper and its margins" in the menu View: eight sizes by name, a sheet on its side, a size of one's own, and margins in millimetres, four or one for all. A size without 25.4 mm for the text either way is refused, with the reason in the dialog.
+- The status line has `PAPER=` and `MARGINS=` when they are not those of a new document. "About this place" names them.
+
+**In files:**
+
+- **Markdown:** `write: 2 paper=Letter margins=25.4` in the first lines ([docs/write/format.md](../docs/write/format.md)).
+- **`.docx`** (`docx/section.rs`): the paper is that of the sections that most of the text is on. Another one is written into each section that had the old one, only in the numbers that are others. A section that names no size is on Letter, as in LibreOffice.
+- **`.odt`** (`odt/layouts.rs`): the paper is that of the pages the text begins on, or of those that follow a first page of another kind. Another one is written into each layout that had the old one. What a header or a footer takes is a part of the margin. If the file has no layout, or a margin is smaller than its header, the list before the save says so.
+- **A web page** gets an `@page` rule, which `write` reads again from its own pages.
+
+**Pictures** keep their part of the text's width when that becomes another one, and their size in the file follows.
+
+**Found and mended on the way:**
+
+- A row that had no room below the repeated head of its table ran off the page. The head is left out there now.
+- A row in a note ran off the page if it was higher than the half of a page that notes may have. It gets the whole page now.
+- The number of a page stood over the text if the margin below was small. Under 18 points there is none.
+- A picture in a `.docx` or `.odt` file whose name there has a space was written under another address, `%20`, when its paragraph was changed. It keeps its name now.
+- Two lists beside one another, put into a third one, left the rest of that one with the same number behind them, as one list in two places. The rest goes on as a list of its own now, with its next number.
+
+**Tested here** (2026-12-26, x86-64):
+
+- **Host tests** as CI compiles them: `write_screen_host` 78 (10 of papers), `write_odt_host` 16, `write_docx_host` 18, `write_host` 20, `write_changes_host` 17, `write_comments_host` 7, `write_desk_host` 9, `write_pdf_host` 6, `write_web_host` 11, and those of `read`, `calc`, `edit`, `fm` and `spell` that share code with them. `any_paper_goes_through_every_file` ran 4 000 rounds, and any changes to any document 60 000.
+- **The paper of real files** beside LibreOffice's pages: 31 of 31 papers of `.odt` files agree, and 396 of 399 of `.docx` files; the three have sections of several sizes. All 36 `.docx` files without a size are on Letter in both.
+- **Real files put on 200 × 260 mm** and read again: 357 of 362 `.odt` files and 1 952 of 1 973 `.docx` files have all they had, and of the others the list before the save says what they lose. LibreOffice shows 178 of 181 of the `.odt` files and 271 of 282 of the `.docx` files on such pages alone. The rest have pages of other kinds too, and one made no PDF.
+- **PDF files** of 4 343 real documents (2 008 Markdown, 1 973 `.docx`, 362 `.odt`): each page has the size of the document's paper, and no word is outside of the margins.
+- **QEMU** (TCG, 4 CPUs): `write_paper_check` (new, in the suite `edit`), and the checks of `write`'s recording, changes, pages, unsaved text, PDF, `.odt`, `.docx`, spelling and comments, and `write_check`.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine; Word.
+
+**Known limits:**
+
+- One paper for a document. Sections and kinds of pages with other sheets stay in the file as they are, and are shown on the document's paper. Columns are not shown.
+- Word and LibreOffice leave a picture's size as it is when the margins change; here it goes with the text.
+- Each paragraph of a header is taken for one line. One that has more moves the text down in LibreOffice, not here.
+- `@page` of web pages that `write` did not make is not read.
+
+## Related
+
+- [258](258-wysiwyg-document-editor.done), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)
+- [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md), [knowledge/59](../knowledge/59-docx-files-changed-in-place.md)

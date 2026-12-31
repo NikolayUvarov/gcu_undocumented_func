@@ -50,6 +50,7 @@ fn bounded_charge_and_voltage_are_little_endian() {
             Gauge::default().poll(&mut bus, 8),
             Some(Reading {
                 percent: level as u8,
+                millivolts: mv,
                 sampled_ms: 8
             })
         );
@@ -114,20 +115,22 @@ fn loss_of_clock_drops_a_reading_without_rearming_the_bus() {
     assert_eq!(bus.words.len(), 5);
 }
 
+#[path = "../common/jr510_pmic.rs"]
+mod jr510_pmic;
 #[path = "../jr510_gauge/src/low_charge.rs"]
 mod low_charge;
 
 use low_charge::{LowCharge, Source, State};
 
 fn at(sampled_ms: u64, percent: u8) -> Option<Reading> {
-    Some(Reading { percent, sampled_ms })
+    Some(Reading { percent, sampled_ms, millivolts: 3800 })
 }
 
 fn pending() -> LowCharge {
     let mut p = LowCharge::default();
-    assert_eq!(p.observe(0, at(0, 3), Source::Battery, true), State::VeryLow);
+    assert_eq!(p.observe(0, at(0, 3), Source::Battery), State::VeryLow);
     for t in (5000..35000).step_by(5000) {
-        assert_eq!(p.observe(t, at(t, 2), Source::Battery, true), State::Countdown(35000 - t));
+        assert_eq!(p.observe(t, at(t, 2), Source::Battery), State::Countdown(35000 - t));
     }
     p
 }
@@ -135,9 +138,9 @@ fn pending() -> LowCharge {
 #[test]
 fn critical_level_needs_live_distinct_samples_and_one_commit() {
     let mut p = pending();
-    assert_eq!(p.observe(35000, at(30000, 2), Source::Battery, true), State::WaitingForSample);
-    assert_eq!(p.observe(35000, at(35000, 0), Source::Battery, true), State::RequestShutdown);
-    assert_eq!(p.observe(40000, at(40000, 0), Source::Battery, true), State::Clear);
+    assert_eq!(p.observe(35000, at(30000, 2), Source::Battery), State::WaitingForSample);
+    assert_eq!(p.observe(35000, at(35000, 0), Source::Battery), State::RequestShutdown);
+    assert_eq!(p.observe(40000, at(40000, 0), Source::Battery), State::WaitingForSample);
 }
 
 #[test]
@@ -150,8 +153,8 @@ fn every_level_has_an_explicit_warning_and_power_cancels() {
             _ => State::Unknown,
         };
         let mut p = LowCharge::default();
-        assert_eq!(p.observe(0, at(0, n), Source::Battery, true), expected);
-        assert_eq!(p.observe(0, at(0, n), Source::External, true), State::Clear);
+        assert_eq!(p.observe(0, at(0, n), Source::Battery), expected);
+        assert_eq!(p.observe(0, at(0, n), Source::External), State::Clear);
     }
 }
 
@@ -159,7 +162,7 @@ fn every_level_has_an_explicit_warning_and_power_cancels() {
 fn a_fault_a_plug_or_recovery_cancels_even_at_the_deadline() {
     for (charge, source, expected) in [
         (at(35000, 0), Source::External, State::Clear),
-        (at(35000, 1), Source::Unknown, State::Unknown),
+        (None, Source::Unknown, State::Unknown),
         (at(35000, 4), Source::Battery, State::VeryLow),
         (at(35000, 101), Source::Battery, State::Unknown),
         (at(25000, 2), Source::Battery, State::Unknown),
@@ -168,9 +171,9 @@ fn a_fault_a_plug_or_recovery_cancels_even_at_the_deadline() {
         (None, Source::Battery, State::Unknown),
     ] {
         let mut p = pending();
-        assert_eq!(p.observe(35000, charge, source, true), expected);
-        assert_eq!(p.observe(40000, at(40000, 1), Source::Battery, true), State::VeryLow);
-        assert_eq!(p.observe(45000, at(45000, 1), Source::Battery, true), State::Countdown(30000));
+        assert_eq!(p.observe(35000, charge, source), expected);
+        assert_eq!(p.observe(40000, at(40000, 1), Source::Battery), State::VeryLow);
+        assert_eq!(p.observe(45000, at(45000, 1), Source::Battery), State::Countdown(30000));
     }
 }
 
@@ -178,22 +181,22 @@ fn a_fault_a_plug_or_recovery_cancels_even_at_the_deadline() {
 fn never_count_cached_or_interrupted_readings() {
     let mut p = LowCharge::default();
     for t in 0..10000 {
-        assert_eq!(p.observe(t, at(0, 2), Source::Battery, true), State::VeryLow);
+        assert_eq!(p.observe(t, at(0, 2), Source::Battery), State::VeryLow);
     }
-    assert_eq!(p.observe(10000, at(10000, 2), Source::Battery, true), State::VeryLow);
-    assert_eq!(p.observe(14999, at(14999, 2), Source::Battery, true), State::Unknown);
-    assert_eq!(pending().observe(40000, at(40000, 0), Source::Battery, true), State::VeryLow);
+    assert_eq!(p.observe(10000, at(10000, 2), Source::Battery), State::VeryLow);
+    assert_eq!(p.observe(14999, at(14999, 2), Source::Battery), State::Unknown);
+    assert_eq!(pending().observe(40000, at(40000, 0), Source::Battery), State::VeryLow);
 }
 
 #[test]
-fn wait_for_exclusion_and_revalidate_after_writes() {
-    let mut p = pending();
-    assert_eq!(p.observe(35000, at(35000, 1), Source::Battery, false), State::WaitingForWrites);
-    assert_eq!(p.observe(35100, at(35000, 1), Source::Battery, true), State::WaitingForSample);
-    assert_eq!(p.observe(40000, at(40000, 1), Source::Battery, true), State::RequestShutdown);
-    let mut p = pending();
-    assert_eq!(p.observe(35000, at(35000, 1), Source::Battery, false), State::WaitingForWrites);
-    assert_eq!(p.observe(40000, at(40000, 1), Source::External, true), State::Clear);
+fn unknown_supply_is_not_an_unknown_charge() {
+    let mut p = LowCharge::default();
+    for t in (0..35000).step_by(5000) {
+        assert_ne!(p.observe(t, at(t, 2), Source::Unknown), State::RequestShutdown);
+    }
+    assert_eq!(p.observe(35000, at(35000, 2), Source::Unknown), State::RequestShutdown);
+    assert_eq!(pending().observe(35000, None, Source::Unknown), State::Unknown);
+    assert_eq!(pending().observe(35000, Some(Reading { percent: 1, millivolts: 0, sampled_ms: 35000 }), Source::Unknown), State::Unknown);
 }
 
 #[test]
@@ -201,24 +204,24 @@ fn a_bus_error_during_countdown_invalidates_the_decision() {
     let (mut bus, mut gauge, mut p) = (online(), Gauge::default(), LowCharge::default());
     bus.level = Some(3);
     for t in (0..35000).step_by(5000) {
-        p.observe(t, gauge.poll(&mut bus, t), Source::Battery, true);
+        p.observe(t, gauge.poll(&mut bus, t), Source::Battery);
     }
     bus.voltage = None;
-    assert_eq!(p.observe(35000, gauge.poll(&mut bus, 35000), Source::Battery, true), State::Unknown);
+    assert_eq!(p.observe(35000, gauge.poll(&mut bus, 35000), Source::Battery), State::Unknown);
     bus.voltage = Some(3690);
-    assert_eq!(p.observe(40000, gauge.poll(&mut bus, 40000), Source::Battery, true), State::VeryLow);
+    assert_eq!(p.observe(40000, gauge.poll(&mut bus, 40000), Source::Battery), State::VeryLow);
 }
 
 #[test]
 fn no_timer_wrap_or_backwards_clock_can_trigger_shutdown() {
     let mut p = pending();
-    assert_eq!(p.observe(34000, at(30000, 2), Source::Battery, true), State::Countdown(1000));
-    assert_eq!(p.observe(33000, at(30000, 2), Source::Battery, true), State::Unknown);
-    assert_eq!(p.observe(35000, at(35000, 0), Source::Battery, true), State::VeryLow);
+    assert_eq!(p.observe(34000, at(30000, 2), Source::Battery), State::Countdown(1000));
+    assert_eq!(p.observe(33000, at(30000, 2), Source::Battery), State::Unknown);
+    assert_eq!(p.observe(35000, at(35000, 0), Source::Battery), State::VeryLow);
     let mut p = LowCharge::default();
     let t = u64::MAX - 5000;
-    assert_eq!(p.observe(t, at(t, 0), Source::Battery, true), State::VeryLow);
-    assert_eq!(p.observe(u64::MAX, at(u64::MAX, 0), Source::Battery, true), State::Unknown);
+    assert_eq!(p.observe(t, at(t, 0), Source::Battery), State::VeryLow);
+    assert_eq!(p.observe(u64::MAX, at(u64::MAX, 0), Source::Battery), State::Unknown);
 }
 
 #[test]
@@ -227,12 +230,59 @@ fn every_plug_interrupts_the_grace_even_without_a_new_reading() {
         let mut p = LowCharge::default();
         let prev = time / 5000 * 5000;
         for t in (0..=prev).step_by(5000) {
-            p.observe(t, at(t, 3), Source::Battery, true);
+            p.observe(t, at(t, 3), Source::Battery);
         }
-        assert_eq!(p.observe(time, at(prev, 3), Source::External, true), State::Clear);
-        assert_eq!(p.observe(time, at(prev, 3), Source::Battery, true), State::VeryLow);
+        assert_eq!(p.observe(time, at(prev, 3), Source::External), State::Clear);
+        assert_eq!(p.observe(time, at(prev, 3), Source::Battery), State::VeryLow);
         for t in ((prev + 5000)..=35000).step_by(5000) {
-            assert_ne!(p.observe(t, at(t, 2), Source::Battery, true), State::RequestShutdown);
+            assert_ne!(p.observe(t, at(t, 2), Source::Battery), State::RequestShutdown);
+        }
+    }
+}
+
+#[test]
+fn failed_second_check_rearms_only_after_two_new_samples_and_another_grace() {
+    for supply in [Source::Battery, Source::External, Source::Unknown] {
+        let mut p = pending();
+        assert_eq!(p.observe(35000, at(35000, 1), Source::Battery), State::RequestShutdown);
+        p.declined();
+        assert_ne!(p.observe(35100, at(35000, 1), supply), State::RequestShutdown);
+        assert_eq!(p.observe(40000, at(40000, 1), Source::Battery), State::VeryLow);
+        for t in (45000..75000).step_by(5000) {
+            assert_eq!(p.observe(t, at(t, 1), Source::Battery), State::Countdown(75000 - t));
+        }
+        assert_eq!(p.observe(75000, at(75000, 1), Source::Battery), State::RequestShutdown);
+    }
+}
+
+#[path = "../init/src/power.rs"]
+mod power;
+
+#[test]
+fn plugging_in_during_the_last_second_or_at_inits_supply_check_prevents_prepare() {
+    for percent in 0..=3 {
+        for plug in 34000..=35600 {
+            let mut p = LowCharge::default();
+            let mut attempted = false;
+            let mut requests = 0;
+            for t in (0..=40000).step_by(1000) {
+                let source = if t >= plug { Source::External } else { Source::Battery };
+                let sampled = t / 5000 * 5000;
+                if p.observe(t, at(sampled, percent), source) != State::RequestShutdown {
+                    continue;
+                }
+                assert_eq!(t, 35000);
+                requests += 1;
+                // Model a supply read at the end of init's 600 ms sample budget.
+                let now = t + 600;
+                if power::critical(now, sampled, sampled, percent, 3500, plug <= now) {
+                    power::begin_prepare(true, &mut attempted);
+                } else {
+                    p.declined();
+                }
+            }
+            assert_eq!(requests, usize::from(plug > 35000));
+            assert!(!attempted);
         }
     }
 }

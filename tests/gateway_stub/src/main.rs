@@ -6,7 +6,7 @@
 //! (750-KRN-0169), and whether a reboot it asks is served, also once the boot disk is gone (801-KRN-0251). Never
 //! packaged into the normal OS; the real gateway is 750-EFF-0007.
 use mind::abi::*;
-use mind::idl::{display, init, vfs};
+use mind::idl::{display, init, vfs, wire};
 use mind::ipc::Endpoint;
 
 // What init answered a lifecycle request: OK, DENIED, or another outcome.
@@ -108,6 +108,8 @@ fn reboot_when_gone() {
 // second, then no more calls, so the mark goes 3 s later.
 fn remote_mark() {
     let screen = Endpoint(SLOT_DISPLAY);
+    // Only the audio gateway's client lights the microphone mark (205-KRN-0429).
+    mind::println!("[GATEWAY-STUB] MICROPHONE MARK {}", match display::microphone(screen) { Ok(Err(display::Error::Denied)) => "DENIED", Ok(_) => "SERVED", Err(_) => "FAILED" });
     for (state, name) in [(display::RemoteState::Changing, "CHANGING"), (display::RemoteState::Reading, "READING"), (display::RemoteState::Unconnected, "UNCONNECTED")] {
         let answer = display::remote(screen, state);
         mind::println!("[GATEWAY-STUB] REMOTE MARK {} {}", name, if matches!(answer, Ok(Ok(()))) { "OK" } else { "FAILED" });
@@ -136,8 +138,35 @@ fn boot_plan() {
     mind::println!("[GATEWAY-STUB] PLAN END, CONFIGURATION {}", source);
 }
 
+// In audio_gw's place (205-KRN-0429; init gives that service no lifecycle client): the compositor's client badged
+// BADGE_MICROPHONE lights the microphone mark for 8 s and leaves it for 5 s, again and again, and gets nothing else. A
+// program that asks for sound is refused, so none waits for this service.
+fn microphone() -> ! {
+    let screen = Endpoint(SLOT_DISPLAY);
+    let said = |refused| if refused { "REFUSED" } else { "SERVED" };
+    mind::println!("[MICROPHONE-STUB] CAPTURE {}, CAMERA {}, REMOTE {}, MODE {}", said(display::capture(screen, 20).is_err()), said(display::camera(screen).is_err()),
+                   said(display::remote(screen, display::RemoteState::Changing).is_err()), said(display::mode(screen).is_err()));
+    loop {
+        let lit = (0..16).filter(|_| { let lit = matches!(display::microphone(screen), Ok(Ok(()))); refuse_for(500); lit }).count();
+        mind::println!("[MICROPHONE-STUB] MARK LIT {} OF 16", lit);
+        refuse_for(5000);
+    }
+}
+
+// Every request that comes within `ms` refused.
+fn refuse_for(ms: usize) {
+    let until = mind::time::uptime_ms() + ms;
+    while let Some(left) = until.checked_sub(mind::time::uptime_ms()).filter(|&left| left > 0) {
+        if let Ok(request) = Endpoint::SERVICE.recv_timeout(9, left as u32) {
+            wire::discard(&request, 9);
+            if request.is_call { let _ = wire::reject(wire::Reject::Invalid); }
+        }
+    }
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    if mind::dev::cap_info(SLOT_LIFECYCLE).0 == CAP_KIND_NONE { microphone(); }
     boot_plan();
     // Whether the link's console is on (800-KRN-0155): any client of init may ask.
     let console = match init::link_console(Endpoint(SLOT_LIFECYCLE)) { Ok(Ok(true)) => "ON", Ok(Ok(false)) => "OFF", _ => "FAILED" };

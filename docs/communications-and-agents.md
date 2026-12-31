@@ -82,7 +82,7 @@ Shared by these: one HTML-to-text reducer for `mail` and `www`, MIME for `mail`,
 ### 3. Graphical programs: the intention only
 
 - The graphical browser [256](../issues/256-graphical-web-browser-current-standards-only.md) stays the tools track's (`APP`), long-term.
-- `mail`, `tgtxt` and `agent` get a graphical face in a `wm` window later, on the same protocol modules. That waits for scalable fonts and text shaping, which [258](../issues/258-wysiwyg-document-editor.md) needs too.
+- `mail`, `tgtxt` and `agent` get a graphical face in a `wm` window later, on the same protocol modules. That waits for scalable fonts and text shaping, which [258](../issues-done/258-wysiwyg-document-editor.done) needs too.
 - No task is recorded for this stage now.
 
 ### Our own messenger (main task [950](../issues/950-our-own-micro-messenger.md))

@@ -3,13 +3,13 @@
 //! tests/read_page_host.rs.
 use crate::book::{Book, Look, Place, Tone};
 use crate::find::Hit;
-use crate::fonts::{Dots, Face, Fonts, Set, Way, PIXEL};
 use crate::layout::{Kind, Laid, Line};
 use crate::pages::{Pager, Setting};
 use crate::typeset::{self, Measures};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::faces::{mixed, Dots, Face, Fonts, Set, Way, PIXEL};
 
 /// The colours of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +178,7 @@ pub fn foot(to: &mut Dots, fonts: &mut Fonts, foot: Area, size: u16, what: &str,
     painted.bar = after..painted.menu.max(after);
     if !said.is_empty() { text(to, fonts, said, way, (after, base), painted.bar.len(), colours.mark); return; }
     let (row, thick, wide) = ((foot.y + foot.h / 2) as i32, (em as i32 / 6).max(2), painted.bar.len());
-    to.fill(after as i32, row - thick / 2, wide as i32, thick, crate::fonts::mixed(colours.paper, colours.faint, 90));
+    to.fill(after as i32, row - thick / 2, wide as i32, thick, mixed(colours.paper, colours.faint, 90));
     to.fill(after as i32, row - thick / 2, (wide * far / 1000) as i32, thick, colours.faint);
 }
 

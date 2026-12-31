@@ -4,7 +4,7 @@
 
 ## Problem
 
-[650-DEV-0001](../issues/650-DEV-0001-mini-git.md) implemented `mgit` over Smart HTTPS with standard FIPS 180-4 SHA-1 while leaving two stage-1 items open:
+[650-DEV-0001](650-DEV-0001-mini-git.done) implemented `mgit` over Smart HTTPS with standard FIPS 180-4 SHA-1 while leaving two stage-1 items open:
 
 1. **SSH Smart-Git transport:** [650](../issues/650-building-on-the-target.md) stage 1 noted *"Over SSH later, blocked by the SSH client"*. Now that `mind:ssh@1.1.0` (`idl/ssh.wit`, [265-NET-0111](265-NET-0111-terminals-in-the-ssh-service.done)) provides non-PTY binary command channels (`ssh::terminal` with `term = ""` and `command = "git-upload-pack '/path'"`) over the client's lent network flow, pinned by the server's 32-byte `ssh-ed25519` host-key SHA-256 (`MC-11.6`) and authenticated by `keystore`'s `ssh-login` signature without ever exposing the device private key (`MC-11.9`), `mgit` can run the exact same Smart-Git `pkt-line` + Packfile v2 engine over SSH (`ssh://[user@]host[:port]/path` and SCP-style `[user@]host:path`) as over HTTPS.
 2. **Collision-detecting SHA-1 (`sha1dc`):** [650](../issues/650-building-on-the-target.md) line 22 specifies *"SHA-1 object IDs (git's collision-detecting variant to evaluate)"*. Standard SHA-1 accepts cryptanalytic differential collision pairs such as SHAttered (`shattered-1.pdf` / `shattered-2.pdf`). `mgit` needs a pure `#![no_std]`, `#![forbid(unsafe_code)]` Rust implementation of Marc Stevens & Stéphane Manuel's 32-disturbance-vector reduced-round recompression check (`sha1dc`) that matches standard SHA-1 digests on normal inputs while detecting and refusing collision attack blocks.
@@ -43,4 +43,4 @@
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0001](../issues/650-DEV-0001-mini-git.md), [265-NET-0111](265-NET-0111-terminals-in-the-ssh-service.done).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [265-NET-0111](265-NET-0111-terminals-in-the-ssh-service.done).
