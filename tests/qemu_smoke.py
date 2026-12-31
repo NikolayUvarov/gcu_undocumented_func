@@ -11100,6 +11100,8 @@ def vfs_suite(args):
         lent_desk_shot_check(args, Path(temp))
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
+        wrong_fat_check(args, Path(temp))
+        cut_rename_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
           f"screenshot writes the screen as a BMP ({width}x{height}) and the display's capture dot goes out after it, into data/media/ without a file, a second later with -d 1, "
           f"and with Ctrl+Alt+F6 of clock in front; record writes 3 s of clock as AVI/MJPEG ({len(set(pictures))} pictures in 30 frames), half the size with -s 2; reboot stops {len(stopped)} services and keeps an unsynced file; reboot -f; "
@@ -11296,6 +11298,79 @@ def dirty_volume_check(args, temp):
                 assert f.read(2) == b"\0\0", ("cut.bin's clusters given to no other file", cluster)
     print(f"PASS: a boot volume left dirty with a chain into free clusters is checked at the mount and held read-only: "
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
+
+
+def wrong_fat_check(args, temp):
+    """100005-KRN-0465: a boot volume whose FATs begin with other bytes than the media byte, as a card's wrong read gave
+    them on the POCO C40, is mounted, and the first change of a FAT is refused: the log names the sector and why, files
+    read, every later write is refused as on a read-only device, and no sector changes but what OVMF writes on x86."""
+    temp = temp / "wrong"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    with image.open("r+b") as f:
+        fats = fat16_layout(f, start)[0]
+        for fat in fats:
+            f.seek(fat * 512); f.write(b"\x12\x5a")
+    sectors = lambda data: [data[at:at + 512] for at in range(start * 512, (start + fs_sectors) * 512, 512)]
+    before = sectors(image.read_bytes())
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        log = vm.service_logs("vfs_server", "AS RAM:")
+        require(log, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
+        assert re.search(r"ERROR: ", vm.command("write data/new.txt fresh")), vm.log[-2000:]
+        # A service's write at boot may have been the first, its line then in what `logs` has drained already.
+        if "UNTIL THE NEXT START" not in log:
+            log = vm.service_logs("vfs_server", "UNTIL THE NEXT START")
+        require(log,
+                f"[VFS] FAT16 AT LBA 2048: FAT SECTOR {fats[0]} READ WRONG: ENTRY 0 IS NOT THE MEDIA BYTE. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START")
+        require(vm.command("cat data/keep.txt"), "kept")
+        for command in ("write data/new.txt fresh", "mkdir data/sub", "rm data/keep.txt"):
+            assert re.search(r"ERROR: .*READ-ONLY DEVICE", vm.command(command)), (command, vm.log[-2000:])
+        require(vm.command("write ram:scratch.txt ram"), "WROTE 4 BYTES")  # the RAM disk is not held
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-wrong-{args.cpus}cpu.log").write_text(vm.log)
+    after = sectors(image.read_bytes())
+    firmware = firmware_sectors(image, start)
+    changed = {start + i for i, (a, b) in enumerate(zip(before, after)) if a != b}
+    assert changed <= firmware, ("a FAT read wrong is not written back", sorted(changed - firmware)[:20])
+    print(f"PASS: a FAT that does not begin with the volume's media byte is not written back: the first change is refused, the log names "
+          f"the sector, files read, no sector changed but the firmware's ({len(changed)}) (100005-KRN-0465)", flush=True)
+
+
+def cut_rename_check(args, temp):
+    """000-KRN-0457: a boot volume left dirty by a rename cut short, one file under two names, is not held: the mount drops
+    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat."""
+    temp = temp / "renamed"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    part, data = f"{image}@@{start * 512}", bytes(range(251)) * 80
+    for name, content in (("old.bin", data), ("new.bin", b"")):
+        (temp / name).write_bytes(content)
+        subprocess.run(["mcopy", "-i", part, str(temp / name), "::/" + name.upper()], check=True, env=MTOOLS_ENV, capture_output=True)
+    with image.open("r+b") as f:
+        old, new = (fat16_root_file(f, start, name)[0] for name in ("OLD.BIN", "NEW.BIN"))
+        f.seek(old); entry = f.read(32)
+        f.seek(new); f.write(b"NEW     BIN" + entry[11:])
+        for fat in fat16_layout(f, start)[0]:
+            f.seek(fat * 512 + 2); f.write(struct.pack("<H", 0x7FFF))
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        mounted = vm.service_logs("vfs_server", "AS RAM:").lower()
+        named = re.search(r"\[vfs\] lba 2048: a rename cut short, one file under two names: (old|new)\.bin kept, (old|new)\.bin dropped", mounted)
+        assert named and named[1] != named[2], mounted[-2000:]
+        require(mounted, "[vfs] fat16 at lba 2048: no damage a write could spread, writable")
+        require(vm.command(f"sha256 {named[1]}.bin"), hashlib.sha256(data).hexdigest())
+        assert re.search(r"ERROR: .*NOT FOUND", vm.command(f"cat {named[2]}.bin")), vm.log[-1000:]
+        require(vm.command("write data/new.txt fresh"), "WROTE 6 BYTES")
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-renamed-{args.cpus}cpu.log").write_text(vm.log)
+    fsck_volume(image, start, fs_sectors)
+    print(f"PASS: a boot volume left dirty by a rename cut short, one file under two names, is put right at the mount: {named[1]}.bin kept whole, "
+          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457)", flush=True)
 
 
 def disks_check(args, boot, temp):
@@ -15368,6 +15443,7 @@ def restart_while_writing(args, updater_elf, policy):
         told = []
         for way, restart in (("shell", "reboot"), ("init", "mkdir data/reboot")):
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-nic", "none"])
+            vm.wait = WRITE_WAIT  # the shell's own file calls stand in line behind the program's
             try:
                 vm.service_logs("updater", "[UPDATER-STUB] FIRMWARE")
                 require(vm.command(f"mkdir data/{way}"), "OK")

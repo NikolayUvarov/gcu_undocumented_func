@@ -1,6 +1,6 @@
 # 000-KRN-0456 — A change cut short by a power loss leaves no FAT entry on free clusters
 
-**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P1 · **Status:** made, host tests passed; QEMU to run (2026-12-30) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-12.3
+**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: made; x86 passed, aarch64 to run) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-12.3
 
 **Found by:** KRN, reviewing MOB's 100005-MOB-0095 (2026-12-30)
 
@@ -46,7 +46,7 @@ The cost is one flush more for a remove, a shortening and a new directory, each 
 
 - [x] No cut of the changes in the table leaves a volume its mount check holds, on FAT16 and FAT32, with a cache of 1, 3 and 64 sectors (FAT16) and 64 (FAT32). The files beside the changed ones are whole at every cut.
 - [x] The same test fails with `main`'s `fat.rs`, and with any one of the barriers taken out.
-- [ ] The QEMU suites that write FAT volumes pass on x86 and aarch64.
+- [ ] The QEMU suites that write FAT volumes pass on x86 and aarch64. (x86 passed.)
 
 ## Progress
 
@@ -54,6 +54,8 @@ The cost is one flush more for a remove, a shortening and a new directory, each 
 
 - `tests/fat_host.rs`: two tests, all 23 pass in 2.2 s. `main`'s `fat.rs` fails both. Each of the five barriers taken out alone fails both, and the message names the change it belongs to.
 - **When a cut leaves the FAT copies different, each copy is sound by itself**: `check` run on the second copy finds nothing a write could spread, at every such cut of every change. MOB's 100005-MOB-0095 can tell a cut flush from damage by that.
+
+2026-12-30, with 000-KRN-0457 and 100005-KRN-0459 part 1 in one build (ecc7cd048a, x86_64, QEMU 8.2.2 under TCG, 4 CPUs, this session's container): the whole USB image test and the suites `vfs`, `disk`, `power`, `updater` and `shell` pass, 58 checks in the suites. aarch64 has not run.
 
 ## Related
 

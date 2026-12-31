@@ -925,9 +925,9 @@ fn a_client_holds_at_most_half_of_each_table_and_another_still_gets_its_share() 
 
 #[test]
 fn the_errors_are_vfs_wits() {
-    // The stand-in above is vfs.wit 2.6's enum as generated, `conflict` among it (311-KRN-0189).
+    // The stand-in above is vfs.wit 2.7's enum as generated, `conflict` among it (311-KRN-0189).
     let generated = include_str!("../libmind/src/idl/vfs.rs");
-    assert!(generated.contains("pub const VERSION: (u8, u8, u8) = (2, 6, 0);"));
+    assert!(generated.contains("pub const VERSION: (u8, u8, u8) = (2, 7, 0);"));
     assert!(generated.contains("pub enum Error { #[default] NotFound = 0, Exists = 1, NotEmpty = 2, Invalid = 3, Denied = 4, NoSpace = 5, ReadOnly = 6, Io = 7, Handles = 8, Name = 9, NotDirectory = 10, IsDirectory = 11, Conflict = 12 }"));
     let modes = include_str!("../libmind/src/fs.rs");
     for (name, value) in [("MODE_WRITE", WRITE), ("MODE_CREATE", CREATE), ("MODE_TRUNCATE", TRUNCATE), ("MODE_NEW", NEW)] {
