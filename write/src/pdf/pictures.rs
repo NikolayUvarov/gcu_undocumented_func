@@ -43,7 +43,7 @@ impl Picture {
         let (kind, stored, turn) = if let Some(size) = png::size(head) { (Kind::Png, size, Turn::default()) }
         else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
         else if let Some(size) = gif::size(head) { (Kind::Gif, size, Turn::default()) }
-        else if let Some(size) = webp::size(head) { (Kind::Webp, size, Turn::default()) }
+        else if let Some(size) = webp::size(head) { (Kind::Webp, size, exif::read(head).turn) }
         else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) } else { return Err("of a kind that is not known here") };
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })

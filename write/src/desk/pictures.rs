@@ -72,7 +72,7 @@ impl Shelf {
     // One that the document has not with it: a text that was saved elsewhere leads to it otherwise.
     fn beside(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { beside(load, dir, document.source.put(from, Format::Markdown), most) }
     fn head(load: Load, dir: &str, document: &Document, from: &str) -> Option<Head> {
-        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (Self::beside(load, dir, document, from, HEAD)?, false) };
+        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (crate::pictures::head(&|most| Self::beside(load, dir, document, from, most))?, false) };
         let head = Head::of(&bytes).ok()?;
         Some(if within { head.lying() } else { head })
     }
@@ -131,10 +131,7 @@ impl Shelf {
         // It is turned as its camera was once it is read.
         let most = head.turn.size((w, h));
         let picture = Picture::decode(&bytes, paper, most, &mut || {}).ok()?;
-        if head.turn == Default::default() { return Some(Held { wide: picture.width, high: picture.height, dots: picture.dots }); }
-        let (wide, high) = head.turn.size((picture.width, picture.height));
-        let way = head.turn.way((picture.width, picture.height));
-        let dots = (0..high as isize).flat_map(|y| (0..wide as isize).map(move |x| (x, y))).map(|(x, y)| picture.dots[(way.first + x * way.across + y * way.down) as usize]).collect();
+        let (dots, (wide, high)) = crate::dots::upright(picture.dots, (picture.width, picture.height), head.turn)?;
         Some(Held { wide, high, dots })
     }
     /// The document has other pictures with it.

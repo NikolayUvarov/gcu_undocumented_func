@@ -15,7 +15,19 @@ Learned while `mind::webp`, `mind::vp8` and `mind::vp8l` were written ([000-APP-
 - **How long a picture is shown.** RFC 9649 (2.7.1.1) leaves a pause of 10 ms and less to the program and names what programs do with GIF. `gallery` takes 100 ms, as for GIF.
 - **How often.** The count in the file is of all times, 0 for ever. In a GIF it is of the times after the first one.
 - **The ground.** The file names a background colour, which a viewer may leave aside. libwebp's reader of moving pictures leaves the ground clear, and so do we.
-- **EXIF** lies in a chunk of its own, by the RFC's order behind the picture. Pillow writes it without the `Exif\0\0` that a JPEG has before it. A program that reads the head of a file alone does not see how the picture is to be turned: `gallery` has the whole file, `write` does not.
+- **EXIF** lies in a chunk of its own, by the RFC's order behind the picture. Pillow writes it without the `Exif\0\0` that a JPEG has before it. A program that reads the head of a file alone does not see how the picture is to be turned, but the flags of `VP8X` say that there is something to see (bit 0x08): `write` reads the whole file then (000-APP-0398).
+
+## Who turns one by its EXIF
+
+A photo of 40 by 24 dots whose EXIF says 6 (a quarter clockwise), `tests/data/images/exif.jpg` and `exif.webp`, tried on 2026-12-31:
+
+| Program | the JPEG | the WebP |
+|---|---|---|
+| Chromium 158, `<img>` | 24 by 40, turned | 40 by 24, not turned |
+| LibreOffice 24.2.7.2, a picture inside an `.odt`, to PDF | not turned | not turned |
+| `gallery`, `write` | turned | turned |
+
+So a web page that leads to such a WebP shows it on its side in Chromium, and a file of an office program has to have it turned already.
 
 ## In a PDF file
 
