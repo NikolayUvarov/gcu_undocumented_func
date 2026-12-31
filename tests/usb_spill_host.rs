@@ -3,6 +3,9 @@
 extern crate alloc;
 #[path = "../usb_host/src/spill.rs"]
 mod spill;
+#[path = "../usb_host/src/words.rs"]
+#[allow(dead_code)]
+mod words;
 use spill::Spill;
 
 // The client's form of transfers: two length bytes (bit 15 an error) and the bytes, as `isochronous` gives them.

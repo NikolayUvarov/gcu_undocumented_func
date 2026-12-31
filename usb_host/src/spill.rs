@@ -5,6 +5,7 @@
 //! gateway once its 32 pages are full, and a speakerphone's ring no longer runs dry while its client is late. No system
 //! calls: tests/usb_spill_host.rs.
 use alloc::collections::VecDeque;
+use super::words::pieces;
 
 pub struct Spill { bytes: VecDeque<u8>, limit: usize, transfers: usize, pub most: usize, pub refused: u64 }
 
@@ -22,7 +23,7 @@ impl Spill {
         if data.len() > 0x7FFF || self.bytes.len() + need > self.limit || self.bytes.try_reserve(need).is_err() { self.refused += 1; return false; }
         let head = (data.len() as u16 | if damaged { 0x8000 } else { 0 }).to_le_bytes();
         self.bytes.extend(head.iter());
-        self.bytes.extend(data.iter());
+        pieces(data, |piece| self.bytes.extend(piece.iter()));
         self.transfers += 1;
         self.most = self.most.max(self.bytes.len());
         true
