@@ -600,7 +600,8 @@ impl Fs {
         let s = self.scope_of(client.badge).ok_or(Error::Denied)?;
         let scope = &mut self.scopes[s];
         if !scope.taken { (scope.taken, scope.user) = (true, client.pid); }
-        if scope.user != client.pid || !scope.volume().eq_ignore_ascii_case(volume) { return Err(Error::Denied); }
+        // No name is the scope's own volume, as it is vfs_server's: a program opens its own directory by none (311-KRN-0237).
+        if scope.user != client.pid || !(volume.is_empty() || scope.volume().eq_ignore_ascii_case(volume)) { return Err(Error::Denied); }
         let view = View { users: 0, pid: client.pid, badge: client.badge, len: scope.len, volume: scope.volume };
         let (path, depth, may) = (scope.path, scope.depth, scope.writable);
         self.open_root(store, client, view, &path[..depth], may)
