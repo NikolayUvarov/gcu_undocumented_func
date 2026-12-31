@@ -156,6 +156,9 @@ pub fn manifest_store(text: &[u8]) -> Option<u16> {
 /// How long after a refusal a person's second request applies a release that reads another store layout.
 pub const ASK_AGAIN_MS: usize = 600_000;
 
+/// Whether a person's request refused at `at` still makes the next one count.
+pub fn may_ask_again(at: usize, now: usize) -> bool { now.saturating_sub(at) <= ASK_AGAIN_MS }
+
 /// Who asks for a release to be applied: the updater by itself, the cable or the Effector (nobody is there to write the
 /// store again), or a person at the shell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,21 +173,53 @@ pub fn same_layout(running: Option<u16>, staged: Option<u16>) -> bool { running.
 /// refused, its version and time.
 pub fn layout_allows(running: Option<u16>, staged: Option<u16>, asker: Asker, asked: Option<(u64, usize)>, version: u64, now: usize) -> bool {
     same_layout(running, staged)
-        || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && now.saturating_sub(at) <= ASK_AGAIN_MS)
+        || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && may_ask_again(at, now))
 }
 
-/// Pauses in ms before each new try of a write the store refused (801-UPD-0051): a drive's USB bridge refused one for a
-/// while on the Ryzen, and its driver's own tries take about 180 ms.
-pub const WRITE_AGAIN_MS: [u32; 3] = [200, 500, 1000];
+/// The least a connection has to bring in each PACE_MS, or it counts as cut (351-UPD-0071): a server that sends a byte now
+/// and then would otherwise hold a fetch, and every request to the updater behind it, for ever. 220 bytes a second, so a
+/// slow line still passes.
+pub const PACE_BYTES: usize = 64 * 1024;
+pub const PACE_MS: usize = 300_000;
 
-/// `write` done, and while it is refused done again after each pause of WRITE_AGAIN_MS (801-UPD-0051); `again` hears each
-/// refusal, the try that follows it (2 to 4) and the pause before it. The last refusal is what comes back.
-pub fn tried<E>(mut write: impl FnMut() -> Result<(), E>, mut again: impl FnMut(&E, usize, u32)) -> Result<(), E> {
-    let mut result = write();
-    for (index, &pause) in WRITE_AGAIN_MS.iter().enumerate() {
+/// What a connection brought since its last look, and when that was.
+pub struct Pace { since: usize, bytes: usize }
+
+impl Pace {
+    pub fn new(now: usize) -> Self { Self { since: now, bytes: 0 } }
+    /// `bytes` more came at `now`; false when the PACE_MS that end here brought less than PACE_BYTES.
+    pub fn brought(&mut self, bytes: usize, now: usize) -> bool {
+        self.bytes += bytes;
+        if now.saturating_sub(self.since) < PACE_MS { return true; }
+        let enough = self.bytes >= PACE_BYTES;
+        *self = Self::new(now);
+        enough
+    }
+}
+
+/// Pauses in ms before each new try of a step the store refused. The first WRITE_AGAIN of them are for any refused write
+/// (801-UPD-0051): a drive's USB bridge refused one for a while on the Ryzen, and its driver's own tries take about 180 ms.
+/// Those after are for a drive that did not answer: vfs_server does not ask it for 10 s (disk.rs QUIET_MS), so each is
+/// longer than that, and two, as a card may be silent twice (100005-UPD-0070).
+pub const AGAIN_MS: [u32; 5] = [200, 500, 1000, 11_000, 11_000];
+pub const WRITE_AGAIN: usize = 3;
+
+/// Between two tries of a trial's confirmation that could not be written: longer than that silence too.
+pub const CONFIRM_AGAIN_MS: usize = 12_000;
+
+/// How many pauses of AGAIN_MS a refusal is worth: all of them when the drive did not answer, else `quick`.
+pub fn pauses(silent: bool, quick: usize) -> usize { if silent { AGAIN_MS.len() } else { quick } }
+
+/// `step` done, and while it is refused done again after each pause of AGAIN_MS, as many of them as `pauses` allows that
+/// refusal; `again` hears each refusal, the try that follows it (2 to 6) and the pause before it. The last refusal is what
+/// comes back.
+pub fn tried<T, E>(mut step: impl FnMut() -> Result<T, E>, pauses: impl Fn(&E) -> usize, mut again: impl FnMut(&E, usize, u32)) -> Result<T, E> {
+    let mut result = step();
+    for (index, &pause) in AGAIN_MS.iter().enumerate() {
         let Err(refused) = &result else { break };
+        if index >= pauses(refused) { break; }
         again(refused, index + 2, pause);
-        result = write();
+        result = step();
     }
     result
 }
