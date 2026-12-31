@@ -240,9 +240,9 @@ check completed with exit code zero. Ring SHA-256
 No successful sector write of a second or more, CMD25 timeout or
 journal write failure was reported in the captured A155 rings. This
 exercises DRV-0176 during trial confirmation, journal writes and
-retention. The full slot was written by B154. A full update written
-by A155, a cold power cycle and recovery on the same boot after an
-actual storage failure remain separate checks. A clean boot FAT
+retention. The full slot was written by B154. [Boots 211 and 212](poco-c40-b156.md)
+subsequently exercised the A155 writer. A cold power cycle and recovery
+on the same boot after a storage failure remain open. A clean boot FAT
 does not establish integrity of every block store entry.
 
 ## Stable counter on boot 211, 2026-12-30 UTC
