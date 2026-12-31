@@ -52,8 +52,32 @@ const ANSWER_MS: u64 = 60_000; // a question no one answers in this time is refu
 // or of an answer (000-NET-0139): looked up again, and its rule added to the live grant (socket.wit 2.12).
 struct Pending { name: Text<253>, port: u16, protocol: Protocol, resolver: (u32, u16), again: Again }
 
-// `direct`: whether it reaches past loopback, so that turning the proxy-only mode on ends it (104000-NET-0121).
-struct Grant { badge: u16, program: Text<64>, cap: usize, rules: u8, taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
+// `direct`: whether it reaches past loopback, so that turning the proxy-only mode on ends it (104000-NET-0121). Its rules,
+// the `bytes` of its volume and its end (`ends`, uptime in ms) are kept to be told again to a stack that was started anew;
+// `used` is what the stack last said of the volume.
+struct Grant { badge: u16, program: Text<64>, cap: usize, rules: Vec<Rule>, listen: Vec<ListenRule>, proxy: Option<u16>, bytes: u64, used: u64, ends: u64,
+               taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
+
+impl Grant {
+    // Rules the stack has besides those of the grant's start, kept as it keeps them: 16 at most, none twice.
+    fn keep(&mut self, rules: &[Rule]) {
+        for rule in rules { if self.rules.len() < 16 && !self.rules.contains(rule) { self.rules.push(*rule); } }
+    }
+    // The whole grant told to the stack, with the term and the volume that are left; false when it does not take it. One
+    // that belongs to a process or a helper is registered without a rule and tied to it first: `policy-set` keeps the tie
+    // (socket.wit 2.19), so no other holder of a copy gets a connection meanwhile.
+    fn tell(&self) -> bool {
+        let (badge, program) = (self.badge, self.program.as_str());
+        let seconds = self.ends.saturating_sub(mind::time::uptime_ms() as u64).div_ceil(1000) as u32;
+        let set = |rules: &[Rule]| matches!(socket::policy_set(CONTROL, badge, rules, seconds, self.bytes), Ok(Ok(())));
+        let tied = if program.contains('/') { set(&[]) && matches!(socket::policy_program(CONTROL, badge, program), Ok(Ok(()))) }
+            else { self.pid == 0 || set(&[]) && matches!(socket::policy_bind(CONTROL, badge, self.pid), Ok(Ok(()))) };
+        tied && set(&self.rules)
+            && (self.listen.is_empty() || matches!(socket::policy_listen(CONTROL, badge, &self.listen), Ok(Ok(()))))
+            && (self.names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &self.names), Ok(Ok(()))))
+            && self.proxy.is_none_or(|port| matches!(socket::policy_proxy(CONTROL, badge, &Proxy { address: mode::LOOPBACK, port }), Ok(Ok(()))))
+    }
+}
 
 // What the policy names for a program: its rules, listening rules, the host names its rules were resolved from, the
 // lines that wait for the network, its term and volume, and the port of the proxy its grant goes through (the mode).
@@ -359,21 +383,18 @@ impl Broker {
         if rules.is_empty() && listen.is_empty() && pending.is_empty() { mind::println!("[NETPOLICY] REFUSED {}: NO POLICY", program); return Err(Error::NoPolicy); }
         let badge = self.badge(boot);
         let cap = ipc::mint_badged(SOURCE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Limit)?;
-        let helper = program.contains('/');
-        let set = matches!(socket::policy_set(CONTROL, badge, &rules, seconds, bytes), Ok(Ok(())))
-            && (!helper || matches!(socket::policy_program(CONTROL, badge, program), Ok(Ok(()))))
-            && (listen.is_empty() || matches!(socket::policy_listen(CONTROL, badge, &listen), Ok(Ok(()))))
-            && (names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &names), Ok(Ok(()))))
-            && proxy.is_none_or(|port| matches!(socket::policy_proxy(CONTROL, badge, &Proxy { address: mode::LOOPBACK, port }), Ok(Ok(()))));
-        if !set {
+        let waiting = pending.len();
+        let direct = mode::reaches_past_loopback(rules.iter().map(|r| r.address)) || waiting > 0;
+        let ends = mind::time::uptime_ms() as u64 + seconds as u64 * 1000;
+        let grant = Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules, listen, proxy, bytes, used: 0, ends, taken: false, pid: 0, names, pending, direct };
+        let _ = socket::policy_drop(CONTROL, badge); // one of a broker before this one: `policy-set` would keep its tie
+        if !grant.tell() {
             let _ = socket::policy_drop(CONTROL, badge);
             let _ = ipc::drop_cap(cap);
             mind::println!("[NETPOLICY] REFUSED {}: THE NETWORK STACK DID NOT TAKE THE GRANT", program);
             return Err(Error::NoNetwork);
         }
-        let waiting = pending.len();
-        let direct = mode::reaches_past_loopback(rules.iter().map(|r| r.address)) || waiting > 0;
-        self.grants.push(Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules: rules.len() as u8, taken: false, pid: 0, names, pending, direct });
+        let (rules, listen) = (&grant.rules, &grant.listen);
         let browsing = rules.iter().filter(|r| r.address == 0).count();
         let waits = if waiting > 0 { alloc::format!(", {} WAITING FOR AN ADDRESS", waiting) } else { String::new() };
         let through = proxy.map(|port| alloc::format!(", THROUGH THE PROXY ON 127.0.0.1:{}", port)).unwrap_or_default();
@@ -381,10 +402,11 @@ impl Broker {
             if browsing > 0 { ", BROWSING ANY PUBLIC ADDRESS" } else { "" }, through, seconds, bytes,
             if may_change_policy(launcher) { "" } else { ", ASKED BY A LAUNCH-ONLY CLIENT" });
         // Each port it may listen on, with the networks peers may connect from (MC-10.3).
-        for rule in &listen {
+        for rule in listen {
             let [a, b, c, d] = rule.network.to_be_bytes();
             mind::println!("[NETPOLICY] GRANT {} TO {}: LISTENS ON TCP {} FROM {}.{}.{}.{}/{}", badge, program, rule.port, a, b, c, d, rule.prefix);
         }
+        self.grants.push(grant);
         Ok(badge)
     }
 
@@ -431,10 +453,11 @@ impl Broker {
             for (rule, name) in &found {
                 if grant.names.len() < 8 && !grant.names.iter().any(|n| n.address == rule.address) { grant.names.push(Named { address: rule.address, name: *name }); }
             }
-            let added = matches!(socket::policy_add(CONTROL, grant.badge, &rules), Ok(Ok(())))
-                && matches!(socket::policy_names(CONTROL, grant.badge, &grant.names), Ok(Ok(())));
+            let answer = socket::policy_add(CONTROL, grant.badge, &rules);
+            let added = matches!(answer, Ok(Ok(()))) && matches!(socket::policy_names(CONTROL, grant.badge, &grant.names), Ok(Ok(())));
+            // A stack that is away or was started anew gets them with the whole grant (`expire`).
+            if !matches!(answer, Ok(Err(socket::Error::Limit | socket::Error::Invalid))) { grant.keep(&rules); }
             if added {
-                grant.rules = grant.rules.saturating_add(rules.len() as u8);
                 mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES ADDED, ITS HOST NAMES HAVE THEIR ADDRESSES", grant.badge, program, rules.len());
             } else {
                 mind::println!("[NETPOLICY] GRANT {} TO {}: THE NETWORK STACK DID NOT TAKE {} RULES OF ITS HOST NAMES", grant.badge, program, rules.len());
@@ -442,16 +465,30 @@ impl Broker {
         }
     }
 
-    fn expire(&mut self) {
-        let mut index = 0;
+    // A stack that was started anew knows no grant (500-NET-0145): it is told the cards and the resolver, then each live
+    // grant again with what is left of it, or every program would be refused its connections for the rest of its run.
+    fn expire(&mut self, now: u64) {
+        let (mut index, mut anew, mut told) = (0, false, 0);
         while index < self.grants.len() {
-            let pid = self.grants[index].pid;
+            let Grant { pid, ends, badge, .. } = self.grants[index];
             if pid != 0 && !mind::process::alive(pid) { self.end(index, "PROCESS ENDED, DROPPED"); continue; }
-            match socket::policy_usage(CONTROL, self.grants[index].badge) {
-                Ok(Ok(usage)) if usage.left_ms == 0 => self.end(index, "EXPIRED"),
-                _ => index += 1,
+            if ends <= now { self.end(index, "EXPIRED"); continue; }
+            match socket::policy_usage(CONTROL, badge) {
+                Ok(Ok(usage)) if usage.left_ms == 0 => { self.end(index, "EXPIRED"); continue; }
+                Ok(Ok(usage)) => self.grants[index].used = usage.sent + usage.received,
+                Ok(Err(socket::Error::NotFound)) => {
+                    // The questions the stack held went with it: their programs ask again.
+                    if !anew { anew = true; self.asked.clear(); self.prefer(false, now); }
+                    let grant = &mut self.grants[index];
+                    (grant.bytes, grant.used) = (grant.bytes.saturating_sub(grant.used), 0);
+                    // Whole or not at all: what the stack did not take is told again a second later.
+                    if grant.tell() { told += 1 } else { let _ = socket::policy_drop(CONTROL, badge); }
+                }
+                Err(_) | Ok(Err(_)) => {}
             }
+            index += 1;
         }
+        if anew { mind::println!("[NETPOLICY] THE NETWORK STACK WAS STARTED ANEW: {} OF {} GRANTS TOLD AGAIN", told, self.grants.len()); }
     }
 
     // The questions the stack holds that are new to the broker, the ones past their time refused, and those whose
@@ -521,12 +558,19 @@ impl Broker {
             mind::println!("[NETPOLICY] QUESTION {} OF {}: {} NOT RESOLVED, REFUSED", id, program, printable(host));
             return Err(Error::NoNetwork);
         };
+        // The stack that asked may have been started anew since: the answer is for this very question.
+        let holds = |w: &socket::Question| (w.id, w.badge, w.port) == (id, q.badge, q.port) && w.host == q.host;
+        if !matches!(socket::questions(CONTROL), Ok(Ok(waiting)) if waiting.as_slice().iter().any(holds)) { return Err(Error::NotFound); }
         match socket::decide(CONTROL, id, address, true, choice == netpolicy::Choice::Once) {
             Ok(Ok(())) => {}
             Ok(Err(socket::Error::Limit)) => return Err(Error::Limit),
             _ => return Err(Error::NotFound),
         }
-        if let Some(grant) = self.grants.iter_mut().find(|g| g.badge == q.badge) { grant.direct |= !mode::loopback(address); }
+        if let Some(grant) = self.grants.iter_mut().find(|g| g.badge == q.badge) {
+            grant.direct |= !mode::loopback(address);
+            // One given once is spent with the stack that held it.
+            if choice != netpolicy::Choice::Once { grant.keep(&[Rule { address, port: q.port, protocol: Protocol::Tcp }]); }
+        }
         let [a, b, c, d] = address.to_be_bytes();
         let kind = match choice { netpolicy::Choice::Once => "ONCE", netpolicy::Choice::Session => "FOR THIS RUN", _ => "ALWAYS" };
         mind::println!("[NETPOLICY] QUESTION {} OF {}: ALLOWED {} BY THE USER: {}.{}.{}.{}:{} TCP", id, program, kind, a, b, c, d, q.port);
@@ -615,7 +659,7 @@ impl Broker {
         let mut list = List::default();
         for g in &self.grants {
             let (left, used) = match socket::policy_usage(CONTROL, g.badge) { Ok(Ok(u)) => (u.left_ms, u.sent + u.received), _ => (0, 0) };
-            list.push(netpolicy::Grant { badge: g.badge, program: g.program, rules: g.rules, left_ms: left, used });
+            list.push(netpolicy::Grant { badge: g.badge, program: g.program, rules: g.rules.len() as u8, left_ms: left, used });
         }
         list
     }
@@ -634,7 +678,7 @@ fn main(_info: &'static BootInfo) {
     let (mut checked, mut looked) = (0u64, 0u64);
     loop {
         let now = mind::time::uptime_ms() as u64;
-        if now - checked >= 1000 { checked = now; broker.expire(); broker.questions(now); }
+        if now - checked >= 1000 { checked = now; broker.expire(now); broker.questions(now); }
         if now - looked >= again::PENDING_MS { looked = now; broker.resolve_pending(); }
         if now - broker.told >= PREFER_MS { broker.prefer(false, now); }
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1000) else { continue };

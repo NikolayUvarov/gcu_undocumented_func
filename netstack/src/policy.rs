@@ -36,10 +36,12 @@ pub struct Policy { grants: Vec<Grant> }
 impl Policy {
     pub fn set(&mut self, badge: u16, rules: &[Rule], seconds: u32, bytes: u64, now: u64) -> Result<(), Error> {
         if !(1..=BADGE_GRANT_LAST).contains(&badge) || rules.iter().any(|r| r.address == 0 && (r.protocol != Protocol::Tcp || r.port == 0)) { return Err(Error::Invalid); }
+        // One set again keeps the task or the helper it is tied to (socket.wit 2.19).
+        let bound = self.grants.iter().find(|g| g.badge == badge).map_or(Bound::Unbound, |g| g.bound);
         self.grants.retain(|g| g.badge != badge);
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         self.grants.push(Grant { badge, rules: rules.to_vec(), expires: now + seconds as u64 * 1000, budget: bytes, sent: 0, received: 0, ended: false, hosts: Vec::new(), once: Vec::new(),
-                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default(), bound: Bound::Unbound });
+                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default(), bound });
         Ok(())
     }
     pub fn drop(&mut self, badge: u16) -> bool { let before = self.grants.len(); self.grants.retain(|g| g.badge != badge); before != self.grants.len() }

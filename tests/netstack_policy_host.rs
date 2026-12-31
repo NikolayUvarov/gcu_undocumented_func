@@ -92,6 +92,22 @@ fn a_grant_says_where_its_proxy_is_on_a_lent_flow_too() {
     assert!(p.has_proxy(5, 0) && !p.has_proxy(5, 601_000) && !p.has_proxy(6, 0));
 }
 
+// 500-NET-0145: the broker ties a grant to its task before it gives a stack that was started anew the grant's rules.
+#[test]
+fn a_grant_set_again_keeps_its_task_and_a_dropped_one_does_not() {
+    let mut p = Policy::default();
+    let rule = Rule { address: ip(10, 0, 2, 2), port: 80, protocol: Protocol::Tcp };
+    p.set(5, &[], 600, 1_000_000, 0).unwrap();
+    assert_eq!(p.allows(5, Protocol::Tcp, rule.address, rule.port, 0), Err(Error::Denied));
+    assert_eq!(p.bind(5, 77), Ok(None));
+    p.set(5, &[rule], 600, 1_000_000, 0).unwrap();
+    assert_eq!(p.allows(5, Protocol::Tcp, rule.address, rule.port, 0), Ok(()));
+    assert_eq!((p.check_caller(5, 77, true, 0), p.check_caller(5, 78, true, 0)), (Ok(()), Err(Error::Denied)));
+    assert!(p.drop(5));
+    p.set(5, &[rule], 600, 1_000_000, 0).unwrap();
+    assert_eq!(p.check_caller(5, 78, true, 0), Ok(()));
+}
+
 #[test]
 fn package_helper_grant_binds_to_its_task_and_refuses_sibling_tasks() {
     let mut p = Policy::default();

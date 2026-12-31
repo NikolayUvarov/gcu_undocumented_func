@@ -79,7 +79,9 @@
 /// 2.18 (104000-NET-0123): in the proxy-only mode `resolve` with the configured server answers address 0 to a grant that
 /// has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
 /// tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
-package mind:socket@2.18.0;
+/// 2.19 (500-NET-0145): `policy-set` for a grant the stack holds keeps the task or the helper it is tied to, so that the
+/// broker can tell a stack that was started anew the tie first and the rules after it.
+package mind:socket@2.19.0;
 
 interface socket {
     /// Why a request failed.
@@ -139,6 +141,7 @@ interface socket {
     /// Closes a socket (TCP: after the queued data is sent) and frees its handle.
     close: func(socket: u32) -> result<_, error>;
     /// Registers what clients with `badge` may reach, for `seconds`, up to `bytes` in both directions (policy badge only).
+    /// A grant set again starts its count and its lists anew, and keeps its tie to a task or a helper (2.19).
     policy-set: func(badge: u16, rules: list<rule, 16>, seconds: u32, bytes: u64) -> result<_, error>;
     /// Drops a grant: its sockets are closed and further requests with its badge are refused (policy badge only).
     policy-drop: func(badge: u16) -> result<u32, error>;

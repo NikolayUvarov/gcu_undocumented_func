@@ -80,6 +80,8 @@
 //! 2.18 (104000-NET-0123): in the proxy-only mode `resolve` with the configured server answers address 0 to a grant that
 //! has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
 //! tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
+//! 2.19 (500-NET-0145): `policy-set` for a grant the stack holds keeps the task or the helper it is tied to, so that the
+//! broker can tell a stack that was started anew the tie first and the rules after it.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -89,7 +91,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 18, 0);
+pub const VERSION: (u8, u8, u8) = (2, 19, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -447,6 +449,7 @@ pub fn close(endpoint: Endpoint, socket: u32) -> Result<core::result::Result<(),
 }
 
 /// Registers what clients with `badge` may reach, for `seconds`, up to `bytes` in both directions (policy badge only).
+/// A grant set again starts its count and its lists anew, and keeps its tie to a task or a helper (2.19).
 pub fn policy_set(endpoint: Endpoint, badge: u16, rules: &[Rule], seconds: u32, bytes: u64) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
