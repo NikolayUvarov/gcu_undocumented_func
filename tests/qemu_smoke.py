@@ -2826,7 +2826,7 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "text input: to its end", "text input: rights", "text input: writer gone", "launch: every slot",
                "launch: stop and notice", "a tool's console closes", "kernel memory unreadable",
                "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read", "a removed file's handle",
-               "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
+               "ram: consistent", "programs on the disk", "its own directory", "a long file of its own", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
 
@@ -11253,6 +11253,7 @@ def vfs_suite(args):
         fsck_volume(image, start, fs_sectors)
         lent_desk_shot_check(args, Path(temp))
         disks_check(args, image, Path(temp))
+        own_in_store_check(args, Path(temp))
         dirty_volume_check(args, Path(temp))
         wrong_fat_check(args, Path(temp))
         cut_rename_check(args, Path(temp))
@@ -11452,6 +11453,62 @@ def dirty_volume_check(args, temp):
                 assert f.read(2) == b"\0\0", ("cut.bin's clusters given to no other file", cluster)
     print(f"PASS: a boot volume left dirty with a chain into free clusters is checked at the mount and held read-only: "
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
+
+
+def own_in_store_check(args, temp):
+    """311-KRN-0237: with `own store` in store.txt a program's own directory is `own:<name>/` in the block store. `check`
+    counts its runs there and writes a file longer than the store holds back before a flush, the count goes on after a
+    restart of the machine, the shell's client is refused the volume, the store keeps the history of it, and the boot
+    volume holds no directory of check's. Without a store disk, the store being in memory, the program runs with no own
+    directory and the log says why: it is never given the boot volume's instead."""
+    temp = temp / "own"
+    temp.mkdir()
+    image, start, _ = raw_fat_image(temp, extra={"store.txt": b"# the programs' own directories\nown store\n"})
+    disk = temp / "own-store.img"
+    with disk.open("wb") as f:
+        f.truncate(8 << 20)
+    extra = ["-drive", f"if=none,id=store,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=store"]
+
+    def own_row(vm, long=True):
+        output = vm.command("check files", timeout=120)
+        rows = {name.strip(): (mark, detail.strip()) for mark, name, detail in CHECK_ROW.findall(output.replace("\r", ""))}
+        if long:
+            assert rows.get("a long file of its own", ("?",))[0] == "✓", (rows, output[-2000:])
+        return rows.get("its own directory", ("?", output[-2000:]))
+    runs = []
+    for boot in range(2):
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+        try:
+            for _ in range(60):
+                if "[BLOCKSTORE] READY" in vm.command("dmesg -s blockstore", raw=True):
+                    break
+                time.sleep(2)
+            for _ in range(2):
+                mark, detail = own_row(vm)
+                found = re.match(r"run (\d+); it holds (.*)$", detail)
+                assert mark == "✓" and found and found[2].split() == ["runs.txt"], (mark, detail, vm.command("dmesg -s loader", raw=True), vm.command("dmesg -s storefs", raw=True))
+                runs.append(int(found[1]))
+            require(vm.command("ls own:"), "DENIED")
+            history = vm.command("blocks history fs/own")
+            assert "ERROR" not in history and re.search(r"\d", history), history
+            require(vm.command("sync"), "OK")
+            assert "NO OWN DIRECTORY" not in vm.command("dmesg -s loader", raw=True), vm.log[-3000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-own-store-{args.cpus}cpu.log").write_text(vm.log)
+    assert runs == list(range(runs[0], runs[0] + 4)), runs
+    listing = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system"], env=MTOOLS_ENV, capture_output=True, text=True).stdout
+    assert "own" not in listing.lower().split("/"), listing
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        mark, detail = own_row(vm, long=False)
+        assert mark != "✓", (mark, detail)
+        require(vm.command("dmesg -s loader", raw=True), "[LOADER] check: NO OWN DIRECTORY (store.txt SAYS `own store`: THE STORE'S VOLUME own NOT OPENED)")
+        require(vm.command("dmesg -s storefs", raw=True), "[STOREFS] own: NOT OPENED FOR THE PROGRAMS: THE STORE IS IN MEMORY")
+    finally:
+        vm.close()
+    print(f"PASS: own directories in the store: check's runs {runs} go on over a restart in own:check/, the shell is refused the volume, "
+          f"its history is the store's, nothing of it on the boot volume; with no store check runs without one, logged (311-KRN-0237)", flush=True)
 
 
 def wrong_fat_check(args, temp):

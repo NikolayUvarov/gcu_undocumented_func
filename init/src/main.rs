@@ -2164,6 +2164,9 @@ impl Init {
                 self.lend(&mut grants, 6, "tts")?;
                 // The client that alone opens system/own/, where it makes and scopes each program's own directory (000-KRN-0170).
                 grants.add(7, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_OWNERS)?, CLIENT);
+                // The same in the store, for an owner whose store.txt says `own store`: storefs's volume `own`, asked at a
+                // program's start, when storefs, which starts later, serves or does not (311-KRN-0237).
+                grants.add(10, self.badged(&mut minted, "storefs", mind::fs::BADGE_OWNERS)?, CLIENT);
                 // keystore's client that asks for each program's secrets client, which it lends in SLOT_SECRETS (000-KRN-0182).
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }

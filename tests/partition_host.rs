@@ -223,6 +223,13 @@ fn store_txt_names_a_partition_in_either_form() {
     assert_eq!(named(b""), Ok(None));
     assert_eq!(named(b"# nothing named\n"), Ok(None));
     assert!(named(b"disk 1234abcd-03").is_err(), "another word");
+    // The programs' own directories in the store are a line of their own, before or after it (311-KRN-0237).
+    assert_eq!(named(b"own store\npartition 1234abcd-03\n"), Ok(Some(Id::Mbr { signature: SIGNATURE, number: 3 })));
+    assert_eq!(named(b" own  store \r\n"), Ok(None));
+    assert!(named(b"own\n").is_err() && named(b"own store now\n").is_err() && named(b"own disk\n").is_err());
+    for (text, there) in [("own store", true), ("# own store\n", false), ("partition 1234abcd-03\n\town\tstore\r\n", true), ("own", false), ("own store now", false), ("", false)] {
+        assert_eq!(partition::own_in_store(text.as_bytes()), there, "{text:?}");
+    }
     assert!(named(b"partition").is_err(), "no PARTUUID");
     assert!(named(b"partition 1234abcd-03 extra").is_err(), "a word too many");
     for bad in ["1234abcd-00", "1234abc-03", "1234abcd-003", "1234abcg-03", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0-1"] {
