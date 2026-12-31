@@ -316,6 +316,8 @@ Handoff 56 adds `aic8800`, the A733's AIC8800D80 Wi-Fi on SDC1, after `a733_npu`
 
 Handoff 57 (100005-KRN-0420) makes `cpu_count` an upper bound including the boot CPU on AArch64. EFI supplies 256 and the phone Image supplies one. Hardware discovery still limits the actual count. On x86 it counts the supplied APIC IDs. The layout and syscall ABI 57 stay the same. The kernel names a mismatched version, including 56, and refuses it. Replace the kernel and loader together.
 
+Handoff 63 adds `sunxi_ve`, the A733's video engine as a decoder of JPEG pictures, after `aic8800` and last before the shell (205-KRN-0477, for 205-DRV-0186): 72 images, `BootInfo` 1704 bytes. It starts on the A733's exact node alone. 58 to 62 are not used on `main`: 61 and 62 are written by bench branches of the POCO C40, whose loaders are refused by name.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
 

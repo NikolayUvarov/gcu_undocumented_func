@@ -199,6 +199,8 @@ pub struct Nodes {
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
     pub a733_npu: Option<crate::a733_npu::Binding>,
+    /// The A733's video engine with the same three nodes, for its own steps (205-KRN-0477).
+    pub a733_ve: Option<crate::a733_ve::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -349,6 +351,11 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
                 Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
             };
             if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
+            found.a733_ve = match crate::a733_ve::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 VIDEO ENGINE BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.a733_ve { for node in crate::a733_ve::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
@@ -422,7 +429,7 @@ static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::Ato
 
 static KEPT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
 fn keep_for_init(node: usize) { if node < 128 { KEPT[node / 64].fetch_or(1 << (node % 64), core::sync::atomic::Ordering::Relaxed); } }
-/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341: the A733 NPU's PCK-600 and R_CCU).
+/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341, 205-KRN-0477: the PCK-600 and R_CCU of the A733's NPU and video engine).
 pub fn kept_by_init(node: usize) -> bool {
     node < 128 && KEPT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
 }
@@ -483,6 +490,10 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
 
 pub fn halt_a733_npu(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_npu::halt(&mut UsbRegisters(map)))
+}
+
+pub fn halt_a733_ve(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::a733_ve::halt(&mut UsbRegisters(map)))
 }
 
 /// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.

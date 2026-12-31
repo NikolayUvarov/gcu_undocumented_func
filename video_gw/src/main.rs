@@ -15,7 +15,7 @@ mod trust;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_READ, CAP_WRITE, ERR_TIMEOUT, SLOT_DEV0, SLOT_DEV1};
+use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_READ, CAP_WRITE, ERR_TIMEOUT, SLOT_DEV0};
 use mind::idl::codec::Text;
 use mind::idl::{display, video as idl, wire};
 use mind::ipc::Endpoint;
@@ -27,7 +27,7 @@ use choices::Key;
 
 const RECEIVED_CAP: usize = 9;
 const DISPLAY: Endpoint = Endpoint(SLOT_DEV0); // the compositor's client, for the camera mark
-const USB: Endpoint = Endpoint(SLOT_DEV1); // usb_host's client for video class interfaces
+const USB: Endpoint = Endpoint(mind::usb::SLOT_VIDEO); // usb_host's client for video class interfaces
 const MARK_MS: usize = 500; // the mark's heartbeat while a stream is open (the compositor keeps it 1.5 s)
 const PUMP_MS: u32 = 5; // a camera's packets are taken this often while its stream is open (a tick, in practice)
 const PICTURE: Endpoint = Endpoint(mind::nodes::SLOT_PICTURE); // the video engine's client, where the board has one
@@ -841,7 +841,7 @@ fn synthetic() -> usize {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let patterns = synthetic();
-    let host = if mind::dev::cap_info(SLOT_DEV1).0 == CAP_KIND_ENDPOINT { Host::with_buffer(USB, USB_BUFFER).ok() } else { None };
+    let host = if mind::dev::cap_info(mind::usb::SLOT_VIDEO).0 == CAP_KIND_ENDPOINT { Host::with_buffer(USB, USB_BUFFER).ok() } else { None };
     let engine = if mind::dev::cap_info(mind::nodes::SLOT_PICTURE).0 == CAP_KIND_ENDPOINT { Some(engine::Engine::new(PICTURE)) } else { None };
     let mut usb = Usb { host, cameras: Vec::new(), looked: 0, engine };
     usb.look();

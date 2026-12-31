@@ -15,6 +15,7 @@ mod serve;
 mod words;
 
 const RECEIVED_CAP: usize = 9;
+const _: () = assert!(mind::nodes::PICTURE_POOL_BYTES >= serve::POOL_BYTES);
 const SAID: u32 = 8; // refusals and damaged pictures logged, the first of a run of the service
 
 // The line is bound to an endpoint of the service's own, so a wait for it never takes a client's request; without a line a

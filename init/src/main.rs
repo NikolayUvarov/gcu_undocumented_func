@@ -15,6 +15,8 @@ mod a733_display;
 mod a733_gmac;
 #[path = "../../common/a733_npu.rs"]
 mod a733_npu;
+#[path = "../../common/a733_ve.rs"]
+mod a733_ve;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
 // which boot services start, in which order, and exactly which capabilities each one receives. After boot it keeps
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
@@ -127,6 +129,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
     "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 1076 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
+    "the A733 video engine's decoder page after init powered, reset and clocked it; its line, SPI 49; a 5 MiB pool below 4 GiB; its own endpoint for picture.wit",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
@@ -167,6 +170,9 @@ const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
 const SLOT_AUDIO_USB: usize = 8; // audio_gw: usb_host's client badged for audio (213-KRN-0263)
 const WINDOWS_MEMORY_MIB: u16 = 128; // the window broker's surfaces (issue 163)
+// The camera gateway's pictures: for each of four cameras at 1280x720 3.6 MiB of pixels and, of YUY2, 1.8 MiB assembled
+// and as much copied (205-KRN-0477: in the default 16 MiB the A733's fourth camera did not open).
+const VIDEO_MEMORY_MIB: u16 = 48;
 const BLOCKSTORE_MEMORY_MIB: u16 = 64; // the block store's index: up to 2^20 slots of 56 bytes (251-KRN-0071)
 const SLOT_STORE_COPY: usize = 4; // blockstore: the write client of its copy's disk (309-KRN-0209)
 const SLOT_STORE_RTC: usize = 5; // blockstore: an rtc client that reads the calendar time and sets nothing (312-KRN-0239)
@@ -250,7 +256,7 @@ impl Minted {
             mind::println!("[INIT] NODE {} IS NEVER LENT: REFUSED", a);
             return Err(Error::Rights);
         }
-        // The A733 NPU's PCK-600 and R_CCU, which init writes and no service holds (178-KRN-0341).
+        // The PCK-600 and R_CCU of the A733's NPU and video engine, which init writes and no service holds (178-KRN-0341).
         if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::kept_by_init(a) {
             mind::println!("[INIT] NODE {} IS KEPT BY INIT: NOT LENT", a);
             return Err(Error::Rights);
@@ -871,6 +877,16 @@ impl Init {
             }
             mind::println!("[INIT] A733 NPU DMA STOPPED THROUGH ITS RETAINED PAGE, ITS CLOCKS AND DOMAIN LEFT ON");
         }
+        // The A733's video engine the same way (205-KRN-0477): the picture in work is waited for, never cut short.
+        if unit_name(index) == "sunxi_ve" {
+            let page = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if !page.is_some_and(hardware::halt_a733_ve) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] A733 VIDEO ENGINE NOT STOPPED: POOL RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+            mind::println!("[INIT] A733 VIDEO ENGINE STOPPED THROUGH ITS RETAINED PAGE, ITS CLOCKS AND DOMAIN LEFT ON");
+        }
         if unit_name(index) == "a733_gmac" {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
             if !bar.is_some_and(hardware::halt_a733_gmac) {
@@ -1064,6 +1080,35 @@ impl Init {
             a733_npu::power_off(io, || { mind::time::sleep(1); }, restore)
         };
         done.map_err(|why| { mind::println!("[INIT] A733 NPU {}: {:?}", if on { "NOT POWERED" } else { "NOT STOPPED" }, why); Error::Other(ERR_BUSY) })
+    }
+
+    // The A733's video engine powered, its reset released and clocked by a733_ve's checked list (205-KRN-0477): what `ve_off`
+    // needs to put the shared R_PPU gate back.
+    fn ve_on(b: a733_ve::Binding) -> Result<a733_npu::Restore> {
+        a733_ve::power_on(|w| node_update(b.at(w.block), w.offset, w.mask, w.value), || { mind::time::sleep(1); })
+            .map_err(|why| { mind::println!("[INIT] A733 VIDEO ENGINE NOT POWERED: {:?}", why); Error::NotFound })
+    }
+
+    fn ve_off(b: a733_ve::Binding, restore: a733_npu::Restore) {
+        if let Err(why) = a733_ve::power_off(|w| node_update(b.at(w.block), w.offset, w.mask, w.value), || { mind::time::sleep(1); }, restore) {
+            mind::println!("[INIT] A733 VIDEO ENGINE NOT SWITCHED OFF: {:?}", why);
+        }
+    }
+
+    // What `sunxi_ve` gets of the powered engine: the decoder's page alone, the line and the pool.
+    fn ve_grants(&mut self, index: usize, minted: &mut Minted, grants: &mut Grants, b: a733_ve::Binding) -> Result<()> {
+        // The node's pages hold the encoder's too, a node of its own, so they are taken whole and one is lent.
+        let whole = minted.mint(PLATFORM_MMIO_WITH_SHARERS, b.ve, 0)?;
+        grants.add(SLOT_DEV0, minted.window(whole, a733_ve::PAGE)?, 0);
+        // A line the kernel refuses leaves the service polling, said once.
+        match minted.mint(PLATFORM_NODE_IRQ, b.ve, 0) {
+            Ok(line) => grants.add(SLOT_IRQ, line, 0),
+            Err(e) => mind::println!("[INIT] sunxi_ve: SPI {} NOT LENT ({:?}): THE SERVICE POLLS", a733_ve::LINE, e),
+        }
+        let pool = self.dma(index, mind::nodes::PICTURE_POOL_BYTES)?;
+        grants.copy(SLOT_MEM, pool, 0);
+        grants.add(SLOT_SERVICE, self.server(minted, "sunxi_ve")?, ALL);
+        Ok(())
     }
 
     // BLDO5 and CLDO1 as the AXP8191 reports them, through a client of sunxi_i2c#1 of init's own for this read alone
@@ -2200,7 +2245,10 @@ impl Init {
             "video_gw" => {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); self.lend(&mut grants, SLOT_DEV0, "compositor")?;
-                if self.running(service_index("usb_host")) { grants.add(SLOT_DEV1, self.badged(&mut minted, "usb_host", mind::usb::BADGE_VIDEO)?, CLIENT); }
+                if self.running(service_index("usb_host")) { grants.add(mind::usb::SLOT_VIDEO, self.badged(&mut minted, "usb_host", mind::usb::BADGE_VIDEO)?, CLIENT); }
+                // The one client of the A733's video engine, which starts later (205-KRN-0477): without it, or until it
+                // answers, the gateway decodes its pictures itself.
+                if self.nodes.a733_ve.is_some() { grants.add(mind::nodes::SLOT_PICTURE, self.badged(&mut minted, "sunxi_ve", mind::nodes::BADGE_PICTURE)?, CLIENT); }
             }
             "display" => {
                 // The Ryzen's Radeon (1002:1638) for its display engine (213-DRV-0086; 213-KRN-0270, 0271), as DRV's survey
@@ -2480,6 +2528,15 @@ impl Init {
                 grants.add(SLOT_SERVICE, server, ALL);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("vip9000nanodi pid=0x1000003b client={}", mind::nodes::BADGE_NPU));
             }
+            // The A733's video engine (205-KRN-0477, for 205-DRV-0186's service): init powers, resets and clocks it by a733_ve's
+            // checked list, then lends the decoder's page alone, its line (SPI 49) and a pool below 4 GiB. A grant that fails
+            // switches it off again. It reads and writes the physical addresses sunxi_ve gives it, so that is in the TCB for memory.
+            "sunxi_ve" => {
+                let b = self.nodes.a733_ve.ok_or(Error::NotFound)?;
+                let restore = Self::ve_on(b)?;
+                if let Err(e) = self.ve_grants(index, &mut minted, &mut grants, b) { Self::ve_off(b, restore); return Err(e); }
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("client={}", mind::nodes::BADGE_PICTURE));
+            }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
             // scope of data/ (scopes_of), where its keys file and its files are; the shell's client badged
@@ -2640,6 +2697,9 @@ impl Init {
             // The endpoint a733_npu binds its line to, apart from its service endpoint (178-KRN-0341 part B; the sixteenth
             // A733 board run found its line unbound without it).
             "a733_npu" => Quota { endpoints: 1, ..Quota::default() },
+            // sunxi_ve binds its line to one too.
+            "sunxi_ve" => Quota { endpoints: 1, ..Quota::default() },
+            "video_gw" => Quota { memory_mib: VIDEO_MEMORY_MIB, ..Quota::default() },
             // The endpoint where the programs link starts send their output (800-LNK-0009, 800-KRN-0137).
             "link" => Quota { endpoints: 1, ..Quota::default() },
             // The windows' memory is the broker's: a pixel window has room for the screen (up to 1920 × 1200, 9 MiB)

@@ -17,6 +17,10 @@ const DOMAIN: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding { pub ve: usize, pub ccu: usize, pub r_ccu: usize, pub pck: usize }
+impl Binding {
+    /// The node a step writes.
+    pub fn at(&self, block: Block) -> usize { match block { Block::RCcu => self.r_ccu, Block::Pck => self.pck, Block::Ccu => self.ccu } }
+}
 
 /// The engine on the A733's tree, with the nodes its steps write; another tuple is refused.
 pub fn find(tree: &fdt::Tree, table: &[u8]) -> Result<Option<Binding>, &'static str> {

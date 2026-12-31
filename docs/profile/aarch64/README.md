@@ -65,6 +65,15 @@ with nothing written (2026-12-30). `a733_npu` writes the tables and holds the
 core's registers, so with `npu-job` it stays in the TCB for memory, and no
 isolation from the service is claimed (KRN's review, variant (b)).
 
+The A733's video engine (205-KRN-0477, 205-DRV-0186) decodes the cameras' Motion
+JPEG. `init` powers it by a checked list and lends `sunxi_ve` the decoder's page,
+its line SPI 49 and a 5 MiB pool below 4 GiB; `video_gw` is its one client. The
+engine reaches any physical address its registers name, so the service is in the
+TCB for memory and no isolation from it is claimed ([tcb.md](tcb.md)). A picture
+in work is never cut short: a reset under one hung the whole board under Linux
+(2026-12-31). The start by `init` and the stop under a stream have model tests
+only so far; on the board the engine ran from a bench build (image AP).
+
 The A733's Wi-Fi (205-KRN-0400, 205-DRV-0141): `init` starts `aic8800` only on the
 Orange Pi 4 Pro's exact SDC1 tuple and with the radio's two rails read on at
 1.8 V. It gets SDC1's page, a client of `sunxi_i2c#1` that reads three PMIC

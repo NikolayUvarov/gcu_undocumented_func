@@ -201,7 +201,7 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    // nvt_ts, unred, msgd, a733_npu, then aic8800 follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
+    // nvt_ts, unred, msgd, a733_npu, aic8800, then sunxi_ve follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
@@ -245,13 +245,18 @@ fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_tu
 }
 
 #[test]
-fn the_a733s_npu_starts_last_before_the_shell_and_can_be_turned_off() {
-    // 178-KRN-0341 part B: a733_npu after msgd, the shell right after it, as aic8800 starts before wlan; configurable, and it needs no other service.
+fn the_a733s_npu_and_video_engine_start_last_before_the_shell_and_can_be_turned_off() {
+    // 178-KRN-0341 part B, 205-KRN-0477: a733_npu after msgd, sunxi_ve after it and the shell right after that, as aic8800
+    // starts before wlan; configurable, and neither needs another service. video_gw, sunxi_ve's one client, starts before it.
     let units = units();
     assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
-    assert!(configurable("a733_npu"));
-    assert!(!NEEDS.iter().any(|(name, _)| *name == "a733_npu"));
+    assert_eq!(at(&units, "sunxi_ve"), at(&units, "a733_npu") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "sunxi_ve") + 1);
+    assert!(at(&units, "video_gw") < at(&units, "sunxi_ve"));
+    for name in ["a733_npu", "sunxi_ve"] {
+        assert!(configurable(name), "{name}");
+        assert!(!NEEDS.iter().any(|(needs, _)| *needs == name), "{name}");
+    }
 }
 
 #[test]
