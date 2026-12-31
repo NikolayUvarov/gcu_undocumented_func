@@ -716,7 +716,9 @@ fn a_filter_made_ahead_changes_no_sound() {
         while stream.feed(&mut source, &[]) {
             let Some(&next) = rates.get(index + 1).filter(|&&next| stream.needs_filter(next)) else { continue };
             made.push(next);
-            assert!(stream.prepare(next).is_ok() && !stream.needs_filter(next));
+            assert!(!stream.rates().contains(&next));
+            stream.give(next, resample::Resampler::new(next, 48_000, 2, 8 << 20).unwrap());
+            assert!(stream.rates().contains(&next) && !stream.needs_filter(next));
         }
     }
     stream.finish();
