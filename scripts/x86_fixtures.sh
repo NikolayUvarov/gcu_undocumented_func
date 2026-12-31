@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT=${MIND_TEST_OUT:-${TMPDIR:-/tmp}}
-for fixture in busy_app isolation_app heap_app block_app; do
+for fixture in busy_app isolation_app heap_app block_app syscall_fuzz_app; do
     rustc --edition=2021 --target x86_64-unknown-none --crate-type bin -C opt-level=3 -C panic=abort \
         -C relocation-model=pic -Z relax-elf-relocations=yes -C link-arg=-Tapp/linker.ld \
         "tests/$fixture.rs" -o "$OUT/mind-core-$fixture.elf"

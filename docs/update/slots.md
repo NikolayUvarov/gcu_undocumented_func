@@ -100,7 +100,7 @@ A boot key is changed or revoked by a new key file, which the bootloader reads f
 
 Writing a record is the updater's job ([updater.md](updater.md), `updater/src/plan.rs`); `scripts/boot_slots.py` writes the same records into a disk image, for the tests and by hand.
 
-- **Always write the other file:** the one that does not hold the newer valid record, with that record's sequence number plus one. A cut during the write leaves the newer valid record as it was, and the torn one fails its CRC. This covers the record. Damage to the FAT file system itself during the cut is examined in 351-ASR-0005.
+- **Always write the other file:** the one that does not hold the newer valid record, with that record's sequence number plus one. A cut during the write leaves the newer valid record as it was, and the torn one fails its CRC. This covers the record. What a cut leaves of the FAT file system itself is tested in QEMU for every moment of an update ([update-power-loss.md](../assurance/update-power-loss.md), 351-ASR-0005).
 - **Staging a slot:**
   - slot = the new one;
   - fallback = the slot now confirmed;
@@ -160,4 +160,4 @@ The suites with a root volume show that a volume without records boots as before
 - **A confirmation the updater is told of.** Since 351-KRN-0014 the bootloader passes the slot, the trial flag, the manifest's digest and a 120 s deadline in `BootInfo`. init confirms a trial boot when every boot service started and the boot volume is mounted, and the kernel restarts an unconfirmed one at the deadline, so a hang its tick sees or a boot without its volume uses up a try by itself; a panic on a trial restarts at once, and a stop of the tick itself is the chipset watchdog's, where there is one (801-KRN-0258). The updater learns of the confirmation only by outliving the deadline, so the record reaches the disk about two minutes after the boot ([updater.md](updater.md)).
 - **A floor someone with the disk cannot lower** (351-UPD-0011, a TPM counter). The version floor above stops a record written over the network or by a program; the records, floor and all, are not signed, so whoever can write the volume can still choose a slot, and lower the floor, but only among releases signed with a boot key the slot's key file names, and with a key file at or above the version the records name.
 - **Slot images by default.** `make_usb_image.py` lays the build out in slots only with `--slots` ([write-disk.md](../write-disk.md)); `files` still reads the kernel at the root ([requests-APP.md](../../issues/requests-APP.md)).
-- **A cut during the bootloader's own write, on real media** (351-ASR-0005).
+- **A cut on real media.** In QEMU each write of a record, the bootloader's too, is cut at every byte, and an update at every one of its writes ([update-power-loss.md](../assurance/update-power-loss.md)). No machine has had its power cut for it: a stick or a card that loses or tears more than its last writes is not covered.

@@ -1,6 +1,6 @@
-# 000-ASR-0011 — Compare guest TSC elapsed time with the host monotonic clock
+# 000-ASR-0011 — Compare guest TSC elapsed time with the host monotonic clock — done
 
-**Type:** assurance / QEMU fixture · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** in progress · **Blocked by:** full gate · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** assurance / QEMU fixture · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** full gate · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -34,7 +34,7 @@ calibration. Do not alter the kernel or hide failed runs.
 
 ## Related
 
-- [000-KRN-0100](../issues-done/000-KRN-0100-the-tsc-measured-again.done).
+- [000-KRN-0100](000-KRN-0100-the-tsc-measured-again.done).
 - `tests/qemu_smoke.py::clock_suite`.
 - Private diagnostic: `/tmp/mind-astra-tsc-observation.log` on the audit host.
 
@@ -53,3 +53,9 @@ remeasured as 3294 MHz; the 30-second guest/host monotonic ratio was 1.000.
 The maintainer then explicitly deferred ARM to prioritize Intel/x86. The
 cross-architecture gate criterion therefore remains open; the x86 result is
 recorded in [the validation report](../issues-audit/2026-10-15-astra-validation.md).
+
+## Resolution
+
+**2026-12-31.** In `main` since 1aea910037. `clock_suite` measures the 30 s by the host's monotonic clock, at the middle of the serial command as before; the three-percent bound and the check of the skewed calibration are unchanged.
+
+**Evidence** (MC-12.1): The gate of round 262 on 2026-12-30 (candidate `ffaef0767464`, landed as `5610d831903c`) passed every group of `scripts/ci_local.sh --list` on that exact tree; the integrator lands nothing else (AGENTS.md, section 4). Its groups `x86: boot, display, shell, memory, clock` and `x86: TSC measured again` hold the check; the TSC is x86's, so aarch64 has no such check; the gate the criterion waited for, both architectures in one, is that round's.

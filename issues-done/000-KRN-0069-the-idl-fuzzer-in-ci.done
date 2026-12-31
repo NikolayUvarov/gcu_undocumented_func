@@ -4,7 +4,7 @@
 
 ## Problem
 
-The assurance track's request (`requests-KRN.md`, for [500-ASR-0001](../issues/500-ASR-0001-idl-decoder-fuzzing.md)) is about `tests/idl_fuzz_host.rs`. That test fuzzes every generated IDL decoder with a fixed seed, but no CI step ran it. The CI files are the kernel track's.
+The assurance track's request (`requests-KRN.md`, for [500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.done)) is about `tests/idl_fuzz_host.rs`. That test fuzzes every generated IDL decoder with a fixed seed, but no CI step ran it. The CI files are the kernel track's.
 
 ## Plan
 
@@ -22,4 +22,4 @@ Add `idl_fuzz` to the list of host tests in `scripts/host_tests.sh`. CI's step "
 
 ## Related
 
-[500-ASR-0001](../issues/500-ASR-0001-idl-decoder-fuzzing.md).
+[500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.done).
