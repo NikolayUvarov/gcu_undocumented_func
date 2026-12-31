@@ -44,30 +44,48 @@ NET's conditions are in the message named above.
    - Two earlier forms knew the thread by the service's own PID. The first learned it over an endpoint of its own and never worked: `init` gives its services a quota of no endpoints. The A733 showed it on 2026-12-31 (RI7: no wake in either service, 7.7 ms a wired ping). The host tests could not, since they stood in for that call. The second, which the runs from RI8 on had, learned it by numbers answered to the first calls. NET proposed the badge instead.
 3. **When it is answered.** `netstack` answers after the card's next visit. A card passed over because its budget is spent keeps its thread in the call. `wlan` answers after it asked the radio, and not while the stack's queue is full.
 4. **No spinning.** A `wait` that fails is followed by 10 ms of sleep, and so are four wakes in a row that brought nothing. A card out of use, or a radio that is gone, has its thread parked on a word.
-5. **A busy `netstack` keeps the thread.** While its clients ask without a pause, the loop reads its cards at each request, and a wake only costs. So a wake that comes within a millisecond of the loop's last turn, after two or more requests since the wake before it, is not answered yet. The loop then waits a millisecond at most for its next request. The first such wait in which none comes ends it, and the thread is let go. `wlan` does not do so: it has nothing to gain from it that was measured (RI12 had it: the quickest answers were the same as without, and the mean, 7.8 to 8.9 ms, is within what the air does).
+5. **A busy `netstack` keeps the thread,** in two cases. `wlan` does so in neither: it has nothing to gain from it that was measured (RI12 had the first: the quickest answers were the same as without, and the mean, 7.8 to 8.9 ms, is within what the air does).
+   - **Its clients ask without a pause.** The loop reads its cards at each request, and a wake only costs. So a wake that comes within a millisecond of the loop's last turn, after two or more requests since the wake before it, is not answered yet. The loop then waits a millisecond at most for its next request. The first such wait in which none comes ends it, and the thread is let go.
+   - **Frames go as a stream.** With one CPU a wake for each frame doubled what the stack spent on a download (below). So the loop counts each card's frames, received and sent, over 4 ms. From 8 on it keeps the thread and looks at the card itself every millisecond. If fewer than 10 went in such 4 ms, it was a talk and not a stream (a question and an answer at each look make 8): the thread is let go, and wakes are answered again for 100 ms.
 6. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
 7. The look every 10 ms stays, for drivers whose `wait` does not answer. A longer look for the others is a task of its own.
 
 ## Acceptance criteria
 
-- [x] Host tests: only a call with the loop's own badge is a wake; a service that may not badge its endpoint keeps to its period; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms; a busy loop keeps the thread until its clients stop (`tests/held_wait_host.rs`, 8 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
+- [x] Host tests: only a call with the loop's own badge is a wake; a service that may not badge its endpoint keeps to its period; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms; a busy loop keeps the thread until its clients stop; a stream keeps it and a talk does not; the frames of a long wait are no stream (`tests/held_wait_host.rs`, 11 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
 - [x] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1 (below).
-- [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
-- [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
+- [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`. So far on x86-64 with 4 CPUs, in a tree of this change with 500-ASR-0004's, 550-NET-0147, 0148 and trials of 205-NET-0149 and 0150 (2026-12-31): `net` whole (56 PASS; the download over SFTP skipped, no `sshd` on the host) and `slowradio` (3 PASS).
+- [x] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020): QEMU x86-64, 4 CPUs, the same tree (2026-12-31).
 - [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 28700 at 5 GHz, one of 15100 at 2.4 GHz. RI13's image then ran an hour at 2.4 GHz (RI14): 3 of 261400 lost, no visit passed over.
 - [x] What an idle machine spends, before and after (below).
 
 ## What it costs a busy loop
 
-`netbench` asks without a pause, so a wake saves it nothing. Three builds side by side on LEG9 (TCG), each on CPUs of its own that it changed every round, three rounds; medians in ms for 8 MiB down, 8 MiB up and 500 UDP trips:
+`netbench` asks without a pause while it waits, so a wake saves it nothing. This is the worst case, not the common one.
 
-| Build | 4 CPUs: down, up, UDP | 1 CPU: down, up, UDP |
-|---|---|---|
-| Before (550-NET-0147's tree) | 7952, 12625, 1554 | 6080, 7965, 1310 |
-| A wake answered at every read (the first form) | 9520, 12418, 1928 | 9439, 8480, 1327 |
-| This change | 6920, 11992, 1644 | 4866, 8857, 1320 |
+**Three rounds said the opposite.** The first measurement of this change, three rounds on LEG9 (TCG), had a download 13 to 20 % quicker than before. Ten rounds did not repeat it: runs of one build there differ by a factor of two.
 
-The first form made a download 55 % slower on one CPU. That is why a busy loop keeps the thread. With it a download is 13 to 20 % quicker than before. An upload is 11 % slower on one CPU and 5 % quicker on four. Runs of one build differ by a third, so the small differences say little.
+**By the instruction clock** (`qemu -icount shift=2`, one CPU: the guest's time is its instructions, not the host's). 2 MiB each way and 500 UDP trips, 12 runs a build in turn, and 3 times 300 flood pings; medians, with the range. Runs that the host held up (more than 300 ms of the stack a MiB of download, with every build) are left out of the first two rows:
+
+| | Before (550-NET-0147's tree) | A wake for each frame (7b933b3d60) | This change (9e0493e17e) |
+|---|---|---|---|
+| Download, ms, the first run of each start left out | 550 (549, 550) | 896 (750 to 920) | 706 (669 to 745) |
+| The stack's CPU time a MiB down, ms | 106 (100 to 108) | 206 (168 to 213) | 154 (144 to 180) |
+| Upload, ms, likewise | 1198 (1186 to 1229) | 1453 (1380 to 1504) | 1431 (1323 to 1453) |
+| 500 UDP trips, ms | 1091 (1024 to 1595) | 1124 (1074 to 1253) | 1111 (1088 to 1132) |
+| Flood ping: the least and the mean, µs | 571 to 3051; 9893 to 10037 | 530; 639 to 659 | 455 to 531; 790 to 860 |
+
+So on one CPU a program that asks without a pause gets its download 28 % slower than before and its upload 19 %. Without the rule for streams it was 63 and 21 %; the upload hardly gains, as its frames come at about 6 in 4 ms, below the rule. What is had for that: an answer to a ping in 0.5 to 0.9 ms and not in 10.
+
+**By the clock on the wall,** ten rounds of 8 MiB each way, before and after side by side, each on CPUs of its own that they changed every round; the median of the rounds' differences, and their range:
+
+| | 1 CPU: before, now (medians of ten, ms) | difference | 4 CPUs: before, now | difference |
+|---|---|---|---|---|
+| Download | 6698, 6886 | -2 % (-21 to 13) | 8138, 9675 | 2 % (-14 to 60) |
+| Upload | 10628, 10698 | 3 % (-11 to 23) | 16610, 17167 | 1 % (-15 to 17) |
+| 500 UDP trips | 1615, 1806 | 3 % (-17 to 29) | 2073, 2563 | 10 % (-35 to 57) |
+
+So by this clock no difference shows on either machine: the rounds differ among themselves by more. TCG spends much of its time outside the guest's instructions, which is why the table before this one is the one that tells the stack's own cost.
 
 ## What it costs an idle machine
 
@@ -82,7 +100,8 @@ So the held calls add nothing to an idle machine. They do not make it quieter ei
 
 ## Open
 
-The A733's radio passed over visits in two runs of four: 649 in a minute of RI11, 1028 and 498 in two minutes of RI13. Each first of these minutes had one call the radio's service did not answer in time. The radio's driver waits up to a second for the chip's buffers inside a call, which is DRV's to look into.
+- **The A733's radio passed over visits** in RI11 and RI13: up to 1028 in a minute, each such minute with one call that the radio's service did not answer in time. The radio's driver waited inside a call for the chip's buffers; it no longer does (205-DRV-0195). With pings alone none was passed over since, in RI14's hour, RI15 and RI16. Under `netbench` the stack still reaches its limit for that card, 2000 ms in 5 s: a frame costs it 1.3 to 2.4 ms in calls to `wlan`. That is 205-NET-0149.
+- **An upload on one CPU** (above): 19 % slower, its cause not looked into further than the wakes.
 
 ## Related
 
