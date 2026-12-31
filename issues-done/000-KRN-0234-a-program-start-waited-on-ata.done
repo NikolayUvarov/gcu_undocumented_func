@@ -51,4 +51,4 @@ The cause of round 121's wait was not found; the criterion's other branch is met
 
 ## Related
 
-[000-KRN-0232](000-KRN-0232-a-program-start-sent-nothing-in-8-s-in-the-wifi-check.done), [000-KRN-0214](000-KRN-0214-the-shell-stopped-answering-during-the-effector-screenshot.done) (the record), [000-DRV-0064](../issues/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md) (`ata`'s waits).
+[000-KRN-0232](000-KRN-0232-a-program-start-sent-nothing-in-8-s-in-the-wifi-check.done), [000-KRN-0214](000-KRN-0214-the-shell-stopped-answering-during-the-effector-screenshot.done) (the record), [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done) (`ata`'s waits).

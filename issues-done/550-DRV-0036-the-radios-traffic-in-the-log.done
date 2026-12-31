@@ -96,7 +96,7 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 
 ## Related
 
-[550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md).
+[550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done).
 
 ## Resolution
 
@@ -105,6 +105,6 @@ The runs of 2026-10-22 and 23 above met both criteria: a lost ping was a request
 **The same machine with 15 tries, 2026-12-30** (release 202612130732, joined on channel 8, the log read over the cable for uptimes of 9 minutes to 11.4 hours):
 - **200 pings** to 1.1.1.1, four a second: 200 answered, 41 ms at least and 58 ms on average, three replies of the first hundred later than 100 ms.
 - **Data frames:** 102,111 sent, none lost; 35,091 of them (34%) needed more than one try. By rate, in the periods logged one by one: 11 Mbit/s 17,776, 5.5 Mbit/s 7,600, 2 Mbit/s 2,464, 1 Mbit/s 2,088, all acknowledged.
-- **The receiver still goes deaf for half a second at a time.** 1,251 of the 4,110 periods with traffic had such a spell, five beacons or more missed in a row, 2,318 spells in all; 55% of the beacons due were heard in those periods. The tries hide it from the programs; it costs airtime and speed.
+- **Beacons missed in a row:** 1,251 of the 4,110 periods with traffic had five or more, 2,318 such spells in all; 55% of the beacons due were heard in those periods. The microcode's counters have shown since that the receiver is not deaf then: [550-DRV-0182](550-DRV-0182-the-microcodes-counters-beside-the-radios-traffic.done).
 
-**Next:** the receiver itself, [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) and [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md). Evidence for this machine, place and access point only (MC-12.1).
+**After it:** [550-DRV-0039](550-DRV-0039-the-external-lna-held-off.done) holds the external LNA off, which overloaded the receiver (beacons heard rose from 66–85% to 93–95%); [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) receives OFDM; [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done) holds the transmit power. Evidence for this machine, place and access point only (MC-12.1).

@@ -214,4 +214,4 @@ Criterion 2's first half (size and identity read) is met on the H5; its second h
 
 ## Related
 
-[100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md) (deadlines in block drivers), [100000](100000-a-phone-the-pinephone-first.md).
+[100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done) (deadlines in block drivers), [100000](100000-a-phone-the-pinephone-first.md).

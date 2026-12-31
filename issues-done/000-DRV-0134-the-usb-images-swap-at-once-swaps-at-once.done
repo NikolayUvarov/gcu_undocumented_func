@@ -1,6 +1,6 @@
-# 000-DRV-0134 — The USB image's "swap at once" swaps at once, and takes "gone" only after `usb_storage`'s whole wait
+# 000-DRV-0134 — The USB image's "swap at once" swaps at once, and takes "gone" only after `usb_storage`'s whole wait — done
 
-**Type:** test (`tests/usb_image_smoke.py`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-09: made on `claude/000-DRV-0134-usb-swap-timed`, in the landing queue; closed once a gate passed with it) · **Blocked by:** — · **Main task:** none (the check of [000-DRV-0058](000-DRV-0058-usb-storage-reports-a-device-that-came-back.md)) · **Constitution:** MC-6.4, MC-12.2
+**Type:** test (`tests/usb_image_smoke.py`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** none (the check of [000-DRV-0058](../issues/000-DRV-0058-usb-storage-reports-a-device-that-came-back.md)) · **Constitution:** MC-6.4, MC-12.2
 
 Numbered from KRN's message of 2026-12-04 on `internal-dev-messages` (`DRV/2026-12-04T0746Z-KRN-the-usb-images-swap-at-once-check-failed-twice-on-a-loaded-host.md`).
 
@@ -66,4 +66,8 @@ Numbered from KRN's message of 2026-12-04 on `internal-dev-messages` (`DRV/2026-
 
 ## Related
 
-[000-DRV-0058](000-DRV-0058-usb-storage-reports-a-device-that-came-back.md), [211-KRN-0050](211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md), [000-KRN-0085](000-KRN-0085-a-returned-device-reported-to-its-block-client.md).
+[000-DRV-0058](../issues/000-DRV-0058-usb-storage-reports-a-device-that-came-back.md), [211-KRN-0050](../issues/211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md), [000-KRN-0085](../issues/000-KRN-0085-a-returned-device-reported-to-its-block-client.md).
+
+## Resolution
+
+Closed 2026-12-31. The change is in `main` since e57f2224ec, and the landing gates have run the USB image's suites of both architectures with it since. The criteria were met on LEG9 on 2026-12-09 (Progress).

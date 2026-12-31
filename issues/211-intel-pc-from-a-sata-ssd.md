@@ -56,7 +56,7 @@ These are the steps of 211-PRT-0004, which records the result.
 | [211-KRN-0018](../issues-done/211-KRN-0018-the-compositors-quota-fits-the-screen.done) | `KRN` | The compositor's memory quota fits the screen |
 | [211-DRV-0002](211-DRV-0002-ahci-every-port.md) | `DRV` (open) | `ahci`: every port with a disk and every controller; the boot disk found by 211-KRN-0012's identity |
 | [211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done) | `DRV` (open) | `usb_host` on real hardware: endpoint 0 after a stall; what failed is logged |
-| [211-DRV-0004](211-DRV-0004-ehci.md) | `DRV` (open) | An EHCI driver for an Intel Mac's internal keyboard and trackpad (proposed) |
+| [211-DRV-0004](../issues-done/211-DRV-0004-ehci.done) | `DRV` (open) | An EHCI driver for an Intel Mac's internal keyboard and trackpad (proposed) |
 | [211-PRT-0004](211-PRT-0004-first-run-on-an-intel-pc.md) | `PRT`, with the maintainer | The first run on the maintainer's PC and 860 PRO, recorded; the profile gets the machine as its own configuration |
 
 Later, as their own issues when a run shows the need:

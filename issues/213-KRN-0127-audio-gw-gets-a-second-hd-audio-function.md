@@ -30,4 +30,4 @@ The Ryzen has two HD Audio functions:
 
 ## Related
 
-[213](213-amd-ryzen-pc.md), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md) (HD Audio in `audio_gw`), `requests-DRV.md` (the Ryzen's sound).
+[213](213-amd-ryzen-pc.md), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done) (HD Audio in `audio_gw`), `requests-DRV.md` (the Ryzen's sound).

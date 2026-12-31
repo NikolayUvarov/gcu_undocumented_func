@@ -5,9 +5,10 @@
 // and full-speed hubs behind them. Written from the OpenHCI specification 1.0a; tests/usb_ohci_host.rs runs this file
 // against a model of the controller.
 use alloc::vec::Vec;
-use crate::classes::barrier;
-use crate::xhci::wait_for;
-use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use crate::classes::{barrier, PortTries, GONE};
+use crate::revive;
+use crate::xhci::{control_attempts, wait_for};
+use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
 
@@ -69,11 +70,13 @@ pub enum Kind { Control, Bulk, Interrupt }
 // An armed interrupt IN endpoint, or a bulk IN one polled the same way (usb.wit 1.3, a USB-serial converter's): RING TDs
 // queued on its ED, the oldest at `next`, slot k always with buffer k; the queue holds QUEUE reports of `stride` bytes,
 // on the heap, as on EHCI. `lossless` (bulk): a full queue leaves retired TDs uncollected, so the device is NAKed.
-struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool, lossless: bool }
+struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool, lossless: bool }
 
 // A condition code (4.3.3) as xHCI names the error (main.rs's codes): stall 6, babble 3, a buffer's over- or underrun
 // 2, a short packet without rounding 13, any other transmission error 4.
-fn code_of(cc: u32) -> u32 { match cc { 4 => 6, 8 => 3, 0xC | 0xD => 2, 9 => 13, _ => 4 } }
+const STALL: u32 = 6; // as xHCI names a stall
+const NO_TD: usize = usize::MAX; // a ring's place without a TD
+fn code_of(cc: u32) -> u32 { match cc { 4 => STALL, 8 => 3, 0xC | 0xD => 2, 9 => 13, _ => 4 } }
 
 fn ed_at(i: usize) -> usize { EDS + i * ED }
 fn td_at(i: usize) -> usize { TDS + i * TD }
@@ -84,7 +87,9 @@ pub struct Ohci {
     mmio: Mmio, at: usize, dma: Dma, from: usize, pub ports: usize, pub revision: u32,
     eds: u64, kinds: [Kind; MAX_EDS], tails: [usize; MAX_EDS], tds: [u64; MAX_TDS / 64], freed: [u16; MAX_TDS],
     control: usize, bulk: usize, chain: usize,
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub stopped: bool,
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub brief: bool, pub stopped: bool,
+    // The root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
+    root: usize,
 }
 
 impl Ohci {
@@ -96,7 +101,7 @@ impl Ohci {
         if dma.physical(from + DMA_BYTES - 1) >> 32 != 0 { return Err("DMA AREA ABOVE 4 GIB"); }
         let revision = mmio.read32(at + REVISION);
         let mut hc = Self { mmio, at, dma, from, ports: 0, revision, eds: 0, kinds: [Kind::Control; MAX_EDS], tails: [0; MAX_EDS], tds: [0; MAX_TDS / 64],
-            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, stopped: false };
+            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, stopped: false, root: 0 };
         if revision & 0xFF != 0x10 { return Err("NO OHCI 1.0 THERE (ITS REVISION REGISTER)"); }
         // An SMM driver gives the controller up when asked (5.1.1.3.3); a firmware driver's state goes with the reset.
         if hc.reg(CONTROL) & IR != 0 {
@@ -251,6 +256,10 @@ impl Ohci {
         self.eds &= !(1 << ed);
     }
 
+    // Whether nothing is connected any more to the root port of the device waited for. A controller retires a TD to a
+    // device that is gone by itself after three tries (OHCI 1.0a, 4.3.3: no response); QEMU's leaves it.
+    fn unplugged(&self) -> bool { self.root != 0 && !self.connected(self.root) }
+
     // Where the ED's head is among `tds`: how many of them the controller has retired.
     fn retired(&self, ed: usize, tds: &[usize]) -> usize {
         let head = self.rd(ed_at(ed) + 8) & !0xF;
@@ -258,20 +267,20 @@ impl Ohci {
     }
 
     // Puts `parts` on `ed`, tells the controller its list (CLF or BLF) has them, and waits until it retired them all or
-    // halted the ED at one; Ok(bytes the TDs `data` flags did not move), Err(code as xHCI names it; 0: no answer).
+    // halted the ED at one; Ok(bytes the TDs `data` flags did not move), Err(code as xHCI names it; 0: no answer; GONE).
     fn run(&mut self, ed: usize, parts: &[(u32, usize, usize)], data: &[bool], filled: u32, attempts: usize) -> Result<u32, u32> {
         let Some(tds) = self.queue(ed, parts) else { return Err(0) };
         let tds = &tds[..parts.len()];
         self.set(COMMAND, filled);
         let (at, tail) = (ed_at(ed), self.phys(td_at(self.tails[ed])));
-        let done = wait_for(attempts, || { let head = self.rd(at + 8); head & HALTED != 0 || head & !0xF == tail });
+        let done = wait_for(attempts, || { let head = self.rd(at + 8); head & HALTED != 0 || head & !0xF == tail || self.unplugged() });
         barrier();
         let head = self.rd(at + 8);
         let retired = self.retired(ed, tds);
         let code = if !done { Some(0) } else if head & HALTED != 0 {
             // The TD that halted it is the last retired: its condition code says why.
             Some(retired.checked_sub(1).map_or(4, |k| code_of(self.rd(td_at(tds[k])) >> 28)))
-        } else { None };
+        } else if head & !0xF != tail { Some(GONE) } else { None };
         self.last = code.unwrap_or(1);
         let mut residue = 0;
         for (&td, _) in tds.iter().zip(data).filter(|(_, &d)| d) {
@@ -279,8 +288,8 @@ impl Ohci {
             if cbp != 0 { residue += end + 1 - cbp; }
         }
         match code {
-            // No answer in time: the ED skipped for a frame and emptied; its toggle is the one the TD it was at holds.
-            Some(0) => {
+            // No answer, in time or ever: the ED skipped for a frame and emptied; its toggle is the one the TD it was at holds.
+            Some(0 | GONE) => {
                 let word = self.rd(at); self.wr(at, word | SKIP);
                 self.next_frame();
                 let head = self.rd(at + 8);
@@ -292,8 +301,10 @@ impl Ohci {
                 barrier();
                 self.wr(at, word);
             }
-            // Halted: what is left goes, and the toggle starts again from DATA0, as the device's does after its halt is cleared.
-            Some(_) => self.wr(at + 8, tail),
+            // Stalled: what is left goes, and the toggle starts again from DATA0, as the device's does after its halt is cleared.
+            Some(STALL) => self.wr(at + 8, tail),
+            // Halted by another error: the device was told of nothing and keeps its toggle, and so does the ED (000-DRV-0175).
+            Some(_) => self.wr(at + 8, tail | head & CARRY),
             None => {}
         }
         barrier();
@@ -311,8 +322,8 @@ impl Ohci {
         let setup = (PID_SETUP | DATA0, SETUP, 8);
         let residue = if length > 0 {
             let data = (if input { PID_IN | ROUNDING } else { PID_OUT } | DATA1, SMALL, length as usize);
-            self.run(ed, &[setup, data, (status | DATA1, 0, 0)], &[false, true, false], CLF, 1_500)?
-        } else { self.run(ed, &[setup, (status | DATA1, 0, 0)], &[false, false], CLF, 1_500)? };
+            self.run(ed, &[setup, data, (status | DATA1, 0, 0)], &[false, true, false], CLF, control_attempts(self.brief))?
+        } else { self.run(ed, &[setup, (status | DATA1, 0, 0)], &[false, false], CLF, control_attempts(self.brief))? };
         Ok((length as u32).saturating_sub(residue) as usize)
     }
 
@@ -346,27 +357,57 @@ impl Ohci {
             }
             None => ((packet as u32).clamp(1, REPORT as u32), REPORTS + slot * RING * REPORT, REPORT),
         };
+        let Some(tds) = self.fill(ed, length, buffer, stride) else { return false };
+        let lossless = self.kinds[ed] == Kind::Bulk;
+        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false, lossless });
+        self.filled(ed);
+        true
+    }
+    // The ring of a polled endpoint's TDs behind what `ed` holds; None, the ED emptied again, with too few.
+    fn fill(&mut self, ed: usize, length: u32, buffer: usize, stride: usize) -> Option<[usize; RING]> {
         let mut tds = [0usize; RING];
         for k in 0..RING {
             match self.queue(ed, &[(PID_IN | ROUNDING, buffer + k * stride, length as usize)]) {
                 Some(queued) => tds[k] = queued[0],
-                // Too few TDs: the ED emptied again, what was queued freed.
-                None => {
-                    let at = ed_at(ed); let word = self.rd(at); self.wr(at, word | SKIP);
-                    self.next_frame();
-                    let tail = self.phys(td_at(self.tails[ed]));
-                    self.wr(at + 8, tail); self.wr(at, word);
-                    for &td in &tds[..k] { self.td_free(td); }
-                    return false;
-                }
+                None => { self.empty(ed, false); for &td in &tds[..k] { self.td_free(td); } return None; }
             }
         }
-        let lossless = self.kinds[ed] == Kind::Bulk;
-        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless });
+        Some(tds)
+    }
+    // Takes every TD off `ed` while the controller skips it, the toggle it carries kept, or DATA0 after a stall.
+    fn empty(&mut self, ed: usize, stalled: bool) {
+        let at = ed_at(ed);
+        let word = self.rd(at);
+        self.wr(at, word | SKIP);
+        self.next_frame();
+        let (head, tail) = (self.rd(at + 8), self.phys(td_at(self.tails[ed])));
+        self.wr(at + 8, tail | if stalled { 0 } else { head & CARRY });
+        barrier();
+        self.wr(at, word);
+    }
+    /// The toggle ED `ed` carries back at DATA0, as its device's is after CLEAR_FEATURE; a polled endpoint's, whose TDs are
+    /// queued, is left alone.
+    pub fn rewind(&mut self, ed: usize) { if self.armed(ed).is_none() { self.empty(ed, true); } }
+    /// The code (as xHCI names it) armed endpoint `ed` failed with; None: it did not.
+    pub fn failure(&self, ed: usize) -> Option<u32> { self.interrupts.iter().flatten().find(|e| e.ed == ed && e.failed).map(|e| e.code) }
+
+    /// Polls armed endpoint `ed` again after a failure, its TDs queued afresh and its toggle as `empty` keeps it; how often so far.
+    pub fn revive(&mut self, ed: usize) -> Option<u32> {
+        let slot = self.armed(ed)?;
+        let e = self.interrupts[slot].as_mut().filter(|e| e.failed)?;
+        e.revivals += 1;
+        let (code, revivals, old, length, buffer, stride) = (e.code, e.revivals, core::mem::replace(&mut e.tds, [NO_TD; RING]), e.length, e.buffer, e.stride);
+        self.empty(ed, code == STALL);
+        for td in old { if td != NO_TD { self.td_free(td); } }
+        let tds = self.fill(ed, length, buffer, stride)?;
+        let e = self.interrupts[slot].as_mut()?;
+        e.tds = tds; e.next = 0; e.failed = false;
         self.filled(ed);
-        true
+        Some(revivals)
     }
     pub fn armed(&self, ed: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.ed == ed)) }
+    /// Armed endpoint `index` loses no report to a client that comes late (700-DRV-0178).
+    pub fn keep_all(&mut self, index: usize) { if let Some(e) = self.interrupts[index].as_mut() { e.lossless = true; } }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length) }
 
@@ -386,8 +427,8 @@ impl Ohci {
                 barrier();
                 let cc = self.rd(td_at(td)) >> 28;
                 if cc != 0 {
-                    mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: INTERRUPT TRANSFER FAILED (CONDITION CODE {})", ed, cc);
-                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; }
+                    if revive::said(e.revivals) { mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: INTERRUPT TRANSFER FAILED (CONDITION CODE {})", ed, cc); }
+                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; e.code = code_of(cc); }
                     break;
                 }
                 let cbp = self.rd(td_at(td) + 4);
@@ -404,8 +445,9 @@ impl Ohci {
                 e.queue[at * e.stride..at * e.stride + got].copy_from_slice(&report[..got]); e.lengths[at] = got as u16;
                 match again {
                     Some(queued) => { e.tds[e.next] = queued[0]; e.next = (e.next + 1) % RING; }
-                    None => { e.failed = true; mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: NO TD TO POLL WITH", ed); break }
+                    None => { e.tds[e.next] = NO_TD; e.failed = true; e.code = 0; mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: NO TD TO POLL WITH", ed); break }
                 }
+                if revive::lost(e.revivals) { (e.failed, e.code) = (true, revive::TRANSACTION_ERROR); }
             }
         }
     }
@@ -453,7 +495,7 @@ impl Ohci {
 #[derive(Clone, Copy)]
 pub struct Device {
     address: u8, root: u8, depth: u8, speed: u8, parent: Option<(usize, u8)>,
-    hub_ports: u8, failed: u16, status: Option<usize>, pending: u16,
+    hub_ports: u8, failed: u16, tries: PortTries, status: Option<usize>, pending: u16,
     pub generation: u16, ep0: usize, pipes: [(u8, usize); MAX_PIPES], pipe_count: usize,
     pub interfaces: [Iface; MAX_INTERFACES], pub count: usize,
 }
@@ -480,8 +522,30 @@ impl Bus {
 
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
+        self.hc.root = device.root as usize;
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); }
+        self.hc.root = 0;
+        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
+        // The device's data toggle begins again with this one (USB 2.0, 9.4.5): the ED's with it (000-DRV-0181).
+        if (request_type, request, value) == (0x02, 1, 0) { if let Some(ed) = self.pipe_of(index, windex as u8) { self.hc.rewind(ed); } }
+        result
+    }
+
+    /// A bulk transfer on pipe `ed` of device `index` (the controller's `bulk`), given up once its root port is empty. After
+    /// any end but a stall the device's port is asked at once: claimed again before the next look at the ports, a device
+    /// that is gone would pass for one that only missed a transfer (211-DRV-0021).
+    pub fn bulk(&mut self, index: usize, ed: usize, input: bool, length: usize) -> Result<usize, u32> {
+        self.hc.root = self.devices[index].map_or(0, |d| d.root as usize);
+        let result = self.hc.bulk(ed, input, length);
+        self.hc.root = 0;
+        if result.is_err_and(|code| code != STALL) {
+            let mut at = index;
+            while let Some((hub, port)) = self.devices[at].and_then(|d| d.parent) {
+                if let Some(d) = self.devices[hub].as_mut() { d.pending |= 1 << port; }
+                at = hub;
+            }
+            self.scan();
+        }
         result
     }
 
@@ -496,7 +560,10 @@ impl Bus {
             if !connected || self.root_failed & 1 << port != 0 { continue; }
             // A new connection settles before its reset.
             if changed { mind::time::sleep(DEBOUNCE_MS); self.hc.acknowledge(port); connected = self.hc.connected(port); if !connected { continue; } }
-            let set_up = self.hc.enable_port(port).and_then(|speed| self.enumerate(port as u8, 0, speed, None));
+            let speed = self.hc.enable_port(port);
+            self.hc.brief = self.root_tries[port] + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+            let set_up = speed.and_then(|speed| self.enumerate(port as u8, 0, speed, None));
+            self.hc.brief = false;
             self.hc.acknowledge(port);
             if set_up.is_none() {
                 self.root_tries[port] += 1;
@@ -520,27 +587,42 @@ impl Bus {
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & 1 != 0 { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); } // CLEAR_FEATURE C_PORT_CONNECTION
                 if change & 2 != 0 { let _ = self.control(hub, 0x23, 1, 17, port as u16, 0); }
                 if change & 8 != 0 { let _ = self.control(hub, 0x23, 1, 19, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & 1 != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
                 if !connected || self.devices[hub].is_none_or(|d| d.failed & bit != 0) { continue; }
+                self.hc.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| self.enumerate(device.root, device.depth + 1, speed, Some((hub, port))));
+                self.hc.brief = false;
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
                 if set_up.is_none() {
-                    if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; }
-                    mind::println!("[USB] OHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {})", self.name, device.address, port, self.hc.last);
+                    mind::println!("[USB] OHCI {} HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {}, TRY {} OF 2)", self.name, device.address, port, self.hc.last, 2 - again as u8);
                 }
             }
         }
     }
 
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?; // GET_STATUS of the port
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.hc.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4); // GET_STATUS of the port
+        self.hc.brief = brief;
+        let got = got.ok()?;
         if got < 4 { return None; }
         let bytes = self.hc.small(4);
         Some((u16::from_le_bytes([bytes[0], bytes[1]]), u16::from_le_bytes([bytes[2], bytes[3]])))
@@ -567,7 +649,7 @@ impl Bus {
         let address = (1..128u8).find(|&a| self.addresses & 1 << a == 0)?;
         // Address 0 with 8-byte packets, for the first 8 bytes of the device descriptor and SET_ADDRESS.
         let zero = self.hc.pipe(0, 0, speed, 8, Kind::Control)?;
-        let mut device = Device { address: 0, root, depth, speed, parent, hub_ports: 0, failed: 0, status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
+        let mut device = Device { address: 0, root, depth, speed, parent, hub_ports: 0, failed: 0, tries: PortTries::default(), status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
         self.devices[index] = Some(device);
         let first = self.control(index, 0x80, 6, 0x0100, 0, 8).ok().map(|_| self.hc.small(8)[7] as u16);
         let addressed = first.is_some() && self.control(index, 0x00, 5, address as u16, 0, 0).is_ok();
@@ -622,11 +704,9 @@ impl Bus {
             mind::println!("[USB] OHCI {} DEVICE {} INTERFACE {}: CLASS {:02X}:{:02X}:{:02X}, {} ENDPOINTS {:02X?}", self.name, device.address, i.info.number, i.info.class, i.info.subclass, i.info.protocol, i.info.count,
                 i.info.endpoints().iter().map(|e| (e.address, e.attributes, e.packet, e.interval)).collect::<Vec<_>>());
         }
-        // EDs for the endpoints of the interfaces a class driver serves, a USB-serial converter's and a Bluetooth
-        // controller's among them, as on xHCI; a hub's ports are polled instead.
+        // EDs for the endpoints of the interfaces a class driver serves, as on xHCI; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        let wanted = |info: &Interface| SERVED.contains(&info.class) || mind::usb::claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info);
-        for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {
+        for iface in interfaces[..count].iter().filter(|i| mind::usb::served(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };
@@ -652,6 +732,17 @@ impl Bus {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    pub fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
+            None => { self.root_failed &= !(1 << d.root); self.root_tries[d.root as usize] = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     pub fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }
@@ -663,6 +754,17 @@ impl Bus {
         mind::println!("[USB] OHCI {} DEVICE {} GONE", self.name, device.address);
     }
 
+    /// A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared first
+    /// after a stall (000-DRV-0177): three packets lost to a neighbour's plug no longer end it until a replug.
+    pub fn revive(&mut self, index: usize, address: u8) {
+        let Some(ed) = self.pipe_of(index, address) else { return };
+        let Some(code) = self.hc.failure(ed) else { return };
+        if code == STALL { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some(revivals) = self.hc.revive(ed) else { return };
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] OHCI {} DEVICE {} ENDPOINT {:02X}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR", self.name, self.address_of(index), address, code,
+            if code == STALL { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE KEPT" }, revivals);
+    }
     /// The ED of a device's endpoint.
     pub fn pipe_of(&self, index: usize, address: u8) -> Option<usize> {
         let device = self.devices[index]?;

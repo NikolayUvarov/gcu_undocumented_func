@@ -33,11 +33,11 @@ On the MacBook Pro, one boot on request logs each probe request's transmit statu
 - the fixed gain from entry 80 of the gain table (`10090010`), power control off (PHY 0x1E7 = `0020`); the transmit ring at 0x758FE000 on engine 1;
 - channels 1 to 11, one broadcast probe request each (45 bytes, 163 with the header): every one **sent once, not suppressed**, the sequence numbers 1 to 11 filled in by the microcode, PHY status 0;
 - on channel 1, **three probe responses** came back, from `un2`, `David_2.4G` and a network the passive scan had not heard (`Xiaomi_7C34`, 44:F7:70:03:74:9E, −57 dBm): access points hear the card;
-- on channels 2 to 11 no probe response came within 150 ms, though networks there sent beacons at −39 to −54 dBm. Whether the low gain, the short wait or the channel switch is the cause is open: [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md);
+- on channels 2 to 11 no probe response came within 150 ms, though networks there sent beacons at −39 to −54 dBm. Whether the low gain, the short wait or the channel switch is the cause is open: [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done);
 - both engines disabled before the core was reset; the machine ran on.
 
 The transmit power is a table entry, not a calibrated figure in dBm. Evidence for this machine only (MC-12.1).
 
 ## Related
 
-[550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), [550-DRV-0025](../issues-done/550-DRV-0025-bcm4331-receives-frames.done), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md), `bcm_wifi/`.
+[550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), [550-DRV-0025](../issues-done/550-DRV-0025-bcm4331-receives-frames.done), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), `bcm_wifi/`.
