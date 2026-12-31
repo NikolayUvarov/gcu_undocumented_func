@@ -131,6 +131,8 @@ The board's own device tree (`ethernet@4500000`) names four lines, all level, hi
 - The driver masks the counters at each start, before it enables the channel's interrupts.
 - The line is let through again after the pass that cleared the status. A frame that came in between holds it, and it
   rings at once.
+- An interrupt a frame costs a stream at 100 Mbit/s, where full frames come 123 us apart: downloads of 8 MiB ran at
+  7884 to 9071 KiB/s, against 9766 to 10854 with the card read every millisecond (three runs each, one evening, 2026-12-31).
 - The field positions are from the same primary sources as above (`dwmac4_dma.h`, `dwmac4_descs.h`, `mmc_core.c`).
 
 ## Measuring receive pressure

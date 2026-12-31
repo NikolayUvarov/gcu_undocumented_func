@@ -15,14 +15,34 @@ The MAC has a line: SPI 172, `macirq`, the first of the node's four. `init` alre
 3. An interrupt is let through again only after the pass that cleared what it told of. The line is a level, so a frame that came in between rings at once.
 4. With the line, the driver waits 100 ms for a request or a frame. The link is still read over MDIO every 500 ms. It looks after 1 ms while there is work no interrupt tells of: frames held for a ring of the stack's that had no room, or a transmit ring half full.
 5. A line that rings eight times in a row with nothing to explain it is left, the card's interrupts are switched off, and the driver polls. The log says so.
+6. In a stream (8 frames in 2 ms or more, that is about half of 100 Mbit/s in full frames) the line is not let through: the driver reads the card every millisecond, as it did before, and takes many frames in one pass. From 48 frames in 2 ms on the line rings again, since a pass finds many by itself. The board asked for this rule (below).
 
 ## Acceptance criteria
 
-- [x] Host tests: the interrupts enabled, the counters masked before them, all off after a reset; a line left only when nothing explains it eight times in a row; when the driver looks by itself (`tests/a733_gmac_host.rs`, 19 tests).
+- [x] Host tests: the interrupts enabled, the counters masked before them, all off after a reset; a line left only when nothing explains it eight times in a row; when the driver looks by itself; a stream told from pings and from 1 Gbit/s (`tests/a733_gmac_host.rs`, 20 tests).
 - [ ] The board, before and after in one evening: the wakes and the CPU time of an idle machine; the gateway's answers; no ping lost that polling did not lose; no `RANG … FOR NOTHING`.
 - [ ] Sustained traffic both ways, as 205-DRV-0140 had it.
 - [ ] The driver restarted under traffic, and its line working afterwards.
 - [ ] KRN's word on `init`.
+
+## The board, 2026-12-31
+
+Two bench images one after the other: RI16 polls, RI17 listens to the line (its first form, without point 6). The link is 100 Mbit/s here.
+
+| | RI16, polled | RI17, by the line |
+|---|---|---|
+| 40 s of an idle machine: how often the driver ran (`ps`, RUNS) | 11779 | 1284 |
+| the same: its system calls | 61102 | 8639 |
+| the same: all eight processors busy, ms | 5089 | 4654 |
+| 50 small pings of the gateway, one after another: least, mean, most, us | 657, 935, 1699 | 353, 511, 922 |
+| small pings in 12 s, none lost | 11650 | 18900 |
+| pings of 1400 bytes in 18 s, none lost, two rounds | 8800, 8850 | 10850, 10900 |
+| `netbench` down, KiB/s, three runs | 9766, 10839, 10854 | 8137, 9071, 7884 |
+| `netbench` up, KiB/s | 1589, 1514, 1431 | 1540, 1438, 1522 |
+| 500 UDP round trips, ms | 1889, 3033, 2414 | 1931, 2044, 2035 |
+
+- The download is slower by the line. A full frame takes 123 us on this link, so nearly every frame had a wake of the driver and one of the stack of its own. In the busiest minute the stack's calls to the card cost 0.069 ms a frame, against 0.029 when the card is polled. Point 6 is meant to answer this; the board has not shown yet that it does.
+- The line never rang for nothing eight times in a row.
 
 ## Not covered
 

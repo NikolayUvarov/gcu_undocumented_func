@@ -148,7 +148,7 @@ fn main(_info: &'static BootInfo) {
         if listening { d.controller.listen(true); }
         mind::println!("[A733_GMAC] THE CARD IS READ {}", if listening { "WHEN ITS INTERRUPT COMES" } else { "EVERY 1 TO 5 MS: NO LINE" });
     }
-    let (mut line, mut rang) = (line::Line::new(), false);
+    let (mut line, mut stream, mut rang) = (line::Line::new(), line::Stream::new(), false);
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut scratch = [0u8; net::REQUEST_MAX];
     let mut frame = [0u8; MAX_FRAME];
@@ -158,9 +158,12 @@ fn main(_info: &'static BootInfo) {
     loop {
         // One pass per wake. A kick notifies us of work, it need not wait for DMA or MDIO.
         if let Some(d) = device.as_mut() {
+            let received = d.counters.received;
             line.pass(d.service());
-            // Let through again only once the pass cleared what it told of: the line is a level.
-            if core::mem::take(&mut rang) {
+            let streams = stream.pass(now(), d.counters.received.wrapping_sub(received) as usize) && d.running();
+            // Let through again only once the pass cleared what it told of: the line is a level. In a stream it stays quiet.
+            if rang && !streams {
+                rang = false;
                 d.counters.interrupts = d.counters.interrupts.saturating_add(1);
                 if !d.running() || line.rang() { let _ = irq.ack(); }
                 else { listening = false; d.controller.listen(false); mind::println!("[A733_GMAC] THE LINE RANG {} TIMES FOR NOTHING: THE CARD IS READ EVERY 1 TO 5 MS", line::EMPTY_RUN); }
@@ -173,7 +176,7 @@ fn main(_info: &'static BootInfo) {
             }
         }
         let wait = match device.as_ref().filter(|d| d.running()) {
-            Some(d) if listening => line::wait_ms(if ring.is_some() && now().saturating_sub(kicked) < RING_IDLE_MS { d.held.count() } else { 0 }, d.rings.pending()),
+            Some(d) if listening => line::wait_ms(if ring.is_some() && now().saturating_sub(kicked) < RING_IDLE_MS { d.held.count() } else { 0 }, d.rings.pending(), rang),
             d => pump::poll_ms(now(), d.and_then(|d| d.traffic)),
         };
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait) else { continue; };

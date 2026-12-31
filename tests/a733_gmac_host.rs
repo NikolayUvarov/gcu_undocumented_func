@@ -211,10 +211,26 @@ fn a_line_is_left_only_when_nothing_explains_it_many_times_in_a_row() {
 }
 #[test]
 fn the_driver_looks_by_itself_only_at_work_no_interrupt_tells_of() {
-    assert_eq!(line::wait_ms(0,0),line::QUIET_MS);
-    assert_eq!(line::wait_ms(0,TX_SLOTS/2-1),line::QUIET_MS);
-    assert_eq!(line::wait_ms(0,TX_SLOTS/2),line::WORK_MS);
-    assert_eq!(line::wait_ms(1,0),line::WORK_MS);
+    assert_eq!(line::wait_ms(0,0,false),line::QUIET_MS);
+    assert_eq!(line::wait_ms(0,TX_SLOTS/2-1,false),line::QUIET_MS);
+    assert_eq!(line::wait_ms(0,TX_SLOTS/2,false),line::WORK_MS);
+    assert_eq!(line::wait_ms(1,0,false),line::WORK_MS);
+    assert_eq!(line::wait_ms(0,0,true),line::WORK_MS);
+}
+#[test]
+fn the_line_stays_quiet_for_a_stream_and_for_nothing_else() {
+    // `every` us between frames, one a pass, for 100 ms: the share of the passes that found a stream.
+    let runs=|every:u64| {let mut s=line::Stream::new();let (mut t,mut on,mut all)=(1_000_000u64,0u64,0u64);
+        while t<1_100_000 {t+=every;all+=1;on+=s.pass(t/1000,1) as u64;} on*100/all};
+    // Full frames at 100 Mbit/s come every 123 us; answers to small pings every 600; frames at 1 Gbit/s every 12.
+    assert!(runs(123)>=95);assert_eq!(runs(600),0);assert!(runs(12)<=1);
+    // The stream's own passes, a millisecond apart and of eight frames each, keep it.
+    let mut s=line::Stream::new();
+    for t in 100..104 {s.pass(t,8);}
+    for t in 104..200 {assert!(s.pass(t,8));}
+    // It ends in the first whole window without it, and one long wait's frames are no rate.
+    s.pass(200,0);s.pass(201,0);assert!(!s.pass(202,0)||!s.pass(204,0));
+    assert!(!s.pass(304,40));assert!(!s.pass(306,1));
 }
 #[test]
 fn wrong_phy_and_mdio_timeout_never_start_dma() {
