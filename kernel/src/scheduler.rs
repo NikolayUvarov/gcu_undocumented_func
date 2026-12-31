@@ -558,8 +558,7 @@ impl Scheduler {
         for from in 0..count {
             let (running, block) = (self.current[from], ZEROING[from].load(Ordering::Relaxed) != 0);
             if !ready.has(from) || !block && (running == 0 || self.tasks[self.leader(running)].as_ref().is_none_or(|t| t.band != BAND_SYSTEM as u8)) { continue; }
-            let system = block || self.tasks[running].as_ref().is_some_and(|t| !t.thread_exited && t.state == State::Ready);
-            let mut i = 0;
+            let (system, mut i) = (block || self.tasks[running].as_ref().is_some_and(|t| !t.thread_exited && t.state == State::Ready), 0);
             while i < self.on_cpu[from].len() {
                 let slot = self.on_cpu[from][i];
                 if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || system && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
