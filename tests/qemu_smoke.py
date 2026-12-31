@@ -18101,7 +18101,8 @@ def gallery_check(args):
     """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
     pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
     picture renamed, thrown away, put back and removed for good, thumbnails kept for the next start, and a picture opened
-    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone."""
+    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone. A turn given by hand
+    (267-APP-0396) goes with the picture's name, its thumbnail has it, and the next start finds it; turned round, none is kept."""
     if not raw_tools():
         print("SKIP: gallery's check needs mkfs.fat and mtools", flush=True)
         return
@@ -18195,8 +18196,8 @@ def gallery_check(args):
             turned = b"".join(small[((23 - x) * 40 + y) * 3:][:3] for y in range(40) for x in range(24))
             assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "a picture turned by hand is not turned"
             asked(b"\x1b[D", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
-            # Thrown away; in the trash; put back; the next takes its place each time.
-            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 40x24 AT ")
+            # Thrown away; in the trash; put back; the next takes its place each time, turned as it was left.
+            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 24x40 AT ")
             thrown = re.search(r"TO THE TRASH: (data/photos/trash/\d{4}-\d\d-\d\d phone\.jpg)", text)[1]
             asked(b"n", "")
             vm.send_bytes(b"\x7f" * 10)
@@ -18204,8 +18205,10 @@ def gallery_check(args):
             vm.send_bytes("Берег".encode())
             time.sleep(.3)
             vm.logged("[GALLERY] RENAMED: data/photos/Берег.PNG", press_words(vm, "[ OK ]"))
-            asked(b"g", "")
-            asked(b"t", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            asked(b"g", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            time.sleep(.3)
+            assert b"".join(rows(*(at + by for at, by in zip(tile(0, 200), (72, 44))), 24, 40)) == turned, "the thumbnail of a picture turned by hand is not turned"
+            asked(b"t", "[GALLERY] THUMBNAILS: 6 MADE, ")
             assert (words(title), words(foot)) == (canon("The trash: 1 picture"), canon("phone.jpg   24×40   1 KB   23 December 2026 12:00   30 days left")), (words(title), words(foot))
             asked(b"u", "[GALLERY] PUT BACK: data/photos/phone.jpg")
             assert words(title) == canon("The trash: 0 pictures"), words(title)
@@ -18226,6 +18229,15 @@ def gallery_check(args):
             vm.send("gallery\n")
             vm.logged("[GALLERY] 4 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
             vm.logged("[GALLERY] THUMBNAILS: 1 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ", since)
+            # The turn is there again. Turned on to where it began the picture has none; another one is given one.
+            asked(b"\x1b[F\r", "[GALLERY] SHOWN data/photos/Берег.PNG: 4 OF 4, 24x40 AT ")
+            time.sleep(.3)
+            assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "the turn given by hand was not kept"
+            asked(b"rrr", "")
+            asked(b"\x1b[H", "[GALLERY] SHOWN data/photos/2026-12/sea.bmp: 1 OF 4, ")
+            asked(b"\x1b[C", "[GALLERY] SHOWN data/media/screen-001.bmp: 2 OF 4, 13x7 AT ")
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 3 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ")
             # By directory the phone's picture is the first of the second one's.
             asked(b"o", "")
             assert words(title) == canon("4 pictures, by folder"), words(title)
@@ -18236,7 +18248,7 @@ def gallery_check(args):
             vm.send("fm data/media\n")
             vm.expect("[FM] READY")
             time.sleep(.3)
-            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 13x7 AT ")
+            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 7x13 AT ")
             asked(b"\x1b", "[GALLERY] DONE")
             time.sleep(.5)
             since = len(vm.log)
@@ -18248,7 +18260,9 @@ def gallery_check(args):
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
-    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
+        kept = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/system/own/gallery/turns"], env=MTOOLS_ENV, capture_output=True).stdout.decode()
+        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 {len(files['media/screen-001.bmp'][0])} \d+ data/media/screen-001\.bmp\n", kept), kept
+    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned for the next time too, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
 
 
 
@@ -18395,7 +18409,8 @@ def tones_avi(seconds, fps=10, rate=22050):
 def gallery_marks_check(args):
     """267-APP-0395: several pictures marked in gallery by a key, the right button and a press go into a folder of their places,
     what `camera` told of one with it, all into the trash and back, two for good after a second word, and out of the folder again. One
-    shown alone goes into a folder and is shown on; of many that go Esc leaves the rest where they are, marked."""
+    shown alone goes into a folder and is shown on; of many that go Esc leaves the rest where they are, marked. A turn given by hand
+    goes everywhere with its picture (267-APP-0396), and is forgotten with one removed for good."""
     if not raw_tools():
         print("SKIP: gallery's marks need mkfs.fat and mtools", flush=True)
         return
@@ -18435,6 +18450,13 @@ def gallery_marks_check(args):
                 return since
             asked(b"gallery\n", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
             assert words(title) == canon("4 pictures and 1 video, by date"), words(title)
+            # Two are turned by hand: the first goes everywhere below, the second for good.
+            asked(b"\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 5, 40x24 AT ")
+            asked(b"r", "")
+            asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/two.bmp: 2 OF 5, 13x7 AT ")
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 6 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
+            asked(b"\x1b[H", "")
             # By a key, by the right button and, once one is marked, by a press.
             asked(b" ", "[GALLERY] 1 OF 5 MARKED")
             assert (corner(0, 32), corner(2, 32) == sign) == (sign, False), (corner(0, 32), corner(2, 32))
@@ -18484,9 +18506,9 @@ def gallery_marks_check(args):
             asked(b"\x1b", "[GALLERY] 0 OF 3 MARKED")
             # The one shown alone, and nothing else, though another is marked.
             asked(b"\x1b[H\x1b[C ", "[GALLERY] 1 OF 3 MARKED")
-            asked(b"\x1b[H\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 3, ")
+            asked(b"\x1b[H\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 3, 24x40 AT ")
             asked(b"m", "")
-            text = asked(b"\x7f" * 8 + "Море".encode() + b"\r", "[GALLERY] SHOWN data/photos/Море/one.png: 2 OF 3, ")
+            text = asked(b"\x7f" * 8 + "Море".encode() + b"\r", "[GALLERY] SHOWN data/photos/Море/one.png: 2 OF 3, 24x40 AT ")
             assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/one.png"], text
             asked(b"g", "")
             assert "1 marked" in words(title), words(title)
@@ -18517,6 +18539,8 @@ def gallery_marks_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-gallery-marks.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
         read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        kept = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/system/own/gallery/turns"], env=MTOOLS_ENV, capture_output=True).stdout.decode()
+        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 {len(files['photos/one.png'][0])} \d+ data/photos/Море/one\.png\n", kept), kept
         assert [read(name) for name in ("photos/Море/one.png", "photos/Море/phone.jpg", "photos/Море/phone.json", "videos/Лето/clip.avi", "photos/two.bmp")] == [files[name][0] for name in ("photos/one.png", "photos/phone.jpg", "photos/phone.json", "videos/clip.avi")] + [b""]
     print("PASS: gallery's marks (267-APP-0395): three marked by a key, the right button and a press go into a folder of their places with what is told of them, five into the trash and back, two for good, and two out of the folder; one shown alone goes into a folder; Esc stops while many go", flush=True)
 
@@ -18679,7 +18703,8 @@ def gallery_film_check(args):
     """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
     frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
     a pause is as long as the pictures, and goes on at the place's own tone. In the grid each video has its length; one
-    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them."""
+    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them. Turned by hand it is so in the grid
+    and the next time (267-APP-0396)."""
     if not raw_tools():
         print("SKIP: gallery's videos need mkfs.fat and mtools", flush=True)
         return
@@ -18775,6 +18800,14 @@ def gallery_film_check(args):
             vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
             time.sleep(.5)
             vm.send_bytes(b" ")
+            time.sleep(.3)
+            # Turned by hand it stands on its side in the grid, and when it is played again.
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, ")
+            assert words(foot).startswith(canon("tones.avi   48×64   0:20")), words(foot)
+            text = asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            across, down = map(int, re.search(r"SHOWN data/videos/tones\.avi: 1 OF 4, (\d+)x(\d+) AT ", text).groups())
+            assert down > 600 and abs(across - down * 3 // 4) <= 1, text
             asked(b"q", "[GALLERY] DONE")
         finally:
             vm.close()
