@@ -92,7 +92,7 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 **2026-12-21, the microphone's grant and mark asked for.**
 - **The gap:** every program holds `audio_gw`'s client (the loader's standard grant), and `audio.wit` 1.3 lets any client capture, with no mark on the screen.
 - **Asked:**
-  - of DRV, a capture badge in a new `audio.wit` and the mark's heartbeat ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196));
+  - of DRV, a capture badge in a new `audio.wit` and the mark's heartbeat ([205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md));
   - of KRN, a request flag, the badged client given to the shell, and a `display.wit` microphone mark ([requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196)).
 - **APP's part waits for both:** the shell lends the client, and `camera`, `listen` and `wm`'s meter ask for it.
 

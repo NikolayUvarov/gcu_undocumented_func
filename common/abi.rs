@@ -120,11 +120,15 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // x86_64 only (000-KRN-0430).
 // ABI 57: SPAWN's arg2 carries an image number, by which the spawner's children share read-only segments; the kernel
 // hashes no program (000-KRN-0434).
+// ABI 58 moves SLOT_DYNAMIC to 50 for SLOT_MICROPHONE, audio_gw's client that captures sound, which a launcher may fill
+// (205-KRN-0429).
+// ABI 59 adds PLATFORM_NODE and CAP_KIND_NODE, the registers of one node for NODE_UPDATE, which init keeps past READY for the
+// services whose restart writes them (100004-KRN-0464).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 57;
+pub const ABI_VERSION: u32 = 59;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -408,6 +412,8 @@ pub const CAP_KIND_FIRMWARE: usize = 16;
 pub const CAP_KIND_TEXT: usize = 17;
 // The writer of the console channel (PLATFORM_CONSOLE, TEXT_WRITE; ABI 29, 100000-KRN-0222).
 pub const CAP_KIND_CONSOLE: usize = 18;
+// NODE_UPDATE on one platform node (PLATFORM_NODE; ABI 59, 100004-KRN-0464): CAP_INFO's arg2 is the node's index.
+pub const CAP_KIND_NODE: usize = 19;
 
 // Error codes: usize::MAX - n. ALLOC still returns 0 on failure.
 pub const ERR_INVALID: usize = usize::MAX;
@@ -433,7 +439,7 @@ pub const CAP_KEEP: u8 = 1 << 3;
 pub const CAP_BADGE: u8 = 1 << 4;
 // Capability slots a task starts with; the table grows on demand up to CAP_SLOTS_MAX (issue 171), a bound on the
 // kernel heap a task's table takes (about 56 bytes a slot), not on what a handle can name (issue 172).
-pub const CAP_SLOTS: usize = 113; // 64 dynamic beside SLOT_DYNAMIC's fixed ones (262-KRN-0178; 308-KRN-0204, 0205; 801-KRN-0246; 352-KRN-0269; 100003-KRN-0291; 100005-KRN-0415)
+pub const CAP_SLOTS: usize = 114; // 64 dynamic beside SLOT_DYNAMIC's fixed ones (262-KRN-0178; 308-KRN-0204, 0205; 801-KRN-0246; 352-KRN-0269; 100003-KRN-0291; 100005-KRN-0415; 205-KRN-0429)
 pub const CAP_SLOTS_MAX: usize = 4096;
 // Derivations from a root a capability may be (000-KRN-0104): a copy or mint deeper than this is refused with ERR_LIMIT.
 pub const DERIVE_DEPTH_MAX: usize = 64;
@@ -581,13 +587,16 @@ pub const SLOT_UPDATE_READ: usize = 47;
 // lines, no action. Its endpoint is kept across the gateway's starts, as SLOT_EFFECTOR's; init gives the shell one, and the
 // shell lends a copy to the program that serves the bench (ABI 49, 100005-KRN-0415).
 pub const SLOT_BENCH: usize = 48;
+// audio_gw's client badged mind::audio::BADGE_CAPTURE (audio.wit 1.4), the only one that captures sound: init gives the
+// shell one, and the shell lends a copy for more::MICROPHONE; SLOT_AUDIO's plays only (ABI 58, 205-KRN-0429).
+pub const SLOT_MICROPHONE: usize = 49;
 // The kernel hands out new capabilities starting from this slot; slots below it are fixed by convention.
-pub const SLOT_DYNAMIC: usize = 49;
+pub const SLOT_DYNAMIC: usize = 50;
 // The fixed slots a launcher may fill in a launch session (loader.wit `grant`); 2..6 stay the loader's own. SLOT_NET
 // carries a card's read-only client (BADGE_COUNTERS) for REQUEST_NET_COUNTERS (ABI 10, 000-NET-0015).
-pub const LAUNCH_SLOTS: [usize; 25] = [SLOT_INIT, SLOT_FILE, SLOT_WINDOW, SLOT_CONSOLE, SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG, SLOT_NET, SLOT_NETWORK,
+pub const LAUNCH_SLOTS: [usize; 26] = [SLOT_INIT, SLOT_FILE, SLOT_WINDOW, SLOT_CONSOLE, SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG, SLOT_NET, SLOT_NETWORK,
     SLOT_DISPLAY, SLOT_GPIO, SLOT_CAMERA, SLOT_BLOCKSTORE, SLOT_TLS, SLOT_PARSE, SLOT_SHELL, SLOT_CLIPBOARD, SLOT_BATTERY, SLOT_WIFI, SLOT_SSH, SLOT_NN, SLOT_STOREFS,
-    SLOT_RECOVER, SLOT_UPDATE_READ, SLOT_BENCH];
+    SLOT_RECOVER, SLOT_UPDATE_READ, SLOT_BENCH, SLOT_MICROPHONE];
 // A capability handle is `slot | generation << HANDLE_GENERATION_SHIFT`. Fixed slots (below SLOT_DYNAMIC) are named with
 // generation 0; a slot the kernel hands out gets a new generation every time it is freed, so an old handle stays invalid.
 // Received capabilities and the compositor's screen are placed only in fixed slots. A handle is 64 bits (issue 172):
@@ -740,6 +749,9 @@ pub const PLATFORM_DEVICE_TREE: usize = 20;
 // The boot screen as a DMA region, ERR_NOT_FOUND unless the kernel made it (ABI 44, 100004-KRN-0321): with no screen from
 // the firmware and the H616's display blocks, one frame of MADE_SCREEN below 4 GiB, which PLATFORM_FRAMEBUFFER gives too.
 pub const PLATFORM_SCREEN_DMA: usize = 21;
+// Node index: a CAP_KIND_NODE capability, with which NODE_UPDATE writes that node's registers and no other's, under the
+// kernel's other rules; ERR_NOT_FOUND past the last node (ABI 59, 100004-KRN-0464).
+pub const PLATFORM_NODE: usize = 22;
 pub const MADE_SCREEN: (usize, usize) = (1920, 1080);
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
@@ -951,7 +963,7 @@ pub const SYSCALL_WORKER_START: usize = 64;
 // RANDOM (100000-KRN-0279): msg[0..4] = 32 bytes of the kernel's generator, result = 32; ERR_NOT_FOUND while it has no
 // seed (FEATURE_SEEDED clear). Any task may call it; libmind::random takes it where the CPU has no RDRAND or RNDR.
 pub const SYSCALL_RANDOM: usize = 65;
-// NODE_UPDATE (platform privilege; 100004-KRN-0305): arg1 = node index, arg2 = byte offset in its first range (4-aligned),
+// NODE_UPDATE (platform privilege, or that node's CAP_KIND_NODE; 100004-KRN-0305): arg1 = node index, arg2 = byte offset in its first range (4-aligned),
 // msg[0] = mask, msg[1] = value -> the register read back after its mask bits were set to the value's. ERR_RIGHTS in a
 // range lent to a driver, over RAM or the kernel's own registers; each write is logged. init's clocks, resets and pins.
 pub const SYSCALL_NODE_UPDATE: usize = 66;

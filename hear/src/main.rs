@@ -20,7 +20,7 @@ use mind::abi::{SLOT_FILE, SLOT_VFS};
 use mind::ipc::Endpoint;
 use mind::voice::{meter, Detector, Utterance, COMMAND_PAUSE_MS, RATE};
 
-mind::request!(REQUEST_CONSOLE | REQUEST_FILES);
+mind::request!(REQUEST_CONSOLE | REQUEST_FILES, more: more::MICROPHONE);
 
 const USAGE: &str = "USAGE: HEAR [SECONDS] [--save FILE] | HEAR --wav FILE [--save FILE]";
 // The level meter's line is written again this often (samples of 16 kHz: 250 ms).
