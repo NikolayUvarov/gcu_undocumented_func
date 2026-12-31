@@ -38,7 +38,9 @@ The gateway pinged with 1400 bytes over 5 GHz, one after another, on one board a
 | RI8 | 25 MHz | 9.2, 11.3, 9.6 ms | 1652 ms |
 | RI10 | 50 MHz | 5.6, 5.3, 7.7 ms | 1336 ms |
 
-The air differs from run to run: RI8, on a faster bus than RI4, was slower than it. So the table shows that nothing got worse, and it does not say how much of an answer the bus is. What can be said of the bus alone is the driver's own time for handing a frame of 1400 bytes to the chip: 0.63 ms at 6 MHz and 0.20 ms at 25 MHz (RI4 and RI6). It was not measured at 50 MHz.
+The air differs from run to run: RI8, on a faster bus than RI4, was slower than it. So these means show that nothing got worse, and they do not say how much of an answer the bus is. The quickest of 50 pings depends far less on the air. Its median over the rounds the logs show was 4.0 ms at 6 MHz (RI4), 3.2 at 25 MHz (RI8) and 2.8 at 50 MHz (RI10); RI4 had the prototype of 205-NET-0146 and the other two its first form.
+
+What can be said of the bus alone is the driver's own time for handing a frame of 1400 bytes to the chip: 0.63 ms at 6 MHz and 0.20 ms at 25 MHz (RI4 and RI6). It was not measured at 50 MHz.
 
 ## Not covered
 
