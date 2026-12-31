@@ -76,6 +76,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
 | [67-holding-back-a-disks-answers-in-qemu.md](67-holding-back-a-disks-answers-in-qemu.md) | A disk that answers later than its driver waits, made with QEMU's throttling over QMP: how to set it, what QEMU 8.2.2's NVMe, VirtIO, IDE and AHCI disks do when the guest resets them meanwhile (AHCI: QEMU ends with SIGSEGV), and why a stand-in reads the lent buffer volatile (000-DRV-0174) |
 | [68-errors-injected-into-a-qemu-disk.md](68-errors-injected-into-a-qemu-disk.md) | Errors injected into a QEMU disk with `blkdebug`: a rule without `iotype` is used up by reads; what OVMF writes to a FAT volume before the system, the FAT in whole pages to every copy |
+| [70-usb-devices-made-in-python-for-qemu.md](70-usb-devices-made-in-python-for-qemu.md) | USB devices of our own in QEMU through `usb-redir`, for what its own never do (a refused or an unanswered request), and how long a control request may take: the standard's limits, and what a silent device did to every other one |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
