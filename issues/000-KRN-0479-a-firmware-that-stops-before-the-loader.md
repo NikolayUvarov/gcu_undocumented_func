@@ -31,9 +31,9 @@ It hides nothing of ours: no byte of the loader has run by then. A loader or ker
 ## Acceptance criteria
 
 - [x] On the host, with a script in QEMU's place: started once more and only once, the variables as shipped each time, the record kept; not for a firmware that got on, a QEMU that ended, x86, a socket, a pty (`tests/qemu_firmware_test.py`).
-- [ ] With real QEMU: a machine judged too early (the wait cut to 2 s) is started again and its suite passes.
+- [x] With real QEMU: a machine judged too early (the wait cut to 2 s) is started again and its suite passes ("aarch64: NVMe boot disk" on acc2, fb8ddcb9a8f2, a trial tree, 2026-12-31: twelve machines, each started twice, the CPUs' state kept, the group passed in 251 s).
 - [ ] The aarch64 groups pass with it.
-- [ ] `docs/effector.md` or the knowledge base says what was measured.
+- [x] The knowledge base says what was measured (`knowledge/71-the-firmware-under-the-gates-machines.md`).
 
 ## Related
 
