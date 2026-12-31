@@ -10,16 +10,19 @@ Read from the sources of `main` 4e4c40a7b1, following which checks each suite ca
 
 | Suites | |
 |---|---|
-| `mgit`, `mbuild`, `mrc` (650-DEV-0001, 0014, 0022), `mindvm` (105000-MVM-0001 to 0006), `mrnpilot` (404-MRN-0011, 0012) | nothing prevents a group: together a few minutes |
+| `mgit`, `mbuild` (650-DEV-0001, 0014), `mindvm` (105000-MVM-0001 to 0006), `mrnpilot` (404-MRN-0011, 0012) | nothing prevents a group: together a few minutes |
+| `mrc` (650-DEV-0022) | **fails**, see below |
 | `effector-direct` (750-EFF-0046) | 18 minutes under TCG, 11 of them one file of 100 MiB |
 | `effector-live`, `ttsneural` | need a real server; a model that is not in the repository |
 | `latency`, `reef` | measurements, compared by a person |
 | `serialload` | loads the machine on purpose |
 
+**`mrc` was found red by this.** It names ABI 57 in `mrc/libmind_core/libmind.rs`, in `tools/mrc` and in the suite, and `main` has ABI 59 since 2026-12-30. On x86 at 4499d440b1 the suite stops at its first check. By the source every program the compiler builds is worse off: its `check_abi` compares with 57, writes `ABI MISMATCH` and ends with 126. The fix is DEV's, asked for on 2026-12-31.
+
 ## Plan
 
 1. `tests/gate_suites_test.py`, a host test: every suite is reached by a group, or stands in its list `BY_HAND` with the reason. A suite a group names that does not exist, and an entry of the list no longer true, fail as well.
-2. A group for the first five on each architecture, "git, builds and portable programs".
+2. A group for the first four on each architecture, "git, builds and portable programs". `mrc` joins it once it passes.
 
 `effector-direct` stays by hand here. A smaller file would bring it into a group: that is EFF's to choose.
 
