@@ -20,7 +20,7 @@ const SOON_MS: u32 = 300;
 
 pub struct View {
     file: File, /** The file's bytes, while they are not being read and more dots may be asked for. */ data: Option<Bytes>,
-    picture: Option<Picture>, why: String, turn: Turn, pub look: Look, pub film: Option<Film>, pub moving: Option<Moving>,
+    picture: Option<Picture>, why: String, /** How it is shown, and by how many quarters by hand. */ turn: Turn, by_hand: u8, pub look: Look, pub film: Option<Film>, pub moving: Option<Moving>,
     /** What is being read: since when, in nanoseconds, and whether it is all that can be had. */ work: Option<(Work, u64, bool)>,
     /** No more dots can be had. */ all: bool,
 }
@@ -41,9 +41,9 @@ fn mark(canvas: &mut Canvas, (x, y): (usize, usize), room: usize) {
 }
 
 impl View {
-    /// It is read from now on, and there if that takes no time.
-    pub fn open(file: &File, area: (usize, usize)) -> Self {
-        let mut view = Self { file: file.clone(), data: None, picture: None, why: String::new(), turn: Turn::default(), look: Look::new((1, 1), area), film: None, moving: None, work: None, all: false };
+    /// It is read from now on, and there if that takes no time; `by_hand` are the quarters the user turned it by before.
+    pub fn open(file: &File, area: (usize, usize), by_hand: u8) -> Self {
+        let mut view = Self { file: file.clone(), data: None, picture: None, why: String::new(), turn: Turn::default().on(by_hand), by_hand, look: Look::new((1, 1), area), film: None, moving: None, work: None, all: false };
         let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: area, upright: true })) };
         view.begin(work, false);
         view
@@ -69,12 +69,12 @@ impl View {
         let read = match work.wait(ms) { Ok(read) => read, Err(work) => { self.work = Some((work, since, all)); return false; } };
         match read {
             Ok(Read::Film(file, movie, frames)) => {
-                self.look = Look::new((movie.width, movie.height), self.look.area()).filling();
+                self.look = Look::new(self.turn.size((movie.width, movie.height)), self.look.area()).filling();
                 self.film = Some(Film::new(&self.file.path, file, movie, frames));
                 self.on();
             }
             Ok(Read::Picture(picture, data)) => {
-                if self.picture.is_none() { self.turn = picture.exif.turn; self.look = Look::new(self.turn.size(picture.stored), self.look.area()); }
+                if self.picture.is_none() { self.turn = picture.exif.turn.on(self.by_hand); self.look = Look::new(self.turn.size(picture.stored), self.look.area()); }
                 self.all = all || picture.coarse;
                 if picture.of > 1 { self.moving = Some(Moving::new(data, &picture)); } else { self.data = (!self.all).then_some(data); }
                 self.why.clear();
@@ -164,7 +164,7 @@ impl View {
 
     /// Turned on by a quarter, clockwise.
     pub fn turned(&mut self) {
-        self.turn = self.turn.on(1);
+        (self.turn, self.by_hand) = (self.turn.on(1), (self.by_hand + 1) & 3);
         if let Some(picture) = &self.picture { self.look.turned(self.turn.size(picture.stored)); }
     }
 
