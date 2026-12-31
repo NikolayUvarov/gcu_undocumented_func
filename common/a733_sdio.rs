@@ -13,6 +13,8 @@ pub const PLL_PERI0: usize = 0xA0;
 const PLL_RUNS: u32 = 0xFE00_0000;
 const PLL_N: u32 = 0xFF << 8;
 const PLL_DOUBLE: u32 = 7 << 20;
+// The two lowest bits, where Allwinner's older PLLs keep dividers of the input and the output: clear on this board. The sheet names nothing here.
+const PLL_LOW: u32 = 3;
 pub const PG_MUX: usize = 0x380;
 pub const PG_DRIVE: usize = 0x3A0;
 pub const PG_PULL: usize = 0x3B0;
@@ -37,7 +39,7 @@ pub const PERIPHERALS: Clock = Clock { select: CLOCK_OPEN | 1 << 24 | 3, card_hz
 /// The clock for PLL-PERI0's control as read: its 400 MHz only where it runs, locked, and N and its divider make 24 MHz x 100 / 2 of the
 /// double output, a third of which it is.
 pub const fn clock(pll: u32) -> Clock {
-    if pll & PLL_RUNS == PLL_RUNS && pll & PLL_N == 99 << 8 && pll & PLL_DOUBLE == 1 << 20 { PERIPHERALS } else { OSCILLATOR }
+    if pll & PLL_RUNS == PLL_RUNS && pll & PLL_N == 99 << 8 && pll & PLL_DOUBLE == 1 << 20 && pll & PLL_LOW == 0 { PERIPHERALS } else { OSCILLATOR }
 }
 const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
 /// Linux's state for the radio (read on this board, 2026-12-16), its clock's source aside: MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at

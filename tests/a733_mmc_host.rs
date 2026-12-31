@@ -196,6 +196,6 @@ fn radio_setup_keeps_uart1_and_other_pins_and_bluetooths_wake_low() {
 #[test]
 fn the_radios_clock_comes_from_a_running_1200_mhz_pll_alone() {
     assert_eq!(radio::clock(0xFF12_6310), radio::PERIPHERALS);
-    for off in [0x4112_6310u32, 0, 0x7F12_6310, 0xEF12_6310, 0xF112_6310, 0xFF12_6210, 0xFF22_6310, !0] { assert_eq!(radio::clock(off), radio::OSCILLATOR, "{off:#x}"); }
+    for off in [0x4112_6310u32, 0, 0x7F12_6310, 0xEF12_6310, 0xF112_6310, 0xFF12_6210, 0xFF22_6310, 0xFF12_6311, 0xFF12_6312, !0] { assert_eq!(radio::clock(off), radio::OSCILLATOR, "{off:#x}"); }
     assert_eq!((radio::PERIPHERALS.select, radio::PERIPHERALS.card_hz), (0x8100_0003, 400_000_000 / 4 / 2));
 }

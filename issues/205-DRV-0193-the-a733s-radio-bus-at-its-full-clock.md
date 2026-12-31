@@ -1,6 +1,6 @@
 # 205-DRV-0193: the A733's radio bus runs from PLL-PERI0, at 50 MHz where the card answers there
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** KRN's word on the clock's source in `init` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** 205-DRV-0192 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
 
 ## Problem
 
@@ -24,8 +24,8 @@ SDR104 with tuning is not part of this. It needs the 1.8 V signalling of the hos
 - [x] No loss that the slower bus did not have: 1 of 9350 pings of 1400 bytes lost at 5 GHz and none of 3350 at 2.4 GHz.
 - [x] The clocks measured, not reckoned: 80 clocks timed by the controller at four dividers, 0.197, 12.45, 24.7 and 49.6 MHz (image RI8).
 - [x] Host tests: the clock chosen from the PLL's control as read, one that is off, unlocked or at another rate refused; the module clock never open while its source changes; high speed taken, a card that cannot, and a card that answers wrongly at 50 MHz brought back to 25; a card started again without high speed kept at 25 throughout.
-- [ ] On the board: a load called failed at 50 MHz (a bench build) is followed by a start at 25 MHz, and the network is joined.
-- [ ] KRN's word on `init`: it writes SDC1's own clock register with another source, and reads PLL-PERI0's control.
+- [x] On the board (image RI11, a bench build that calls the first load at 50 MHz failed though it had succeeded): the chip was reset with its firmware running, came up with the bus at 25 MHz and default speed 1.6 s later, and the network was joined: 2 of 9500 pings of 1400 bytes lost at 5 GHz. Bluetooth's wake followed the second load.
+- [x] KRN's word on `init` (`DRV/2026-12-31T1903Z-KRN-0193-sdc1s-clock-yes.md`): accepted. It asked whether the PLL has an input divider in its low bits: the two lowest are read as clear on this board and must be so for the fast source.
 
 ## What it brought
 
@@ -43,7 +43,7 @@ The air differs from run to run: RI8, on a faster bus than RI4, was slower than 
 ## Not covered
 
 - **A bus that fails later.** Once the firmware runs, a bus error at 50 MHz is an error of the transfer. The driver does not lower the clock then.
-- **One board.** Another A733 board, or this one under a firmware that leaves PLL-PERI0 otherwise, has not been tried.
+- **One board, one module.** 50 MHz was tried on one Orange Pi 4 Pro. Another board, or this one under a firmware that leaves PLL-PERI0 otherwise, has not. What a card that fails there gets is the bus at 25 MHz, at the trial or after the load.
 
 ## Related
 
