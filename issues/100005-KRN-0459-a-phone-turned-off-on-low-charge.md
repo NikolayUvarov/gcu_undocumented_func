@@ -39,3 +39,5 @@ KRN's and UPD's decisions of 2026-12-30:
 - **2026-12-31:** the third criterion has its check, `restart_while_copying`, on `claude/100005-KRN-0459-a-restart-while-a-release-is-copied` (a test, no change to a program). The shell's `reboot` comes while the largest boot file of release 6 is on its way into slot B. QEMU 8.2.2, x86-64, TCG, 4 CPUs, this session's container, an image of 7f975cb427: 131,072 of the 1,197,368 bytes of `tls.elf` were in slot B. Both boot records and slot A were as before, `fsck.fat` found no error and no dirty mark, and the next boot copied the release again, every file as its manifest lists it. aarch64 is to come.
 
 **Part 1 landed in round 263** (`main` bbab095c0296, 2026-12-31). `restart_while_writing` passed there on x86-64 and aarch64.
+
+**The check of a restart while a release is copied landed in round 264 (`main` c6c937dd4091, 2026-12-31):** `restart_while_copying` passed there on x86-64 and aarch64. Left: the POCO.

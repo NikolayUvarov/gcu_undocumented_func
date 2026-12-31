@@ -43,7 +43,7 @@ MOB's request of 2026-12-30, from the POCO's [boot 206](../docs/boards/poco-c40-
   - a card that never answers: refused after six tries, in the bounded time.
 - [x] In QEMU a boot disk stops answering during a fetch and answers again: the fetch ends with the slot staged, and the log shows the tries (aarch64, see below). This also meets the last criterion of 801-UPD-0051.
 - [x] A trial whose confirmation the disk refused is confirmed by a later try (aarch64; x86-64 below).
-- [ ] The updater's groups pass on both architectures.
+- [x] The updater's groups pass on both architectures. The landing gate of round 264.
 - [ ] On the POCO (MOB): an update by a release that holds this, with the log. A silence cannot be ordered, so a run without one shows only that nothing else changed.
 
 ## Progress — 2026-12-31
@@ -65,6 +65,8 @@ On `claude/100005-UPD-0070-a-store-that-went-silent-is-waited-for`:
 - **Not on x86-64:** the disk there is `ahci`'s, and QEMU 8.2.2 ends with SIGSEGV when such a port is stopped with a request held back (000-DRV-0174's finding). The late confirmation runs there too.
 
 **The POCO's own card** was not asked: the drive here answers again by itself, and a card may need more.
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the POCO's run (MOB).
 
 ## Related
 

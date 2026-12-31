@@ -19,7 +19,7 @@ A layer of 64×64 takes a client 6.2 ms on the A733, of which the core works 0.4
 
 ## Related
 
-[178-DRV-0172](178-DRV-0172-npu-wit-tensors-in-lent-memory.done), 205-DRV-0167, [000-KRN-0469](../issues/000-KRN-0469-a-copy-from-off-a-words-boundary.md)
+[178-DRV-0172](178-DRV-0172-npu-wit-tensors-in-lent-memory.done), 205-DRV-0167, [000-KRN-0469](000-KRN-0469-a-copy-from-off-a-words-boundary.done)
 
 ## Resolution
 

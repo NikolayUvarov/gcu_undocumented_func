@@ -38,6 +38,8 @@ STO's request of 2026-11-12 (from `requests-KRN.md`), for 311's plan item "the p
 
 **Left:** aarch64, the suites in full, STO's own check (`bench`'s file cycle there, an earlier version read back).
 
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** `own_in_store_check` passed there on x86-64 and aarch64, with the suites in full. Left: STO's own check, and 311-STO-0069 for programs that write on one volume at once.
+
 ## Related
 
 - [requests-KRN.md](requests-KRN.md), where it was asked.
