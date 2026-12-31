@@ -148,7 +148,7 @@ small { color: var(--dim); }
 const $ = s => document.querySelector(s);
 const OUT_KEPT = 1 << 20;
 // links: the machines on the cable (800-LNK-0026); agent: the one selected, for which the buttons act.
-let ws = null, key = "", ops = [], links = [], agent = null, link = null, lease = null, following = null, outAt = 0, outText = "", lastLogNext = null, samples = [];
+let ws = null, key = "", ops = [], links = [], agent = null, link = null, lease = null, following = null, outAt = 0, outText = "", lastLogNext = null, samples = [], heard = { agent: null, at: 0 };
 try { agent = sessionStorage.getItem("effector485-agent"); } catch (e) {}
 try { key = sessionStorage.getItem("effector485-key") || ""; } catch (e) {}
 
@@ -185,6 +185,8 @@ const on = {
   traffic(m) {
     // The speed over the last few seconds of the daemon's own clock; a restarted daemon starts the samples again.
     if (samples.length && m.ms < samples[samples.length - 1].ms) samples = [];
+    // The daemon marks the machine seen when an operation ends; the bytes of a running one say it answers now.
+    if (samples.length && link && link.running && m.received > samples[samples.length - 1].received) heard = { agent, at: Date.now() / 1000 };
     samples.push(m);
     while (samples.length > 2 && m.ms - samples[0].ms > 4000) samples.shift();
     const first = samples[0], span = (m.ms - first.ms) / 1000;
@@ -218,7 +220,7 @@ function showLinks() {
     p.className = "pill machine" + (l.agent_id === agent ? " sel" : "");
     const dot = document.createElement("span"); dot.className = "dot " + (l.online ? "on" : "off");
     const who = several ? `${l.agent_id} ` : "";
-    p.append(dot, `${who}${l.port}: ${l.online ? l.name : "offline" + (l.error ? " — " + l.error : "")}`);
+    p.append(dot, `${who}${l.port}: ${l.online ? l.name + (l.busy ? " — busy: " + l.busy : "") : "offline" + (l.error ? " — " + l.error : "")}`);
     p.title = several ? `${l.agent_id}, address ${l.address}: queued ${l.queued}, running ${l.running}` : "the cable's other end";
     if (several) p.onclick = () => { agent = l.agent_id; try { sessionStorage.setItem("effector485-agent", agent); } catch (e) {} showLinks(); render(); };
     box.append(p);
@@ -231,7 +233,8 @@ function showLinks() {
 }
 function showSeen() {
   if (!link || !link.last_seen) { $("#seen").textContent = ""; return; }
-  const age = Math.max(0, Math.round(Date.now() / 1000 - link.last_seen));
+  const at = heard.agent === agent ? Math.max(heard.at, link.last_seen) : link.last_seen;
+  const age = Math.max(0, Math.round(Date.now() / 1000 - at));
   $("#seen").textContent = `seen ${age < 5 ? "now" : age + " s ago"}`;
 }
 // A lease (800-LNK-0021): who holds the machine, why and until when; nothing while it is free.
@@ -252,6 +255,7 @@ function what(o) {
     case "shell": return p.line;
     case "key": return p.names;
     case "type": return p.text;
+    case "pointer": return p.steps;
     case "run": return [p.name, p.args].filter(Boolean).join(" ");
     case "replace": return p.back ? `${p.unit} ← boot image` : `${p.unit} ← ${p.file || p.name}`;
     case "put": case "install": return [p.file, p.name].filter(Boolean).join(" → ");

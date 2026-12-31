@@ -225,6 +225,10 @@ impl<D: Disk, S: Store + 'static> Disk for WithStore<D, S> {
         if on_store(path).is_some() { return Err(String::from("A script on store: is run from a copy on a volume")); }
         self.disk.script(path)
     }
+    fn package(&mut self, path: &str) -> Result<(), String> {
+        if on_store(path).is_some() { return Err(String::from("A package on store: is started from a copy on a volume")); }
+        self.disk.package(path)
+    }
     fn create(&mut self, path: &str, replace: bool) -> Result<Box<dyn Sink>, Failure> {
         match on_store(path) { Some(rest) => self.store()?.create(rest, replace), None => self.disk.create(path, replace) }
     }

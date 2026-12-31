@@ -1,6 +1,6 @@
 # 307-DRV-0055 — What a flush reaches, stated by each block driver
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Main task:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-30: the Ryzen's boot stick and the MacBook Pro's say their flush is done; the DEXP's stick left) · **Blocked by:** — · **Main task:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
 
 Numbered from STO's request of 2026-10-27 in `requests-DRV.md`, its second half. The first half is [307-DRV-0054](../issues-done/307-DRV-0054-a-block-client-bounded-to-a-window.done).
 
@@ -102,14 +102,12 @@ The recovery's tries gave up (`THE DEVICE IS GONE`) 1.9 s after the missed READ,
 0.8 s later. Run alone again, the group passed. The race is between `recovery::reclaim`'s tries and the enumeration. It
 is noted here for 000-DRV-0058, whose case it is.
 
-## On the MacBook Pro, 2026-12-30
+**The MacBook Pro's stick** (2026-12-30, release 202612130732, its boot log read through the Effector server):
+- `[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) SENT (ITS CACHE NOT ASKED), THE DEVICE SAID DONE` at 2.095 s;
+- `[RAMDISK] FLUSH: NOTHING TO REACH …`, and the store started with `DURABILITY=FLUSHED`;
+- no `FLUSH: ` line from `ahci`: nothing is written to the internal SSD.
 
-The Mac (`mind-core-i7-3615qm`, release 202612130732, `main` e1dca7872, ABI 46, up since about 09:04 UTC). Its boot log, collected through the Effector server at 18:30 UTC (1 318 559 bytes, SHA-256 `af82e50b26211fc0adbd798ae489d0786776d9aa3eb8446d382d7465dfa0f780`):
-- `[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) SENT (ITS CACHE NOT ASKED), THE DEVICE SAID DONE` at 2.095 s: its boot stick takes the command;
-- `[BLOCKSTORE] READY … DURABILITY=FLUSHED` at 17.775 s: the store has partition 3 of the same stick;
-- no `FLUSH: ` line from `ahci`: no write goes to the internal SSD.
-
-Left of criterion 2: the DEXP's stick (the DEXP is not connected).
+So this stick takes the command. The DEXP's is left.
 
 ## Related
 

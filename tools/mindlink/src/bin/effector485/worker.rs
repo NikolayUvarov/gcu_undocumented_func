@@ -81,6 +81,14 @@ const PRINTS: &str = "the line prints outside frames: the other end restarted, o
 /// After a reboot's answer the machine is taken as gone, and no hello goes out for this long: the old `link` still
 /// answers until its machine restarts (MIND Core: 500 ms after the answer).
 const REBOOT_WAIT: Duration = Duration::from_secs(2);
+/// MIND Core's `link` gives its shell 60 s for a line (its COMMAND_WAIT_MS) and answers the cable meanwhile. One from
+/// before 000-LNK-0069 answers nothing then, and the cable is the way to its update: silence is no lost machine for that
+/// long and an exchange more (000-LNK-0066). It is asked with
+/// one frame at a time, SHELL_ASK_MS for its answer and SHELL_PAUSE between them: what is sent meanwhile it answers all
+/// at once later, and the other machines of a shared line get their turns.
+const SHELL_WAIT: Duration = Duration::from_secs(65);
+const SHELL_ASK_MS: u32 = 2000;
+const SHELL_PAUSE: Duration = Duration::from_millis(500);
 const REBOOTING: &str = "the other end restarts, as asked: hello again once it is back";
 /// A restart told by POLL's uptime, the additions of 2026-11-29: the other end's clock went back.
 const RESTARTED: &str = "the other end restarted: its uptime went back";
@@ -147,6 +155,8 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     let mut since = Instant::now();
     let mut rebooting: Option<Instant> = None;
     let mut uptime: Option<u64> = None;
+    // Until when the machine may be silent, waiting for its shell.
+    let mut shell: Option<Instant> = None;
     loop {
         if !online {
             // No hello on a line typed on as a console, nor on one that printed within QUIET: U-Boot's countdown and the
@@ -202,16 +212,35 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
         let runs: Vec<String> = if lost.is_some() { Vec::new() } else {
             lock(&state).ops.iter().filter(|o| o.agent == agent && o.status == "running" && o.run.is_some()).map(|o| o.id.clone()).collect()
         };
+        shell = shell.filter(|&t| Instant::now() < t && lock(&state).ops.iter().any(|o| runs.contains(&o.id) && o.kind == "shell"));
+        let asked = (c.master.tries, c.master.timeout_ms);
+        if shell.is_some() { (c.master.tries, c.master.timeout_ms) = (1, asked.1.max(SHELL_ASK_MS)); }
+        let mut silent = false;
         for id in &runs {
             spoke = Instant::now();
-            if let Err(e) = follow(c, &state, id) { if line_lost(e) { lost = Some(why(c, &bus, e)); break; } }
+            match follow(c, &state, id) {
+                // A line that failed, or that printed, is no machine that waits for its shell.
+                Err(Error::Timeout) if shell.is_some() && !c.master.line.held_back() && !c.master.line.failed() => { silent = true; break; }
+                Err(e) if line_lost(e) => { lost = Some(why(c, &bus, e)); break; }
+                _ => {}
+            }
         }
-        if lost.is_none() {
+        (c.master.tries, c.master.timeout_ms) = asked;
+        // While its shell runs a line only reads are asked of it: what changes it waits for the line's end, in its order.
+        let line_runs = {
+            let mut st = lock(&state);
+            let runs = lost.is_none() && st.ops.iter().any(|o| o.agent == agent && o.status == "running" && o.kind == "shell");
+            if st.links[index].busy != runs { st.links[index].busy = runs; st.changed(); }
+            runs
+        };
+        if silent { std::thread::sleep(SHELL_PAUSE); }
+        else if lost.is_none() {
             let next = {
                 let mut st = lock(&state);
                 // The first queued that a lease lets through: its holder's and reads overtake the others', which wait.
                 let at = now();
-                let first = (0..st.ops.len()).find(|&i| st.ops[i].status == "queued" && st.ops[i].agent == agent && st.may_run(&st.ops[i], at));
+                let first = (0..st.ops.len()).find(|&i| st.ops[i].status == "queued" && st.ops[i].agent == agent && st.may_run(&st.ops[i], at)
+                    && (!line_runs || crate::ops::READS.contains(&st.ops[i].kind.as_str())));
                 let next = first.map(|i| {
                     let op = &mut st.ops[i];
                     (op.status, op.started) = ("running".into(), Some(now()));
@@ -232,6 +261,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
                         }
                         // The machine restarts: it is taken as gone at once, and said hello to once it is back (100004-LNK-0052).
                         Ok(()) if kind == "reboot" => { lost = Some(REBOOTING.into()); rebooting = Some(Instant::now() + REBOOT_WAIT); }
+                        Ok(()) if kind == "shell" => shell = Some(Instant::now() + SHELL_WAIT),
                         Ok(()) => {}
                     }
                     spoke = Instant::now();
@@ -262,6 +292,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
         if let Some(why) = lost {
             eprintln!("effector485: {spec}: {why}");
             (st.links[index].online, st.links[index].error) = (false, why);
+            shell = None;
             st.changed();
             online = false;
         } else {
@@ -273,6 +304,11 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     }
 }
 
+/// Ends a run the other end does not know: what became of its program is not known.
+fn forgotten(state: &Shared, id: &str) {
+    with(state, id, |op| { op.fail("the other end no longer knows this run (it restarted, or forgot the run)"); op.status = "lost".into(); });
+}
+
 /// A started program's new output, and its end; a cancel or the time limit stops it.
 fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error> {
     let Some((run, cursor, cancel, late)) = with(state, id, |op| (op.run.unwrap(), op.cursor, op.cancel.is_some(), op.deadline.is_some_and(|d| now() >= d))) else { return Ok(()) };
@@ -280,10 +316,16 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
         let why = if cancel { "cancel" } else { "timeout" };
         match c.stop(run) {
             Ok(()) => { with(state, id, |op| { op.result.set("stopped_by", s(why)); op.cancel = None; op.deadline = None; }); }
-            Err(Error::Refused(code::UNSUPPORTED)) => {
-                let note = "the other end cannot stop programs yet (MIND Core: 800-KRN-0132, point 3): it may still run";
+            // The run is of a boot that is over: asking to stop it again never ends it (000-LNK-0065).
+            Err(Error::Refused(code::NOT_FOUND)) => { forgotten(state, id); return Ok(()); }
+            // Any other refusal is an answer too: noted once, not asked again at each turn.
+            Err(e @ Error::Refused(refusal)) => {
+                let note = match refusal {
+                    code::UNSUPPORTED => "the other end cannot stop programs yet (MIND Core: 800-KRN-0132, point 3): it may still run".to_string(),
+                    _ => format!("stopping it was {}: it may still run", explain(e)),
+                };
                 with(state, id, |op| {
-                    if late { op.result.set("error", s(note)); op.finish("timeout"); } else { op.result.set("cancel_error", s(note)); op.cancel = None; }
+                    if late { op.result.set("error", s(&note)); op.finish("timeout"); } else { op.result.set("cancel_error", s(&note)); op.cancel = None; }
                 });
                 if late { return Ok(()); }
             }
@@ -295,10 +337,7 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
     for _ in 0..16 {
         let o = match c.output(run, cursor, &mut buf) {
             Ok(o) => o,
-            Err(Error::Refused(code::NOT_FOUND)) => {
-                with(state, id, |op| { op.fail("the other end no longer knows this run (it restarted, or forgot the run)"); op.status = "lost".into(); });
-                return Ok(());
-            }
+            Err(Error::Refused(code::NOT_FOUND)) => { forgotten(state, id); return Ok(()); }
             Err(e) => return Err(e),
         };
         with(state, id, |op| {
@@ -462,21 +501,30 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
             });
             return Ok(());
         }
-        // Keys on the other end's machine (800-LNK-0032): each chord or character in one INPUT, pace_ms apart.
-        "key" | "type" => {
+        // Keys (800-LNK-0032) and the pointer (800-LNK-0035) on the other end's machine: each chord, character or event of
+        // the pointer in one INPUT, pace_ms apart.
+        "key" | "type" | "pointer" => {
             let mut keyboard = mindlink::keys::Keyboard::new();
-            let groups = if kind == "type" { keyboard.text(p.str("text").unwrap_or("")) }
-                         else { p.str("names").unwrap_or("").split_whitespace().map(|n| keyboard.chord(n)).collect() };
+            let groups = match kind {
+                "type" => keyboard.text(p.str("text").unwrap_or("")),
+                "key" => p.str("names").unwrap_or("").split_whitespace().map(|n| keyboard.chord(n)).collect(),
+                _ => mindlink::pointer::steps(&[p.str("steps").unwrap_or("")]),
+            };
             let groups = match groups { Ok(g) => g, Err(e) => { with(state, id, |op| op.fail(&e)); return Ok(()); } };
             let pace = p.num("pace_ms").map_or(20, |v| v.max(0.0) as u64);
             let (mut sent, max) = (0usize, c.input_max());
             for (i, group) in groups.iter().enumerate() {
-                if cancelled(state, id) { with(state, id, |op| { op.result.set("events", Value::Num(sent as f64)); op.finish("cancelled"); }); return Ok(()); }
+                if cancelled(state, id) {
+                    // Stopped halfway through a drag, the pointer lets its button go.
+                    if let Some(release) = i.checked_sub(1).and_then(|i| groups[i].last()).and_then(|&w| mindlink::pointer::release(w)) { sent += c.input(&[release])? as usize; }
+                    with(state, id, |op| { op.result.set("events", Value::Num(sent as f64)); op.finish("cancelled"); });
+                    return Ok(());
+                }
                 if i > 0 && pace > 0 { std::thread::sleep(Duration::from_millis(pace)); }
                 for frame in group.chunks(max) {
                     let posted = match c.input(frame) {
                         Err(Error::Refused(code::DENIED)) => {
-                            with(state, id, |op| op.fail("the other end takes no keys: MIND Core needs init's input capability for link (800-LNK-0032)"));
+                            with(state, id, |op| op.fail("the other end takes no input: MIND Core needs init's input capability for link (800-LNK-0032)"));
                             return Ok(());
                         }
                         r => r? as usize,
@@ -486,7 +534,7 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
                 }
             }
             set("events", Value::Num(sent as f64));
-            note(format!("{sent} events posted, {} {}\n", groups.len(), if kind == "type" { "characters" } else { "chords" }));
+            note(format!("{sent} events posted, {} {}\n", groups.len(), match kind { "type" => "characters", "key" => "chords", _ => "of the pointer" }));
         }
         "log" => {
             let (mut cursor, max) = (p.num("from").unwrap_or(0.0) as u64, p.num("max_bytes").unwrap_or(65536.0) as u64);

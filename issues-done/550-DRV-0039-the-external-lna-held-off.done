@@ -4,7 +4,7 @@
 
 ## Problem
 
-[550-DRV-0036](../issues/550-DRV-0036-the-radios-traffic-in-the-log.md)'s counts on the MacBook Pro (2026-10-23) showed:
+[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done)'s counts on the MacBook Pro (2026-10-23) showed:
 - **beacons missed in quiet periods:** the receiver missed 6% to 25% of the access point's beacons, mostly one by one, at a strong −44 to −46 dBm;
 - **a sharp floor:** it heard no frame weaker than about −61 dBm;
 - **episodes of interference:** about 80 s each, at 02:23 and 04:04 UTC. Frames went missing in runs while their level did not fall. They cost data frames even after 7 tries, and the Effector agent its connection.
@@ -142,4 +142,4 @@ Done on 2026-10-29 by the `DRV` track. Evidence for the MacBook Pro's BCM4331 on
 
 ## Related
 
-[550-DRV-0036](../issues/550-DRV-0036-the-radios-traffic-in-the-log.md), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), 550-KRN-0157.
+[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), 550-KRN-0157.

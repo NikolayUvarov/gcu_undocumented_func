@@ -492,7 +492,7 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     assert_eq!(seen.len(), SLOT_DYNAMIC - 1, "every fixed application slot has one name");
     assert_eq!([SLOT_SHELL, SLOT_CLIPBOARD, SLOT_BATTERY, SLOT_WIFI, SLOT_SSH, SLOT_UPDATE, SLOT_MODE, SLOT_COMMANDS, SLOT_APPS, SLOT_OWN, SLOT_SECRETS, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_PASSPHRASE, SLOT_EFFECTOR, SLOT_INSTALL, SLOT_UPDATE_READ, SLOT_BENCH, SLOT_MICROPHONE],
         [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
-    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (50, 58));
+    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (50, 59));
     assert_eq!(SPAWN_CHARGED, 32);
     assert_eq!(SPAWN_CHARGED & (SPAWN_SERVICE | SPAWN_SCREEN | SPAWN_FOREGROUND | SPAWN_TEXT | SPAWN_WORKERS), 0);
     assert!(SPAWN_CHARGED <= 0xFF);
@@ -510,6 +510,34 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     for slot in [SLOT_RTC, SLOT_VFS, SLOT_AUDIO, SLOT_LOADER, SLOT_TTS] { assert!(!LAUNCH_SLOTS.contains(&slot), "{} stays the loader's", slot); }
     assert!(LAUNCH_SLOTS.iter().all(|&slot| slot < SLOT_DYNAMIC));
     assert!(CAP_SLOTS - SLOT_DYNAMIC >= 64, "dynamic slots left in the initial capability space");
+}
+
+#[test]
+fn a_linux_programs_interpreter_is_named_and_no_header_outside_the_image_is_followed() {
+    let image = |kind: u32, at: u64, len: u64, name: &[u8]| {
+        let mut b = vec![0u8; 120];
+        b[..5].copy_from_slice(b"\x7fELF\x02");
+        b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        b[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        b[64..68].copy_from_slice(&kind.to_le_bytes());
+        b[72..80].copy_from_slice(&at.to_le_bytes());
+        b[96..104].copy_from_slice(&len.to_le_bytes());
+        b.extend_from_slice(name);
+        b
+    };
+    let path = b"/lib/ld-linux-aarch64.so.1\0";
+    let linux = image(3, 120, path.len() as u64, path);
+    assert_eq!(elf_note::elf_interpreter(&linux), Some("/lib/ld-linux-aarch64.so.1"));
+    assert_eq!(elf_note::elf_interpreter(&image(4, 120, path.len() as u64, path)), None);
+    for (at, len) in [(u64::MAX, 27), (120, u64::MAX), (120, 28), (121, 27), (120, 0)] {
+        assert_eq!(elf_note::elf_interpreter(&image(3, at, len, path)), None, "{at} {len}");
+    }
+    assert_eq!(elf_note::elf_interpreter(&image(3, 120, 5, b"/a\x1bb\0")), None); // no control byte reaches the log
+    for cut in 0..linux.len() { assert_eq!(elf_note::elf_interpreter(&linux[..cut]), None, "{cut}"); }
+    let mut far = linux.clone();
+    far[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(elf_note::elf_interpreter(&far), None);
 }
 
 #[test]

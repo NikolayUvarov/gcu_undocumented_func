@@ -87,4 +87,4 @@ The Mac was rebooted over the link at 18:48 UTC, and its slot is being updated t
 
 ## Related
 
-[211-DRV-0019](../issues-done/211-DRV-0019-usb-storage-refusals-and-resets.done), [211-DRV-0021](211-DRV-0021-a-gone-device-fails-at-once.md), [550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.md), [211-KRN-0019](../issues-done/211-KRN-0019-boot-logs-on-the-log-partition.done), [211-KRN-0050](211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md).
+[211-DRV-0019](../issues-done/211-DRV-0019-usb-storage-refusals-and-resets.done), [211-DRV-0021](211-DRV-0021-a-gone-device-fails-at-once.md), [550-DRV-0036](../issues-done/550-DRV-0036-the-radios-traffic-in-the-log.done), [211-KRN-0019](../issues-done/211-KRN-0019-boot-logs-on-the-log-partition.done), [211-KRN-0050](211-KRN-0050-a-program-on-an-unplugged-disk-is-refused-at-once.md).

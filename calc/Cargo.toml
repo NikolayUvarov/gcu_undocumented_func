@@ -10,4 +10,9 @@ libm = "=0.2.16"
 
 [profile.release]
 panic = "abort"
-opt-level = 3
+# Two thirds of the code that 3 makes, and about as fast (000-APP-0368).
+opt-level = "s"
+lto = true
+codegen-units = 1
+# `cargo rustc --release --bin NAME -- -C strip=none` makes the same code with its symbols (000-APP-0368).
+strip = "symbols"

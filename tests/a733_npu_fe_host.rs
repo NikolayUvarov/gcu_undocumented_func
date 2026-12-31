@@ -1,5 +1,7 @@
 //! The A733 NPU's front end on a register model: one job, its event, deadline, fault, cancel, reset and quarantine (178-DRV-0154).
 #[path = "../a733_npu/src/fe.rs"] mod fe;
+#[allow(dead_code)]
+#[path = "../a733_npu/src/mmu.rs"] mod mmu;
 use fe::{Engine, Outcome, Refused, State};
 use std::collections::HashMap;
 
@@ -24,15 +26,24 @@ impl fe::Registers for Vip {
     fn write(&mut self, offset: usize, value: u32) {
         self.writes.push((offset, value));
         self.regs.insert(offset, value);
-        if offset == fe::CMD_CONTROL && value & 0x1_0000 != 0 && !self.hang { self.left = Some(self.run); }
+        if offset == fe::CMD_CONTROL && value & 0x1_0000 != 0 && !self.hang && self.regs[&fe::CMD_ADDRESS] != TABLES.flush { self.left = Some(self.run); }
         if offset == fe::SOFT_RESET && value == 0 && !self.stuck_reset {
             self.resets += 1; self.left = None; self.pending = 0;
+            self.regs.remove(&fe::MMU_CONTROL);
             if std::mem::take(&mut self.late) { self.late_in = Some(1); }
         }
     }
     fn delay_us(&mut self, _: u32) {}
 }
 fn vip(run: u32) -> Vip { Vip { run, ..Vip::default() } }
+const TABLES: mmu::Tables = mmu::Tables { descriptor: 0x0500_0111, flush: 0x5001_0000 };
+// A core behind its page tables and the engine that put it there, the writes so far forgotten.
+fn ready(run: u32) -> (Vip, Engine) {
+    let (mut v, mut e) = (vip(run), Engine::new(TABLES));
+    assert_eq!(e.init(&mut v), Ok(fe::IDLE_ALL));
+    v.writes.clear();
+    (v, e)
+}
 
 #[test]
 fn commands_are_vipcores_encodings() {
@@ -45,7 +56,7 @@ fn commands_are_vipcores_encodings() {
 
 #[test]
 fn a_job_starts_at_its_address_and_ends_at_its_event() {
-    let (mut v, mut e) = (vip(2), Engine::new());
+    let (mut v, mut e) = ready(2);
     assert_eq!(e.submit(&mut v, 0x4000_0000, 0x40, 0, 100), Ok(1));
     assert_eq!(&v.writes[v.writes.len() - 3..], &[(fe::IRQ_ENABLE, !0), (fe::CMD_ADDRESS, 0x4000_0000), (fe::CMD_CONTROL, 0x0001_0008)]);
     assert_eq!(e.submit(&mut v, 0x4000_1000, 0x40, 0, 100), Err(Refused::Busy));
@@ -58,7 +69,7 @@ fn a_job_starts_at_its_address_and_ends_at_its_event() {
 
 #[test]
 fn addresses_and_lengths_the_front_end_cannot_take_are_refused() {
-    let (mut v, mut e) = (vip(0), Engine::new());
+    let (mut v, mut e) = ready(0);
     for (address, bytes, why) in [(0, 0x40, Refused::Address), (0x4000_0004, 0x40, Refused::Address), (0xffff_ffc0, 0x80, Refused::Address),
         (0x1_0000_0000, 0x40, Refused::Address), (0x4000_0000, 32, Refused::Length), (0x4000_0000, 0x44, Refused::Length),
         (0x4000_0000, fe::PREFETCH_MAX + 8, Refused::Length)] {
@@ -70,13 +81,14 @@ fn addresses_and_lengths_the_front_end_cannot_take_are_refused() {
 
 #[test]
 fn a_missed_deadline_resets_the_core_and_the_next_job_runs() {
-    let (mut v, mut e) = (vip(0), Engine::new());
+    let (mut v, mut e) = ready(0);
     v.hang = true;
     let g = e.submit(&mut v, 0x4000_0000, 0x40, 0, 100).unwrap();
     assert_eq!(e.check(&mut v, 99), Outcome::Pending);
     assert_eq!(e.check(&mut v, 100), Outcome::Reset { generation: g, faults: 0 });
     assert_eq!(v.resets, 2);
     v.hang = false;
+    e.init(&mut v).unwrap();
     let next = e.submit(&mut v, 0x4000_0000, 0x40, 101, 100).unwrap();
     assert!(next > g + 1);
     assert_eq!(e.check(&mut v, 102), Outcome::Done(next));
@@ -84,23 +96,27 @@ fn a_missed_deadline_resets_the_core_and_the_next_job_runs() {
 
 #[test]
 fn a_late_event_after_a_reset_is_no_jobs_result() {
-    let (mut v, mut e) = (vip(0), Engine::new());
+    let (mut v, mut e) = ready(0);
     v.hang = true;
     let g = e.submit(&mut v, 0x4000_0000, 0x40, 0, 10).unwrap();
     v.late = true;
     assert_eq!(e.check(&mut v, 10), Outcome::Reset { generation: g, faults: 0 });
     assert_eq!(e.check(&mut v, 11), Outcome::Stale(1 << fe::EVENT_ID));
     v.hang = false;
+    e.init(&mut v).unwrap();
     let next = e.submit(&mut v, 0x4000_0000, 0x40, 12, 10).unwrap();
     assert_eq!(e.check(&mut v, 12), Outcome::Done(next));
 }
 
 #[test]
 fn a_fault_or_a_cancel_resets_before_any_result() {
-    let (mut v, mut e) = (vip(0), Engine::new());
-    v.fault = 0x4000_0000; // MMU
+    let (mut v, mut e) = ready(0);
+    v.fault = fe::MMU_FAULT;
+    v.regs.insert(fe::MMU_STATUS, 2); v.regs.insert(fe::MMU_ADDRESS, 0x5000_2040);
     let g = e.submit(&mut v, 0x4000_0000, 0x40, 0, 100).unwrap();
-    assert_eq!(e.check(&mut v, 1), Outcome::Reset { generation: g, faults: 0x4000_0000 });
+    assert_eq!(e.check(&mut v, 1), Outcome::Reset { generation: g, faults: fe::MMU_FAULT });
+    assert_eq!(e.refused, Some((2, 0x5000_2040)), "why and where, read before the reset");
+    e.init(&mut v).unwrap();
     v.fault = 0; v.hang = true;
     let g = e.submit(&mut v, 0x4000_0000, 0x40, 2, 100).unwrap();
     assert_eq!(e.cancel(&mut v), Outcome::Reset { generation: g, faults: 0 });
@@ -109,7 +125,7 @@ fn a_fault_or_a_cancel_resets_before_any_result() {
 
 #[test]
 fn a_core_that_does_not_come_back_is_quarantined_for_good() {
-    let (mut v, mut e) = (vip(0), Engine::new());
+    let (mut v, mut e) = ready(0);
     v.hang = true; v.stuck_reset = true;
     e.submit(&mut v, 0x4000_0000, 0x40, 0, 5).unwrap();
     assert_eq!(e.check(&mut v, 5), Outcome::Quarantined("RESET DID NOT COMPLETE"));
@@ -120,7 +136,7 @@ fn a_core_that_does_not_come_back_is_quarantined_for_good() {
 
 #[test]
 fn the_reset_is_vipcores_sequence() {
-    let (mut v, mut e) = (vip(0), Engine::new());
+    let (mut v, mut e) = ready(0);
     assert_eq!(e.reset(&mut v), Ok(()));
     let pass = [(0x104, 0), (0x10c, 0x015a_0881), (0x10c, 0x015a_0880), (0, 0x0007_0b00), (0, 0x0007_0900), (0, 0x000f_0900),
         (fe::SOFT_RESET, 1), (fe::SOFT_RESET, 0), (0, 0x0007_0900)];
@@ -131,13 +147,29 @@ fn the_reset_is_vipcores_sequence() {
 }
 
 #[test]
-fn init_is_vipcores_without_the_mmu() {
-    let mut v = vip(0);
+fn init_is_vipcores_with_the_page_tables() {
+    let (mut v, mut e) = (vip(0), Engine::new(TABLES));
     v.regs.insert(0x10c, 0x015a_0880); v.regs.insert(0x090, 0x0000_0001); v.regs.insert(0x414, 0x0000_0041);
-    assert_eq!(fe::init(&mut v), fe::IDLE_ALL);
-    assert_eq!(v.writes, [(0, 0x0007_0900), (0, 0x0007_0100), (fe::SOFT_RESET, 2), (0x3c, !0), (0x3c, 0), (0x100, 0x0014_0021), (0x104, 0),
-        (0x10c, 0x015a_0880), (0x90, 0x41), (0x414, 0x40), (fe::IRQ_ENABLE, !0)]);
-    assert!(!v.writes.iter().any(|&(o, _)| (0x388..=0x394).contains(&o)), "the MMU's registers stay as the reset left them");
+    assert_eq!(e.init(&mut v), Ok(fe::IDLE_ALL));
+    assert_eq!(v.writes, [(0, 0x0007_0900), (0, 0x0007_0100), (fe::SOFT_RESET, 2), (0x3c, !0), (0x3c, 0), (0x100, 0x0014_0021),
+        (0x3b4, TABLES.descriptor), (0x388, 0x21), (0x104, 0), (0x10c, 0x015a_0880), (0x90, 0x41), (0x414, 0x40), (fe::IRQ_ENABLE, !0),
+        (fe::CMD_ADDRESS, TABLES.flush), (fe::CMD_CONTROL, 0x0001_0004)]);
+}
+
+#[test]
+fn no_job_starts_unless_the_page_tables_are_on() {
+    let (mut v, mut e) = (vip(0), Engine::new(TABLES));
+    assert_eq!(e.submit(&mut v, 0x4000_0000, 0x40, 0, 100), Err(Refused::Unconfined));
+    assert!(v.writes.is_empty());
+    e.init(&mut v).unwrap();
+    assert_eq!(e.submit(&mut v, 0x4000_0000, 0x40, 0, 100), Ok(1));
+    assert_eq!(e.check(&mut v, 0), Outcome::Done(1));
+    // A reset turns them off: the next job waits for init.
+    e.reset(&mut v).unwrap();
+    assert_eq!(e.submit(&mut v, 0x4000_0000, 0x40, 1, 100), Err(Refused::Unconfined));
+    // A core that does not go idle after its flush, or does not take the tables, is not initialised.
+    v.stuck_reset = true;
+    assert_eq!(e.init(&mut v), Err("NOT IDLE AFTER INIT"));
 }
 
 #[test]

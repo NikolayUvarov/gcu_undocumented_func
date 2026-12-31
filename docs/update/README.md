@@ -17,6 +17,8 @@ The build signs each boot volume it stages. `02_build.sh` signs `usb_root/` and 
   | `commit <hex>` | the git commit the build was made from (`unknown` outside a checkout) |
   | `toolchain <channel>` | the Rust toolchain of `rust-toolchain.toml` |
   | `inputs <sha256>` | one SHA-256 over the path and SHA-256 of every crate's `Cargo.lock`: the locked dependencies |
+  | `version <n>` | the release's version, when it has one (351-UPD-0024) |
+  | `store <n>` | the block store's layout the build's programs read, from `blockstore/src/store.rs`; the updater applies no release of another one by itself (310-UPD-0066) |
   | `file <path> <size> <sha256> <flags> <MiB>` | one per shipped file, sorted by path: the bootloader, the kernel, every service and program, the licences, the voice model. `flags` and `MiB` are what a program's `.mind_request` section asks for, 0 for the rest |
 
   A manifest only describes. The requests it lists are the ones a program asks its launcher for, and they grant nothing (MC-3.11): the shell and the loader decide what to lend, as before.

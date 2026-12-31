@@ -1,8 +1,8 @@
 //! Host verification suite for `264-LBD-0003` (Ladybird Milestones 5.3 & 5.4: `mind_ui`, `mind_net`, and
-//! `MIND-APP-MANIFEST 2` package builder):
+//! `MIND-APP-MANIFEST 3` package builder):
 //! 1. Verifies `ports/ladybird/mind_ui/mind_lbd_ipc.h` and `ports/ladybird/mind_ui/src/ipc_proto.rs` agree on 4096-byte
 //!    shared-memory headers and capability slot numbers.
-//! 2. Verifies `ports/ladybird/package/package.py` produces a cryptographically valid `MIND-APP-MANIFEST 2` archive
+//! 2. Verifies `ports/ladybird/package/package.py` produces a cryptographically valid `MIND-APP-MANIFEST 3` archive
 //!    with `helper imagedecoder.elf`, `helper requestserver.elf`, `helper webcontent.elf`, passing `app_package.py check`,
 //!    and rejects tampered files.
 //! 3. Verifies zero C/C++ files exist outside `ports/` (`issues/264` boundary).
@@ -57,7 +57,7 @@ fn ladybird_multiprocess_ipc_and_manifest_v2_packager() {
     assert!(out_zip.is_file(), "expected output zip");
 
     let manifest_txt = fs::read_to_string(stage.join("MANIFEST")).expect("read MANIFEST");
-    assert!(manifest_txt.starts_with("MIND-APP-MANIFEST 2\n"), "MANIFEST header: {manifest_txt}");
+    assert!(manifest_txt.starts_with("MIND-APP-MANIFEST 3\n"), "MANIFEST header: {manifest_txt}");
     assert!(manifest_txt.contains("\nhelper imagedecoder.elf\n"), "missing imagedecoder helper: {manifest_txt}");
     assert!(manifest_txt.contains("\nhelper requestserver.elf\n"), "missing requestserver helper: {manifest_txt}");
     assert!(manifest_txt.contains("\nhelper webcontent.elf\n"), "missing webcontent helper: {manifest_txt}");

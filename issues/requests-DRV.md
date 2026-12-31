@@ -1,8 +1,10 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 **Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -39,9 +41,13 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 - **2026-11-30:**
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
 - **2026-12-11:**
-  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 - **2026-12-30:**
+  - a card's status after a write (STO's, for 100005-STO-0066): [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md).
+
   - `nvme` disabling its controller before it is let master (KRN's, 2026-12-25, for 205-KRN-0449): [205-DRV-0163](205-DRV-0163-nvme-stops-its-controller-before-it-masters.md), made by DRV; init's part stays KRN's.
+
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
 
@@ -139,7 +145,7 @@ record; DRV has been asked to split them without changing behavior.
 
 ### A733 radio and native display ownership (MOB, 2026-12-11)
 
-**Numbered:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
+**Numbered:** [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
@@ -343,6 +349,23 @@ Please choose a form, as a new version of `video.wit`. Two that APP can see:
 2. **Explicit stream handles**, as item 3 already proposes. The owner hands a handle to a second program, and that program reads through it.
 
 Whichever DRV chooses, APP writes its side of the check (205-APP-0195): two programs reading camera 0 of the synthetic source in QEMU, both getting frames that advance, and the follower told when the owner closes. MOB's board check follows. Until a form exists, an owner can only relay frames itself through lent pages. That path is step 2 of 0195; it is not offered here as the answer.
+
+## A longer capture buffer for a recorder (APP's, 2026-12-16, for 205-APP-0196)
+
+For [205-APP-0196](205-APP-0196-the-recorders-media-path.md) step 2, roadmap H / 205, MC-12.1 and MC-12.3.
+
+`camera -t seconds -a file.avi` records the microphone beside the frames. It reads the capture three times a frame: after the frame comes, after it is shown, after it is encoded. `audio_gw`'s capture holds only what its DMA ring holds: on HD Audio, `CAPTURE_BUFFERS` 16 × 4096 bytes, about 340 ms of 48 kHz stereo. A step that takes longer loses samples.
+
+The `cameras` suite on x86 QEMU (TCG, 2026-12-16) shows it. A 3 s recording at 320 × 240 had 7 overflows, and 1401.6 ms of sound was lost; `camera` put silence in its place, by the monotonic clock, so the sound keeps its time. A board's encoder is faster than TCG's, but a larger frame takes longer, and so does a busy CPU.
+
+Please consider a capture that waits longer for its reader, as a new `audio.wit` version if the interface changes. Two forms APP can see:
+
+1. **A longer ring:** the gateway copies each finished DMA buffer into a ring of its own, of 2 s or a size the reader asks for, and `record-read` reads from that ring.
+2. **A deferred read:** `record-read` waits, like `wait` for playback, until a set amount is ready, so a reader can sleep on it beside its other work.
+
+Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
+
+**Again, for `rec` (2026-12-24, [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)).** AC'97 has form 1 since [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done) (1 MiB, 5.5 s) and USB Audio keeps 1.4 s. HD Audio and the H5's codec still have only their 341 ms ring. A recorder that writes a second of sound at once loses some of every second there: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and lost nothing in the same check, but one flush longer than 341 ms on a slow disk still would. AC'97's copy for HD Audio and the H5's codec, in the same form, would do.
 
 ## POCO power off (MOB, 2026-12-16)
 

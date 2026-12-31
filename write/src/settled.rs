@@ -1,6 +1,11 @@
 //! A document as its file can hold it (258-APP-0338): what no reader sees is made one way, so that a document written and
 //! read again can be compared with itself.
+use crate::changes::any;
+use crate::comments::{mended, placed, sign, standing};
 use crate::doc::*;
+use crate::paper::Paper;
+use crate::styles::{Says, Styles};
+use crate::usual;
 use crate::inline::{html_block, html_end, html_ends};
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -25,14 +30,14 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
         let frame = first.within.get(depth);
         let end = frame.map_or(at + 1, |frame| at + paragraphs[at..range.end].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.akin(frame))).count());
         let sort = match frame {
-            None => match first.kind { Kind::Body | Kind::Title => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter => Sort::Html },
+            None => match first.kind { Kind::Body | Kind::Title | Kind::Caption | Kind::Contents(_) => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
             Some(Frame::Quote(_)) => Sort::Quote,
-            Some(Frame::Note(_)) => Sort::Note,
+            Some(Frame::Note(_) | Frame::End(_)) => Sort::Note,
             Some(Frame::Cell(_)) => Sort::Table,
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
         // What a paragraph is dressed in stands on a line before it, and that begins no block after a line of text.
-        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || (frame.is_none() && (first.align != Align::Own || first.kind == Kind::Title)));
+        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if (cell.spread, cell.walls) != (0, 0)) || (frame.is_none() && (first.align != Align::Own || matches!(first.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || first.own != Says::default() || first.stops.is_some() || first.walls != 0 || !first.name.is_empty())));
         all.push(Sibling { range: at..end, sort, dressed });
         at = end;
     }
@@ -68,9 +73,10 @@ pub fn parts(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> Vec
 pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
     let mut columns: Vec<Align> = Vec::new();
     let (mut row, mut column) = (0, 0);
+    let walls = match paragraphs[range.start].within.get(depth) { Some(Frame::Cell(cell)) => cell.walls, _ => 0 };
     for (nth, paragraph) in paragraphs[range.clone()].iter().enumerate() {
         let Some(Frame::Cell(cell)) = paragraph.within.get(depth) else { return false };
-        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || cell.align == Align::Both { return false; }
+        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || paragraph.own != Says::default() || !paragraph.name.is_empty() || paragraph.stops.is_some() || paragraph.walls != 0 || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || (cell.walls != walls && document.walls(cell.walls) != document.walls(walls)) || cell.align == Align::Both { return false; }
         // Neither code nor a tag has a way to write `\` before `|` there.
         if paragraph.rich.spans().any(|(range, look)| (look.marks & CODE != 0 && paragraph.rich.text[range].contains("\\|")) || matches!(document.get(look.object), Some(Thing::Tag(tag)) if tag.contains("\\|"))) { return false; }
         if cell.row == 0 { if usize::from(cell.column) != columns.len() { return false; } columns.push(cell.align); column = columns.len(); continue; }
@@ -84,8 +90,9 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 /// Whether a document has what only a file of our own can say.
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || run.look.colour.is_some() || run.look.behind.is_some() || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
-    paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { align: Align::Left | Align::Right, .. } | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
+    paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if (cell.spread, cell.walls) != (0, 0))) || !p.name.is_empty() || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || p.walls != 0 || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
@@ -96,6 +103,9 @@ fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, de
     })
 }
 
+/// Whether words have what is said of them in braces beside their marks.
+fn dressed(look: &Look) -> bool { (look.colour, look.behind) != (None, None) || (look.font, look.size) != (None, None) }
+
 /// A paragraph's text so; `one`: it is written on one line.
 fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
     let mut all: Vec<(char, Look)> = rich.spans().flat_map(|(range, look)| rich.text[range].chars().map(move |c| (c, look))).collect();
@@ -103,6 +113,7 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
         if *c == '\r' || (*c == SOFT && (one || look.marks & CODE != 0)) { *c = ' '; }
         if look.object != 0 && (*c != OBJECT || document.get(look.object).is_none()) { look.object = 0; }
         if look.object != 0 { look.marks &= !CODE; }
+        if let Some(Thing::Spot(_)) = document.get(look.object) { *look = sign(*look); }
         if !matches!(document.get(look.link), Some(Thing::Link { .. })) { look.link = 0; }
     }
     // A soft end of a line is one space, and stands alone.
@@ -118,7 +129,7 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
     }
     // Words in brackets at a paragraph's beginning with code that says `]:` would be a definition: a space before them too.
     if let Some((_, look)) = kept.first().filter(|_| !one) {
-        let brackets = look.link != 0 || look.colour.is_some() || look.behind.is_some() || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
+        let brackets = look.link != 0 || look.change != 0 || dressed(look) || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
         if brackets && kept.windows(2).any(|pair| pair[0].0 == ']' && pair[1].0 == ':' && pair[0].1.marks & CODE != 0) { kept.insert(0, (' ', Look::default())); }
     }
     // A tag that would make its line a block of HTML gets a space before it.
@@ -148,8 +159,38 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
 
 /// The document so.
 pub fn settled(document: &Document) -> Document {
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), own: document.own || own(document), last: document.last, ..Document::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, comments: document.comments.clone(), ..Document::default() };
+    // Markdown has no place for another file's things.
+    if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
+    (other.recording, other.paper, other.styles) = (document.recording, document.paper, document.styles);
+    if document.source.format != Format::Markdown {
+        usual::plainer(&document.styles, &mut other.paragraphs);
+        other.styles = usual::led(&document.styles, &mut other.paragraphs);
+    }
+    for paragraph in &mut other.paragraphs {
+        // In a table, a note or a head of pages there is no list of contents.
+        if matches!(paragraph.kind, Kind::Contents(_)) { paragraph.kind = crate::contents::levels(paragraph).map_or(Kind::Body, Kind::Contents); }
+        usual::bare(&other.styles, paragraph);
+    }
+    other.own = document.own || own(&other);
+    // There the name of a note may be that of a head or a foot of pages.
+    if other.own {
+        let notes = |other: &Document| other.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(crate::inline::folded(name)), _ => None }).collect::<alloc::collections::BTreeSet<_>>();
+        for nth in 0..other.things.len() {
+            let Thing::Note(name) = &other.things[nth] else { continue };
+            if crate::ends::End::named(name).is_none() { continue; }
+            let there = notes(&other);
+            let new = core::iter::once(alloc::format!("{name}-note")).chain((2..).map(|nth| alloc::format!("{name}-note-{nth}"))).find(|new| !there.contains(&crate::inline::folded(new)));
+            if let Some(new) = new { other.things[nth] = Thing::Note(new); }
+        }
+    }
+    // Nor to say that words were moved: they were put in, or taken out.
+    for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } }
+    // An empty paragraph at the end, where one would go on typing, is not a part of the file.
+    while !other.paragraphs.is_empty() { let last = crate::ends::last(&other.paragraphs); if other.paragraphs[last] != Paragraph::default() { break; } other.paragraphs.remove(last); }
+    if other.paragraphs.iter().any(|p| crate::ends::of(p).is_some()) { crate::ends::bodied(&mut other.paragraphs); }
     let count = other.paragraphs.len();
+    let said = standing(&other);
     let mut lines = alloc::vec![false; count];
     level(document, &mut other.paragraphs, 0..count, 0, &mut lines);
     for (paragraph, one) in other.paragraphs.iter_mut().zip(lines) {
@@ -157,6 +198,7 @@ pub fn settled(document: &Document) -> Document {
             // One that is not ended would take what stands after it.
             if !paragraph.text().split('\n').any(|line| html_ends(kind, line)) { let end = html_end(kind, paragraph.text()); paragraph.rich.push(&end, Look::default()); }
         }
+        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) { paragraph.end = 0; }
         if paragraph.raw() { continue; }
         let one = one || matches!(paragraph.kind, Kind::Heading(_));
         paragraph.rich = if paragraph.kind == Kind::Rule { Rich::default() } else { rich(document, &paragraph.rich, one) };
@@ -165,6 +207,9 @@ pub fn settled(document: &Document) -> Document {
     }
     // A paragraph may have no words now, and a list that begins with such a one stands apart.
     level(document, &mut other.paragraphs, 0..count, 0, &mut alloc::vec![false; count]);
+    placed(&mut other, &said);
+    mended(&mut other);
+    crate::refers::followed(&mut other);
     other
 }
 
@@ -181,7 +226,7 @@ fn level(document: &Document, paragraphs: &mut [Paragraph], range: Range<usize>,
                 let must = inside.iter().any(|blocks| blocks.windows(2).any(|pair| apart(&pair[0], &pair[1])));
                 let may = items.len() > 1 || inside.iter().any(|blocks| blocks.len() > 1);
                 for (item, blocks) in items.iter().zip(&inside) {
-                    let ticks = blocks.first().is_some_and(|first| first.sort == Sort::Body && !first.dressed);
+                    let ticks = blocks.first().is_some_and(|first| first.sort == Sort::Body);
                     for paragraph in &mut paragraphs[item.clone()] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { item.loose = must || (may && item.loose); if !ticks { item.ticked = None; } } }
                 }
             }

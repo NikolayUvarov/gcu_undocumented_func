@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
 
-The first part of [258](../issues/258-wysiwyg-document-editor.md): what a document is in memory, what its file looks like, and the way from one to the other. No program uses it yet.
+The first part of [258](258-wysiwyg-document-editor.done): what a document is in memory, what its file looks like, and the way from one to the other. No program uses it yet.
 
 ## Problem
 
@@ -46,4 +46,4 @@ The first part of [258](../issues/258-wysiwyg-document-editor.md): what a docume
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [257](257-full-text-editor.done)
+- [258](258-wysiwyg-document-editor.done), [257](257-full-text-editor.done)

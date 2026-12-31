@@ -37,4 +37,4 @@ Stage 2 of [950](950-our-own-micro-messenger.md) (`950-COM-0003`) delivered the 
 
 ## Related
 
-[950](950-our-own-micro-messenger.md), [950-COM-0003](950-COM-0003-msg-console-client.md), [253-COM-0007](253-COM-0007-tgtxt-console-client.md), [261-COM-0005](261-COM-0005-mail-console-client.md), [100003-APP-0163](../issues-done/100003-APP-0163-improves-own-window-in-wm.done).
+[950](950-our-own-micro-messenger.md), [950-COM-0003](../issues-done/950-COM-0003-msg-console-client.done), [253-COM-0007](253-COM-0007-tgtxt-console-client.md), [261-COM-0005](261-COM-0005-mail-console-client.md), [100003-APP-0163](../issues-done/100003-APP-0163-improves-own-window-in-wm.done).

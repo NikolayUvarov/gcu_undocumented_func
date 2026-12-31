@@ -106,6 +106,30 @@ fn png_pictures_decode_exactly() {
     }
 }
 
+/// The one colour that a PNG without alpha calls clear shows what is under it.
+#[test]
+fn a_png_with_one_clear_colour() {
+    for (name, samples, bytes) in [("grey.png", 1, 1), ("grey16.png", 1, 2), ("rgb.png", 3, 1)] {
+        let data = file(name);
+        let (_, _, plain) = png(name, 0).unwrap();
+        // That of the dot at 7, 3.
+        let own = plain[3 * W + 7];
+        let key: Vec<u8> = if bytes == 2 { ((7 * 1500 + 3 * 100) as u16).to_be_bytes().to_vec() } else { [16, 8, 0][..samples].iter().flat_map(|n| [0, (own >> n) as u8]).collect() };
+        let mut clear = data[..33].to_vec();
+        clear.extend((key.len() as u32).to_be_bytes());
+        clear.extend(b"tRNS");
+        clear.extend(&key);
+        clear.extend([0; 4]);
+        clear.extend(&data[33..]);
+        let mut pixels = Vec::new();
+        png::decode(&clear, 0x12_3456, 4096, &mut |_, row| pixels.extend_from_slice(row)).unwrap();
+        for (i, (&got, &was)) in pixels.iter().zip(&plain).enumerate() {
+            let same = if bytes == 2 { i % W * 1500 + i / W * 100 == 7 * 1500 + 3 * 100 } else { was == own };
+            assert_eq!(got, if same { 0x12_3456 } else { was }, "{name} at {}, {}", i % W, i / W);
+        }
+    }
+}
+
 // A PNG with its IDAT data in chunks of `size` bytes (their CRCs left zero: the decoder does not read them).
 fn rechunk(data: &[u8], size: usize) -> Vec<u8> {
     let (mut out, mut idat, mut at) = (data[..8].to_vec(), Vec::new(), 8);

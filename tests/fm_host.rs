@@ -66,6 +66,8 @@ mod versions;
 mod watch;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/misspelt.rs"]
+mod misspelt;
 #[path = "../libmind/src/spell.rs"]
 mod spell;
 #[path = "../edit/src/spelling.rs"]
@@ -76,6 +78,8 @@ mod panel;
 mod fm;
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
+#[path = "../libmind/src/unsaved.rs"]
+mod unsaved;
 #[path = "../libmind/src/cid.rs"]
 mod cid;
 #[path = "../libmind/src/dag.rs"]
@@ -164,6 +168,11 @@ impl Disk for Mem {
         if !self.shell { return Err(format!("Type msh /{} in the shell", path)); }
         self.scripts.push(path.into());
         Ok("hi\n".into())
+    }
+    fn package(&mut self, path: &str) -> Result<(), String> {
+        if !self.shell { return Err(format!("Type run /{} --tui in the shell", path)); }
+        self.scripts.push(format!("run {}", path));
+        Ok(())
     }
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String> {
         if path.eq_ignore_ascii_case("nothing") { return Err("NotFound".into()); }
@@ -349,6 +358,22 @@ fn marking() {
     assert!(p.marked.is_empty());
 }
 
+// A full listing in a narrow panel keeps the names (000-APP-0379): the time goes first, then the date. aarch64's 100
+// columns give a window of 48.
+#[test]
+fn a_narrow_panel_keeps_the_names() {
+    let mut disk = Mem::sample();
+    disk.add_file("quick.msh", b"#!msh\nprint(\"hi\")\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    for (cols, there, gone) in [(160, &["Name", "Size", "Date", "Time"][..], &[][..]), (80, &["Name", "Size", "Date", "Time"], &[]), (70, &["Name", "Size", "Date"], &["Time"]), (48, &["Name", "Size"], &["Date", "Time"]), (24, &["Name"], &["Size", "Date", "Time"])] {
+        let screen: Vec<String> = draw(&mut fm, cols, 25).iter().map(|row| row.chars().take(cols / 2).collect()).collect();
+        for title in there { assert!(screen_has(&screen, title), "{cols}: {title}: {screen:#?}"); }
+        for title in gone { assert!(!screen_has(&screen, title), "{cols}: {title}: {screen:#?}"); }
+        assert!(screen_has(&screen, "quick.msh"), "{cols}: {screen:#?}");
+    }
+}
+
 #[test]
 fn navigation_open_run_and_view() {
     let mut disk = Mem::sample();
@@ -388,6 +413,18 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type msh /quick.msh in the shell"), "{:?}", fm.notice);
     disk.shell = true;
+    // A portable package (105000-APP-0370): the shell starts it in its window; without the shell's commands Enter says how.
+    disk.scripts.clear();
+    disk.add_file("game.MAPP", b"MIND-APP\0");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("game.MAPP"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing() && disk.scripts == ["run game.MAPP"], "{:?}", disk.scripts);
+    assert_eq!(fm.notice.as_deref(), Some("game.MAPP runs in the shell's window"));
+    disk.shell = false;
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type run /game.MAPP --tui in the shell"), "{:?}", fm.notice);
+    disk.shell = true;
     // A sound and a playlist are play's (268-APP-0259), a name with spaces as it is.
     disk.runs.clear();
     disk.args.clear();
@@ -422,6 +459,22 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("calc"), Some("Costs.ODS")));
     for (name, is) in [("a.csv", true), ("a.tsv", true), ("a.xlsx", true), ("a.XLSM", true), ("a.xls", false), (".ods", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_table(), is, "{}", name); }
+    // A document is write's (258-APP-0341).
+    disk.add_file("Letter.ODT", b"");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("Letter.ODT"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("write"), Some("Letter.ODT")));
+    for (name, is) in [("a.ott", true), ("a.md", false), ("a.odtx", false), (".odt", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_document(), is, "{}", name); }
+    // One of Word's is shown by read and edited by write (258-APP-0342).
+    disk.add_file("Bill.Docx", b"PK");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("Bill.Docx"));
+    for (key, program) in [(code(KEY_ENTER), "read"), (f(4), "write")] {
+        fm.key(key, &mut disk);
+        assert_eq!((fm.viewing(), fm.editor.is_none(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, true, Some(program), Some("Bill.Docx")));
+    }
+    for (name, is) in [("a.dotm", true), ("a.odt", true), ("a.doc", false), ("a.txt", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_edited(), is, "{}", name); }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

@@ -17,7 +17,7 @@ const USAGE: &str = "usage:
   mindhub key FILE                 make an Ed25519 key in FILE (0600) and print its public half for hub.conf
   mindhub public FILE              print a key file's public half
   mindhub admin-code --key FILE --hub URL [TRUST]
-                                   a one-time code for the admin pages, signed with an admin key
+                                   a one-time code for the admin pages (valid 30 minutes), signed with an admin key
   mindhub call --key FILE --hub URL [TRUST] METHOD PATH [BODY]
                                    one call signed with a key (an admin's, an agent's), its status and answer printed
   mindhub conformance --hub URL [TRUST] --admin-key F --intake-key F --track-key F --track TRK --integrator-key F
@@ -81,7 +81,7 @@ fn main() {
             let mut c = client::Client::connect(&url, trust, proxy, key).unwrap_or_else(|e| fail(&e));
             let reply = c.call("POST", "/hub/admin/v1/sign-in-code", b"").unwrap_or_else(|e| fail(&e.to_string()));
             match reply.json().get("code").and_then(|v| v.as_str()) {
-                Some(code) if reply.status == 201 => println!("{code}  (for the admin pages, once, within 10 minutes)"),
+                Some(code) if reply.status == 201 => println!("{code}  (for the admin pages, once, within 30 minutes)"),
                 _ => fail(&format!("the hub answered {}: {}", reply.status, reply.text())),
             }
         }

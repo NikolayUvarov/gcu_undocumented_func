@@ -15,14 +15,13 @@ Use a board-specific, testable decision on fresh charge and power source.
 Start with warnings at 10% and 5%, then a 30 s grace period at or below
 3% after two independent readings. These are bench choices. Require
 ongoing measurements, cancel on power or loss of evidence and recheck at
-the point of shutdown. Coordinate an exclusive normal shutdown with
-init and the updater. Keep the gauge reader unprivileged.
+the point of shutdown. Use the final volume settle in init before stopping the file service. Keep the gauge reader unprivileged.
 
 ## Acceptance criteria
 
 - Missing or stale data, one bad reading, power connection or recovery
   above 3% cannot trigger a shutdown. Repeated queries never count as
-  readings. A pending update cannot be interrupted during a write.
+  readings. Settle in-flight writes before stopping the file service. An incomplete inactive slot must not be selected.
 - Show warnings and the remaining time. The policy works without wm
   and with the display asleep. Use the normal sync and PMIC sequence.
 - Test the sequence with synthetic samples, then on the enrolled phone

@@ -69,7 +69,7 @@ A 7B-parameter model in 4 bits takes about 4 GB, a 70B one about 40 GB, and its 
 
 ## Related
 
-[262](../issues/262-model-runtime-on-the-machines-full-hardware.md), issue 150 (memory quotas), issue 169 (the reserve), 171-KRN-0032 (kernel structures charged), [750-KRN-0158](../issues/750-KRN-0158-the-effector-sessions-memory-for-its-benchmark.md).
+[262](../issues/262-model-runtime-on-the-machines-full-hardware.md), issue 150 (memory quotas), issue 169 (the reserve), 171-KRN-0032 (kernel structures charged), [750-KRN-0158](750-KRN-0158-the-effector-sessions-memory-for-its-benchmark.done).
 
 ## Progress (2026-10-23)
 
