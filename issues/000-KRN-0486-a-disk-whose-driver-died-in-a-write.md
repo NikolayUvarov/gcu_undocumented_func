@@ -1,6 +1,6 @@
 # 000-KRN-0486 — A disk whose driver died in the middle of a write is not taken for another one
 
-**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** accepted (2026-12-31), waits for the landing round · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
+**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** the copies accepted (2026-12-31); the repeats wait for KRN's word · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
 
 ## Problem
 
@@ -26,6 +26,16 @@ What stays as it was:
 - **A changed copy** under the run stays, still marked, until the request succeeds. If it fails, the next flush writes it.
 - **`write` and `flush`.** A single written sector becomes a changed line of the cache, and it leaves the identity at once. `flush` and an eviction write such lines and take the mark off only after the request succeeded. The comparison leaves changed lines out, so a driver that dies during either is not affected. This was read in the code, and a case holds it for `flush`.
 
+## A driver stopped again before the request is done
+
+`Disk::ask` gave a request whose driver had ended to the next driver, once. If that driver was stopped before it had done the request, the client got an error, though a third driver was a moment away. A program that writes while its disk's driver is stopped twice in a row meets it.
+
+The request is now asked again up to three times (`REPEATS`), each time only of a driver that has come back with the same medium. A request that fails with its driver alive is not repeated, as before. One that ends every driver it is given to stops there: four drivers, then an error, and the disk is there for the next request. Where a driver took a second or more over the request before it ended, the request is asked again once, as before, so a drive that does not answer costs its clients no more time than it did.
+
+A sector is written with the same bytes each time, so a repeat changes nothing that the first try did.
+
+**How it was found.** The suite's failures on x32 and acc-2 on 2026-12-31 led to the code. Whether they came from this is not known: the machines' logs were not kept. On LEG9 the driver was stopped 0 to 50 ms after its return in three runs with the service as it was (`ata`, 36 stops) and four with the change (`ata` and `ahci`, 48 stops), and no program had an error in either. So the case is held by the host test alone.
+
 ## What it does not mend
 
 A medium that really was changed while its driver was away is still closed: the comparison cannot tell whose data it met.
@@ -35,6 +45,8 @@ A medium that really was changed while its driver was away is still closed: the 
 - [x] `tests/vfs_cache_host.rs`, seven new cases. Three of them fail without the change: the driver killed in the middle of a run over cached sectors; a run that failed halfway; a long run whose first request failed. Four hold what was right before: a changed copy under a failed run, a changed copy under a run whose driver was killed, a driver killed while changed lines are written, and a medium that really was changed.
 - [x] QEMU: `drvkill` on every kind of disk that the tests start from, x86-64 and aarch64 (500-ASR-0004).
 - [x] KRN's review (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`): accepted.
+- [x] `tests/vfs_cache_host.rs`, an eighth new case, which fails without the repeats: a driver killed once, twice and three times by the same write. The write succeeds. Killed a fourth time, the write is an error, and the next read has its data. A driver that takes a second over the write before it ends is followed by one more, not three.
+- [ ] KRN's word on the repeats.
 - [ ] The gate's groups with `drvkill`.
 
 ## Related

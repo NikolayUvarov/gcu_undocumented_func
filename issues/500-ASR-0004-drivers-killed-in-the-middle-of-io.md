@@ -42,6 +42,8 @@ At the end the suite looks at five things:
 
 **The suite's rule now.** An error is accepted only when `vfs_server`'s own log shows a return of 2 s or more, or a disk said not to answer. The same call must then work again, and all the other checks stand. An error beside quick returns fails the suite and prints the log. The PASS line names the longest return and the number of errors.
 
+**Another way to an error, closed.** A driver stopped again before it had done the repeated request gave its client an error too, whatever the time of its return. The request is now repeated up to three times ([000-KRN-0486](000-KRN-0486-a-disk-whose-driver-died-in-a-write.md)). It was read in the code and is held by a host test. Three runs with stops 0 to 50 ms after a return did not meet it.
+
 Whether 2 s is enough for a real USB stick, which its driver has to find again, is a question for KRN. No board was measured.
 
 ## Acceptance criteria

@@ -44,6 +44,10 @@ struct Trace {
     changed: bool,
     /// The driver is killed by its next write with this many sectors of it on the medium; init starts another.
     killed: Option<usize>,
+    /// And the next drivers too, this many, each by the same request asked again.
+    killed_again: usize,
+    /// How long a driver takes over the write it is killed by, in ms.
+    takes: usize,
     /// The next write puts this many sectors on the medium and fails; the driver lives.
     halfway: Option<usize>,
     returned: bool,
@@ -77,6 +81,8 @@ mod block {
             if let Some(done) = killed.or(halfway) {
                 self.1[start..start + done * SECTOR].copy_from_slice(&data[..done * SECTOR]);
                 trace.returned = killed.is_some();
+                crate::mind::time::sleep(trace.takes);
+                if trace.killed_again > 0 { trace.killed_again -= 1; trace.killed = killed; }
                 return Err(Error::Peer);
             }
             let n = data.len().min(self.1.len().saturating_sub(start));
@@ -293,6 +299,33 @@ fn a_driver_killed_while_the_changed_lines_are_written_is_not_taken_for_another_
     assert!(disk.flush());
     assert_eq!(trace.borrow().writes, [(104, vec![9; 16 * SECTOR])]);
     for (n, value) in [(103, 7), (104, 9), (119, 9), (120, 7)] { assert!(disk.read(n, &mut sector) && sector == [value; SECTOR]); }
+}
+
+#[test]
+fn a_driver_killed_again_while_the_request_is_repeated_is_waited_for_again() {
+    let data = [9; 16 * SECTOR];
+    for more in 0..=2 {
+        let (mut disk, trace) = sevens();
+        (trace.borrow_mut().killed, trace.borrow_mut().killed_again) = (Some(5), more);
+        assert!(disk.write_run(104, &data), "killed {} times", more + 1);
+        let mut back = [0; 16 * SECTOR];
+        assert!(disk.read_run(104, &mut back) && back == data);
+    }
+    // A request every driver dies of ends with an error, and the disk is there for the next one.
+    let (mut disk, trace) = sevens();
+    (trace.borrow_mut().killed, trace.borrow_mut().killed_again) = (Some(5), 3);
+    assert!(!disk.write_run(104, &data));
+    assert_eq!((trace.borrow().killed, trace.borrow().killed_again), (None, 0), "asked four times");
+    assert_eq!(trace.borrow().writes, []);
+    trace.borrow_mut().killed = None;
+    let mut sector = [0; SECTOR];
+    assert!(disk.read(200, &mut sector) && sector == [7; SECTOR]);
+    // A driver that takes a second over the request before it ends: the next one is asked once, and no third.
+    for (more, whole) in [(0, true), (1, false)] {
+        let (mut disk, trace) = sevens();
+        (trace.borrow_mut().killed, trace.borrow_mut().killed_again, trace.borrow_mut().takes) = (Some(5), more, 1000);
+        assert_eq!(disk.write_run(104, &data), whole, "killed {} times, slowly", more + 1);
+    }
 }
 
 #[test]
