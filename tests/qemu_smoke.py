@@ -35258,14 +35258,16 @@ def own_keys_first_boot(vm):
     ask(f"own-keys own-key-sign:sign:{RFC_DIGEST}", "NETCHECK own-keys OK 0", f"NETCHECK own-key-sign:sign:{RFC_DIGEST} Missing", program="netpeer")
     ask("own-keys", "NETCHECK own-keys NO SECRETS CLIENT", program="tmp/netcheck.elf")
     ask("secret-get:sign secrets", "NETCHECK secret-get:sign Missing", "NETCHECK secrets OK token")
+    log = vm.service_logs("keystore", "NOT THE STANDARD'S PARAMETERS")  # before the lines of a minute's signatures push these out
+    require_all(log, "[KEYSTORE] KEY sign OF netcheck (Ed25519) BROUGHT IN FOR PID", "[KEYSTORE] KEY made OF netcheck (Ed25519) MADE FOR PID", "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID",
+                "[KEYSTORE] KEY four OF netcheck OPENED A MESSAGE'S KEY FOR PID", "[KEYSTORE] REFUSED KEY sign OF netcheck FOR PID", "ONE OF THE NAME IS KEPT", "A POINT OF LOW ORDER",
+                "NOT THE STANDARD'S PARAMETERS", "A KEY OF THE OTHER KIND", "NO DIGEST OF 32, 48 OR 64 BYTES", "[KEYSTORE] REFUSED THE USE OF KEY sign OF netpeer FOR PID")
     # A minute's signatures: those above are among them, and a program started again has no more.
     spent = int(re.search(r"NETCHECK own-key-spend:sign:80 MADE (\d+) THEN Some\(Budget\)", ask("own-key-spend:sign:80", "MADE"))[1])
     assert 40 <= spent <= 60, spent
     ask("own-key-spend:made:1", "MADE 0 THEN Some(Budget)")
-    log = vm.service_logs("keystore", "THIS MINUTE'S ARE USED")
-    require_all(log, "[KEYSTORE] KEY sign OF netcheck (Ed25519) BROUGHT IN FOR PID", "[KEYSTORE] KEY made OF netcheck (Ed25519) MADE FOR PID", "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID",
-                "[KEYSTORE] KEY four OF netcheck OPENED A MESSAGE'S KEY FOR PID", "[KEYSTORE] REFUSED KEY sign OF netcheck FOR PID", "ONE OF THE NAME IS KEPT", "A POINT OF LOW ORDER",
-                "NOT THE STANDARD'S PARAMETERS", "A KEY OF THE OTHER KIND", "NO DIGEST OF 32, 48 OR 64 BYTES", "[KEYSTORE] REFUSED A SIGNATURE BY KEY made OF netcheck FOR PID")
+    log += vm.service_logs("keystore", "REFUSED A SIGNATURE BY KEY made")
+    require_all(log, "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID", " (60 OF 60 THIS MINUTE)", "[KEYSTORE] REFUSED A SIGNATURE BY KEY made OF netcheck FOR PID")
     for secret in (RFC_ED25519[0], RFC_X25519[0], GPG_X25519[0], RFC_WRAP, GPG_WRAP, RFC_DIGEST):
         assert secret not in log, "a key, what was derived with one or a digest in keystore's log"
     print("PASS: a program's own keys in keystore (261-NET-0143): RFC 9580's sample signature and message key, GnuPG's message key, a key made there whose signature OpenSSL "

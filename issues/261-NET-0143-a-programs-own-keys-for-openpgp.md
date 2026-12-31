@@ -27,7 +27,7 @@
 ## Acceptance criteria
 
 - [x] Host tests: the sample signature and message key of RFC 9580 (A.2, A.8.2), and a signature and a message key of GnuPG 2.4.4's own; a key of the other kind, another length, other parameters and every point of low order refused (`ownkeys`, 7 tests, 2026-12-31).
-- [ ] QEMU, x86-64 and aarch64: the same values through the service; a key made there, whose signature OpenSSL verifies, is the same after a restart; another program, a copy of its file under another name and the calls for secrets reach none; the budget ends (`own_keys_first_boot`, `own_keys_second_boot` in the `tls` suite).
+- [ ] QEMU, x86-64 and aarch64: the same values through the service; a key made there, whose signature OpenSSL verifies, is the same after a restart; another program, a copy of its file under another name and the calls for secrets reach none; the budget ends (`own_keys_first_boot`, `own_keys_second_boot` in the `tls` suite). x86-64 passed: the device key's check over three boots, QEMU 8.2.2 (TCG, 4 CPUs, this session's container), the image of 7f975cb427 (2026-12-31); aarch64 to run.
 - [ ] `mail` signs and opens a message with it (COM), and GnuPG verifies and reads what it made.
 
 ## Related
