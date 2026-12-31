@@ -5,13 +5,7 @@ extern crate alloc;
 #[allow(dead_code)]
 mod held_wait;
 
-mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer, NotFound } pub type Result<T> = core::result::Result<T, Error>; }
-mod random {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    pub static NEXT: AtomicU64 = AtomicU64::new(0x1234_5678_9ABC_DEF0);
-    std::thread_local! { pub static NONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    pub fn u64() -> Option<u64> { (!NONE.get()).then(|| NEXT.fetch_add(0x1_0001, Ordering::Relaxed)) }
-}
+mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer } pub type Result<T> = core::result::Result<T, Error>; }
 mod time { pub fn sleep(ms: usize) -> usize { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); 0 } }
 mod thread {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,9 +27,10 @@ mod ipc {
     thread_local! { static LAST: std::cell::RefCell<Option<mpsc::Sender<[usize; 2]>>> = const { std::cell::RefCell::new(None) }; }
     #[derive(Clone, Copy)] pub struct Endpoint(pub usize);
     impl Endpoint {
-        pub fn call(&self, message: &Message, _: usize) -> Result<Received> {
+        pub fn call(&self, message: &Message, _: usize) -> Result<Received> { self.call_as(crate::OWN, message) }
+        pub fn call_as(&self, sender: u64, message: &Message) -> Result<Received> {
             let (answer, answered) = mpsc::channel();
-            CALLS.lock().unwrap().push((self.0, (Received { data: message.data, sender: crate::OWN, is_call: true, irq: None }, answer)));
+            CALLS.lock().unwrap().push((self.0, (Received { data: message.data, sender, is_call: true, irq: None }, answer)));
             answered.recv().map(|data| Received { data, sender: crate::OWN, is_call: false, irq: None }).map_err(|_| crate::sys::Error::Peer)
         }
         // The loop's receive: a call that comes within `ms`.
@@ -53,6 +48,7 @@ mod ipc {
             None
         }
     }
+    pub fn reply(message: &Message) -> Result<()> { LAST.with(|last| last.borrow_mut().take()).unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
     pub fn save_reply() -> Result<usize> { let mut saved = SAVED.lock().unwrap(); saved.push(LAST.with(|last| last.borrow_mut().take())); Ok(saved.len()) }
     pub fn reply_saved(slot: usize, message: &Message) -> Result<()> { SAVED.lock().unwrap()[slot - 1].take().unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
 }
@@ -62,35 +58,51 @@ use ipc::{Endpoint, Received};
 use std::sync::atomic::{AtomicUsize, Ordering};
 const OWN: u64 = 77;
 
+// The first wake teaches the loop its own PID and is answered at once; nothing is held by it.
+fn learn<const N: usize>(waits: &mut HeldWaits<N>, service: Endpoint) {
+    assert!(waits.take(&service.recv(2000).unwrap()));
+    assert_eq!((waits.wakes, (0..N).any(|index| waits.held(index))), ([0; N], false));
+}
+
 #[test]
 fn only_a_call_of_the_service_itself_is_a_wake() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
-    let mut waits = HeldWaits::<3>::new(Endpoint(1), |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
+    let service = Endpoint(1);
+    let mut waits = HeldWaits::<3>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(2, true).unwrap();
-    let wake = Endpoint(1).recv(2000).unwrap();
-    let word = wake.data[0];
-    assert_eq!(source(&wake, word, None, 3), Some(2));
-    assert_eq!(source(&wake, word, Some(OWN), 3), Some(2));
-    // A client's request is no wake: it does not know the word, and with it would still have a PID of its own.
-    let client = Received { sender: 78, data: [word ^ 1, 2], ..wake };
-    assert!(!waits.take(&client), "before the first wake too, when the service has not learned its PID yet");
+    learn(&mut waits, service);
+    let wake = service.recv(2000).unwrap();
+    assert_eq!(source(&wake, 3), Some(2));
+    // A client that says the same words has a PID of its own.
     assert!(waits.take(&wake) && waits.held(2) && !waits.held(0));
-    assert!(!waits.take(&client) && !waits.take(&Received { data: wake.data, ..client }));
-    assert_eq!(source(&Received { is_call: false, ..wake }, word, Some(OWN), 3), None);
-    assert_eq!(source(&Received { irq: Some(5), ..wake }, word, Some(OWN), 3), None);
-    assert_eq!(source(&Received { data: [word, 3], ..wake }, word, Some(OWN), 3), None);
+    assert!(!waits.take(&Received { sender: 78, ..wake }));
+    assert_eq!(source(&Received { is_call: false, ..wake }, 3), None);
+    assert_eq!(source(&Received { irq: Some(5), ..wake }, 3), None);
+    assert_eq!(source(&Received { data: [wake.data[0] + 1, 2], ..wake }, 3), None);
+    assert_eq!(source(&Received { data: [wake.data[0], 3], ..wake }, 3), None);
     assert_eq!(waits.wakes, [0, 0, 1]);
 }
 
 #[test]
-fn without_a_random_source_the_loop_keeps_its_own_period_and_says_so_once() {
-    random::NONE.set(true);
-    let service = Endpoint(5);
+fn a_client_that_makes_the_same_call_first_is_not_taken_for_the_service() {
+    let service = Endpoint(6);
     let mut waits = HeldWaits::<1>::new(service, |_| true);
-    assert_eq!(waits.want(0, true), Err(sys::Error::NotFound));
-    assert_eq!(waits.want(0, true), Ok(()));
-    assert!(service.recv(40).is_none());
-    assert!(!waits.take(&Received { data: [0, 0], sender: OWN, is_call: true, irq: None }));
+    // Before any thread: the client is answered with a number, which it cannot write where the loop looks for it.
+    let word = { let mut other = HeldWaits::<1>::new(Endpoint(7), |_| true); other.want(0, true).unwrap(); Endpoint(7).recv(2000).unwrap().data[0] };
+    let client = move || std::thread::spawn(move || service.call_as(78, &ipc::Message::new(word, 0)).unwrap().data);
+    for number in 1..=3 {
+        let answer = client();
+        assert!(waits.take(&service.recv(2000).unwrap()));
+        assert_eq!(answer.join().unwrap(), [1, number]);
+        assert!(!waits.held(0), "a client's call is not kept");
+    }
+    // The service's own thread is known by its second call, and the client's calls are requests like any other from then on.
+    waits.want(0, true).unwrap();
+    assert!(waits.take(&service.recv(2000).unwrap()) && !waits.held(0));
+    let wake = service.recv(2000).unwrap();
+    assert!(waits.take(&wake) && waits.held(0));
+    assert_eq!(wake.sender, OWN);
+    assert!(!waits.take(&Received { sender: 78, ..wake }));
 }
 
 #[test]
@@ -99,14 +111,15 @@ fn a_driver_passed_over_is_not_waited_for_again_until_it_is_read() {
     let service = Endpoint(2);
     let mut waits = HeldWaits::<1>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(0, true).unwrap();
+    learn(&mut waits, service);
     assert!(waits.take(&service.recv(2000).unwrap()));
     // The driver still says that a frame waits, and the loop has no budget for it: nothing comes meanwhile.
     assert!(service.recv(60).is_none());
-    assert_eq!(WAITS.load(Ordering::SeqCst), 1);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
     waits.read(0, true);
     assert!(!waits.held(0));
     assert!(waits.take(&service.recv(2000).unwrap()));
-    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 3);
     // Read without a wake to answer: nothing to do.
     waits.read(0, true); waits.read(0, true);
 }
@@ -119,11 +132,12 @@ fn a_driver_out_of_use_is_not_waited_for() {
     waits.want(1, false).unwrap();
     assert!(service.recv(40).is_none());
     waits.want(1, true).unwrap(); waits.want(1, true).unwrap();
+    learn(&mut waits, service);
     assert!(waits.take(&service.recv(2000).unwrap()));
     waits.want(1, false).unwrap();
     waits.read(1, true);
     assert!(service.recv(60).is_none(), "its thread waits for nothing once the card is gone");
-    assert_eq!(WAITS.load(Ordering::SeqCst), 1);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
     waits.want(1, true).unwrap();
     assert!(service.recv(2000).is_some(), "and waits again when it is back");
 }
