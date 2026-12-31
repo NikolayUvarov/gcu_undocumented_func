@@ -15,6 +15,10 @@ Four groups failed on x32 on 2026-12-31 between 11:12 and 11:16 local time, on t
 
 **The cause** was another track's build, begun there at 11:12:18 and ended by 11:18. It was within the rules. The load average was 120 to 128 on 32 processors. A build runs a `cargo` for each processor, and each of those a compiler for each as well, at the priority the tests have (`nice 10`). A test's guest has four processors of its own and limits in seconds.
 
+**Again at 11:41.** The same track's next build took the load to 129. "x86: files and block writes", on its second run, and "aarch64: network, TLS and Effector" stopped at a wait within two minutes; each had passed for twenty minutes before.
+
+**How much a boot slows down.** The boot that had failed was then repeated sixteen times on the same machine, d40d665152bd: 32.8, 48.5 and 34.1 s at a load of 107 to 120, 18.7 s at 107 to 93, and 11.8 to 13.0 s below 80. All sixteen passed.
+
 The gate asks the tracks to run nothing heavy beside it, but a track's own runs have no such cover.
 
 ## What is made
