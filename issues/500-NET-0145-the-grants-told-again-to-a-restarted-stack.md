@@ -1,6 +1,6 @@
 # 500-NET-0145 — A network stack that is started again is told the grants again
 
-**Type:** defect (`netpolicy`, `netstack`; `socket.wit` 2.19) · **Owner:** `NET` (numbered by it, written by the assurance track, `ASR/2026-12-31T1504Z-NET-the-grants-told-again-500-net-0145.md` on `internal-dev-messages`) · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** NET's review · **Roadmap:** Assurance, "fault injection" · **Constitution:** MC-3.1, MC-6.3, MC-6.6
+**Type:** defect (`netpolicy`, `netstack`; `socket.wit` 2.19) · **Owner:** `NET` (numbered by it, written by the assurance track, `ASR/2026-12-31T1504Z-NET-the-grants-told-again-500-net-0145.md` on `internal-dev-messages`) · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** Assurance, "fault injection" · **Constitution:** MC-3.1, MC-6.3, MC-6.6
 
 ## Problem
 
@@ -15,7 +15,15 @@
 1. the cards (preferred, out of use) and the resolver;
 2. each live grant, under its own number, with the term and the volume that are left.
 
-**A grant that belongs to a process or to a package's helper is first registered without a rule, then tied, and then given its rules.** So no other holder of a copy gets a connection meanwhile. For this `policy-set` on a grant that the stack holds keeps the tie (`socket.wit` 2.19). A new grant first drops what the stack may still hold under its number.
+**A grant that is tied is first registered without a rule, then tied, and then given its rules.** So no other holder of a copy gets a connection meanwhile. For this `policy-set` on a grant that the stack holds keeps the tie (`socket.wit` 2.19). A new grant first drops what the stack may still hold under its number.
+
+**A package helper's grant stays with the task that took it** (NET's review). It is armed with the helper's name, and only the stack learns which task used it first. `policy-usage` says that task now (`socket.wit` 2.19), and the broker keeps it beside the volume (`netpolicy/src/tie.rs`):
+
+| The task the stack last named | After a restart of the stack |
+|---|---|
+| lives | the grant is tied to it |
+| has ended | the grant ends, and is not told again |
+| none yet | the grant is armed with the name again |
 
 **Nothing comes back that had ended.** A grant that was revoked, ran out, or was ended by a change of the mode is out of the broker's list first. The term goes on while the stack is down.
 
@@ -27,9 +35,10 @@
 
 - **Until the grants are told, their programs are refused:** up to a second after the stack answers.
 - **The volume:** each stop of the stack leaves at most the traffic since the last reading uncounted, a second's. A stack stopped again and again gives that away each time.
+- **A helper that took its grant in the last second before the stop** is not known to the broker: its grant is armed with the name again.
 - **A rule given for one connection** ("once") is gone, and a question the stack held is asked again by its program.
 - **A connection** does not outlive the stack. Its program opens another.
-- A restart of `netpolicy` itself is not part of this, and is not tried.
+- A restart of `netpolicy` itself is not part of this.
 
 ## Seen
 
@@ -49,7 +58,8 @@ In `svckill`'s runs of 33 stops, 6 of them `netstack`'s, the next whole connecti
 - [x] A grant revoked while the stack is down does not come back with it (`svckill`'s end), x86-64: seeds 5020 and 702.
 - [ ] The same on aarch64.
 - [x] `policy-set` keeps the tie, and a dropped grant leaves none (`tests/netstack_policy_host.rs`).
-- [ ] NET's review.
+- [x] A helper's grant goes back to its task, ends with it, or waits for the name (`tests/netpolicy_tie_host.rs`, `tests/netstack_policy_host.rs`).
+- [x] NET's review (`ASR/2026-12-31T1533Z-NET-0145-reviewed-a-helpers-grant.md`): accepted, with the helper's grant changed as it asked.
 - [ ] The gate's groups with `svckill`, `net` and `tls`.
 
 ## Related

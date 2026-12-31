@@ -46,7 +46,8 @@ impl Policy {
     }
     pub fn drop(&mut self, badge: u16) -> bool { let before = self.grants.len(); self.grants.retain(|g| g.badge != badge); before != self.grants.len() }
     pub fn usage(&self, badge: u16, now: u64, sockets: u32) -> Option<socket::Usage> {
-        self.grants.iter().find(|g| g.badge == badge).map(|g| socket::Usage { sent: g.sent, received: g.received, sockets, left_ms: g.expires.saturating_sub(now).min(u32::MAX as u64) as u32 })
+        self.grants.iter().find(|g| g.badge == badge).map(|g| socket::Usage { sent: g.sent, received: g.received, sockets, left_ms: g.expires.saturating_sub(now).min(u32::MAX as u64) as u32,
+                                                                                      task: if let Bound::Pid(pid) = g.bound { pid } else { 0 } })
     }
     fn live(&self, badge: u16, now: u64) -> Result<&Grant, Error> {
         let grant = self.grants.iter().find(|g| g.badge == badge).ok_or(Error::Denied)?;

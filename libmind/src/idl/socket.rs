@@ -81,7 +81,8 @@
 //! has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
 //! tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
 //! 2.19 (500-NET-0145): `policy-set` for a grant the stack holds keeps the task or the helper it is tied to, so that the
-//! broker can tell a stack that was started anew the tie first and the rules after it.
+//! broker can tell a stack that was started anew the tie first and the rules after it; `usage` says the `task` a grant is
+//! tied to, which for a package's helper only the stack learns, at its first call.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -142,13 +143,14 @@ impl Wire for Interface {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { card: Wire::decode(r)?, address: Wire::decode(r)?, prefix: Wire::decode(r)?, gateway: Wire::decode(r)?, dns: Wire::decode(r)?, mac: Wire::decode(r)?, dhcp: Wire::decode(r)?, sent: Wire::decode(r)?, received: Wire::decode(r)? }) }
 }
 
-/// What a grant used: bytes sent and received, sockets open, milliseconds left (0: expired).
+/// What a grant used: bytes sent and received, sockets open, milliseconds left (0: expired), and the task it is tied to
+/// (0: none yet; 2.19).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Usage { pub sent: u64, pub received: u64, pub sockets: u32, pub left_ms: u32 }
+pub struct Usage { pub sent: u64, pub received: u64, pub sockets: u32, pub left_ms: u32, pub task: u64 }
 impl Wire for Usage {
-    const MAX: usize = <u64 as Wire>::MAX + <u64 as Wire>::MAX + <u32 as Wire>::MAX + <u32 as Wire>::MAX;
-    fn encode(&self, w: &mut Writer) -> Option<()> { self.sent.encode(w)?; self.received.encode(w)?; self.sockets.encode(w)?; self.left_ms.encode(w)?; Some(()) }
-    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { sent: Wire::decode(r)?, received: Wire::decode(r)?, sockets: Wire::decode(r)?, left_ms: Wire::decode(r)? }) }
+    const MAX: usize = <u64 as Wire>::MAX + <u64 as Wire>::MAX + <u32 as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.sent.encode(w)?; self.received.encode(w)?; self.sockets.encode(w)?; self.left_ms.encode(w)?; self.task.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { sent: Wire::decode(r)?, received: Wire::decode(r)?, sockets: Wire::decode(r)?, left_ms: Wire::decode(r)?, task: Wire::decode(r)? }) }
 }
 
 /// An echo's answer: the round trip in microseconds, the reply's data bytes, whether they are what was sent (2.6).
@@ -486,7 +488,7 @@ pub fn policy_usage(endpoint: Endpoint, badge: u16) -> Result<core::result::Resu
     };
     let reply = wire::call_buffer(endpoint, 14 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 24, false, false)?;
+    let length = wire::buffer_reply(&reply, 32, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Usage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
@@ -1007,7 +1009,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             Ok((Request::PolicyDrop { badge: wire::field(&words, 0, 16, 16) as u16 }, Call::words(request, cap)))
         }
         14 => {
-            let (call, length) = wire::take_buffer(request, cap, 24, &mut *scratch)?;
+            let (call, length) = wire::take_buffer(request, cap, 32, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let badge = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;

@@ -80,7 +80,8 @@
 /// has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
 /// tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
 /// 2.19 (500-NET-0145): `policy-set` for a grant the stack holds keeps the task or the helper it is tied to, so that the
-/// broker can tell a stack that was started anew the tie first and the rules after it.
+/// broker can tell a stack that was started anew the tie first and the rules after it; `usage` says the `task` a grant is
+/// tied to, which for a package's helper only the stack learns, at its first call.
 package mind:socket@2.19.0;
 
 interface socket {
@@ -98,8 +99,9 @@ interface socket {
     /// MAC address and the frames it sent and received.
     record interface { card: u8, address: u32, prefix: u8, gateway: u32, dns: u32, mac: u64, dhcp: bool, sent: u64, received: u64 }
 
-    /// What a grant used: bytes sent and received, sockets open, milliseconds left (0: expired).
-    record usage { sent: u64, received: u64, sockets: u32, left-ms: u32 }
+    /// What a grant used: bytes sent and received, sockets open, milliseconds left (0: expired), and the task it is tied to
+    /// (0: none yet; 2.19).
+    record usage { sent: u64, received: u64, sockets: u32, left-ms: u32, task: u64 }
 
     /// An echo's answer: the round trip in microseconds, the reply's data bytes, whether they are what was sent (2.6).
     record echo { time-us: u32, size: u16, matched: bool }

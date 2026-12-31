@@ -20,6 +20,7 @@ extern crate alloc;
 
 mod again;
 mod mode;
+mod tie;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -29,6 +30,7 @@ use mind::idl::netpolicy::{self, Error};
 use mind::idl::socket::{self, ListenRule, Named, Protocol, Proxy, Rule};
 use again::Again;
 use mode::{Line, Mode, Verdict};
+use tie::Tie;
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
 use mind::network::{may_change_policy, BADGE_APP_LAST, BADGE_BOOT_FIRST, BADGE_GRANT_LAST};
@@ -54,24 +56,29 @@ struct Pending { name: Text<253>, port: u16, protocol: Protocol, resolver: (u32,
 
 // `direct`: whether it reaches past loopback, so that turning the proxy-only mode on ends it (104000-NET-0121). Its rules,
 // the `bytes` of its volume and its end (`ends`, uptime in ms) are kept to be told again to a stack that was started anew;
-// `used` is what the stack last said of the volume.
+// `used` is what the stack last said of the volume, and `task` of the task the grant is tied to.
 struct Grant { badge: u16, program: Text<64>, cap: usize, rules: Vec<Rule>, listen: Vec<ListenRule>, proxy: Option<u16>, bytes: u64, used: u64, ends: u64,
-               taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
+               taken: bool, pid: u64, task: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
 
 impl Grant {
+    fn tie(&self) -> Tie { tie::tie(self.program.as_str(), self.pid, self.task, mind::process::alive) }
     // Rules the stack has besides those of the grant's start, kept as it keeps them: 16 at most, none twice.
     fn keep(&mut self, rules: &[Rule]) {
         for rule in rules { if self.rules.len() < 16 && !self.rules.contains(rule) { self.rules.push(*rule); } }
     }
     // The whole grant told to the stack, with the term and the volume that are left; false when it does not take it. One
-    // that belongs to a process or a helper is registered without a rule and tied to it first: `policy-set` keeps the tie
-    // (socket.wit 2.19), so no other holder of a copy gets a connection meanwhile.
+    // that is tied is registered without a rule and tied first: `policy-set` keeps the tie (socket.wit 2.19), so no other
+    // holder of a copy gets a connection meanwhile.
     fn tell(&self) -> bool {
         let (badge, program) = (self.badge, self.program.as_str());
         let seconds = self.ends.saturating_sub(mind::time::uptime_ms() as u64).div_ceil(1000) as u32;
         let set = |rules: &[Rule]| matches!(socket::policy_set(CONTROL, badge, rules, seconds, self.bytes), Ok(Ok(())));
-        let tied = if program.contains('/') { set(&[]) && matches!(socket::policy_program(CONTROL, badge, program), Ok(Ok(()))) }
-            else { self.pid == 0 || set(&[]) && matches!(socket::policy_bind(CONTROL, badge, self.pid), Ok(Ok(()))) };
+        let tied = match self.tie() {
+            Tie::Open => true,
+            Tie::Task(task) => set(&[]) && matches!(socket::policy_bind(CONTROL, badge, task), Ok(Ok(()))),
+            Tie::Helper => set(&[]) && matches!(socket::policy_program(CONTROL, badge, program), Ok(Ok(()))),
+            Tie::Over => false,
+        };
         tied && set(&self.rules)
             && (self.listen.is_empty() || matches!(socket::policy_listen(CONTROL, badge, &self.listen), Ok(Ok(()))))
             && (self.names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &self.names), Ok(Ok(()))))
@@ -386,7 +393,7 @@ impl Broker {
         let waiting = pending.len();
         let direct = mode::reaches_past_loopback(rules.iter().map(|r| r.address)) || waiting > 0;
         let ends = mind::time::uptime_ms() as u64 + seconds as u64 * 1000;
-        let grant = Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules, listen, proxy, bytes, used: 0, ends, taken: false, pid: 0, names, pending, direct };
+        let grant = Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules, listen, proxy, bytes, used: 0, ends, taken: false, pid: 0, task: 0, names, pending, direct };
         let _ = socket::policy_drop(CONTROL, badge); // one of a broker before this one: `policy-set` would keep its tie
         if !grant.tell() {
             let _ = socket::policy_drop(CONTROL, badge);
@@ -475,10 +482,11 @@ impl Broker {
             if ends <= now { self.end(index, "EXPIRED"); continue; }
             match socket::policy_usage(CONTROL, badge) {
                 Ok(Ok(usage)) if usage.left_ms == 0 => { self.end(index, "EXPIRED"); continue; }
-                Ok(Ok(usage)) => self.grants[index].used = usage.sent + usage.received,
+                Ok(Ok(usage)) => (self.grants[index].used, self.grants[index].task) = (usage.sent + usage.received, usage.task),
                 Ok(Err(socket::Error::NotFound)) => {
                     // The questions the stack held went with it: their programs ask again.
                     if !anew { anew = true; self.asked.clear(); self.prefer(false, now); }
+                    if self.grants[index].tie() == Tie::Over { self.end(index, "ITS TASK ENDED, DROPPED"); continue; }
                     let grant = &mut self.grants[index];
                     (grant.bytes, grant.used) = (grant.bytes.saturating_sub(grant.used), 0);
                     // Whole or not at all: what the stack did not take is told again a second later.

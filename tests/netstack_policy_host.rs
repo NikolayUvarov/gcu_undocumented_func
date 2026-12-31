@@ -25,7 +25,7 @@ pub mod mind {
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub struct Rule { pub address: u32, pub port: u16, pub protocol: Protocol }
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            pub struct Usage { pub sent: u64, pub received: u64, pub sockets: u32, pub left_ms: u32 }
+            pub struct Usage { pub sent: u64, pub received: u64, pub sockets: u32, pub left_ms: u32, pub task: u64 }
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub struct ListenRule { pub port: u16, pub network: u32, pub prefix: u8 }
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +171,30 @@ fn package_helper_program_binding_refuses_hub_and_siblings_without_poisoning_lat
     assert_eq!(p.check_caller_with(9, 72, true, 20, lookup), Err(Error::Denied));
     assert_eq!(p.admit(9, 70, 20, lookup), Err(Error::Denied));
     assert_eq!(p.admit(9, 72, 20, lookup), Err(Error::Denied));
+}
+
+// 500-NET-0145: the broker reads the task a helper's grant was taken by, and ties the grant to it when a stack that was
+// started anew is told it again; another task of the same helper stays out.
+#[test]
+fn a_helpers_grant_told_again_is_its_tasks() {
+    use mind::idl::codec::Text;
+    let rule = Rule { address: 0, port: 443, protocol: Protocol::Tcp };
+    let lookup = |pid: u64| (pid == 71 || pid == 73).then(|| Text::new("ladybird/requestserver").unwrap());
+    let mut before = Policy::default();
+    before.set(9, &[rule], 600, 1_000_000, 0).unwrap();
+    before.bind_program(9, "ladybird/requestserver").unwrap();
+    assert_eq!(before.usage(9, 10, 0).unwrap().task, 0);
+    assert_eq!(before.check_caller_with(9, 71, true, 10, lookup), Ok(()));
+    let task = before.usage(9, 10, 0).unwrap().task;
+    assert_eq!(task, 71);
+
+    let mut anew = Policy::default();
+    anew.set(9, &[], 500, 1_000_000, 0).unwrap();
+    assert_eq!(anew.bind(9, task), Ok(None));
+    anew.set(9, &[rule], 500, 1_000_000, 0).unwrap();
+    assert_eq!(anew.check_caller_with(9, 73, true, 10, lookup), Err(Error::Denied));
+    assert_eq!(anew.check_caller_with(9, 71, true, 10, lookup), Ok(()));
+    assert_eq!(anew.usage(9, 10, 0).unwrap().task, 71);
 }
 
 #[test]
