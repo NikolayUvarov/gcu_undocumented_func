@@ -251,6 +251,7 @@ fn error_text(error: Error, service: bool) -> &'static str {
     if let Error::Other(code) = error { if let Some(text) = domainrun::text(code) { return text; } }
     match error {
         Error::Other(ERR_BUSY) => "SERVICE ALREADY RUNNING",
+        Error::Other(ERR_IO) if service => "ITS DEVICE DID NOT STOP: NOT STARTED (DMESG -S INIT)",
         Error::Other(ERR_LIMIT) => "TASK LIMIT REACHED (QUOTA)",
         Error::Other(ERR_IO) => "CANNOT READ THE PROGRAM: ITS DISK DOES NOT ANSWER (UNPLUGGED?)",
         Error::Other(ERR_FOCUS) => "A WINDOW MANAGER STARTS FROM A CONSOLE (CTRL+ALT+F1…F4), NOT FROM THE SHELL'S WINDOW",

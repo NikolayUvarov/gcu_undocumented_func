@@ -8707,10 +8707,14 @@ def dmesg_check(vm):
     require(output, f"loader({pids['loader']}) [LOADER] READY")
     assert re.search(r"^\[\s*\d+\.\d{3}\] ", output, re.M), output
     # The text may claim any source; logd records the sender.
-    require(vm.command(f"logger vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"), "LOGGED")
-    # -n 3: the last three records when dmesg starts, then those sent while it reads (clipboard naming dmesg in front).
-    last = vm.command("dmesg -n 3", raw=True)
     forged = f"shell({pids['shell']}) vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"
+    for _ in range(3):
+        require(vm.command(f"logger vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"), "LOGGED")
+        # -n 3: the last three records when dmesg starts, then those sent while it reads (clipboard naming dmesg in front).
+        # On a loaded machine the kernel's lines of the minute may come between the two (000-KRN-0482): then once more.
+        last = vm.command("dmesg -n 3", raw=True)
+        if forged in last:
+            break
     require(last, forged)
     records = re.findall(r"^\[\s*\d+\.\d{3}\] (.*)$", last, re.M)
     at = max(i for i, record in enumerate(records) if record.startswith(forged)) + 1
