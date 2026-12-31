@@ -19,16 +19,24 @@ Read on them through Effector on 2026-12-31. The user is `gater`, without root.
 ## Plan
 
 1. **Packages** are the administrator's, by a file that can be run again at any time (the maintainer's rule, 2026-12-31). `check-gater.sh`, another project's script, checks the user, the agent, KVM, Rust and eight packages. `scripts/gater_addon.sh` is our addon to it: it installs what our builds and suites need beside them and is missing, holds QEMU and the firmware, and checks. `--check` is for `gater` and changes nothing.
-2. **Measure** on each: the builds, and a group of each part.
-3. **Lanes** in `scripts/land.py` for those whose groups pass, with their pace from the measurement until the gates' records tell it (000-KRN-0483), and the machines in `docs/effector.md` in both languages.
-4. The tracks are told.
+2. **An hour of load** on each before it is trusted. `scripts/gater_diag.sh` looks a machine over and loads it, by what its user may see: root everything, another user without SMART and the kernel's log, which it says before and after (the maintainer's ask, 2026-12-31).
+3. **Measure** on each: the builds, and a group of each part.
+4. **Lanes** in `scripts/land.py` for those whose groups pass, with their pace from the measurement until the gates' records tell it (000-KRN-0483), and the machines in `docs/effector.md` in both languages.
+5. The tracks are told.
 
 ## Acceptance criteria
 
 - [ ] The addon: its check passes on each machine. Passed on `un-i9` and `un-i7-930`, 2026-12-31, where nothing was missing.
 - [x] The addon's installing part: tested against stand-ins for `apt-get`, `dpkg-query` and `apt-mark` (a second run finds nothing to do), and with the real `apt-get --dry-run` on Ubuntu 24.04.5 in this session's container. It has not installed anything on a machine yet.
+- [ ] The hour of load on each: `GATER_DIAG_OK` as root.
 - [ ] The builds and a group of each part measured on each machine.
 - [ ] A gate with the new lanes, green.
+
+## Progress — 2026-12-31
+
+**`un-i7-930` is held back.** `gater_diag.sh` as `gater`, 15:38 UTC: the kernel counts 47 requests that the system disk (WDC WD6402AAEX) did not answer in time since the start eight hours before. The two disks of `un-i9` have 0 and 1. Under a build its cores stood at 91 to 94 C. The build there was stopped, and no load is given until root's look at SMART and the kernel's log.
+
+**`un-i9`:** nothing wrong as `gater`: no late request of the system disk, 81 C under two lanes' builds and suites.
 
 ## Related
 
