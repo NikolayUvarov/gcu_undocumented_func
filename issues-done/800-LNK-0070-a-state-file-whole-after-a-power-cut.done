@@ -1,6 +1,6 @@
-# 800-LNK-0070 — `effector485` starts after a power cut damaged its state, and its state files reach the disk whole
+# 800-LNK-0070 — `effector485` starts after a power cut damaged its state, and its state files reach the disk whole — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-6.1, MC-6.3, MC-12.1
+**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-6.1, MC-6.3, MC-12.1
 
 ## Problem
 
@@ -30,4 +30,12 @@ Evidence for the tool on this PC only (MC-12.1). That the flush is enough on a p
 
 ## Related
 
-[800-LNK-0022](../issues-done/800-LNK-0022-effector485-hangs-after-a-cancel.done), [800-LNK-0017](../issues-done/800-LNK-0017-effector485-page.done), `tools/mindlink`.
+[800-LNK-0022](800-LNK-0022-effector485-hangs-after-a-cancel.done), [800-LNK-0017](800-LNK-0017-effector485-page.done), `tools/mindlink`.
+
+## Resolution
+
+**2026-12-31.** `effector485` puts its state files on the disk before it renames them over the old ones, and a state file that a power cut damaged no longer keeps the daemon from starting. It is set aside under a name of its own, the daemon says so and starts with an empty history. A file that cannot be read at all still refuses the start.
+
+**Evidence** (MC-12.1): the host test of `tools/mindlink/src/bin/effector485/ops.rs` with files of zeros, cut short, of another shape, not UTF-8 and empty; the Windows daemon on LEG9 started with the damaged file of 2026-12-30 in place, and the MacBook Pro on the cable answered through it.
+
+**Not shown:** a power cut made on purpose after the flush (MC-12.3).

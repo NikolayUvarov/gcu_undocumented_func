@@ -73,7 +73,7 @@ The tests of plan step 6 pass on Linux. `--supervised` ends with its parent on W
 
 ## Resolution
 
-The code is in `main`; what was left was `--supervised` on Windows, checked on LEG9 (Windows 11) on 2026-12-31 with `effector485.exe` of [800-LNK-0070](../issues/800-LNK-0070-a-state-file-whole-after-a-power-cut.md)'s branch (SHA-256 `50b9e8f11aa76b7d…`):
+The code is in `main`; what was left was `--supervised` on Windows, checked on LEG9 (Windows 11) on 2026-12-31 with `effector485.exe` of [800-LNK-0070](800-LNK-0070-a-state-file-whole-after-a-power-cut.done)'s branch (SHA-256 `50b9e8f11aa76b7d…`):
 
 - a PowerShell process started the daemon on a loopback address with its standard input redirected; it was up 5 s later, and `GET /` without the key answered 401;
 - the PowerShell process was then stopped by force: the daemon had ended by the first look after it, 82 ms later;
