@@ -28,6 +28,18 @@
 - [x] The CI group "x86: the updater and an update through the link" passes.
 - [ ] The next slot update over the cable ends `exit 0` on a confirmed slot.
 
+## Progress
+
+- **2026-12-31: another line taken for the update's end.** The MacBook Pro got a bench release (202612310009, ABI 58) over the cable, from slot B into slot A.
+  - **The run:** `link_update.py` put 162 files and the channel. The updater staged them, 158 files and 70 813 848 bytes, and the Mac restarted on trial by itself. Slot A was confirmed on the disk 16.9 s after its start.
+  - **The script ended `exit 1`** a minute after the staging, on this line:
+    ```
+    11508.991 updater: [UPDATER] STORE: VERSION 202612310009 NOT KEPT: THE STORE REFUSED A BLOCK OF MIND/A/a733_gmac.elf (Store)
+    ```
+  - **Why:** any updater's line with `REFUSED` in it ended the update. This one says only that the block store keeps no copy of the release.
+  - **Now** only what ends an update does: a step's `REFUSED`, the trial refused by `init`, a trial that fell back, a version not taken again after its refused trial, and a rollback. A trial that fell back ended the script only at its time limit before. `tests/link_update_test.py` holds the Mac's line and each of these.
+  - So the last criterion is still open: the update was good, the exit code was not.
+
 ## Related
 
 [800-LNK-0033](800-LNK-0033-a-machine-busy-writing-its-disk-ends-no-put.md), [351-KRN-0141](../issues-done/351-KRN-0141-an-update-through-the-link.done) (the tool).
