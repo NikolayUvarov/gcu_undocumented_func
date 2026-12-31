@@ -11,6 +11,7 @@ mod font16;
 mod mime;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
 #[path = "../libmind/src/breaking.rs"]

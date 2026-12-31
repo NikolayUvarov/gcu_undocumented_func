@@ -66,7 +66,10 @@ impl<'a> Gif<'a> {
     }
 
     /// The rows of the whole picture in order.
-    pub fn rows(&self, row: &mut dyn FnMut(usize, &[u16])) -> Result<(), Error> {
+    pub fn rows(&self, row: &mut dyn FnMut(usize, &[u16])) -> Result<(), Error> { self.rows_told(row, &mut |_| {}) }
+
+    // As `rows`; `read` is told how many dots each row of an interlaced picture has: all are read before the first is given.
+    fn rows_told(&self, row: &mut dyn FnMut(usize, &[u16]), read: &mut dyn FnMut(usize)) -> Result<(), Error> {
         let mut line = vec![CLEAR; self.width];
         for y in 0..self.top.min(self.height) { row(y, &line); }
         let shown = self.left.min(self.width)..(self.left + self.wide).min(self.width);
@@ -81,7 +84,7 @@ impl<'a> Gif<'a> {
             let mut whole = Vec::new();
             whole.try_reserve_exact(self.wide * self.high).map_err(|_| "not enough memory for the picture")?;
             whole.resize(self.wide * self.high, 0);
-            self.stored(&mut |_, dots| if let Some(y) = ways.next() { whole[y * self.wide..][..self.wide].copy_from_slice(dots); })?;
+            self.stored(&mut |_, dots| { if let Some(y) = ways.next() { whole[y * self.wide..][..self.wide].copy_from_slice(dots); } read(self.wide); })?;
             for (y, dots) in whole.chunks_exact(self.wide).enumerate() { put(y, dots); }
         } else { self.stored(&mut put)?; }
         line.fill(CLEAR);
@@ -144,14 +147,17 @@ impl<'a> Gif<'a> {
 
 /// Decodes the first picture of `data`, handing each row (its number, its pixels) to `row`; what is clear is `under`. Refuses
 /// pictures wider or taller than `limit` pixels.
-pub fn decode(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+pub fn decode(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { decode_told(data, under, limit, row, &mut |_| {}) }
+
+/// As `decode`; `read` is told of an interlaced picture's dots as they are read, all of them before the first row.
+pub fn decode_told(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32]), read: &mut dyn FnMut(usize)) -> Result<(usize, usize), Error> {
     let gif = Gif::open(data, limit)?;
     let mut colours = [0; CLEAR as usize + 1];
     for (dot, to) in (0..).zip(&mut colours) { *to = gif.colour(dot).map_or(under, |[r, g, b]| u32::from_be_bytes([0, r, g, b])); }
     let mut pixels = vec![0u32; gif.width];
-    gif.rows(&mut |y, line| {
+    gif.rows_told(&mut |y, line| {
         for (p, &dot) in pixels.iter_mut().zip(line) { *p = colours[dot as usize]; }
         row(y, &pixels);
-    })?;
+    }, read)?;
     Ok((gif.width, gif.height))
 }

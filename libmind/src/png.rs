@@ -62,7 +62,10 @@ impl<'a> Png<'a> {
     fn bytes(&self, width: usize) -> usize { (width * self.bits()).div_ceil(8) }
 
     /// The rows of samples, without their filters.
-    pub fn rows(&self, row: &mut dyn FnMut(usize, &[u8])) -> Result<(), Error> {
+    pub fn rows(&self, row: &mut dyn FnMut(usize, &[u8])) -> Result<(), Error> { self.rows_told(row, &mut |_| {}) }
+
+    // As `rows`; `read` is told how many pixels each row of a pass has: all passes are read before the first row is whole.
+    fn rows_told(&self, row: &mut dyn FnMut(usize, &[u8]), read: &mut dyn FnMut(usize)) -> Result<(), Error> {
         if !self.interlaced { return self.stored(&[(self.width, self.height)], &mut |_, y, line| row(y, line)); }
         let (stride, bits) = (self.stride(), self.bits());
         let mut whole = Vec::new();
@@ -78,6 +81,7 @@ impl<'a> Png<'a> {
                 if bits >= 8 { to[at * bits / 8..][..bits / 8].copy_from_slice(&line[x * bits / 8..][..bits / 8]); }
                 else { to[at * bits / 8] |= (line[x * bits / 8] << (x * bits % 8) & 0xFFu8 << (8 - bits)) >> (at * bits % 8); }
             }
+            read(sizes[pass].0);
         })?;
         for (y, line) in whole.chunks_exact(stride).enumerate() { row(y, line); }
         Ok(())
@@ -160,13 +164,16 @@ impl<'a> Png<'a> {
 
 /// Decodes `data`, handing each row (its number, its pixels) to `row`; alpha is laid over `under`. Refuses pictures
 /// wider or taller than `limit` pixels.
-pub fn decode(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+pub fn decode(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { decode_told(data, under, limit, row, &mut |_| {}) }
+
+/// As `decode`; `read` is told of an interlaced picture's pixels as they are read, all of them before the first row.
+pub fn decode_told(data: &[u8], under: u32, limit: usize, row: &mut dyn FnMut(usize, &[u32]), read: &mut dyn FnMut(usize)) -> Result<(usize, usize), Error> {
     let png = Png::open(data, limit)?;
     let blend = |c: u8, a: u8, shift: u32| ((c as u32 * a as u32 + ((under >> shift) & 0xFF) * (255 - a as u32)) / 255) << shift;
     let mut pixels = vec![0u32; png.width];
-    png.rows(&mut |y, line| {
+    png.rows_told(&mut |y, line| {
         for (p, [r, g, b, a]) in pixels.iter_mut().zip(png.pixels(line)) { *p = blend(r, a, 16) | blend(g, a, 8) | blend(b, a, 0); }
         row(y, &pixels);
-    })?;
+    }, read)?;
     Ok((png.width, png.height))
 }

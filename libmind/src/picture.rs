@@ -3,6 +3,7 @@
 //! a cell. No system calls: tested on the host by tests/play_host.rs.
 use crate::{bmp, gif, jpegdec, png};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// The widest or tallest picture read, and the most pixels one has: a phone's 108 megapixels are read.
 const LIMIT: usize = 16384;
@@ -92,7 +93,12 @@ impl<'b> Shrink<'b> {
                 self.sums.fill(Sum::default());
             }
         }
-        self.decoded += row.len();
+        self.read(row.len());
+    }
+
+    // So many pixels more were decoded.
+    fn read(&mut self, pixels: usize) {
+        self.decoded += pixels;
         if self.decoded >= PART { self.decoded = 0; (self.between)(); }
     }
 
@@ -118,15 +124,17 @@ pub fn room(data: &[u8], most: (usize, usize)) -> Result<usize, &'static str> {
 }
 
 /// Draws a picture shrunk to fit in `most` dots across and down into `dots`; what is clear in it is `under`. `between` is
-/// called every `PART` pixels: a large picture takes longer than the sound that is queued. Of a progressive JPEG an eighth
+/// called every `PART` pixels: a large picture takes longer than the sound that is queued. An interlaced one is read before
+/// its first row, and shrunk after (000-APP-0388). Of a progressive JPEG an eighth
 /// of its size is read where it is enough (268-APP-0265).
 pub fn draw(data: &[u8], under: u32, most: (usize, usize), dots: &mut [u32], between: &mut dyn FnMut()) -> Result<Drawn, &'static str> {
     room(data, most)?;
     let (kind, stored) = size(data).ok_or("neither a JPEG, a PNG, a GIF nor a BMP")?;
     let (w, h) = stored;
-    let mut whole = Shrink::new(stored, most, &mut *dots, &mut *between)?;
-    let row = &mut |y: usize, row: &[u32]| whole.row(y, row);
-    let decoded = match kind { "PNG" => png::decode(data, under, LIMIT, row), "GIF" => gif::decode(data, under, LIMIT, row), "BMP" => bmp::decode(data, LIMIT, row), _ => jpegdec::decode(data, LIMIT, row) };
+    let whole = RefCell::new(Shrink::new(stored, most, &mut *dots, &mut *between)?);
+    let (row, read) = (&mut |y: usize, row: &[u32]| whole.borrow_mut().row(y, row), &mut |pixels| whole.borrow_mut().read(pixels));
+    let decoded = match kind { "PNG" => png::decode_told(data, under, LIMIT, row, read), "GIF" => gif::decode_told(data, under, LIMIT, row, read), "BMP" => bmp::decode(data, LIMIT, row), _ => jpegdec::decode(data, LIMIT, row) };
+    let mut whole = whole.into_inner();
     if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.drawn(kind, stored)); }
     let (kind, eighth) = ("PROGRESSIVE JPEG", (w.div_ceil(8), h.div_ceil(8)));
     let coarse = whole.width > eighth.0 || whole.height > eighth.1;
