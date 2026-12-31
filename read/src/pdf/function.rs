@@ -1,6 +1,6 @@
 //! Functions of numbers that a PDF file defines (ISO 32000-1, 7.10): by samples, by a power, by parts, by a small program.
 use super::file::File;
-use super::shape::{ceil, floor};
+use mind::outline::{ceil, floor};
 use super::value::{Reader, Token, Value};
 use alloc::rc::Rc;
 use alloc::vec::Vec;

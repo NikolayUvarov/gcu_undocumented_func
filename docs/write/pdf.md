@@ -50,6 +50,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | words | lines of glyphs with their places. The hyphen that breaks a word at a line's end is a soft one (U+00AD) in the text, so that a program can join the word again |
 | tabs | a space in the text, so that the words on both sides stay apart when they are copied. The dots and lines that lead over it are drawn, and are no part of the text |
 | pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha or its rows come in passes (interlaced); a GIF, its first picture, a WebP without loss and a BMP packed anew; another WebP as a JPEG of quality 95, since a PDF has no kind for it, and what is clear in it as a mask (000-APP-0391) |
+| what another program drew | lines and grounds as such, not dots (000-APP-0406); what is seen through by `ca` and `CA` of a graphics state. A `Figure` with its words, as a picture is |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
 | the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
@@ -68,7 +69,7 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: frames that are no text boxes here, charts, formulas.
+- What an `.odt` or `.docx` file has and `write` does not edit: frames that are no text boxes here, charts, formulas, and words and pictures in drawn shapes.
 - Blocks and tags of HTML that have no look here.
 - Pictures that are not found or are of another kind, such as an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.

@@ -4,6 +4,7 @@ use crate::boxes::Boxed;
 use crate::doc::*;
 use crate::editing::Place;
 use crate::ends::ENDS;
+use crate::figure::{self, Figure, Part, Step, Tint, DASHES, FAR};
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
 use crate::pose::Pose;
@@ -12,11 +13,12 @@ use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls};
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 25;
+pub const FORM: u32 = 26;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -62,6 +64,27 @@ fn posed(out: &mut Vec<u8>, pose: &Pose) {
     for n in [pose.high, pose.turn] { number(out, n.into()); }
 }
 
+// What is drawn of something kept, 0: nothing.
+fn figured(out: &mut Vec<u8>, figure: Option<&Figure>) {
+    let Some(figure) = figure else { out.push(0); return };
+    out.push(1 + u8::from(figure.whole));
+    let signed = |out: &mut Vec<u8>, n: i32| number(out, ((n << 1) ^ (n >> 31)) as u32 as u64);
+    let tinted = |out: &mut Vec<u8>, tint: &Tint| { out.extend(tint.ink); out.push(tint.there); };
+    for n in [figure.wide, figure.high] { signed(out, n); }
+    sited(out, figure.site.as_ref());
+    number(out, figure.parts.len() as u64);
+    for part in &figure.parts {
+        out.push(u8::from(part.ground.is_some()) + 2 * u8::from(part.line.is_some()));
+        if let Some(ground) = &part.ground { tinted(out, ground); }
+        if let Some(line) = &part.line { tinted(out, &line.tint); signed(out, line.thick); out.push(4 * line.dash + 2 * u8::from(line.round) + u8::from(line.sharp)); }
+        number(out, part.steps.len() as u64);
+        // Each point is told from the one before it.
+        let mut at = [0; 2];
+        let mut points = |out: &mut Vec<u8>, sign: u8, all: &[i32]| { out.push(sign); for two in all.chunks_exact(2) { for side in 0..2 { signed(out, two[side].wrapping_sub(at[side])); at[side] = two[side]; } } };
+        for step in &part.steps { match step { Step::Move(p) => points(out, 0, p), Step::Line(p) => points(out, 1, p), Step::Curve(p) => points(out, 2, p), Step::Close => out.push(3) } }
+    }
+}
+
 fn walled(out: &mut Vec<u8>, walls: &Walls) {
     for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
     match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
@@ -95,7 +118,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Refer { to, by, is } => { out.extend([15, *by as u8]); text(&mut out, to); text(&mut out, is); }
-            Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
+            Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } figured(&mut out, kept.drawn.as_deref()); }
         }
     }
     for map in [&document.containers, &document.originals] {
@@ -206,6 +229,24 @@ impl<'a> Reader<'a> {
         Some(walls).filter(|walls| walls.sound() == *walls)
     }
     // In its one form.
+    fn figure(&mut self) -> Option<Option<Figure>> {
+        let whole = match self.byte()? { 0 => return Some(None), 1 => false, 2 => true, _ => return None };
+        let signed = |from: &mut Self| { let n = from.small::<u32>()?; Some((n >> 1) as i32 ^ -((n & 1) as i32)) };
+        let length = |from: &mut Self| signed(from).filter(|n| (0..=FAR).contains(n));
+        let tint = |from: &mut Self| Some(Tint { ink: [from.byte()?, from.byte()?, from.byte()?], there: from.byte()? });
+        let (wide, high, site) = (length(self)?, length(self)?, self.site()?);
+        let count = self.count(2)?;
+        let parts = (0..count).map(|_| {
+            let there = self.byte().filter(|there| *there < 4)?;
+            let ground = if there & 1 > 0 { Some(tint(self)?) } else { None };
+            let line = if there & 2 > 0 { let (tint, thick, how) = (tint(self)?, length(self)?, self.byte()?); Some(figure::Line { tint, thick, dash: Some(how >> 2).filter(|dash| usize::from(*dash) < DASHES.len())?, round: how & 2 > 0, sharp: how & 1 > 0 }) } else { None };
+            let (count, mut at) = (self.count(1)?, [0i32; 2]);
+            let mut point = |from: &mut Self| { for side in &mut at { *side = side.checked_add(signed(from)?).filter(|n| (-FAR..=FAR).contains(n))?; } Some(at) };
+            let steps = (0..count).map(|_| Some(match self.byte()? { 0 => Step::Move(point(self)?), 1 => Step::Line(point(self)?), 2 => { let ([a, b], [c, d], [x, y]) = (point(self)?, point(self)?, point(self)?); Step::Curve([a, b, c, d, x, y]) } 3 => Step::Close, _ => return None })).collect::<Option<Vec<Step>>>()?;
+            Some(Part { steps, ground, line })
+        }).collect::<Option<Vec<Part>>>()?;
+        Some(Some(Figure { wide, high, site, parts, whole }))
+    }
     fn site(&mut self) -> Option<Option<Site>> {
         let Some(how) = self.byte()?.checked_sub(1) else { return Some(None) };
         let far = |from: &mut Self| i16::try_from(from.small::<u32>()? as i64 - 32_768).ok();
@@ -245,7 +286,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),
-            stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
+            stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5], drawn: from.figure()?.map(Rc::new) }),
             9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
             10 => Thing::Spot(from.small()?),
             14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },

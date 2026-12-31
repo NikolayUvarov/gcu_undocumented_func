@@ -1,9 +1,9 @@
-//! Shapes on a page: where points go (ISO 32000-1, 8.3), outlines of lines and curves, and the outline of a line drawn along
+//! Shapes on a page, of PDF files and of office documents: where points go (ISO 32000-1, 8.3), outlines of lines and curves, and the outline of a line drawn along
 //! them with a pen, its ends, corners and dashes (8.4.3).
 use alloc::vec::Vec;
-use mind::opentype::Pen;
-use mind::raster::{Raster, Scale};
-use mind::voice::math::sqrt;
+use crate::opentype::Pen;
+use crate::raster::{Raster, Scale};
+use crate::voice::math::{cos, sin, sqrt};
 
 /// Parts of a pixel in which points are given to the raster.
 const PARTS: f64 = 256.0;
@@ -68,6 +68,24 @@ impl Path {
     }
     pub fn line_to(&mut self, x: f64, y: f64) { if self.steps.is_empty() { return self.move_to(x, y); } self.steps.push(Step::Line(x, y)); self.at = (x, y); }
     pub fn curve_to(&mut self, p: [f64; 6]) { if self.steps.is_empty() { self.move_to(p[0], p[1]); } self.steps.push(Step::Curve(p)); self.at = (p[4], p[5]); }
+    /// A part of an ellipse that goes on from where the path is: `from` is where on it that point lies, and `by` how far it goes, as angles
+    /// of the circle that it is once its sides are made the same; a quarter becomes one curve.
+    pub fn arc(&mut self, [across, down]: [f64; 2], from: f64, by: f64) {
+        if self.steps.is_empty() { return; }
+        let by = by.clamp(-2.0 * core::f64::consts::PI, 2.0 * core::f64::consts::PI);
+        let middle = (self.at.0 - across * cos(from), self.at.1 - down * sin(from));
+        let count = (ceil(by.abs() / core::f64::consts::FRAC_PI_2 - 1e-6) as usize).max(1);
+        let step = by / count as f64;
+        // How long the handles are for so much of a circle.
+        let far = 4.0 / 3.0 * sin(step / 4.0) / cos(step / 4.0);
+        for nth in 0..count {
+            let (a, b) = (from + step * nth as f64, from + step * (nth + 1) as f64);
+            let ((sin_a, cos_a), (sin_b, cos_b)) = ((sin(a), cos(a)), (sin(b), cos(b)));
+            let at = |x: f64, y: f64| (middle.0 + across * x, middle.1 + down * y);
+            let (p, q, end) = (at(cos_a - far * sin_a, sin_a + far * cos_a), at(cos_b + far * sin_b, sin_b - far * cos_b), at(cos_b, sin_b));
+            self.curve_to([p.0, p.1, q.0, q.1, end.0, end.1]);
+        }
+    }
     pub fn close(&mut self) { if !self.steps.is_empty() { self.steps.push(Step::Close); self.at = self.first; } }
     pub fn rectangle(&mut self, x: f64, y: f64, wide: f64, high: f64) { self.move_to(x, y); self.line_to(x + wide, y); self.line_to(x + wide, y + high); self.line_to(x, y + high); self.close(); }
 
@@ -112,8 +130,8 @@ impl Path {
         raster.close();
     }
 
-    // Its lines as points one after another, and whether each is closed. `fine`: how far a curve may be from its pieces.
-    fn lines(&self, fine: f64) -> Vec<(Vec<(f64, f64)>, bool)> {
+    /// Its lines as points one after another, and whether each is closed. `fine`: how far a curve may be from its pieces.
+    pub fn lines(&self, fine: f64) -> Vec<(Vec<(f64, f64)>, bool)> {
         let mut all: Vec<(Vec<(f64, f64)>, bool)> = Vec::new();
         for step in &self.steps {
             match *step {

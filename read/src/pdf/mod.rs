@@ -18,7 +18,6 @@ pub mod names;
 pub mod pages;
 pub mod picture;
 pub mod shade;
-pub mod shape;
 pub mod text;
 pub mod type1;
 pub mod value;

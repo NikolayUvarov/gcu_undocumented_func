@@ -274,7 +274,7 @@ struct Folder<'a> {
 
 impl Folder<'_> {
     fn name(&mut self) -> String { loop { self.last += 1; let name = format!("ct{}", self.last); if !self.old.contains(name.as_str()) { return name; } } }
-    fn mark(&mut self, what: &str, name: &str) -> Id { self.document.thing(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: format!("<text:{what} text:change-id=\"{}\"/>", escaped(name)), stands: Stands::Mark })) }
+    fn mark(&mut self, what: &str, name: &str) -> Id { self.document.thing(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: format!("<text:{what} text:change-id=\"{}\"/>", escaped(name)), stands: Stands::Mark, drawn: None })) }
     /// The marks where words of somebody end and those of another one begin.
     fn turn(&mut self, came: Option<&Hand>, way: Way) -> Vec<Id> {
         let mut marks = Vec::new();

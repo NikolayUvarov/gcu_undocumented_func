@@ -56,6 +56,8 @@ mod md5;
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
 #[path = "../libmind/src/package.rs"]
 mod package;
 #[path = "../libmind/src/picture.rs"]
@@ -138,6 +140,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -761,6 +765,64 @@ fn pictures_are_drawn_as_they_are_posed() {
         let beside = (0..across * down).filter(|at| layer.pixels[*at as usize] & 0xFF_FFFF != 0xFF_FFFF).map(|at| ((at % across) as f32, (at / across) as f32)).find(|(a, b)| *a < x - 1.5 || *b < y - 1.5 || *a > x + w + 1.5 || *b > y + h + 1.5);
         assert_eq!(beside, None, "{says}: {w} by {h}");
     }
+}
+
+/// What a file has drawn is on the page as the file has it: its colours, how much of what is behind it is seen, its lines and their dashes;
+/// who has the page read aloud hears of it (000-APP-0406).
+#[test]
+fn figures_are_drawn_as_they_are() {
+    use figure::{Figure, Line, Part, Step, Tint, POINT};
+    const RED: [u8; 3] = [0xE0, 0x10, 0x10];
+    const BLUE: [u8; 3] = [0x10, 0x10, 0xE0];
+    let through = |points: &[(i32, i32)], closed: bool| -> Vec<Step> { points.iter().enumerate().map(|(nth, &(x, y))| { let at = [x * POINT, y * POINT]; if nth == 0 { Step::Move(at) } else { Step::Line(at) } }).chain(closed.then_some(Step::Close)).collect() };
+    let square = |x: i32| through(&[(x, 0), (x + 40, 0), (x + 40, 40), (x, 40)], true);
+    let line = Line { tint: Tint::whole(BLUE), thick: 4 * POINT, dash: 0, round: false, sharp: true };
+    // Two squares of 40 points over each other by a half, the second of which lets half through, and a line of dashes under them.
+    let parts = vec![Part { steps: square(0), ground: Some(Tint::whole(RED)), line: None }, Part { steps: square(20), ground: Some(Tint { ink: BLUE, there: 128 }), line: None }, Part { steps: through(&[(0, 60), (100, 60)], false), ground: None, line: Some(Line { dash: 2, ..line }) }, Part { steps: through(&[(70, 5), (95, 5), (95, 35), (70, 35)], true), ground: Some(Tint::whole(RED)), line: Some(line) }];
+    let own = Figure { wide: 100 * POINT, high: 64 * POINT, site: None, parts, whole: true };
+    let begun = |figure: Figure| {
+        let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
+        let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
+        document.paragraphs[0].rich = Rich::default();
+        document.paragraphs[0].rich.push(&OBJECT.to_string(), Look { object, ..Look::default() });
+        document
+    };
+    // As large as it is, and one wider than the text, which is made smaller.
+    let far = Figure { wide: 1000 * POINT, high: 640 * POINT, parts: own.parts.iter().cloned().map(|part| Part { steps: part.steps.iter().map(|step| match *step { Step::Move(p) => Step::Move(p.map(|n| n * 10)), Step::Line(p) => Step::Line(p.map(|n| n * 10)), step => step }).collect(), line: part.line.map(|line| Line { thick: line.thick * 10, ..line }), ..part }).collect(), ..own.clone() };
+    for (figure, scale) in [(own.clone(), 1.0), (far, 165.0 / 25.4 * 72.0 / 100.0)] {
+        let (out, pages, left) = made(&begun(figure), &|_, _| None);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        assert_eq!(told.elements(), "Document\n P {shapes}\n");
+        let page = told.book.pages[0].clone();
+        let (wide, high) = page.size();
+        let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+        let (layer, lacking) = pdf::draw::page(&told.book.file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+        assert!(lacking.is_empty(), "{lacking:?}");
+        // It begins where the text does, at 25 and 20 mm.
+        let dot = |x: f64, y: f64| format!("{:06x}", layer.pixels[((20.0 / 25.4 * 72.0 + y * scale) * 2.0) as usize * across as usize + ((25.0 / 25.4 * 72.0 + x * scale) * 2.0) as usize] & 0xFF_FFFF);
+        for (x, y, is) in [(10.0, 20.0, "e01010"), (-2.0, 20.0, "ffffff"), (10.0, 42.0, "ffffff"), (65.0, 20.0, "ffffff"), (80.0, 20.0, "e01010"), (71.5, 20.0, "1010e0"), (68.5, 20.0, "1010e0"), (67.0, 20.0, "ffffff"), (69.0, 4.0, "1010e0")] { assert_eq!(dot(x, y), is, "{x} {y}"); }
+        // Half of blue over white, and over red.
+        let near = |x: f64, is: [u8; 3]| { let got = u32::from_str_radix(&dot(x, 20.0), 16).unwrap().to_be_bytes(); assert!(got[1..].iter().zip(is).all(|(a, b)| a.abs_diff(b) < 4), "{got:?} {is:?}"); };
+        near(50.0, [0x87, 0x87, 0xEF]);
+        near(30.0, [0x78, 0x10, 0x78]);
+        // Dashes of 16 and gaps of 12.
+        assert_eq!([4.0, 14.0, 20.0, 26.0, 30.0, 42.0, 46.0].map(|x| dot(x, 60.0) == "1010e0"), [true, true, false, false, true, true, false]);
+        assert_eq!([57.0, 59.0, 61.0, 63.0].map(|y| dot(5.0, y) == "1010e0"), [false, true, true, false]);
+    }
+    // One that stands behind the words is drawn before them, and what is not whole is told.
+    let mut document = begun(Figure { site: Some(site::Site { across: site::Across::At(200), down: site::Down::Lower(50), wrap: site::Wrap::Behind }), whole: false, ..own });
+    document.paragraphs[0].rich.push("words", Look::default());
+    let (out, _, left) = made(&document, &|_, _| None);
+    assert_eq!(left, [("shapes".to_string(), 1)]);
+    let mut told = Told::new(out);
+    assert_eq!(told.elements(), "Document\n P {shapes}words\n");
+    let page = told.book.pages[0].clone();
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    assert!(drawn.find("f*").unwrap() < drawn.find("BT").unwrap() && drawn.contains("/T128 gs\n") && drawn.contains("[16 12] 0 d\n"), "{drawn}");
+    // 45 mm from the sheet's edge.
+    let at: Vec<f64> = drawn.lines().find(|line| line.ends_with(" cm") && line.starts_with("q 1 0 0 1 ")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
+    assert!((at[4] - 45.0 / 25.4 * 72.0).abs() < 0.2, "{at:?}");
 }
 
 /// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph

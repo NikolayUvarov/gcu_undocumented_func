@@ -14409,6 +14409,125 @@ def write_pose_check(args):
     print("PASS: a picture in write is stretched by the middle of its side with the mouse, and made higher, cut, mirrored and turned by the menu; .docx and .odt files keep it at the same dots, a web page and a PDF file show it so", flush=True)
 
 
+def write_figures_check(args):
+    """000-APP-0406: what a `.docx` file has drawn is on the pages of `write`: a group of shapes at its place, one of which lets half
+    of what is behind it through, a turned triangle in the line of words, and a line across half of the text. A press takes one where
+    something of it is, and asks nothing; a key takes it out. The file has it as it was after the words were changed, and a PDF file
+    draws it."""
+    if not raw_tools():
+        print("SKIP: write's check of drawn shapes needs mkfs.fat and mtools", flush=True)
+        return
+    names = " ".join(f'xmlns:{name}="{of}"' for name, of in (
+        ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"), ("wp", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"),
+        ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"), ("wps", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"),
+        ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"), ("v", "urn:schemas-microsoft-com:vml"), ("o", "urn:schemas-microsoft-com:office:office")))
+    # In points: the group is 120 by 60, 60 to the right of the text and 45 under its paragraph.
+    emu = lambda points: points * 12700
+    fill = lambda ink, more="": f'<a:solidFill><a:srgbClr val="{ink}">{more}</a:srgbClr></a:solidFill>'
+    def shape(x, y, wide, high, form, look):
+        return f'<wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(wide)}" cy="{emu(high)}"/></a:xfrm><a:prstGeom prst="{form}"><a:avLst/></a:prstGeom>{look}</wps:spPr><wps:bodyPr/></wps:wsp>'
+    bare = "<a:ln><a:noFill/></a:ln>"
+    group = (f'<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="column"><wp:posOffset>{emu(60)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{emu(45)}</wp:posOffset></wp:positionV><wp:extent cx="{emu(120)}" cy="{emu(60)}"/><wp:wrapNone/><wp:docPr id="1" name="Group"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{emu(120)}" cy="{emu(60)}"/><a:chOff x="0" y="0"/><a:chExt cx="{emu(120)}" cy="{emu(60)}"/></a:xfrm></wpg:grpSpPr>'
+        + shape(0, 0, 60, 60, "rect", fill("E01010") + bare) + shape(30, 15, 60, 30, "rect", fill("1010E0", '<a:alpha val="50000"/>') + bare)
+        + shape(90, 30, 30, 0, "line", f'<a:ln w="38100">{fill("10B010")}<a:tailEnd type="triangle"/></a:ln>') + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    turned = '<w:pict><v:shapetype id="_x0000_t5" coordsize="21600,21600" o:spt="5" adj="10800" path="m@0,l,21600r21600,xe"><v:formulas><v:f eqn="val #0"/></v:formulas></v:shapetype><v:shape id="s" type="#_x0000_t5" style="width:60pt;height:30pt;rotation:90" fillcolor="#e0d010" stroked="f"/></w:pict>'
+    across = '<w:pict><v:rect id="_x0000_i1025" style="width:0;height:3pt" o:hrpct="500" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="#804020" stroked="f"/></w:pict>'
+    words = " ".join(["Some words of a paragraph with what is drawn over it."] * 14)
+    text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}</w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p>{text("The end.")}</w:p>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", document)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-figures-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown():
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(250, 60, 780, 500)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        red, green, yellow, brown = (0xE0, 0x10, 0x10), (0x10, 0xB0, 0x10), (0xE0, 0xD0, 0x10), (0x80, 0x40, 0x20)
+        def of(found, colour):
+            return next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, colour))), None)
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/4 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            first = shown()
+            vm.keep("write-figures", vm.screenshot())
+            # At 96 dots an inch: the group's red square of 80 dots, half of it under one that half is seen through.
+            square = of(first, red)
+            assert near(square, (square or (0,))[0:1] + (square or (0, 0))[1:2] + (80, 80)) and near(square[4:], (80 * 80 - 40 * 40,), 500), f"the red square: {first}"
+            x, y = square[:2]
+            both, alone = of(first, (0x78, 0x10, 0x78)), of(first, (0x87, 0x87, 0xEF))
+            assert near(both, (x + 40, y + 20, 40, 40), 2) and near(alone, (x + 80, y + 20, 40, 40), 2), f"half of what is behind is seen: {both}, {alone}; the square is at {square}"
+            arrow = of(first, green)
+            assert near(arrow, (x + 120, y + 40 - 6, 40, 12), 2), f"the arrow: {arrow}; the square is at {square}"
+            # Turned by a quarter its point is at the right; the text begins 80 dots before the square, and is 624 wide.
+            triangle = of(first, yellow)
+            assert near(triangle[2:], (40, 80, 40 * 80 / 2), 60) and near(triangle[2:4], (40, 80), 2), f"the triangle: {triangle}"
+            line = of(first, brown)
+            wide = (11906 - 1134 - 1417) / 1440 * 96
+            assert near(line, (x - 80 + wide / 4, line[1], wide / 2, 4), 2), f"the line across: {line}; the text begins at {x - 80}"
+            # A press between them is on the words, one on the square takes the group; a second one asks nothing, and no handle is there.
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            between = press(x + 100, y + 8, "PARAGRAPH=1/4 ")
+            assert "SELECTED=" not in between, between
+            press(x + 10, y + 10, "LOOK=shapes SELECTED=1:0-1:3 ")
+            since = len(vm.log)
+            for _ in range(2):
+                vm.tablet_click()
+                time.sleep(.4)
+            assert "DIALOG=" not in vm.log[since:], vm.log[since:]
+            keys(b"\x1b[3~", "UNDO=1/0")
+            gone = shown()
+            assert of(gone, red) is None and of(gone, yellow), f"the group is taken out: {gone}"
+            keys(b"\x15", "UNDO=0/1")
+            back = of(shown(), red)
+            assert near(back, square[:4]), f"it is back where it was: {back}, {square}"
+            # Typed at the end of the document; the file and a PDF of it.
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=4/4 AT=14/14 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            done()
+            keys(b"write data/b.docx\n", "PARAGRAPH=1/4 ", timeout=40)
+            again = shown()
+            assert all(near(of(again, colour), of(first, colour)) for colour in (red, green, yellow, brown)), f"in the file that was saved: {again}; it was {first}"
+            done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-figures.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
+        assert group in saved and turned in saved and across in saved and "The end. More." in saved, saved
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        for wanted in (b".878 .063 .063 rg", b"/T128 gs", b".063 .69 .063 RG"):
+            assert wanted in pages, (wanted, pages[:3000])
+    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them", flush=True)
+
+
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
     saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
@@ -41565,6 +41684,7 @@ def main():
             write_aside_check(args)
             write_site_check(args)
             write_pose_check(args)
+            write_figures_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)
