@@ -11,6 +11,7 @@ pub mod sdio;
 pub mod bus;
 pub mod data;
 pub mod fw;
+pub mod line;
 pub mod msg;
 pub mod radio;
 pub mod scan;

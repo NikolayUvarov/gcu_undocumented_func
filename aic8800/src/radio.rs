@@ -419,6 +419,9 @@ impl<S: Sdio> Radio<S> {
         Ok(self.info())
     }
 
+    /// The chip's interrupt let through to the CPU's line, or kept back.
+    pub fn listen(&mut self, on: bool) { self.ctl.sdio.card_interrupt(on) }
+
     /// One read of the chip, what it brought handled, and the deadlines: whether anything was read.
     pub fn pump(&mut self) -> Result<bool, Refusal> {
         let st = &mut self.st;

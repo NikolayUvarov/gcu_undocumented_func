@@ -8,10 +8,10 @@
 // networks are said, sending no frame (every channel listen-only). SLOT_DEV0: SDC1's page; SLOT_VFS: a read-only scope of
 // data/firmware/aic8800d80 (205-KRN-0388). Arguments from init: the compatible string, `hz=` the card clock at
 // divider 0, `rails=pmic` (it reads BLDO5 and CLDO1 itself through SLOT_DEV1, a client of sunxi_i2c#1, before any
-// command: 205-KRN-0389), `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_SERVICE, SLOT_VFS};
+// command: 205-KRN-0389), `pins=sdc1`, `wlan=ready`, `reset=own`. SDC1's line (SPI 162) in SLOT_IRQ for the chip's own interrupt; commands are polled (205-DRV-0192).
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_IRQ, CAP_KIND_MMIO, SLOT_DEV0, SLOT_IRQ, SLOT_SERVICE, SLOT_VFS};
 use mind::ipc::Endpoint;
-use mind::dev::{cap_info, Mmio};
+use mind::dev::{cap_info, Irq, Mmio};
 use mind::mem::Pages;
 
 #[allow(dead_code)]
@@ -33,6 +33,7 @@ mod discover;
 mod fw;
 #[allow(dead_code)]
 mod identify;
+mod line;
 #[allow(dead_code)]
 mod msg;
 #[allow(dead_code)]
@@ -397,7 +398,13 @@ fn run(args: &str) {
         let n = fw::CHANNELS_2G4.len();
         channels[..n].copy_from_slice(&fw::CHANNELS_2G4);
         let m = if radio.five_ghz { channels[n..].copy_from_slice(&fw::CHANNELS_5G); channels.len() } else { n };
-        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say));
+        // The chip's interrupt ends the same wait as a request (205-DRV-0192); without the line the chip is asked every 10 ms.
+        let irq = (cap_info(SLOT_IRQ).0 == CAP_KIND_IRQ).then_some(Irq(SLOT_IRQ)).filter(|line| match line.bind(Endpoint::SERVICE) {
+            Ok(()) => true,
+            Err(e) => { say(format_args!("THE CHIP'S LINE NOT BOUND ({:?})", e)); false }
+        });
+        say(format_args!("THE CHIP IS READ {}", if irq.is_some() { "WHEN ITS INTERRUPT COMES" } else { "EVERY 10 MS: NO LINE" }));
+        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say), irq);
     }
     for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
         if band == "5 GHZ" && !radio.five_ghz { continue; }
