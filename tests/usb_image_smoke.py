@@ -672,15 +672,11 @@ def run(args, booted):
         entries, signature = partitions(booted)
         _, _, store_first, store_count = entries[2]
         ready = vm.service_logs("blockstore", "[BLOCKSTORE] READY")
-        init = vm.service_logs("init", "[INIT] THE BLOCK STORE'S PARTITION")
-        require(init, "[INIT] usb_storage: MBR, 3 PARTITIONS")
-        require(init, f"[INIT] usb_storage PARTITION 3: TYPE 7F, {store_count} SECTORS FROM {store_first}, PARTUUID {signature:08x}-03")
-        require(init, f"[INIT] THE BLOCK STORE'S PARTITION: usb_storage PARTITION 3 (ITS TYPE AND SUPERBLOCK), {store_count} SECTORS FROM {store_first}, WINDOW 1")
         require(usb + vm.service_logs("usb_storage"), f"[BLOCK] WINDOW 1 SET: {store_count} SECTORS FROM {store_first}")
         # 307-KRN-0229: vfs_server holds the boot and log partitions as windows 2 and 3 of the same driver, its slots 16 and
         # 17, written through (badges 5 and 7), and no client of the whole disk.
-        for (number, _, first, count), window in zip(entries[:2], (2, 3)):
-            require(init, f"[INIT] usb_storage PARTITION {number}: WINDOW {window} FOR VFS_SERVER, {count} SECTORS FROM {first}")
+        windows = [(number, window, first, count) for (number, _, first, count), window in zip(entries[:2], (2, 3))]
+        for number, window, first, count in windows:
             require(usb + vm.service_logs("usb_storage"), f"[BLOCK] WINDOW {window} SET: {count} SECTORS FROM {first}")
         real = vm.services()
         held = lambda name: re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", vm.command(f"stat caps {real[name]}", raw=True), re.M)
@@ -693,6 +689,14 @@ def run(args, booted):
         files_check(vm, 5)
         vm.command("kill 5")
         assert "FAULT PID=" not in vm.command("faults")
+        # init's lines from the system log: `logs` keeps the last 4096 bytes, and each service not started adds a line to them
+        # (100006-KRN-0417). dmesg is a program, so not before the PIDs above were checked.
+        init = vm.command("dmesg -s init", raw=True)
+        require(init, "[INIT] usb_storage: MBR, 3 PARTITIONS")
+        require(init, f"[INIT] usb_storage PARTITION 3: TYPE 7F, {store_count} SECTORS FROM {store_first}, PARTUUID {signature:08x}-03")
+        require(init, f"[INIT] THE BLOCK STORE'S PARTITION: usb_storage PARTITION 3 (ITS TYPE AND SUPERBLOCK), {store_count} SECTORS FROM {store_first}, WINDOW 1")
+        for number, window, first, count in windows:
+            require(init, f"[INIT] usb_storage PARTITION {number}: WINDOW {window} FOR VFS_SERVER, {count} SECTORS FROM {first}")
         # The log partition (211-PRT-0006, 211-KRN-0019): mounted as log:, this boot's system log saved there.
         vfs = vm.command("dmesg -s vfs_server", raw=True)  # its buffered output was read above
         require(vfs, "[VFS] MOUNTED FAT16 AT LBA ")
