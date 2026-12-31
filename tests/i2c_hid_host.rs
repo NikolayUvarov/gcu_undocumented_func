@@ -409,13 +409,14 @@ fn descriptor_bytes(words: [u16; 13]) -> [u8; 30] {
 #[test]
 fn the_hid_descriptor_is_read_and_checked() {
     let d = proto::descriptor(&descriptor_bytes([30, 0x0100, 600, 2, 3, 64, 4, 0, 5, 6, 0x27C6, 0x0111, 0x0100])).expect("valid");
+    assert_eq!(proto::descriptor(&descriptor_bytes([30, 0x0100, 600, 2, 3, 64, 4, 0, 5, 6, 0x04F3, 0x0111, 0x0100])), Err(proto::DescriptorFault::Vendor(0x04F3)));
     assert_eq!((d.report_length, d.report_register, d.input_register, d.max_input, d.command_register, d.data_register, d.vendor, d.product), (600, 2, 3, 64, 5, 6, 0x27C6, 0x0111));
     assert_eq!(proto::descriptor(&descriptor_bytes([0xFFFF; 13])), Err(proto::DescriptorFault::Length(0xFFFF)));
     assert_eq!(proto::descriptor(&descriptor_bytes([30, 0x0101, 600, 2, 3, 64, 4, 0, 5, 6, 0, 0, 0])), Err(proto::DescriptorFault::Version(0x0101)));
     assert_eq!(proto::descriptor(&descriptor_bytes([30, 0x0100, 600, 2, 3, 2, 4, 0, 5, 6, 0, 0, 0])), Err(proto::DescriptorFault::Lengths(600, 2)));
 }
 
-fn spec_descriptor() -> Descriptor { proto::descriptor(&descriptor_bytes([30, 0x0100, 600, 2, 3, 64, 4, 0, 0x0005, 0x0006, 0, 0, 0])).unwrap() }
+fn spec_descriptor() -> Descriptor { proto::descriptor(&descriptor_bytes([30, 0x0100, 600, 2, 3, 64, 4, 0, 0x0005, 0x0006, 0x27C6, 0, 0])).unwrap() }
 
 #[test]
 fn commands_as_they_go_on_the_bus() {

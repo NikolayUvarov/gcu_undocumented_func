@@ -1,6 +1,6 @@
 # 100006-KRN-0417 — `i2c_hid` in init: UN-F9B's touch screen, found in the ACPI tables
 
-**Type:** `init`, `common/` · **Owner:** `KRN`; DRV may make it on its own branch under this number (delegated 2026-12-17) · **Priority:** P2 · **Status:** in progress (2026-12-17: made by DRV on `claude/100006-KRN-0417-i2c-hid-in-init`; host and QEMU tests pass; not yet run against UN-F9B's own tables) · **Blocked by:** — (the machine's ACPI facts, DRV's second message) · **Roadmap:** H / [100006](100006-un-f9b-intel-n95-touch-pc.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/` · **Owner:** `KRN`; DRV may make it on its own branch under this number (delegated 2026-12-17) · **Priority:** P2 · **Status:** in progress (2026-12-31: made by DRV, accepted by KRN; not yet run against UN-F9B's own tables) · **Blocked by:** — (the machine's ACPI facts, DRV's second message) · **Roadmap:** H / [100006](100006-un-f9b-intel-n95-touch-pc.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -47,7 +47,17 @@ Branch `claude/100006-KRN-0417-i2c-hid-in-init`, built on `claude/100006-DRV-015
   - The QEMU x86 `normal` suite passes: not started, with its reason.
   - The new `i2chid` suite passes. Its SSDT is built in the test, and `iasl` 20230628 disassembles it as an `I2cSerialBusV2 (0x0014, …, 0x00061A80, …, "\\_SB.I2C0")`. It puts GDIX1002 on 00:00.0, QEMU's host bridge 8086:1237, which is logged and not started. The suite is in `ci_local.sh`'s x86 boot group.
   - aarch64's QEMU suites were not run here; `init` and `i2c_hid` were only compiled for `aarch64-unknown-none-softfloat`.
-- **Left:** run against UN-F9B's own tables (they are on its MIND disk's log volume; its Windows agent has been offline since 05:01 UTC), and KRN's review.
+- **Left:** run against UN-F9B's own tables (they are on its MIND disk's log volume; its Windows agent has been offline since 05:01 UTC).
+
+### KRN's review (2026-12-17) and what followed
+
+KRN read e197e03d66 and accepted it: the handoff, the scan in `libmind`, the grants for `8086:54E8` to `54EB` alone, constants only as arguments, the tests. It asked for the aarch64 groups and the USB images before the landing request, as the image list changes there too, and made three remarks:
+
+- **A.** The scan matches the ID anywhere in the device's body, so the driver is the check that remains. Done (2026-12-31): `i2c_hid` sends nothing but the read of the HID descriptor, at Goodix's two addresses or the one in the tables, until a descriptor with Goodix's vendor ID (0x27C6) came. Before, it took any maker's.
+- **B.** A resource source of `NULL`, which Intel's templates fill at run time, counts as no controller. Done (2026-12-31).
+- **C.** No QEMU test reaches the grant, as QEMU has no such function. The run on UN-F9B stays an open criterion, and `docs/profile` claims no touch screen until then.
+
+With `main` of 2026-12-31: handoff 63 (57 on `main`; 61 and 62 are written by bench branches of the POCO C40), after `aic8800` and last before the shell, 72 images, `BootInfo` 1704 bytes.
 
 ## Related
 

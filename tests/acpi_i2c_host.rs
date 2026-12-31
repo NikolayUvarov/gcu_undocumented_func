@@ -98,7 +98,7 @@ fn values_the_firmware_fills_at_run_time_are_none() {
 fn no_crs_or_no_controller_finds_nothing() {
     let no_crs = scope("\\_SB.PC00.I2C0", &device("TPL1", &cat(&[&name("_HID", &string("GDIX1002")), &dsm(&[0x01])])));
     assert_eq!(acpi_i2c::device(&no_crs, b"GDIX1002"), None);
-    for source in ["", "\\", "\\_SB.PC00.i2c0", "\\_SB.PC00.I2C0\u{7f}"] {
+    for source in ["", "\\", "\\_SB.PC00.i2c0", "\\_SB.PC00.I2C0\u{7f}", "NULL"] {
         let aml = touch(&name("_HID", &string("GDIX1002")), &i2c(0x14, 400_000, source), &dsm(&[0x01]));
         assert_eq!(acpi_i2c::device(&aml, b"GDIX1002"), None, "source {source:?}");
     }

@@ -35,7 +35,12 @@ pub enum DescriptorFault {
     Version(u16),
     /// The report descriptor's or an input report's length is under what any could be (report 1, input 3).
     Lengths(u16, u16),
+    /// Another maker's device than Goodix: nothing more is sent to it.
+    Vendor(u16),
 }
+
+/// Goodix's USB vendor ID, which its HID descriptor carries.
+pub const GOODIX: u16 = 0x27C6;
 
 /// The descriptor's 30 bytes read and checked.
 pub fn descriptor(b: &[u8; DESCRIPTOR_BYTES]) -> Result<Descriptor, DescriptorFault> {
@@ -45,6 +50,7 @@ pub fn descriptor(b: &[u8; DESCRIPTOR_BYTES]) -> Result<Descriptor, DescriptorFa
     if d.length as usize != DESCRIPTOR_BYTES { return Err(DescriptorFault::Length(d.length)); }
     if d.version != VERSION { return Err(DescriptorFault::Version(d.version)); }
     if d.report_length < 1 || d.max_input < 3 { return Err(DescriptorFault::Lengths(d.report_length, d.max_input)); }
+    if d.vendor != GOODIX { return Err(DescriptorFault::Vendor(d.vendor)); }
     Ok(d)
 }
 

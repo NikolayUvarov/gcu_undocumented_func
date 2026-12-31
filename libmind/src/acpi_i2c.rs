@@ -111,6 +111,8 @@ fn i2c_serial_bus(body: &[u8]) -> Option<(u32, u16, [u8; 4])> {
         if source.len() < 4 || !source.iter().all(|&b| b == b'\\' || b == b'.' || b == b'^' || b == b'_' || b.is_ascii_uppercase() || b.is_ascii_digit()) { return None; }
         let last: [u8; 4] = source[source.len() - 4..].try_into().ok()?;
         name_seg(&last, 0)?;
+        // Intel's templates name "NULL" for a method to fill at run time: no controller.
+        if &last == b"NULL" { return None; }
         Some((speed, address, last))
     })
 }

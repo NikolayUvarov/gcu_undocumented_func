@@ -58,7 +58,7 @@ fn hex_lines(what: &str, bytes: &[u8]) {
     }
 }
 
-// The device at the first address that answers with a HID descriptor.
+// The device at the first address that answers with Goodix's HID descriptor; until then nothing but the read of it is sent.
 fn find(bus: &mut Bus, addresses: &[u8], register: u16) -> Option<Descriptor> {
     for &address in addresses {
         bus.address = address;
@@ -77,7 +77,7 @@ fn find(bus: &mut Bus, addresses: &[u8], register: u16) -> Option<Descriptor> {
                     TAG, address, register, d.vendor, d.product, d.revision, d.report_length, d.report_register, d.input_register, d.max_input, d.output_register, d.max_output, d.command_register, d.data_register);
                 return Some(d);
             }
-            Err(e) => { mind::println!("{} {:#04x} ANSWERS, BUT NOT WITH A HID DESCRIPTOR ({:?}): {:02x?}", TAG, address, e, raw); }
+            Err(e) => { mind::println!("{} {:#04x} ANSWERS, BUT NOT WITH GOODIX'S HID DESCRIPTOR ({:?}): {:02x?}", TAG, address, e, raw); }
         }
     }
     None
