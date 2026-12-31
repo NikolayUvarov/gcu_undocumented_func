@@ -19310,6 +19310,11 @@ def update_store_suite(args):
         vm.send_bytes(b"y")
         vm.expect("MIND> ", timeout=600)
         require(vm.command("dmesg -s updater", raw=True), changes + "NOT APPLIED AT FIRST")
+        # Its own check, every 30 s, fails meanwhile for want of a network: `update` still says why.
+        deadline = time.monotonic() + 120
+        while "[UPDATER] CHECK: REFUSED: Network" not in vm.command("dmesg -s updater", raw=True).split(changes + "NOT APPLIED AT FIRST")[-1]:
+            assert time.monotonic() < deadline, vm.log[-3000:]
+            time.sleep(2)
         require(" ".join(vm.command("update", raw=True).split()), "again within 10 min applies it all the same")
         vm.collect(); vm.output = ""
         since = len(vm.log)

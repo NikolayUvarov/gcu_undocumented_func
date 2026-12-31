@@ -355,8 +355,9 @@ struct Updater {
     /// The refused version a check by itself last left alone, said once (801-UPD-0055).
     refused_said: u64,
     /// The last apply a person asked for and got refused, since the release reads another store layout: its version and
-    /// when (310-UPD-0066).
+    /// when (310-UPD-0066), and what `update` says about it while a second request counts.
     layout_asked: Option<(u64, usize)>,
+    layout_why: String,
     /// When a block store that did not answer is asked again, and whether the log said that it did not (801-UPD-0065).
     store_at: Option<usize>,
     store_said: bool,
@@ -1025,7 +1026,7 @@ impl Updater {
         })();
         result.or_else(|error| {
             let failed = self.fail("apply", error);
-            if let Some(why) = layout { self.failure = why; }
+            if let Some(why) = layout { (self.failure, self.layout_why) = (why.clone(), why); }
             failed
         })
     }
@@ -1510,6 +1511,12 @@ impl Updater {
         true
     }
 
+    /// Why a person's request was refused stays what `update` says while a second one counts, whatever a check by itself
+    /// found meanwhile: without a network each ends in a failure of its own, twice a minute (310-UPD-0066).
+    fn still_asked(&mut self) {
+        if self.layout_asked.is_some_and(|(v, at)| plan::may_ask_again(at, mind::time::uptime_ms()) && v == self.staged) { self.failure = self.layout_why.clone(); }
+    }
+
     // What update.txt asks it to do by itself; whether to try again soon, since the source did not answer. The cable's
     // directory, if update.txt names it, is taken by `cable` instead, whatever `automatic` says.
     fn automatic(&mut self) -> bool {
@@ -1564,7 +1571,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, store_at: None, store_said: false };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, layout_why: String::new(), store_at: None, store_said: false };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.
@@ -1657,12 +1664,14 @@ fn main(info: &'static BootInfo) {
         // Nothing automatic while the trial waits: the other slot is its fallback until then.
         if !waiting && next_automatic.is_some_and(|at| now >= at) {
             let again = updater.automatic().then_some(RETRY_MS);
+            updater.still_asked();
             let every = (updater.config.every_ms > 0).then_some(updater.config.every_ms);
             next_automatic = [again, every].into_iter().flatten().min().map(|ms| mind::time::uptime_ms() + ms);
         }
         // The cable's directory (801-UPD-0039), never while the trial waits.
         if !waiting && next_cable.is_some_and(|at| now >= at) {
             updater.cable();
+            updater.still_asked();
             next_cable = Some(mind::time::uptime_ms() + CABLE_MS);
         }
         // A store that did not answer (801-UPD-0065), or that left a call of the last request or check unanswered.

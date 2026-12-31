@@ -156,6 +156,9 @@ pub fn manifest_store(text: &[u8]) -> Option<u16> {
 /// How long after a refusal a person's second request applies a release that reads another store layout.
 pub const ASK_AGAIN_MS: usize = 600_000;
 
+/// Whether a person's request refused at `at` still makes the next one count.
+pub fn may_ask_again(at: usize, now: usize) -> bool { now.saturating_sub(at) <= ASK_AGAIN_MS }
+
 /// Who asks for a release to be applied: the updater by itself, the cable or the Effector (nobody is there to write the
 /// store again), or a person at the shell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,7 +173,7 @@ pub fn same_layout(running: Option<u16>, staged: Option<u16>) -> bool { running.
 /// refused, its version and time.
 pub fn layout_allows(running: Option<u16>, staged: Option<u16>, asker: Asker, asked: Option<(u64, usize)>, version: u64, now: usize) -> bool {
     same_layout(running, staged)
-        || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && now.saturating_sub(at) <= ASK_AGAIN_MS)
+        || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && may_ask_again(at, now))
 }
 
 /// The least a connection has to bring in each PACE_MS, or it counts as cut (351-UPD-0071): a server that sends a byte now
