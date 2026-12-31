@@ -564,7 +564,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("pair") => {
             let mut hub = Hub::open()?;
             let v = hub.expect(Method::Post, "/hub/v1/devices/pair", b"", &[201])?;
-            mind::println!("pairing code {}: another device registers with --pair, or a browser signs in at /hub/ (10 minutes, once)", s(&v, "code"));
+            mind::println!("pairing code {}: another device registers with --pair, or a browser signs in at /hub/ (30 minutes, once)", s(&v, "code"));
             Ok(())
         }
         Some("revoke") => {
