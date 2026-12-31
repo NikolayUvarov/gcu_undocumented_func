@@ -2879,7 +2879,10 @@ impl Init {
             mind::println!("[INIT] {} NOT STARTED: NO MODE IS ON", unit_name(index));
             return Err(Error::Rights);
         }
-        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 { self.quiesce(index)?; } }
+        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 {
+            // Not `quiesce`'s own ERR_BUSY, which here says that the service runs (000-KRN-0482).
+            self.quiesce(index).map_err(|_| Error::Other(ERR_IO))?;
+        } }
         self.start(index)
     }
 
