@@ -36,7 +36,7 @@ kernel_log() { [[ -n $(journalctl -k -n 1 -q --no-pager 2>/dev/null) ]]; }
 
 if [[ $mode == load && ${MIND_DIAG_INSIDE:-} != 1 ]]; then
     command -v stress-ng >/dev/null || { echo "No stress-ng here: the administrator runs gater_addon.sh first" >&2; exit 2; }
-    if pgrep -u gater -f 'qemu-system|rustc|ci_local' >/dev/null; then echo "gater's builds or tests run here now: load it when they have ended" >&2; exit 3; fi
+    if pgrep -u gater 'qemu-system|rustc|cargo' >/dev/null; then echo "gater's builds or tests run here now: load it when they have ended" >&2; exit 3; fi
     if ((root)); then
         text=$(mktemp /run/mind-gater-diag.XXXXXX) && cat "$0" >"$text" || exit 1
         systemctl reset-failed "$UNIT" 2>/dev/null
