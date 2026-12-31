@@ -1,10 +1,10 @@
-# 211-DRV-0008 — A USB mouse on real hardware: the report protocol, and interfaces whose setup fails
+# 211-DRV-0008 — A USB mouse on real hardware: the report protocol, and interfaces whose setup fails — done
 
-**Type:** driver · **Owner:** `DRV` (open) · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Main task:** [211](211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-12.1
+**Type:** driver · **Owner:** `DRV` (open) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [211](../issues/211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-12.1
 
 ## Problem
 
-On the MacBook Pro of [211-PRT-0004](211-PRT-0004-first-run-on-an-intel-pc.md), the keyboard of a Logitech receiver (046D:C534) types, but its mouse moves no pointer, and `keys` shows no pointer events. `usb_host` logs the mouse endpoint's first report as 4 bytes. That is the size of a boot-protocol report: buttons, X, Y, the wheel. Its report descriptor gives the mouse report ID 2, so `usb_hid` takes the first byte for the ID and drops every report. The firmware is the likely cause: it drives a USB mouse in the boot protocol, and `usb_hid` never asked for the report protocol.
+On the MacBook Pro of [211-PRT-0004](../issues/211-PRT-0004-first-run-on-an-intel-pc.md), the keyboard of a Logitech receiver (046D:C534) types, but its mouse moves no pointer, and `keys` shows no pointer events. `usb_host` logs the mouse endpoint's first report as 4 bytes. That is the size of a boot-protocol report: buttons, X, Y, the wheel. Its report descriptor gives the mouse report ID 2, so `usb_hid` takes the first byte for the ID and drops every report. The firmware is the likely cause: it drives a USB mouse in the boot protocol, and `usb_hid` never asked for the report protocol.
 
 **A mouse that moved only sideways** (the maintainer, 2026-10-12, `fast-test` c548a85): "I plugged in another mouse. It moves only left and right, while Windows reads its movements properly." The boot log shows:
 
@@ -67,9 +67,20 @@ A second device there, 1A81:1006 (a low-speed keyboard and mouse), fails its req
   - **What is left of it:** such a device still holds `usb_host` for about 2 s in every try, six times within 40 s. To serve disks and cameras in that time as well, `usb_host` would have to defer control requests as it does bulk ones (000-DRV-0101). The keyboards would still wait: `usb_hid` itself waits for the answer to its request.
   - **Measured with it** (LEG9, QEMU 8.2.2, x86_64, TCG): no key waited longer than 1.8 s, on xHCI, EHCI and OHCI. The interface that never answers is given up after 39 s, the one that refuses after 26 s.
   - DWC2 has the same limit in its code. No test has a device that is silent on it.
-  - A device that answers nothing at all, from the moment it is plugged in, was a case of its own: [000-DRV-0185](000-DRV-0185-a-device-silent-from-the-start.md).
+  - A device that answers nothing at all, from the moment it is plugged in, was a case of its own: [000-DRV-0185](000-DRV-0185-a-device-silent-from-the-start.done).
   - The `usb` suite has the check, `refused_interface_check`: xHCI with a refusal and with no answer to the end, EHCI and OHCI for the first try.
 
 ## Related
 
-[211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done), [211-DRV-0004](211-DRV-0004-ehci.md), issue 164.
+[211-DRV-0003](211-DRV-0003-usb-host-on-real-hardware.done), [211-DRV-0004](../issues/211-DRV-0004-ehci.md), issue 164.
+
+## Resolution
+
+**2026-12-31.** USB mice work on the MacBook Pro in the report protocol, and an interface that cannot be set up no longer spoils the rest. It is tried six times and given up, with two lines in the log. If it never answers, a request to it holds `usb_host` for about 1 s, where it was 5 s three times in a row.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2 under TCG, 4 CPUs, 2026-12-31, branch `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command`, which holds this change:
+- x86_64: `boot`, `normal`, `services`, `ahci`, `iso`; `usb`, `keys`, `ehci`, `ohci`, `usbload`, `usbpolls`, `cameras`, `link`; `usbaudio`, `audio`, `hda`, `listen`; `vfs`, `disk`, `block`, `storefaults`; the USB image's suite;
+- aarch64: the boot suite, `normal`, `usb`, `ehci`, `ohci`, `iso`; the USB image's suite;
+- every host test of `scripts/host_tests.sh`. One of `tests/fat_host.rs` failed in that run and in two of five repeats: its tests, run at once, shared a temporary file (mended on 000-ASR-0018's branch, twelve runs without a failure).
+
+**The third criterion** was met with a device made for the case, over QEMU's `usb-redir`, on xHCI, EHCI and OHCI. The device that failed on the MacBook Pro in October, 1A81:1006, was not plugged in again.

@@ -4,7 +4,7 @@
 
 ## Problem
 
-Found on 2026-12-30 by reading, with [000-DRV-0177](000-DRV-0177-a-polled-endpoint-that-failed-on-the-older-hosts.md). `bt_hci` polls its controller through `usb_host`. When a packet of that poll is lost three times, `usb_host` answers that the endpoint is gone, and `bt_hci` said `THE CONTROLLER IS GONE: STOPPED` and slept for good. A burst of noise on the bus ended Bluetooth until the machine was restarted: the paired keyboard, trackpad and headphones with it.
+Found on 2026-12-30 by reading, with [000-DRV-0177](../issues-done/000-DRV-0177-a-polled-endpoint-that-failed-on-the-older-hosts.done). `bt_hci` polls its controller through `usb_host`. When a packet of that poll is lost three times, `usb_host` answers that the endpoint is gone, and `bt_hci` said `THE CONTROLLER IS GONE: STOPPED` and slept for good. A burst of noise on the bus ended Bluetooth until the machine was restarted: the paired keyboard, trackpad and headphones with it.
 
 `bt_hci` cannot simply go on polling: events were lost, so its picture of the links and of the controller's buffers is no longer true.
 
@@ -25,4 +25,4 @@ Found on 2026-12-30 by reading, with [000-DRV-0177](000-DRV-0177-a-polled-endpoi
 
 ## Related
 
-[000-DRV-0177](000-DRV-0177-a-polled-endpoint-that-failed-on-the-older-hosts.md), [213-DRV-0131](213-DRV-0131-a-failed-polled-endpoint-is-polled-again-for-its-next-owner.md), [700-BLT-0005](700-BLT-0005-connections-carry-data.md).
+[000-DRV-0177](../issues-done/000-DRV-0177-a-polled-endpoint-that-failed-on-the-older-hosts.done), [213-DRV-0131](213-DRV-0131-a-failed-polled-endpoint-is-polled-again-for-its-next-owner.md), [700-BLT-0005](700-BLT-0005-connections-carry-data.md).

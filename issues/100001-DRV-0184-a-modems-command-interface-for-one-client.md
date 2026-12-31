@@ -20,7 +20,7 @@ The Quectel EC25 on the H5's expansion board has five functions behind one USB d
 
 - [x] On the host, with the layout the H5 showed: interface 2 is claimed by the modem's badge and by no other, the other four by none; only its two endpoints get pipes; nothing is sent to the modem beyond its enumeration (`tests/usb_ehci_host.rs`).
 - [x] Another number, class triple or product, and a layout without exactly one bulk endpoint each way, are refused.
-- [ ] The suites `usb`, `keys` and the USB image on both architectures: the devices served before are served as before.
+- [x] The suites `usb`, `keys` and the USB image on both architectures: the devices served before are served as before (2026-12-31, LEG9, on 4499d440b1; `keys` on x86-64 alone, as the gate runs it).
 - [ ] On the H5: one `AT` answered with `OK`, through the badged client (MOB).
 
 ## What changed for the others

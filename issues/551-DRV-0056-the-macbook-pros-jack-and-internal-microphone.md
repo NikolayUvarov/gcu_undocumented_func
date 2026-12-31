@@ -1,6 +1,6 @@
 # 551-DRV-0056 — The MacBook Pro's codec past its speakers: the headphone jack and the internal microphone (551's step 2)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-30: the microphone gives a signal on the MacBook Pro; a voice into it and headphones in the jack left) · **Blocked by:** — ([551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md)'s run on the MacBook Pro came on 2026-11-13) · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-30: the microphone gives a signal on the MacBook Pro; a voice into it and headphones in the jack left) · **Blocked by:** — ([551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done)'s run on the MacBook Pro came on 2026-11-13) · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 Numbered from the kernel track's request of 2026-10-09 in `requests-DRV.md` ("The MacBook Pro's speakers: more of 551's step 2 if the GPIO is not enough").
 
@@ -98,4 +98,4 @@ On the MacBook Pro, the maintainer's ears and the log:
 
 ## Related
 
-[551](551-sound-on-pcs.md), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md), [000-DRV-0057](000-DRV-0057-the-output-volume-and-the-microphones-gain.md).
+[551](551-sound-on-pcs.md), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done), [000-DRV-0057](000-DRV-0057-the-output-volume-and-the-microphones-gain.md).
