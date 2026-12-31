@@ -66,7 +66,7 @@ def inspect_map(elf, lma):
             raise ValueError("unrecognized DSP section")
         if kind == 1 and offset + size > len(elf):
             raise ValueError("truncated DSP section")
-        name = elf[start + pos:end].ljust(64, b"\0")
+        name = bytes(elf[start + pos:end]).ljust(64, b"\0")
         key = (name, size, address, offset, 5 if kind == 8 else 0)
         if key in pending:
             raise ValueError("ambiguous DSP section")
