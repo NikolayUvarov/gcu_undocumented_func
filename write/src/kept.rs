@@ -36,7 +36,7 @@ impl Screen {
         if core::mem::take(&mut self.keeping.listing) { self.list_kept(own, &mut kept); kept.shown = true; }
         if self.asks_kept() { kept.shown |= self.look_kept(own, &mut kept); }
         kept.shown |= self.asks_name();
-        let whole = || pack(&self.editor.document, self.editor.cursor());
+        let whole = || Some(pack(&self.editor.document, self.editor.cursor()));
         let version = (self.settings.texts && self.editor.modified()).then_some(self.editor.version);
         let document = Now { path: &self.file.path, stamp: self.file.stamp.flatten(), version, whole: &whole };
         if let Some(why) = self.keeping.records.keep(now, own, &document, &mut kept) { self.say(false, format!("What is typed is not kept for a crash: {why}")); }
