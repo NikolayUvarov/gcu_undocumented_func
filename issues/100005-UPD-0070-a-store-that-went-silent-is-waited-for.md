@@ -25,10 +25,10 @@ MOB's request of 2026-12-30, from the POCO's [boot 206](../docs/boards/poco-c40-
 
 ## Plan
 
-1. **Pauses past the silence:** after 200, 500 and 1000 ms two more of 11 s each, for the answer `Io` alone. A full or read-only volume is refused as before. One constant says how long the file service lets a drive rest, for `vfs_server` and for the updater.
+1. **Pauses past the silence:** after 200, 500 and 1000 ms two more of 11 s each, for the answer `Io` alone. A full or read-only volume is refused as before. The updater does not read `vfs_server`'s constant; a host test holds the two pauses above it (`QUIET_MS`).
 2. **Every step of staging that reaches the medium** is tried in this way: opening, shortening, removing, listing, writing, flushing and reading back.
 3. **Unreadable is not different:** a file that cannot be read back at the end of the tries is refused with `write` and kept as it is.
-4. **A boot record** is tried in the same way. A trial's confirmation that still failed is tried again every 30 s until it is on the disk.
+4. **A boot record** is tried in the same way. A trial's confirmation that failed is tried again every 12 s until it is on the disk.
 5. **The log tells the two apart:** each refusal says how long it took. One given at once was not sent to the drive.
 
 **The bound:** six tries. A drive that never answers ends the step after 23.7 s of pauses and the drive's own time limits, with the slot not staged. `update.wit` has no call to cancel, and none is added: a request runs to its end, as before. A power loss meanwhile leaves the confirmed slot, as at any other point of staging.
