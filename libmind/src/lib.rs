@@ -76,6 +76,7 @@ pub mod netring;
 pub mod output;
 pub mod platform;
 pub mod platform_power;
+pub mod proxy;
 pub mod process;
 pub mod request_note;
 mod arch;

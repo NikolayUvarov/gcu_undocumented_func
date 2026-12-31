@@ -39,7 +39,7 @@ pub mod mind {
 #[path = "../netstack/src/policy.rs"]
 mod policy;
 
-use mind::idl::socket::{Error, Protocol, Rule};
+use mind::idl::socket::{Error, Protocol, Proxy, Rule};
 use policy::Policy;
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> u32 { u32::from_be_bytes([a, b, c, d]) }
@@ -75,6 +75,21 @@ fn browse_grant_resolves_only_at_configured_resolver_and_refuses_raw_udp_and_pri
     // A grant without `browse` or `dns` cannot resolve.
     p.set(8, &[Rule { address: ip(93, 184, 216, 34), port: 443, protocol: Protocol::Tcp }], 600, 1_000_000, 1000).unwrap();
     assert_eq!(p.allows_resolve(8, 0, 0, resolver, 1500), Err(Error::Denied));
+}
+
+// 104000-NET-0123: `tls` asks on a flow lent to it, so a grant bound to its task still says where its proxy is; another
+// task's own use of it stays refused. A grant without a proxy, or one that ended, has none.
+#[test]
+fn a_grant_says_where_its_proxy_is_on_a_lent_flow_too() {
+    let mut p = Policy::default();
+    let way = Proxy { address: ip(127, 0, 0, 1), port: 3128 };
+    p.set(5, &[Rule { address: way.address, port: way.port, protocol: Protocol::Tcp }], 600, 1_000_000, 0).unwrap();
+    assert!(!p.has_proxy(5, 0) && p.proxy(5, 0) == Ok(Proxy::default()));
+    p.set_proxy(5, way).unwrap();
+    p.bind(5, 77).unwrap();
+    assert_eq!(p.check_caller(5, 12, false, 0).and_then(|()| p.proxy(5, 0)), Ok(way));
+    assert_eq!(p.check_caller(5, 12, true, 0), Err(Error::Denied));
+    assert!(p.has_proxy(5, 0) && !p.has_proxy(5, 601_000) && !p.has_proxy(6, 0));
 }
 
 #[test]

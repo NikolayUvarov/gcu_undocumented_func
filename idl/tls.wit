@@ -39,7 +39,14 @@
 /// 2.1 (000-NET-0142): nor does `send` wait for a peer that takes nothing. 2.0 did, for up to 5 s, all other sessions
 /// with it, and then failed. What TCP does not take at once stays in the session, up to 4 KiB and one record more, and
 /// goes out by itself; with more held, `send` answers `again`, and how long that may go on is the client's to say.
-package mind:tls@2.1.0;
+///
+/// 2.2 (104000-NET-0123): the proxy-only mode. When the lent flow's grant has a proxy (socket.wit 2.15 `grant-proxy`),
+/// `start` and its kin connect to that proxy and ask it for a tunnel (`CONNECT name:port`), and the handshake runs through
+/// it, within the same `timeout-ms`. The server is taken by `name`; `address` is not used, and may be 0, as `resolve`
+/// gives it there (socket.wit 2.18). What is checked of the server does not change: the proxy learns the name and the port,
+/// not what TLS carries. A proxy that will not connect is `denied`, with its status line in the log; one whose answer is no
+/// HTTP is `handshake`, and one that closes before it ends `closed`. The server role is as before. No call changes.
+package mind:tls@2.2.0;
 
 interface tls {
     /// Why a request failed. `certificate`: the server certificate is not valid for the name or not trusted;
