@@ -62,10 +62,12 @@ if [[ "${1:-}" == --fixtures ]]; then
             --check-cfg 'cfg(case, values("kernel_read","text_write","stack_exec","undefined"))' \
             "$ROOT/tests/aarch64_fault.rs" -o "$OUT/fault-$case.elf"
     done
-    # The busy fixture of the busy and smp suites (issue 203): a loop that never yields.
-    rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
-        -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
-        -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 "$ROOT/tests/busy_app.rs" -o "$OUT/fixture-busy_app.elf"
+    # The busy fixture of the busy and smp suites (issue 203), a loop that never yields, and the random system calls of the syscalls suite (500-ASR-0002).
+    for fixture in busy_app syscall_fuzz_app; do
+        rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
+            -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
+            -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 "$ROOT/tests/$fixture.rs" -o "$OUT/fixture-$fixture.elf"
+    done
     # The updater's stand-in for the updater suite (351-KRN-0022).
     (cd "$ROOT/tests/updater_stub" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/updater_stub/target/$TARGET/release/updater_stub" "$OUT/fixture-updater.elf"

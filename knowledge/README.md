@@ -87,6 +87,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
 | [71-the-firmware-under-the-gates-machines.md](71-the-firmware-under-the-gates-machines.md) | The firmware under the gate's virtual machines: AAVMF stops now and then before it loads anything, how often and for how long; OVMF 2025.11 has no network boot without a random source |
 | [70-usb-devices-made-in-python-for-qemu.md](70-usb-devices-made-in-python-for-qemu.md) | USB devices of our own in QEMU through `usb-redir`, for what its own never do (a refused or an unanswered request), and how long a control request may take: the standard's limits, and what a silent device did to every other one |
+| [69-the-disks-writes-logged-in-qemu.md](69-the-disks-writes-logged-in-qemu.md) | QEMU's `blklogwrites`: every write and flush of the boot disk in a log, from which the disk is rebuilt as a power cut leaves it; the log's format and its count that lags; what it showed: OVMF sends a SATA disk no flush when the loader asks for one, writes the volume at each boot, and a cut between the two copies of the allocation table leaves the second behind |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

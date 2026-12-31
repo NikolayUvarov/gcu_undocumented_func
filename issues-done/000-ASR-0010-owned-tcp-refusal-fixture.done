@@ -1,6 +1,6 @@
-# 000-ASR-0010 — Own the closed TCP endpoint used by the network test
+# 000-ASR-0010 — Own the closed TCP endpoint used by the network test — done
 
-**Type:** assurance / QEMU fixture · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** in progress · **Blocked by:** full gate · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** assurance / QEMU fixture · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** full gate · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -28,7 +28,7 @@ exact `FETCH: Refused` and `HTTPS: Refused` assertions and all other network ass
 
 ## Related
 
-[550-NET-0031](550-NET-0031-bounded-driver-calls-and-ingress.md),
+[550-NET-0031](../issues/550-NET-0031-bounded-driver-calls-and-ingress.md),
 `tests/qemu_smoke.py::{net_suite,tls_suite}`.
 
 ## Investigation (2026-10-15)
@@ -76,3 +76,9 @@ certificate/cipher/client-authority checks, device-key persistence,
 no-entropy rejection and TPM checks all passed; exit 0. The command and
 log location are in [the later validation record](../issues-audit/2026-10-16-network-validation.md).
 The newer integrated full gate and hardware criteria remain open.
+
+## Resolution
+
+**2026-12-31.** In `main` since 2273c172b7 and 5370bd25ce. The network and TLS suites hold a bound port that does not listen and ask for it, so the refusal does not depend on what the host does with port 1.
+
+**Evidence** (MC-12.1): The gate of round 262 on 2026-12-30 (candidate `ffaef0767464`, landed as `5610d831903c`) passed every group of `scripts/ci_local.sh --list` on that exact tree; the integrator lands nothing else (AGENTS.md, section 4). Its groups `x86: network, TLS and Effector`, `aarch64: network, TLS and Effector` and `aarch64: network above 4 GiB` hold these checks (`FETCH: Refused`, `HTTPS: Refused`). QEMU's user network only; nothing is said of a physical card.

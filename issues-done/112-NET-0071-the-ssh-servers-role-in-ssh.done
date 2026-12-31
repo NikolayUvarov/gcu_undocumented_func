@@ -29,7 +29,7 @@
   - `scp` copies a file up and down whole; `sftp` makes, lists, renames and removes; a path outside the root is refused;
   - this crate's own client reads a file over SFTP with the host key pinned;
   - the owner's log holds each login, refusal and write.
-- **A fuzz target** for what the server parses, as [500-ASR-0001](../issues/500-ASR-0001-idl-decoder-fuzzing.md)'s harness: the plaintext key exchange and the payloads after it, random and mutated, never panic.
+- **A fuzz target** for what the server parses, as [500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.done)'s harness: the plaintext key exchange and the payloads after it, random and mutated, never panic.
 - The crate builds for the MIND targets with the `server` feature.
 
 ## Progress

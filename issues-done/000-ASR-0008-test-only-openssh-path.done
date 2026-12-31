@@ -1,6 +1,6 @@
-# 000-ASR-0008 — Select an isolated OpenSSH server for host tests
+# 000-ASR-0008 — Select an isolated OpenSSH server for host tests — done
 
-**Type:** assurance / test infrastructure · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** assurance / test infrastructure · **Owner:** ASTRA auditor-fixer (the maintainer's assignment, 2026-10-15) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** Assurance · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -22,7 +22,7 @@ The SSH host tests and local gate require `/usr/sbin/sshd`. The audit machines h
 
 ## Related
 
-[351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done), [ssh host-test instructions](../ssh/README.md), [local gate](../scripts/ci_local.sh).
+[351-NET-0026](351-NET-0026-the-ssh-protocol.done), [ssh host-test instructions](../ssh/README.md), [local gate](../scripts/ci_local.sh).
 
 ## Progress (2026-10-15)
 
@@ -31,3 +31,9 @@ The SSH host tests and local gate require `/usr/sbin/sshd`. The audit machines h
 On Ubuntu 24.04 x86-64, uid 1000, the repository's modified SSH tests pass with `MIND_SSHD=/tmp/astra-sshd-deps/root/usr/sbin/sshd`: two login tests and all three OpenSSH integration tests, including the complete 100,008-byte file transfer. The dependency was downloaded with `apt-get download`, not installed: official Ubuntu `openssh-server` version `1:9.6p1-3ubuntu13.20`, archive SHA-256 `5d0d5eb672ddc27601e2da4e8465c5736dc73375a21bc1cd1834fcb08fb155bf`. Its existing shared-library dependencies resolved locally. No `sshd` account or `/run/sshd` directory exists on this test host; neither was created. The sandbox first denied loopback binding; the successful run used authorized execution outside that sandbox, still as the unprivileged user.
 
 The real gate preflight rejects missing, relative, directory and non-executable paths; an empty variable selects the missing default and fails clearly on this host. A missing selected server makes all three SSH integration tests fail, with none ignored. Shell syntax and `git diff --check` pass. The complete gate remains coordinated separately; these results do not establish hardware or other-host behavior.
+
+## Resolution
+
+**2026-12-31.** In `main` since 0509f041c8. `MIND_SSHD` selects the server for the SSH host tests and for the gate's check; without it the path is `/usr/sbin/sshd` as before.
+
+**Evidence** (MC-12.1): The gate of round 262 on 2026-12-30 (candidate `ffaef0767464`, landed as `5610d831903c`) passed every group of `scripts/ci_local.sh --list` on that exact tree; the integrator lands nothing else (AGENTS.md, section 4). Its `host tests, crates` group runs the SSH tests. On LEG9 (WSL2, no `sshd` installed) every full run of the host tests uses a server unpacked from Ubuntu's package through `MIND_SSHD`, as an unprivileged user; on 2026-12-31 the ten tests of `ssh/tests/openssh.rs` passed there, none ignored.
