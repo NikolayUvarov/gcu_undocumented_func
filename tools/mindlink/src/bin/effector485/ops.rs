@@ -4,6 +4,7 @@
 //! machine for one session: the others' operations that change it wait, reads pass. Several machines may share the
 //! cable, each at its address (800-LNK-0026): an operation and a lease are for one of them, named by its `agent_id`.
 use crate::json::{obj, s, Value};
+use crate::stage::Place;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,15 +18,17 @@ pub const OUTPUT_KEPT: usize = 256 * 1024;
 /// A program's limit when the request names none, and the largest.
 pub const RUN_TIMEOUT: u64 = 600;
 pub const RUN_TIMEOUT_MAX: u64 = 86_400;
+/// `stage`'s limit when the request names none: the tree's put, some 10 minutes at 460 800 bit/s, and the update.
+pub const STAGE_TIMEOUT: u64 = 3600;
 /// Ended operations kept in the state file; the oldest go first.
 const ENDED_KEPT: usize = 500;
 
 /// The kinds, and the fields each needs besides `kind`, `idempotency_key` and `reason`.
-pub const KINDS: [(&str, &[&str]); 19] = [
+pub const KINDS: [(&str, &[&str]); 20] = [
     ("hello", &[]), ("put", &["file"]), ("get", &["name", "file"]), ("list", &[]), ("stat", &["name"]), ("mkdir", &["name"]),
     ("move", &["from", "to"]), ("delete", &["name"]), ("rmdir", &["name"]), ("run", &["name"]), ("install", &["file"]),
     ("uninstall", &["name"]), ("log", &[]), ("reboot", &[]), ("shell", &["line"]), ("replace", &["unit"]),
-    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]),
+    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]), ("stage", &["dir"]),
 ];
 /// The kinds that only read the other end: they pass a lease that is not theirs.
 pub const READS: [&str; 5] = ["hello", "log", "list", "stat", "get"];
@@ -62,6 +65,8 @@ pub struct Op {
     pub run: Option<u32>,
     pub cursor: u64,
     pub deadline: Option<u64>,
+    /// `stage` after its put: how far the other end's log is read for the updater's verdict.
+    pub place: Option<Place>,
     /// The lease it was sent under: while that lasts, it runs when other sessions' operations wait.
     pub session: Option<String>,
 }
@@ -80,6 +85,7 @@ impl Op {
         self.status = status.to_string();
         self.finished = Some(now());
         self.cancel = None;
+        self.place = None;
     }
 
     pub fn fail(&mut self, error: &str) {
@@ -107,6 +113,7 @@ impl Op {
         if full {
             if let Some(run) = self.run { v.set("run", Value::Num(run as f64)); v.set("cursor", Value::Num(self.cursor as f64)); }
             if let Some(d) = self.deadline { v.set("deadline", Value::Num(d as f64)); }
+            if let Some(p) = &self.place { v.set("place", s(&p.text())); }
         }
         v
     }
@@ -125,6 +132,7 @@ impl Op {
             finished: num("finished_at"), output: stdout, output_bytes: bytes, result,
             cancel: v.get("cancel").and_then(|c| Some((c.str("idempotency_key")?.to_string(), c.str("reason")?.to_string()))),
             run: num("run").map(|r| r as u32), cursor: num("cursor").unwrap_or(0), deadline: num("deadline"),
+            place: v.str("place").and_then(Place::parse),
             session: v.str("reservation_session_id").map(str::to_string),
         })
     }
@@ -232,6 +240,10 @@ pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Li
 /// Why a machine that is online is given nothing but reads for now (000-LNK-0066, 000-LNK-0069).
 const BUSY: &str = "its shell runs a line: until it ends only reads are asked of the machine";
 
+/// How a `stage` ends that heard nothing more of its update, and what it leaves.
+const NO_VERDICT: &str = "the updater gave no verdict in the time given";
+const LEFT: &str = "the release stays at the other end, whose updater may still take it\n";
+
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";
 
@@ -282,7 +294,7 @@ impl State {
             Value::Arr(items) => Some(items.iter().filter_map(Op::from_json).collect::<Vec<Op>>()),
             _ => None,
         })?.unwrap_or_default();
-        for op in ops.iter_mut().filter(|o| o.status == "running" && o.run.is_none()) {
+        for op in ops.iter_mut().filter(|o| o.status == "running" && o.run.is_none() && o.place.is_none()) {
             op.fail("the daemon stopped while this ran; whether it finished on the other end is not known");
             op.status = "lost".into();
         }
@@ -370,7 +382,7 @@ impl State {
         let agent = self.agent_of(request)?;
         let needs = KINDS.iter().find(|(k, _)| *k == kind).ok_or_else(|| format!("no kind {kind:?}: {}", KINDS.map(|k| k.0).join(", ")))?.1;
         for field in needs { if request.str(field).is_none_or(str::is_empty) { return Err(format!("a {kind} needs \"{field}\"")); } }
-        for field in ["file"] {
+        for field in ["file", "dir"] {
             if let Some(f) = request.str(field) { if !Path::new(f).is_absolute() { return Err(format!("\"{field}\" must be an absolute path on this machine")); } }
         }
         if let Some(t) = request.num("timeout_seconds") { if t < 1.0 || t > RUN_TIMEOUT_MAX as f64 { return Err(format!("\"timeout_seconds\" is 1 to {RUN_TIMEOUT_MAX}")); } }
@@ -381,7 +393,7 @@ impl State {
         self.ops.push(Op {
             id, agent, kind: kind.into(), params, key: key.into(), reason: reason.into(), status: "queued".into(), created: now(),
             started: None, finished: None, output: Vec::new(), output_bytes: 0, result: Value::Obj(Vec::new()), cancel: None,
-            run: None, cursor: 0, deadline: None, session,
+            run: None, cursor: 0, deadline: None, place: None, session,
         });
         self.touch();
         Ok(Submitted::New(self.ops.len() - 1))
@@ -495,6 +507,16 @@ impl State {
     /// Ends the leases whose time is up.
     pub fn expire(&mut self, now: u64) {
         while let Some(i) = self.leases.iter().position(|l| l.expires <= now) { self.end(i, "expired"); }
+        // A `stage` that waits for the updater ends here, whether or not the other end answers: nothing there is stopped.
+        let mut ended = false;
+        for op in self.ops.iter_mut().filter(|o| o.status == "running" && o.place.is_some()) {
+            if op.cancel.is_some() { op.finish("cancelled"); }
+            else if op.deadline.is_some_and(|d| now >= d) { op.result.set("error", s(NO_VERDICT)); op.finish("timeout"); }
+            else { continue; }
+            op.print(LEFT.as_bytes());
+            ended = true;
+        }
+        if ended { self.touch(); }
     }
 
     fn end(&mut self, i: usize, how: &str) -> Lease {

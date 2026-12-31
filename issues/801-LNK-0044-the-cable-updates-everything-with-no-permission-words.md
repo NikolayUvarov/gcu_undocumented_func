@@ -102,4 +102,4 @@ The two requests below, sent on 2026-11-14 by message. Then the QEMU criterion i
 
 ## Related
 
-[801](801-the-bench-stays-manageable.md), [800](800-mind-link.md), [351-LNK-0013](351-LNK-0013-staging-a-release-through-the-link.md).
+[801](801-the-bench-stays-manageable.md), [800](800-mind-link.md), [351-LNK-0013](../issues-done/351-LNK-0013-staging-a-release-through-the-link.done).

@@ -24,6 +24,8 @@ port:     a serial port (/dev/ttyUSB0 on Linux, COM10 on Windows), tcp:HOST:PORT
           0 picks a port), or pty (serve only, Linux: a pseudo-terminal for tests)
 commands: hello                       the other end's name and version, and its note (files gone at its next boot)
           put <file> [<name>] [--force]  send a file; skipped when the other end has the same bytes, unless --force
+          put -r <dir> [<name>] [--force]  send a directory with everything in it, as <name> (its own name without):
+                                      its directories made, then each file as put sends one, in the order of the names
           get <name> [<file>]         fetch a file
           ls [<dir>]                  the other end's files; a directory's name ends in /
           stat <name>                 a file's size and SHA-256
@@ -176,10 +178,14 @@ fn main() {
             }
             Ok(())
         }
+        ("put", ["-r", dir, rest @ ..]) => {
+            let force = rest.contains(&"--force");
+            put_tree(&mut c, Path::new(dir), rest.iter().find(|a| **a != "--force").copied(), force)
+        }
         ("put", [file, rest @ ..]) => {
             let force = rest.contains(&"--force");
             let name = rest.iter().find(|a| **a != "--force").copied();
-            put(&mut c, Path::new(file), name, force)
+            put(&mut c, Path::new(file), name, force).map(drop)
         }
         ("get", [name]) => get(&mut c, name, Path::new(name)),
         ("get", [name, file]) => get(&mut c, name, Path::new(file)),
@@ -220,7 +226,8 @@ fn stat(c: &mut Client<port::Port>, name: &str) -> Result<(u64, [u8; 32]), Error
     r
 }
 
-fn put(c: &mut Client<port::Port>, path: &Path, name: Option<&str>, force: bool) -> Result<(), Error> {
+/// One file sent, and whether it was: not when the other end held the same bytes.
+fn put(c: &mut Client<port::Port>, path: &Path, name: Option<&str>, force: bool) -> Result<bool, Error> {
     let mut file = File::open(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
     let size = file.metadata().map(|m| m.len()).unwrap_or_else(|e| die(e));
     let name = name.map(str::to_string).unwrap_or_else(|| path.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| die("give the file a name")).to_string());
@@ -231,7 +238,7 @@ fn put(c: &mut Client<port::Port>, path: &Path, name: Option<&str>, force: bool)
             loop { let n = file.read(&mut buf).unwrap_or_else(|e| die(e)); if n == 0 { break; } sha.update(&buf[..n]); }
             if their_size == size && sha.finish() == digest {
                 println!("{name}: the other end has these {size} bytes already (SHA-256 {}), not sent", hex(&digest));
-                return Ok(());
+                return Ok(false);
             }
         }
     }
@@ -250,6 +257,25 @@ fn put(c: &mut Client<port::Port>, path: &Path, name: Option<&str>, force: bool)
     println!("put {} as {name}: {size} bytes, {}, SHA-256 {}{}{}", path.display(), rate(size, start.elapsed()), hex(&digest),
              if resumed > 0 { format!(", resumed from {resumed}") } else { String::new() },
              if stats.retries > 0 { format!(", {} requests sent again", stats.retries) } else { String::new() });
+    Ok(true)
+}
+
+/// A directory and everything in it (351-LNK-0013): each directory made first, one already there being fine, then each
+/// file put and checked as `put` checks one. The first refusal ends it; run again, it goes on with what is missing.
+fn put_tree(c: &mut Client<port::Port>, dir: &Path, name: Option<&str>, force: bool) -> Result<(), Error> {
+    let name = match name {
+        Some(name) => name.trim_end_matches('/').to_string(),
+        None => fs::canonicalize(dir).ok().and_then(|d| d.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| die("give the directory a name")),
+    };
+    let tree = mindlink::tree::walk(dir, &name).unwrap_or_else(|e| die(e));
+    let start = Instant::now();
+    c.mkdir(&name)?;
+    for there in &tree.dirs { c.mkdir(there)?; }
+    let (mut sent, mut bytes) = (0, 0);
+    for (path, there, size) in &tree.files {
+        if put(c, path, Some(there), force)? { sent += 1; bytes += size; }
+    }
+    println!("put {} as {name}: {} directories, {} files, {sent} of them sent, {bytes} bytes, {}", dir.display(), tree.dirs.len() + 1, tree.files.len(), rate(bytes, start.elapsed()));
     Ok(())
 }
 

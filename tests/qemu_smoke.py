@@ -8838,6 +8838,17 @@ def link_suite(args):
             for bad in ("../x", "a/../../x", "/x"):
                 require(link(port, "mkdir", bad, ok=False), "not allowed")
 
+            # 351-LNK-0013: a tree in one command: each file there whole; put again, nothing is sent.
+            tree = Path(temp) / "tree"
+            for name, size in (("top.bin", 300), ("one/a.bin", 5000), ("one/two/b.bin", 40000), ("one/two/empty", 0)):
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_bytes(os.urandom(size))
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 4 of them sent, 45300 bytes")
+            for name in ("top.bin", "one/a.bin", "one/two/b.bin", "one/two/empty"):
+                require(link(port, "stat", f"trees/t/{name}"), hashlib.sha256((tree / name).read_bytes()).hexdigest())
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 0 of them sent, 0 bytes")
+            link(port, "rmdir", "trees", "-r")
+
             # 800-LNK-0027 (init's 800-KRN-0173): with `dev`, `firmware/` is data/firmware/. A put lands there, `ls` names
             # the place, and a move between the two places, or of the place itself, is refused.
             link(port, "mkdir", "firmware/test")
@@ -16312,6 +16323,16 @@ def previous_suite(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
+def put_tree(link, server, files, tree):
+    """The files `files` of the release tree at `server` put into data/link/rel/ by one `mindlink put -r` (351-LNK-0013), from
+    a copy of them alone at `tree`."""
+    for path in files:
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(server / path, tree / path)
+    said = link.run("put", "-r", str(tree), link_update.DIR, timeout=2400).stdout
+    require(said, f" {len(files)} files, {len(files)} of them sent, {sum((tree / p).stat().st_size for p in files)} bytes")
+
+
 def linkupdate_suite(args):
     """An update through the link (351-KRN-0141): the update suite's image (release 5 in slot A, confirmed, its channel
     kept there) with an empty link.conf at the root, so link serves at 460800 bit/s (801-LNK-0044), and update.txt naming
@@ -16349,8 +16370,7 @@ def linkupdate_suite(args):
         granted = {int(slot) for slot, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .* EP=(\d+)", caps, re.M) if servers.get(int(ep)) != pids["link"]}
         assert {2, 3, 7, 10, 11, 12, 15, 19, 20, 28, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 20, 28, 30, 33}, caps
         started = time.monotonic()
-        for path in files:
-            link.put(server / path, path)
+        put_tree(link, server, files, temp / "tree")
         print(f"TIME: {len(files)} files, {sum((server / p).stat().st_size for p in files)} bytes, put through the link in "
               f"{time.monotonic() - started:.0f} s", flush=True)
         # 000-KRN-0212: link's put ends in a rename, and its mkdir, mv and rm flush nothing of their own: the disk holds
@@ -16415,12 +16435,32 @@ def linkupdate_suite(args):
           "shows each step", flush=True)
 
 
+def staged_by_effector485(mindlink, port, tree, temp):
+    """351-LNK-0013: the release's tree at `tree` put and followed to its end by one operation of effector485, `stage`.
+    Returns the updater's line that ended it."""
+    program = Path(mindlink).with_name("effector485")
+    daemon = subprocess.Popen([str(program), "daemon", port, "--listen", "127.0.0.1:0", "--state", str(temp / "e485"), "--tries", "10",
+                               "--timeout", "2000", "--payload", "256"], stdout=subprocess.PIPE, stderr=(temp / "e485.log").open("w"), text=True)
+    try:
+        at = daemon.stdout.readline().split()[3].rstrip(",")
+        r = subprocess.run([str(program), "--at", at, "submit", "stage", f"dir={tree}", "timeout_seconds=1500", "--key", "stage-7", "--reason",
+                            "the cable suite: release 7", "--wait"], capture_output=True, text=True, timeout=1600)
+        assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        op = next(op for op in json.loads((temp / "e485/operations.json").read_text()) if op["kind"] == "stage")
+        assert op["status"] == "completed" and [op["result"][k] for k in ("version", "slot", "trial_version")] == [7, "A", 7], op
+        return op["result"]["confirmed"]
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
 def cable_without_words_check(args):
     """801-LNK-0044's acceptance in QEMU: the update suite's image (release 5 in slot A, confirmed) with no link.conf and
     no update.txt. Over the emulated FT232, `reboot` restarts the machine, and release 6, put into data/link/rel/ as
     scripts/link_update.py puts it, is taken into slot B, booted on trial and confirmed. Each step is skipped, saying
     which request it waits for, while init starts link only with link.conf or grants it no lifecycle client without `dev`
-    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD)."""
+    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD).
+    Then release 7 goes into slot A by one operation of effector485, `stage`, which follows it to the same end (351-LNK-0013)."""
     if not raw_tools() or not shutil.which("openssl"):
         print("SKIP: cable without words needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
         return
@@ -16462,6 +16502,16 @@ def cable_without_words_check(args):
             return
         require(line, "[UPDATER] SLOT B CONFIRMED ON THE DISK")
         require(link.log(), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        newer, tree = temp / "release6", temp / "rel"
+        _, toolchain, locks = sign_manifest.build_inputs()
+        sign_manifest.sign_volume(newer, inputs=("release-7-of-the-cable-suite", toolchain, locks), version=7)
+        release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server)
+        manifest7 = (newer / "MANIFEST").read_bytes()
+        # What the updater reads of the release, as link_update.py puts it.
+        for path in [*link_update.release_files(manifest7, arch, 7, release_tool.key_versions(release_tool.destination(server))), "channels/stable", "timestamps/stable"]:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(server / path, tree / path)
+        require(staged_by_effector485(mindlink, port, tree, temp), "[UPDATER] SLOT A CONFIRMED ON THE DISK")
         assert "PANIC" not in vm.log, vm.log[-2000:]
         updated = True
     finally:
@@ -16471,13 +16521,14 @@ def cable_without_words_check(args):
             shutil.rmtree(temp, ignore_errors=True)
     if updated:
         records = boot_slots.records(image.path)
-        assert boot_slots.newest(records)[1]["slot"] == "B" and boot_slots.newest(records)[1]["confirmed"], records
+        assert boot_slots.newest(records)[1]["slot"] == "A" and boot_slots.newest(records)[1]["confirmed"], records
         for name, digest in boot_files:
             assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
-        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good
+        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good and image.read("MIND/A/MANIFEST") == manifest7
         boot_slots_check.fsck(image)
         print("PASS: cable without words: with no link.conf and no update.txt, link served at 460800 bit/s, the machine restarted on "
-              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044)", flush=True)
+              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044); "
+              "then release 7 into slot A, put and followed to its confirmation by one operation of effector485 (351-LNK-0013)", flush=True)
         shutil.rmtree(temp, ignore_errors=True)
 
 

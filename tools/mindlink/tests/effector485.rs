@@ -119,6 +119,118 @@ fn a_batch_idempotency_cancel_and_a_restart() {
 }
 
 
+// 351-LNK-0013: a release put by one operation and followed in the log to the updater's verdict: through a restart of the
+// other end, whose log begins again, and of the daemon; refused; left by a cancel and at its limit; not begun at an
+// updater without a source. The log's lines are the test's: what the updater itself does, the QEMU suites show.
+#[test]
+fn a_release_staged_and_followed() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let d = std::env::temp_dir().join(format!("effector485-stage-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    let (srv, log, tree) = (d.join("srv"), d.join("srv.log"), d.join("release"));
+    for dir in [&srv, &d.join("state")] { std::fs::create_dir_all(dir).unwrap(); }
+    let release = |version: u32| {
+        std::fs::remove_dir_all(&tree).ok();
+        for (name, text) in [("blobs/aa", "kernel".to_string()), ("blobs/bb", "x".repeat(5000)), ("channels/stable", format!("{{\"channel\":\"stable\",\"version\":{version}}}\nsigned\n")),
+                             (&format!("releases/{version}/x86_64/MANIFEST")[..], "m".into()), ("timestamps/stable", format!("stamp {version}"))] {
+            let file = tree.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+    };
+    let say = |text: &str| std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(text.as_bytes()).unwrap();
+    // Before the release: an old refusal, which is not its verdict.
+    let boot = "0.500 updater: [UPDATER] SOURCE data/link/rel (THE CABLE'S, 801-LNK-0044): ALWAYS, AUTOMATIC APPLY\n";
+    std::fs::write(&log, format!("{boot}2.000 updater: [UPDATER] CHECK: REFUSED: Signature\n")).unwrap();
+    let line = common::hub();
+    let port = format!("tcp:{line}");
+    let serve = || common::serve_with(&line, &srv, None, &["--log", log.to_str().unwrap()]);
+    let first = serve();
+    let (daemon1, at) = daemon(&port, &d.join("state"));
+    let begin = |at: &str, key: &str, more: &[&str]| {
+        let dir = format!("dir={}", tree.display());
+        let (code, out) = e485(at, &[&["submit", "stage", &dir][..], more, &["--key", key, "--reason", "test: a release"]].concat());
+        assert_eq!(code, 0, "{out}");
+        field(&out, "id").to_string()
+    };
+    let until = |at: &str, id: &str, want: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let v = e485(at, &["status", id]).1;
+            if v.contains(want) { return v; }
+            assert!(Instant::now() < end, "{want} not reached: {v}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    release(6);
+    let id = begin(&at, "S-1", &[]);
+    let v = until(&at, &id, "now the updater");
+    assert!(v.contains("\"status\":\"running\"") && v.contains("\"files_sent\":5") && v.contains("\"version\":6"), "{v}");
+    for name in ["blobs/bb", "releases/6/x86_64/MANIFEST", "timestamps/stable"] { assert_eq!(std::fs::read(srv.join("rel").join(name)).unwrap(), std::fs::read(tree.join(name)).unwrap()); }
+    say("9.000 updater: [UPDATER] CHECK stable: VERSION 6, MINIMUM 1, EXPIRES x; RUNNING 5\n9.900 updater: [UPDATER] FETCH: VERSION 6 STAGED IN SLOT B: 2 FILES, 5006 BYTES FETCHED\n");
+    until(&at, &id, "\"slot\":\"B\"");
+    // A log that cannot be read for a while ends nothing: it is asked again.
+    std::fs::rename(&log, d.join("away")).unwrap();
+    assert!(until(&at, &id, "\"log_error\":").contains("\"status\":\"running\""));
+    std::fs::rename(d.join("away"), &log).unwrap();
+    // Other operations are done meanwhile.
+    assert_eq!(e485(&at, &["submit", "list", "name=rel", "--key", "S-list", "--reason", "test: meanwhile", "--wait"]).0, 0);
+    // The other end restarts, and the daemon too: the new boot's log is longer than the old one, and begins with its lines.
+    drop(first);
+    until(&at, &id, "\"status\":\"running\"");
+    drop(daemon1);
+    std::fs::write(&log, format!("{}{}", boot.replace("0.500", "0.501"), "1.000 vfs: files\n".repeat(40))).unwrap();
+    let _second = serve();
+    let (daemon2, at) = daemon(&port, &d.join("state"));
+    say("1.200 updater: [UPDATER] SLOT B ON TRIAL, VERSION 6; THE NEWER RECORD: B\n");
+    until(&at, &id, "\"trial_version\":6");
+    // A line written in two parts is one line.
+    say("4.000 updater: [UPDATER] SLOT B CONF");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(until(&at, &id, "\"status\":").contains("\"status\":\"running\""));
+    say("IRMED ON THE DISK: INIT CONFIRMED IT\n");
+    let v = until(&at, &id, "\"status\":\"completed\"");
+    assert!(v.contains("\"confirmed\":\"4.000 updater: [UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED IT\"") && !v.contains("REFUSED: Signature"), "{v}");
+    assert_eq!(e485(&at, &["wait", &id]).0, 0);
+
+    // The same release again: nothing to send, and the verdict is in the log already.
+    let again = begin(&at, "S-2", &[]);
+    assert!(until(&at, &again, "\"status\":\"completed\"").contains("\"files_sent\":0"));
+
+    // Refused: the updater's line is the error.
+    release(7);
+    let refused = begin(&at, "S-3", &[]);
+    until(&at, &refused, "now the updater");
+    say("50.000 updater: [UPDATER] CHECK stable: VERSION 7, MINIMUM 1, EXPIRES x; RUNNING 6\n50.100 updater: [UPDATER] FETCH: REFUSED: Signature\n");
+    let v = until(&at, &refused, "\"status\":\"failed\"");
+    assert!(v.contains("\"error\":\"50.100 updater: [UPDATER] FETCH: REFUSED: Signature\""), "{v}");
+    let (code, out) = e485(&at, &["wait", &refused]);
+    assert!(code == 1 && out.contains("CHECK stable: VERSION 7") && out.contains("REFUSED: Signature"), "{code}: {out}");
+
+    // The wait ended by a cancel, and by the limit: the release stays.
+    release(8);
+    let left = begin(&at, "S-4", &[]);
+    until(&at, &left, "now the updater");
+    assert_eq!(e485(&at, &["cancel", &left, "--key", "S-4c", "--reason", "test: a cancel"]).0, 0);
+    assert!(until(&at, &left, "\"status\":\"cancelled\"").contains("the release stays at the other end"));
+    release(9);
+    let late = begin(&at, "S-5", &["timeout_seconds=3"]);
+    assert!(until(&at, &late, "\"status\":\"timeout\"").contains("gave no verdict in the time given"));
+
+    // An updater that reads no data/link/rel is told at once, and nothing is put.
+    std::fs::remove_dir_all(srv.join("rel")).unwrap();
+    std::fs::write(&log, "0.500 updater: [UPDATER] NO update.txt: IT ACTS ONLY WHEN ASKED, AND HAS NO SOURCE\n").unwrap();
+    let none = begin(&at, "S-6", &[]);
+    assert!(until(&at, &none, "\"status\":\"failed\"").contains("the other end's updater has no source"));
+    assert!(!srv.join("rel").exists());
+    let (code, out) = e485(&at, &["submit", "stage", "--key", "S-7", "--reason", "test: no tree"]);
+    assert!(code == 1 && out.contains("a stage needs \"dir\""), "{out}");
+    drop(daemon2);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 /// A raw HTTP request with the headers given; the answer's head and body.
 fn raw(at: &str, head: &str) -> (String, String) {
     use std::io::{Read, Write};
@@ -445,8 +557,8 @@ fn the_console_the_version_and_a_supervised_daemon() {
 
     // The version, the kinds and what each version brought.
     let (head, body) = raw(&at, &format!("GET /api/v1/version HTTP/1.1\r\nHost: {at}"));
-    assert!(head.starts_with("HTTP/1.1 200") && body.contains("\"api_version\":\"1.2\"") && body.contains("\"kind\":\"shell\",\"required\":[\"line\"]"), "{body}");
-    assert!(body.contains("\"version\":\"1.0\"") && body.contains("/api/v1/console") && body.contains("\"version\":\"1.2\""), "{body}");
+    assert!(head.starts_with("HTTP/1.1 200") && body.contains("\"api_version\":\"1.3\"") && body.contains("\"kind\":\"shell\",\"required\":[\"line\"]"), "{body}");
+    assert!(body.contains("\"version\":\"1.0\"") && body.contains("/api/v1/console") && body.contains("\"version\":\"1.3\""), "{body}");
 
     // The boot's lines, outside frames, are the console's first text.
     let body = console_until(&at, 0, "MIND Core loader");
