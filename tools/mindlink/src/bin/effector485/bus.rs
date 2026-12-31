@@ -153,6 +153,9 @@ impl BusLine {
     /// The port is not open, or failed for good.
     pub fn failed(&self) -> bool { lock(&self.bus.port).as_ref().is_none_or(|p| p.failed()) }
 
+    /// Whether a frame was held back since the last look.
+    pub fn held_back(&self) -> bool { self.stopped.is_some() }
+
     /// Why a frame was held back since the last look, if one was.
     pub fn stopped(&mut self) -> Option<&'static str> { self.stopped.take() }
 
