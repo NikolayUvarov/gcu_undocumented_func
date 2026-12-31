@@ -41,6 +41,31 @@ The A733's NPU has run single layers and jobs of up to four, with made-up weight
 - [ ] The aarch64 build and the suites this touches.
 - [ ] `hwdocs/vip9000nanodi.md`, `knowledge/09-npu-vivante-nn-jobs.md` and THIRD_PARTY.md.
 
+## Progress, 2026-12-31: the network runs on the board
+
+**What the core was asked first** (image AN, bench commit 470004c003 not to land, ring SHA-256 `01a02a33fe4e9b69850aba6b49fe687a2926d17786200910a6da8173b0ad21fd`): 38 single-layer jobs. The core's own stride of 2, images to 128×128, 256 channels and 16-bit weights over uint8 tensors came back exact; a scale for each channel hangs it in six layouts. So each layer keeps one scale, with 16-bit weights, and no job is split.
+
+**The host.**
+- Against TFLite's reference kernels on the 202 images: the same class for 200, a mean of 1.44 steps, 7 at most (declared: 196, 4, 25).
+- `tests/npu_net_host.rs`: the model converted, described and loaded through the service, and all 231552 bytes of its 27 layers on the model core equal to the CPU's; the converter's refusals, with changed and cut files.
+
+**The board** (Orange Pi 4 Pro, image AO: the aarch64 root of 835afdd57a with `a733_npu` and `tests/npu_stub` of a60d750bb; the driver built with its board check always on, SHA-256 `34449412c6b2c21ef62bb138da8376a4e456fbee17d398c6da3ab588143a85ce`; the client with the 202 images, `2a1b93868eb9c4c10f37487fc1cfeeb1c6e488103f61b21635798c62ec53a19f`; rings `309cad5b02bdf1373ff4d46fbe548c4b62417af2d3897eee309af4609f0f7d95` and `c8ce40a971a89ad3628d3fa2646bc334fc79833d79ea9467c88d4ec04ccf1ea8`):
+
+| | |
+|---|---|
+| Every layer of 8 drawn pictures, 27 layers each | 231552 of 231552 bytes equal to the CPU's, each picture |
+| The last layer of the 202 images | equal to the CPU's, all 202; TFLite's class for 200, mean 1.44, most 7, as on the host |
+| The network in one submit | 1.10 ms the core, 1.38 ms with its copies |
+| The same arithmetic on the CPU, scalar | 111 ms; the pooling, the last layer and the softmax 0.036 ms |
+| `load`, once | 425856 bytes in 38 to 39 ms |
+| Refusals of lent memory, tensors' places and shapes | 15 of 15 |
+| The board check | 17 of 17 shapes, 10 of 10 large layers, three jobs stopped by the MMU, the timeout's reset |
+| After `svc restart a733_npu` | the check and the client's first job again |
+
+It is one board and these pictures (MC-12.1); the comparison is a test, not a proof (MC-12.2). After it the MIND partition, the GPT and the EFI files read back as before.
+
+**Left open:** each layer costs about 41 µs in a submit whatever it multiplies, so a small network is mostly its layers' starts; where that time goes was not measured. A scale for each channel would need the layout from a compile by the vendor's compiler, which the maintainer allowed only for int16.
+
 ## Related
 
 [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-KRN-0470](178-KRN-0470-nnd-is-the-npus-client.md)
