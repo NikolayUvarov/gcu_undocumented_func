@@ -1,0 +1,51 @@
+# 000-APP-0392 — `write` takes letters that wait together before a new picture — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+- `write` drew a whole picture after every key. On a busy machine a picture takes longer than the next letter needs to come, so the program fell behind the hand.
+- Its check of the paper's dialog ran out of its 20 s beside other work on 2026-12-31: 93 of about 110 keys were taken by then.
+- A task's input queue holds 64 events and drops the oldest. Of 300 letters pasted over the serial line at once, 150 to 193 arrived in three runs of four.
+
+## Plan
+
+- A letter, or one taken back, that waits already is taken without a picture between it and the one before, for 100 ms at most.
+- Only where the picture decides nothing: in the text and in a form, with no menu open and no question asked. Every other key finds the screen as it was before.
+
+## Acceptance criteria
+
+- [x] A host test: two copies of the program, one drawn after every key and one not, stay the same in text, cursor, status and picture over random keys.
+- [x] In QEMU: 60 letters that come together take fewer than 30 pictures.
+- [x] Every other check of `write` passes as before.
+
+## Resolution
+
+**For the user:** text typed fast or pasted into a terminal appears in `write` sooner, and less of it is lost while the machine is busy.
+
+**In the program:** `Screen::hurries` in `write/src/screen.rs` says which keys need no picture. The loop in `write/src/main.rs` asks it.
+
+**Measured here** (this container, 4 CPUs, QEMU TCG, x86-64, 2026-12-31, a heading of a document of two paragraphs, letters sent over the serial line at once):
+
+| | Before | After |
+|---|---|---|
+| 60 letters in the text view, three rounds | 1.12, 2.16, 0.95 s | 0.63, 0.67, 0.66 s |
+| 60 letters on the pages | 2.15, 1.11, 1.53 s | 0.69, 0.71, 0.72 s |
+| 40 keys in the paper's dialog | 0.68, 0.48, 0.81 s | 0.50, 0.48, 0.51 s |
+| 300 letters at once: how many arrived | 172, 300, 193; 150 in another run | 300, three times; 300 in the other run |
+| The same beside 4 busy loops | 84, 91, 118 | 106 |
+
+**Tested here** (the same machine):
+- `letters_that_came_together_need_no_picture_between_them` in `tests/write_screen_host.rs`: 40 random runs, and once 1500. All nine host tests of `write` pass.
+- `write_letters_check` sends 60 letters at once: 11 pictures.
+- The other 34 QEMU checks of `write` pass. One failed at first: `write_contents_files_check` waited for the cursor at 14 of 14, which was a state on the way while every letter had its picture. It now waits for the end, 16 of 16 in the Word file and 15 of 15 in the OpenDocument text.
+- All of them ran a second time with a look at the last picture after each wait: no other one waits for a state on the way.
+
+**Known limit:** beside a load as heavy as that last row letters are still lost, by this program as by the one before. The queue is the kernel's, and nobody is told that it is full. `KRN` is asked for that in [requests-KRN](../issues/requests-KRN.md); the shell's part is [000-APP-0393](../issues/000-APP-0393-keys-kept-while-a-program-is-busy.md).
+
+**Not run:** aarch64 in QEMU (it builds); a real machine.
+
+## Related
+
+- [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), the pages on the screen.
+- [000-KRN-0188](000-KRN-0188-typed-characters-lost-under-load.done), letters lost between the serial line and the shell.

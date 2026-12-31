@@ -100,6 +100,16 @@ fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
 // Whether Esc was pressed: going through a long document is given up. Other keys pressed meanwhile are dropped.
 fn escaped() -> bool { mind::input::read_key().is_some_and(|key| key.is_escape()) }
 
+// Without a new picture no longer than this, while keys wait that need none (000-APP-0392).
+const HURRY_MS: usize = 100;
+
+fn came() -> Option<Came> {
+    while let Some(input) = mind::input::read_input() {
+        match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
+    }
+    None
+}
+
 // So long pages are made while nothing else is done before it is looked what is to be kept.
 const WORKS_MS: usize = 500;
 
@@ -107,9 +117,7 @@ const WORKS_MS: usize = 500;
 fn next(screen: &mut Screen, own: &mut Option<Directory>, says: &mut Option<&'static str>) -> Option<Came> {
     let mut since = mind::time::uptime_ms();
     loop {
-        while let Some(input) = mind::input::read_input() {
-            match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
-        }
+        if let Some(input) = came() { return Some(input); }
         if mind::windowed::closing() { return Some(Came::Close); }
         if mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
         // The pages of a long document are made one by one while the user does nothing.
@@ -163,22 +171,33 @@ fn main(info: &'static mind::BootInfo) {
     mind::windowed::closes_itself();
     // The state is told once it is on the screen: where the pages are is known then.
     let mut says = Some("READY ");
+    // What came and waits for a picture first; since when the last one is seen, while only keys followed that need none.
+    let (mut ahead, mut seen) = (None, None);
     loop {
         if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[WRITE] STAYS"); }
         screen.modifiers = mind::input::modifiers();
         screen.now = now();
-        glass.resized();
-        let cursor = screen.draw(&mut glass.term.grid(), &CLASSIC);
-        glass.term.set_cursor(cursor);
-        // Without memory for the pages the text is seen.
-        if !glass.present(&mut screen) { screen.canvas = false; continue; }
-        if let Some(word) = says.take() {
-            mind::println!("[WRITE] {}{}", word, screen.status());
-            // A record of the document is offered before the next key.
-            if screen.asks_kept() { keep(&mut screen, &mut own); continue; }
-        }
-        // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = next(&mut screen, &mut own, &mut says) else { continue };
+        // Letters that wait already are taken together: on a slow machine a picture takes longer than a key.
+        if seen.is_some_and(|since| mind::time::uptime_ms().saturating_sub(since) < HURRY_MS) && ahead.is_none() { ahead = came(); }
+        let input = match ahead.take() {
+            Some(Came::Key(key)) if seen.is_some() && screen.hurries(key) => Came::Key(key),
+            held => {
+                glass.resized();
+                let cursor = screen.draw(&mut glass.term.grid(), &CLASSIC);
+                glass.term.set_cursor(cursor);
+                // Without memory for the pages the text is seen.
+                if !glass.present(&mut screen) { (screen.canvas, ahead) = (false, held); continue; }
+                if let Some(word) = says.take() {
+                    mind::println!("[WRITE] {}{}", word, screen.status());
+                    // A record of the document is offered before the next key.
+                    if screen.asks_kept() { keep(&mut screen, &mut own); ahead = held; continue; }
+                }
+                seen = Some(mind::time::uptime_ms());
+                // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+                match held.or_else(|| next(&mut screen, &mut own, &mut says)) { Some(input) => input, None => continue }
+            }
+        };
+        if !matches!(&input, Came::Key(key) if screen.hurries(*key)) { seen = None; }
         let outcome = match input {
             Came::Close => { closed = true; mind::println!("[WRITE] ITS WINDOW IS CLOSED"); screen.closes() }
             Came::Key(key) => screen.key(key),

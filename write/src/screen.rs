@@ -1063,6 +1063,13 @@ impl Screen {
 
     // --- Keys ---
 
+    /// Whether the picture between this key and another such one may be left out (000-APP-0392): a letter, or one taken
+    /// back, in the text or in a form. What it does depends on no picture, and it says nothing.
+    pub fn hurries(&self, key: Key) -> bool {
+        let writes = matches!(key.code(), Code::Char | Code::Backspace | Code::Delete) && !key.ctrl() && !key.alt();
+        writes && !self.menu.open && self.asking.is_none() && self.held.is_none() && matches!(self.dialog, None | Some(Dialog::Form(..)))
+    }
+
     pub fn key(&mut self, key: Key) -> Outcome {
         self.by_hand();
         let outcome = self.keyed(key);

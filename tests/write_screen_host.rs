@@ -1868,6 +1868,44 @@ fn a_large_document_is_typed_in_at_once() {
     assert!(letter.as_millis() < 200, "a letter takes {letter:?}");
 }
 
+/// Letters that came together are taken without a picture between them (000-APP-0392): what is written, what is said of it
+/// and the picture after them are the same as when each was seen, in the text, in a form and on the pages.
+#[test]
+fn letters_that_came_together_need_no_picture_between_them() {
+    let seeds: Vec<u64> = std::env::var("MIND_SEED").map_or((1..=std::env::var("MIND_ROUNDS").map_or(40, |rounds| rounds.parse().unwrap())).collect(), |seed| vec![seed.parse().unwrap()]);
+    let mut skipped = 0;
+    for seed in seeds {
+        let mut dice = random::Dice(seed);
+        let (mut one, mut other) = (sample(), sample());
+        for s in [&mut one, &mut other] {
+            if seed % 4 == 0 { (s.canvas, s.window) = (true, true); }
+            draw(s, 100, 40);
+        }
+        for step in 0..60 {
+            let next = match dice.roll(12) {
+                0..=6 => letter(['a', ' ', 'Я', ',', '1', 'z', '"'][dice.roll(7)], 0),
+                7 => key(KEY_BACKSPACE, 0),
+                8 => key(KEY_DELETE, 0),
+                9 => key([KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_DOWN][dice.roll(7)], if dice.roll(3) == 0 { MOD_SHIFT } else { 0 }),
+                10 => key([KEY_ENTER, KEY_TAB, KEY_ESC][dice.roll(3)], 0),
+                _ => [letter('f', MOD_CTRL), letter('b', MOD_CTRL), letter('u', MOD_CTRL), key(KEY_BACKSPACE, MOD_CTRL)][dice.roll(4)],
+            };
+            if other.hurries(next) && one.hurries(next) { skipped += 1; } else {
+                let (seen, hurried) = (draw(&mut one, 100, 40), draw(&mut other, 100, 40));
+                assert!(seen.0 == hurried.0 && seen.2 == hurried.2, "seed {seed}, step {step}: the pictures\n{}\n---\n{}", seen.0.join("\n"), hurried.0.join("\n"));
+                assert_eq!(one.status(), other.status(), "seed {seed}, step {step}");
+            }
+            one.key(next);
+            draw(&mut one, 100, 40);
+            other.key(next);
+            // After any other key its picture comes at once.
+            if !other.hurries(next) { draw(&mut other, 100, 40); }
+        }
+        assert_eq!(text(&one), text(&other), "seed {seed}");
+    }
+    assert!(skipped > 500, "{skipped}");
+}
+
 /// What a paragraph takes says how long a document may be: one of 110 000 short ones opens.
 #[test]
 fn sizes() {
