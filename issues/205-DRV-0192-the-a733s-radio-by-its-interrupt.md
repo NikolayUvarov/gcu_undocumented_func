@@ -1,6 +1,6 @@
 # 205-DRV-0192: the A733's radio is read when its interrupt comes
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** KRN's word on the line in `init` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
 
 ## Problem
 
@@ -23,7 +23,12 @@ The line was left out when the driver was written (205-KRN-0388), because the ke
 - [x] No loss that polling did not have: 3 of 4850 pings of 1400 bytes at 5 GHz, none of 2200 at 2.4 GHz (polled, image BT6: 2 of 5500 and 1 of 5200 at 5 GHz).
 - [x] The driver stopped while it listens starts again and joins: the first join after it was refused by the access point (status 1), the second one, 19 s later, had its address in 1 s. Whether the refusal has to do with the interrupt is not known.
 - [x] Host tests: the interrupt let through alone and kept back, a reset after a failed command, a start after a driver stopped while it listened, and the rule for a line that rings for nothing.
-- [ ] KRN's word on the line in `init`.
+- [x] KRN's word on the line in `init`: accepted on 2026-12-31 (`DRV/2026-12-31T1800Z-KRN-sdc1s-line-yes.md` on `internal-dev-messages`).
+- [ ] Asked by KRN, not needed before the landing: an hour with traffic, and what the 50 ms look found without a ring in it. A number that grows would mean lost interrupts, which the look hides.
+
+## What an idle radio costs
+
+Asked by KRN. The driver wakes about 200 times a second with no traffic (RI4: 1988 to 1992 looks at the chip in 10 s), and so it did before. `wlan` makes it so: it asks for events and for frames every 10 ms each, and every request ends the driver's wait. The driver's own look adds 20 a second only where no request comes, instead of 100. A `wlan` that relied on the driver's `wait` could ask far less often. That is for NET to number once 205-NET-0146 is in.
 
 ## Related
 
