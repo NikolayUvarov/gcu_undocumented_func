@@ -712,9 +712,10 @@ fn no_hello_while_the_line_prints() {
 
 /// A stand-in board for 100004-LNK-0052 on a pseudo-terminal, its console UART the link's line. Its `link` answers HELLO,
 /// naming its boot, POLL, with its uptime or empty as a slave from before the additions of 2026-11-29, and REBOOT; it
-/// refuses MKDIR with READ_ONLY. It starts programs of four names, numbered from 1 in each boot as MIND Core's `link`
-/// does (000-LNK-0065): `quick` prints its boot and ends, `sleeper` runs until stopped, `guarded` and `unstoppable` run
-/// for 3 s and refuse STOP with DENIED and UNSUPPORTED. A quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
+/// refuses MKDIR with READ_ONLY. It starts programs of four names, numbered from 1 in each boot, the worst case
+/// for a stale STOP (000-LNK-0065; MIND Core's `link` starts elsewhere at each boot): `quick` prints its boot and ends, `sleeper` runs until stopped, `guarded` and `unstoppable` run
+/// for 3 s and refuse STOP with DENIED and UNSUPPORTED. A line for its shell, `wait <ms>`, holds it silent for that long
+/// once its answer is out, as MIND Core's `link` waits for the shell (000-LNK-0066). A quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
 /// kernel's, the SPL's, U-Boot's countdown, which `stop` typed in it stops at a prompt that takes `boot`, and the loader's
 /// window; then it answers again. Each byte it gets is kept with its time and the stage it came in.
 #[cfg(target_os = "linux")]
@@ -802,7 +803,7 @@ mod standin {
 
     /// The board's `link`: HELLO with the boot's number, POLL with the ms since the boot began, and REBOOT, which restarts
     /// it once its answer is out.
-    struct Link { log: Arc<Mutex<Log>>, boot: u32, at: Instant, runs: Vec<Run> }
+    struct Link { log: Arc<Mutex<Log>>, boot: u32, at: Instant, runs: Vec<Run>, shell: Option<Duration> }
 
     /// A program it started: its name, since when, and whether it was stopped.
     struct Run { name: String, at: Instant, stopped: bool }
@@ -842,6 +843,15 @@ mod standin {
                     reply[4..12].copy_from_slice(&(id as u64 + 40).to_le_bytes());
                     Ok(12)
                 }
+                (channel::PROGRAMS, kind::COMMAND) => {
+                    let line = String::from_utf8_lossy(p).into_owned();
+                    let id = self.runs.len() as u32 + 1;
+                    self.log.lock().unwrap().asked.push(format!("boot {}: COMMAND {id} {line}", self.boot));
+                    self.shell = line.strip_prefix("wait ").map(|ms| Duration::from_millis(ms.parse().unwrap()));
+                    self.runs.push(Run { name: "quick".into(), at: Instant::now(), stopped: false });
+                    reply[..4].copy_from_slice(&id.to_le_bytes());
+                    Ok(4)
+                }
                 (channel::PROGRAMS, kind::OUTPUT) => {
                     let boot = self.boot;
                     let run = self.run(p).ok_or(code::NOT_FOUND)?;
@@ -875,9 +885,11 @@ mod standin {
         std::thread::spawn(move || loop {
             let boot = { let mut l = shared.lock().unwrap(); l.boots += 1; l.stage = "link"; l.boots };
             let mut slave = Slave::new(pty);
-            let mut service = Link { log: shared.clone(), boot, at: Instant::now(), runs: Vec::new() };
+            let mut service = Link { log: shared.clone(), boot, at: Instant::now(), runs: Vec::new(), shell: None };
             let how = loop {
                 if slave.serve(&mut service, 20).is_err() { return; }
+                let quiet = service.shell.take().map(|t| Instant::now() + t);
+                while quiet.is_some_and(|t| Instant::now() < t) && shared.lock().unwrap().restart.is_none() { std::thread::sleep(Duration::from_millis(5)); }
                 if let Some(how) = shared.lock().unwrap().restart.take() { break how; }
             };
             pty = slave.line;
@@ -1152,6 +1164,70 @@ fn a_run_that_a_restart_ended() {
     until(&at, &kept, "\"cancel_error\":\"stopping it was refused: not allowed", 5);
     assert!(until(&at, &kept, "\"status\":\"completed\"", 6).contains("cancel_error"), "it ended by itself");
     for n in 2..=5 { assert_eq!(stops(n), 1 + (n == 2) as usize, "STOP {n}: {:?}", board.asked()); }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+// 000-LNK-0066: the machine answers nothing while its shell runs a line, for longer than an exchange lasts. It stays online
+// and says busy; what is queued waits and is then done, the line is sent once, and the next call needs no new hello. A
+// restart meanwhile is still noticed by its lines, and a machine silent with no shell line is still lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_line_that_takes_long() {
+    use std::time::{Duration, Instant};
+    let d = std::env::temp_dir().join(format!("effector485-shell-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(d.join("state")).unwrap();
+    let board = standin::board(true);
+    let log = d.join("daemon.log");
+    // An exchange that nothing answers lasts 100 + 200 + 400 ms.
+    let mut child = Command::new(EFFECTOR).args(["daemon", &board.path, "--timeout", "100", "--tries", "3", "--listen", "127.0.0.1:0", "--state", d.join("state").to_str().unwrap()])
+        .stdout(Stdio::piped()).stderr(std::fs::File::create(&log).unwrap()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let _daemon = Kill(child);
+    let at = first.split_whitespace().nth(3).unwrap().trim_end_matches(',').to_string();
+    assert!(endpoints_until(&at, "boot 1, protocol 1", 10).0);
+    let submit = |kind: &str, param: &str, key: &str| {
+        let (code, out) = e485(&at, &["submit", kind, param, "--key", key, "--reason", "test: a long shell line"]);
+        assert_eq!(code, 0, "{out}");
+        field(&out, "id").to_string()
+    };
+    let status = |id: &str| e485(&at, &["status", id]).1;
+
+    let began = Instant::now();
+    let line = submit("shell", "line=wait 6000", "shell-1");
+    let (busy, _, ep) = endpoints_until(&at, "\"busy\":\"its shell runs a line", 4);
+    assert!(busy && ep.contains("\"online\":true"), "{ep}");
+    let next = submit("run", "name=quick", "run-1");
+    while !status(&line).contains("\"status\":\"completed\"") {
+        let ep = endpoints_until(&at, "", 0).2;
+        assert!(ep.contains("\"online\":true") && ep.contains("\"error\":\"\""), "{ep}");
+        assert!(status(&next).contains("\"status\":\"queued\"") || began.elapsed() > Duration::from_secs(5), "{}", status(&next));
+        assert!(began.elapsed() < Duration::from_secs(12), "{}", status(&line));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(began.elapsed() >= Duration::from_secs(6) && status(&line).contains("ran in boot 1"), "{}", status(&line));
+    let end = Instant::now() + Duration::from_secs(5);
+    while !status(&next).contains("\"status\":\"completed\"") { assert!(Instant::now() < end, "{}", status(&next)); std::thread::sleep(Duration::from_millis(50)); }
+    assert!(endpoints_until(&at, "\"busy\":null", 2).0);
+    assert_eq!(board.asked(), ["boot 1: COMMAND 1 wait 6000", "boot 1: RUN 2 quick"]);
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(said.matches("stand-in board, boot 1").count() == 1 && !said.contains("no answer"), "{said}");
+
+    // A restart while the shell runs a line: noticed by its lines, and the line is lost with the boot.
+    let line = submit("shell", "line=wait 20000", "shell-2");
+    assert!(endpoints_until(&at, "\"busy\":\"its shell", 4).0);
+    board.restart(standin::Restart::Own);
+    let (off, _, ep) = endpoints_until(&at, "\"online\":false", 3);
+    assert!(off && ep.contains("\"busy\":null"), "{ep}");
+    assert!(endpoints_until(&at, "boot 2, protocol 1", 15).0);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !status(&line).contains("\"status\":\"lost\"") { assert!(Instant::now() < end, "{}", status(&line)); std::thread::sleep(Duration::from_millis(50)); }
+
+    // Silent with no shell line: lost, as before.
+    board.restart(standin::Restart::Silent);
+    let (off, _, ep) = endpoints_until(&at, "\"online\":false", 8);
+    assert!(off && ep.contains("\"busy\":null"), "{ep}");
     std::fs::remove_dir_all(&d).ok();
 }
 
