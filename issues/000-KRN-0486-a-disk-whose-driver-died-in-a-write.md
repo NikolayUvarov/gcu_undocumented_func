@@ -1,6 +1,6 @@
 # 000-KRN-0486 — A disk whose driver died in the middle of a write is not taken for another one
 
-**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** the copies accepted (2026-12-31); the repeats wait for KRN's word · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
+**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** accepted (2026-12-31), waits for the landing round · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
 
 ## Problem
 
@@ -46,7 +46,7 @@ A medium that really was changed while its driver was away is still closed: the 
 - [x] QEMU: `drvkill` on every kind of disk that the tests start from, x86-64 and aarch64 (500-ASR-0004).
 - [x] KRN's review (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`): accepted.
 - [x] `tests/vfs_cache_host.rs`, an eighth new case, which fails without the repeats: a driver killed once, twice and three times by the same write. The write succeeds. Killed a fourth time, the write is an error, and the next read has its data. A driver that takes a second over the write before it ends is followed by one more, not three.
-- [ ] KRN's word on the repeats.
+- [x] KRN's word on the repeats (`DRV/2026-12-31T1854Z-KRN-0486-repeats-accepted.md`): accepted, as a part of this task.
 - [ ] The gate's groups with `drvkill`.
 
 ## Related
