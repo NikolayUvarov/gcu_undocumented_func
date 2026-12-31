@@ -5778,7 +5778,7 @@ def drive_models_check(args, temp, cdrom):
         try:
             listed = vm.command("install")
             found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
-            assert found == [legacy, name], (found, listed)
+            assert sorted(found) == sorted([legacy, name]), (found, listed)  # which comes first is the drivers' order, another on each architecture
         finally:
             vm.close()
     for path in (first, second):

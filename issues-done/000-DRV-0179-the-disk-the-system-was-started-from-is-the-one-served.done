@@ -1,8 +1,8 @@
-# 000-DRV-0179 — `usb_storage` and `ahci` serve the disk the system was started from, not the first they find
+# 000-DRV-0179 — `usb_storage` and `ahci` serve the disk the system was started from, not the first they find — done
 
-**Type:** driver, defect · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-31: made and shown in QEMU; the full suites left) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** driver, defect · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
-Serves the main case of [211-DRV-0002](211-DRV-0002-ahci-every-port.md).
+Serves the main case of [211-DRV-0002](../issues/211-DRV-0002-ahci-every-port.md).
 
 ## Problem
 
@@ -39,8 +39,16 @@ Not done here: serving every disk of a controller, each as its own block client,
 - [x] **QEMU, x86, SATA:** the `ahci` suite now runs with another disk of the same layout on port 0 and the boot disk on port 1; files read and written, before and after the driver is killed. The driver of main fails it.
 - [x] **QEMU, x86, USB:** `tests/usb_image_smoke.py`, `other_stick_check`: the same with two sticks, and the other's SHA-256 unchanged. The driver of main fails it.
 - [x] **Started from another bus:** the first disk is served and the log says so (`other_stick_check` for USB, `store_partition_disk_check` for SATA).
-- [ ] The USB image's check on aarch64, the groups that use the two drivers, and all host tests.
+- [x] The USB image's check on aarch64, the groups that use the two drivers, and all host tests (below).
 
 ## Related
 
-[000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.md) (found by this issue's check), [211-DRV-0002](211-DRV-0002-ahci-every-port.md), [211-KRN-0012](../issues-done/211-KRN-0012-boot-volume-identity.done), [211-DRV-0035](211-DRV-0035-superspeed-hubs.md).
+[000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done) (found by this issue's check), [211-DRV-0002](../issues/211-DRV-0002-ahci-every-port.md), [211-KRN-0012](211-KRN-0012-boot-volume-identity.done), [211-DRV-0035](../issues/211-DRV-0035-superspeed-hubs.md).
+
+## Resolution
+
+**2026-12-31.** `usb_storage` and `ahci` look for the disk whose partition table the loader named, and serve the first one only if none is. The log says which it was. `usb_storage` never writes the others.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2, branch `claude/352-DRV-0118-the-drives-model`, which holds this change: the USB image's suite with its second stick on x86_64 and aarch64; `ahci`, `usb`, `iso`, `boot` and `services` on x86_64; every host test.
+
+On the MacBook Pro (bench release 202612310009, 2026-12-31), which has a SATA disk beside its boot stick: `[USB] MASS STORAGE: 122880000 SECTORS, FFFF:5678, THE DISK THE SYSTEM WAS STARTED FROM`, and `ahci` says `THE FIRST: NO DISK OF THIS CONTROLLER IS THE ONE THE SYSTEM WAS STARTED FROM`. Two sticks of one layout in a real machine were not tried.

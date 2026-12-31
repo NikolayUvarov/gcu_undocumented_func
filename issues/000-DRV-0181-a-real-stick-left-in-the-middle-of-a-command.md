@@ -2,7 +2,7 @@
 
 **Type:** driver, defect · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-6.4, MC-6.6, MC-12.1
 
-The part of [000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.md) that QEMU's device could not show.
+The part of [000-DRV-0180](../issues-done/000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done) that QEMU's device could not show.
 
 ## Problem
 
@@ -52,4 +52,4 @@ Linux's `usb-storage` does not rely on the class's reset either: after an error 
 
 ## Related
 
-[000-DRV-0180](000-DRV-0180-a-stick-left-in-the-middle-of-a-command.md), 000-DRV-0175 (the toggles on EHCI and OHCI), [211-DRV-0053](211-DRV-0053-a-usb-disk-that-missed-a-transfer-comes-back.md).
+[000-DRV-0180](../issues-done/000-DRV-0180-a-stick-left-in-the-middle-of-a-command.done), 000-DRV-0175 (the toggles on EHCI and OHCI), [211-DRV-0053](211-DRV-0053-a-usb-disk-that-missed-a-transfer-comes-back.md).

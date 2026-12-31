@@ -1,6 +1,6 @@
 # 352-DRV-0118 — The drive's model as it names itself, kept by each block driver for `block.wit` 2.1
 
-**Type:** drivers (`ata`, `ahci`, `nvme`, `usb_storage`) · **Owner:** `DRV` · **Priority:** P3 · **Status:** in progress (2026-12-31: made, shown on the host and in QEMU; the full suites and a machine with two drives of one size left) · **Blocked by:** — (`block.wit` 2.1 is in `main` since round 185, [352-KRN-0294](../issues-done/352-KRN-0294-block-wit-2-1-the-drives-model.done)) · **Main task:** [352](352-installable-media-for-pcs-and-arm-devices.md) · **Constitution:** MC-12.3, MC-12.4
+**Type:** drivers (`ata`, `ahci`, `nvme`, `usb_storage`) · **Owner:** `DRV` · **Priority:** P3 · **Status:** in progress (2026-12-31: made, shown on the host and in QEMU, the suites passed; a machine with two drives of one size left) · **Blocked by:** — (`block.wit` 2.1 is in `main` since round 185, [352-KRN-0294](../issues-done/352-KRN-0294-block-wit-2-1-the-drives-model.done)) · **Main task:** [352](352-installable-media-for-pcs-and-arm-devices.md) · **Constitution:** MC-12.3, MC-12.4
 
 ## Problem
 
@@ -30,12 +30,12 @@ KRN's split, as proposed on 2026-11-21:
   - INQUIRY's vendor and product;
   - a refused INQUIRY.
 - [x] QEMU, x86: `install`'s disk list shows the models QEMU's emulated drives give: an IDE and an AHCI disk, an NVMe disk, and a USB stick.
-- [ ] The `iso` suite on both architectures, the groups that use the four drivers, and all host tests.
+- [x] The `iso` suite on both architectures, the groups that use the four drivers, and all host tests (2026-12-31, LEG9; the groups are named in 000-DRV-0174's resolution). On aarch64 `install` lists the IDE and AHCI disks in the other order.
 - [ ] On a machine with two drives of one size (MC-12.1): the models tell them apart.
 
 ## Progress
 
-**2026-12-31, on `claude/352-DRV-0118-the-drives-model`** (it stands on [000-DRV-0179](000-DRV-0179-the-disk-the-system-was-started-from-is-the-one-served.md) with 0180, and on [000-DRV-0174](000-DRV-0174-a-late-answer-is-never-the-next-commands.md), which change the same drivers):
+**2026-12-31, on `claude/352-DRV-0118-the-drives-model`** (it stands on [000-DRV-0179](../issues-done/000-DRV-0179-the-disk-the-system-was-started-from-is-the-one-served.done) with 0180, and on [000-DRV-0174](../issues-done/000-DRV-0174-a-late-answer-is-never-the-next-commands.done), which change the same drivers):
 - **`ata`, `ahci`:** `ahci/src/model.rs`, shared by both, takes IDENTIFY words 27 to 46, each word's high byte first.
 - **`nvme`:** Identify Controller's bytes 24 to 63, kept from the answer the log line is made of.
 - **`usb_storage`:** a standard INQUIRY (36 bytes) once, to the disk it took, before MODE SENSE (`usb_storage/src/inquiry.rs`). Vendor and product are joined by one space, and one of the two alone stands without it. A refused INQUIRY, one not answered and one cut before the product's end leave the model empty; the first two are said in the log, with the sense.
