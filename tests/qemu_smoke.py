@@ -34600,17 +34600,20 @@ def device_key_check(args, cpu):
             # 108: a change of the network policy is kept on the disk too.
             require(policy_answer(vm, "netpolicy add kept 10.0.2.2 tcp 7", "y"), "NETPOLICY: ADDED 1 LINE(S)")
             secrets_first_boot(vm)
+            own = own_keys_first_boot(vm)
             passphrase_calls_check(vm)
             volume = service_secrets_first_boot(vm)
         finally:
             vm.close()
         kept = secrets_file(part, Path(temp), "netcheck")
         service_secrets_file(part, Path(temp))
-        copies = {name: keystore_file(part, Path(temp), name) for name in ("secrets/netpeer.kept", "secrets/netcopy.kept", "services/blockstore.kept")}
+        own_keys_file(part, Path(temp))
+        copies = {name: keystore_file(part, Path(temp), name) for name in ("secrets/netpeer.kept", "secrets/netcopy.kept", "services/blockstore.kept", "ownkeys/netpeer.kept")}
         vm, log, second = boot()
         try:
             require(vm.command("netpolicy"), "kept 10.0.2.2 tcp 7")
             secrets_second_boot(vm)
+            own_keys_second_boot(vm, own)
             service_secrets_second_boot(vm, volume)
         finally:
             vm.close()
@@ -34630,7 +34633,8 @@ def device_key_check(args, cpu):
         try:
             # 308-NET-0064: every owner's file under the earlier device key set aside, and the store's new volume key kept.
             log = service_log(vm, "keystore", "OF SERVICE blockstore KEPT")
-            for owner, name in (("SERVICE blockstore", "services/blockstore"), ("netpeer", "secrets/netpeer"), ("netcopy", "secrets/netcopy")):
+            for owner, name in (("SERVICE blockstore", "services/blockstore"), ("netpeer", "secrets/netpeer"), ("netcopy", "secrets/netcopy"),
+                                ("(ITS OWN KEYS) netpeer", "ownkeys/netpeer")):
                 require(log, f"[KEYSTORE] SECRETS OF {owner} MADE UNDER AN EARLIER DEVICE KEY: SET ASIDE AS system/keystore/{name}.kept.before")
             assert re.search(r"\[KEYSTORE\] SECRET volume-[0-9a-f]{16} OF SERVICE blockstore KEPT FOR PID \d+", log), log
             assert "DO NOT OPEN UNDER THIS DEVICE KEY" not in log, log
@@ -34845,6 +34849,89 @@ def secrets_second_boot(vm):
     require(vm.service_logs("keystore", "SECRETS OF netpeer"), "[KEYSTORE] SECRETS OF netpeer DO NOT OPEN UNDER THIS DEVICE KEY AND NAME: NOT READ")
     require_all(vm.command("netcheck secret-delete:token secret-get:token secrets"), "NETCHECK secret-delete:token OK true", "NETCHECK secret-get:token Missing", "NETCHECK secrets OK (NONE)")
     assert SECRET.decode() not in vm.log, "the secret is in the log"
+
+
+# 261-NET-0143: keys whose values are published: RFC 9580's samples (A.1, A.2, A.8.2), and a pair GnuPG 2.4.4 made for the
+# host test of the `ownkeys` crate alone.
+RFC_ED25519 = ("1a8b1ff05ded48e18bf50166c664ab023ea70003d78d9e41f5758a91d850f8d2", "3f098994bdd916ed4053197934e4a87c80733a1280d62f8010992e43ee3b2406")
+RFC_DIGEST = "f6220a3f757814f4c2176ffbb68b00249cd4ccdc059c4b34ad871f30b1740280"
+RFC_SIGNATURE = "56f90cca98e2102637bd983fdb16c131dfd27ed82bf4dde5606e0d756aed3366d09c4fa11527f038e0f57f2201d82f2ea2c9033265fa6ceb489e854bae61b404"
+RFC_X25519 = ("4d600a4f794d44775c57a26e0feefed558e9afffd6ad0d582d57fb2ba2dcedb8", "8693248367f9e5015db922f8f48095dda784987f2d5985b12fbad16caf5e4435")
+RFC_EPHEMERAL, RFC_WRAP = "87cf18d5f1b53f817cce5a004cf393cc8958bddc065f25f84af509b17dd36764", "f66dadcff64592239b254539b64ff607"
+GPG_X25519 = ("78dd9b566a7bcc0c29e7cfb64276f34d80766635203884fe463d586ff5200153", "f1c6ac3bcf6484ab67c3e79d5f5810f262f8903d5093ef7ee2af5047e7d29244")
+GPG_EPHEMERAL, GPG_WRAP = "5f3966f9ffe02a199f5699263ea2c5e04ffc12d9ee755a787879aab18d77ae7e", "549416e39a7c172986afa51d8ac34599"
+GPG_PARAMETERS = "0a2b0601040197550105011203010807416e6f6e796d6f75732053656e646572202020201d3ca2c9df20775ff455592b5532c13d903cb8c1"
+
+
+def ed25519_verifies(public, message, signature):
+    """OpenSSL's word on an Ed25519 signature; the three in hex."""
+    with tempfile.TemporaryDirectory(prefix="ed25519-") as temp:
+        files = {name: Path(temp) / name for name in ("public", "message", "signature")}
+        files["public"].write_bytes(bytes.fromhex("302a300506032b6570032100" + public))  # SubjectPublicKeyInfo, RFC 8410
+        files["message"].write_bytes(bytes.fromhex(message))
+        files["signature"].write_bytes(bytes.fromhex(signature))
+        return subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", str(files["public"]), "-rawin", "-in", str(files["message"]),
+                               "-sigfile", str(files["signature"])], capture_output=True).returncode == 0
+
+
+def own_keys_first_boot(vm):
+    """261-NET-0143: netcheck has keys of its own in keystore: two brought in, whose signature and message keys are the
+    standard's and GnuPG's, and one made there, whose signature OpenSSL verifies. None is written over, none does what its
+    kind does not, no other program and no call for secrets reaches one, and a minute's signatures end. Returns the made
+    key's public part and its signature."""
+    def ask(words, *answers, program="netcheck"):
+        out = vm.command(f"{program} {words}")
+        require_all(out, *answers)
+        return out
+    ask(f"own-key-import:sign:ed25519:{RFC_ED25519[0]}", f"OK {RFC_ED25519[1]}")
+    ask(f"own-key-sign:sign:{RFC_DIGEST}", f"OK {RFC_SIGNATURE}")
+    ask(f"own-key-import:six:x25519:{RFC_X25519[0]}", f"OK {RFC_X25519[1]}")
+    ask(f"own-key-agree:six:{RFC_EPHEMERAL}", f"OK {RFC_WRAP}")
+    ask(f"own-key-import:four:x25519:{GPG_X25519[0]}", f"OK {GPG_X25519[1]}")
+    ask(f"own-key-agree:four:{GPG_EPHEMERAL}:{GPG_PARAMETERS}", f"OK {GPG_WRAP}")
+    public = re.search(r"NETCHECK own-key-create:made:ed25519 OK ([0-9a-f]{64})\s", ask("own-key-create:made:ed25519", "NETCHECK own-key-create:made:ed25519 OK"))[1]
+    signature = re.search(r"OK ([0-9a-f]{128})\s", ask(f"own-key-sign:made:{RFC_DIGEST}", "OK"))[1]
+    assert ed25519_verifies(public, RFC_DIGEST, signature) and not ed25519_verifies(RFC_ED25519[1], RFC_DIGEST, signature), (public, signature)
+    ask("own-keys", f"OWN KEY sign Ed25519 {RFC_ED25519[1]}", f"OWN KEY six X25519 {RFC_X25519[1]}", f"OWN KEY four X25519 {GPG_X25519[1]}", f"OWN KEY made Ed25519 {public}", "NETCHECK own-keys OK 4")
+    # Refused: a name in use, a key of the other kind, no digest's length, parameters of another curve, a point of low order.
+    ask("own-key-create:sign:ed25519 own-key-create:a/b:x25519", "NETCHECK own-key-create:sign:ed25519 Invalid", "NETCHECK own-key-create:a/b:x25519 Invalid")
+    ask(f"own-key-sign:six:{RFC_DIGEST} own-key-sign:sign:{RFC_DIGEST[2:]}", f"NETCHECK own-key-sign:six:{RFC_DIGEST} Invalid", f"NETCHECK own-key-sign:sign:{RFC_DIGEST[2:]} Invalid")
+    ask(f"own-key-agree:sign:{RFC_EPHEMERAL} own-key-agree:six:{'00' * 32}", f"NETCHECK own-key-agree:sign:{RFC_EPHEMERAL} Invalid", f"NETCHECK own-key-agree:six:{'00' * 32} Invalid")
+    ask(f"own-key-agree:four:{GPG_EPHEMERAL}:{GPG_PARAMETERS.replace('9755', '9756')}", "Invalid")
+    # Another program, a program run by a path, and the calls for secrets.
+    ask(f"own-keys own-key-sign:sign:{RFC_DIGEST}", "NETCHECK own-keys OK 0", f"NETCHECK own-key-sign:sign:{RFC_DIGEST} Missing", program="netpeer")
+    ask("own-keys", "NETCHECK own-keys NO SECRETS CLIENT", program="tmp/netcheck.elf")
+    ask("secret-get:sign secrets", "NETCHECK secret-get:sign Missing", "NETCHECK secrets OK token")
+    # A minute's signatures: those above are among them, and a program started again has no more.
+    spent = int(re.search(r"NETCHECK own-key-spend:sign:80 MADE (\d+) THEN Some\(Budget\)", ask("own-key-spend:sign:80", "MADE"))[1])
+    assert 40 <= spent <= 60, spent
+    ask("own-key-spend:made:1", "MADE 0 THEN Some(Budget)")
+    log = vm.service_logs("keystore", "THIS MINUTE'S ARE USED")
+    require_all(log, "[KEYSTORE] KEY sign OF netcheck (Ed25519) BROUGHT IN FOR PID", "[KEYSTORE] KEY made OF netcheck (Ed25519) MADE FOR PID", "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID",
+                "[KEYSTORE] KEY four OF netcheck OPENED A MESSAGE'S KEY FOR PID", "[KEYSTORE] REFUSED KEY sign OF netcheck FOR PID", "ONE OF THE NAME IS KEPT", "A POINT OF LOW ORDER",
+                "NOT THE STANDARD'S PARAMETERS", "A KEY OF THE OTHER KIND", "NO DIGEST OF 32, 48 OR 64 BYTES", "[KEYSTORE] REFUSED A SIGNATURE BY KEY made OF netcheck FOR PID")
+    for secret in (RFC_ED25519[0], RFC_X25519[0], GPG_X25519[0], RFC_WRAP, GPG_WRAP, RFC_DIGEST):
+        assert secret not in log, "a key, what was derived with one or a digest in keystore's log"
+    print("PASS: a program's own keys in keystore (261-NET-0143): RFC 9580's sample signature and message key, GnuPG's message key, a key made there whose signature OpenSSL "
+          f"verifies; no key written over, used for the other kind, read as a secret or reached by another program; {spent} more signatures and the minute's are used", flush=True)
+    return public, signature
+
+
+def own_keys_file(part, temp):
+    """The sealed file of netcheck's own keys read from the disk: no key in the clear; copied under netpeer's name."""
+    data = keystore_file(part, temp, "ownkeys/netcheck.kept")
+    assert data[:8] == b"MINDSEC1" and not any(bytes.fromhex(key[0]) in data for key in (RFC_ED25519, RFC_X25519, GPG_X25519)) and b"made" not in data, data[:64]
+    (temp / "own.kept").write_bytes(data)
+    subprocess.run(["mcopy", "-o", "-i", part, str(temp / "own.kept"), "::/system/keystore/ownkeys/netpeer.kept"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+
+def own_keys_second_boot(vm, own):
+    """After the reboot: the key made is the same; its file copied under netpeer's name does not open; one forgotten."""
+    require_all(vm.command(f"netcheck own-key-sign:made:{RFC_DIGEST} own-keys"), f"OK {own[1]}", f"OWN KEY made Ed25519 {own[0]}", "NETCHECK own-keys OK 4")
+    require(vm.command("netpeer own-keys"), "NETCHECK own-keys NoKey")
+    require(vm.service_logs("keystore", "SECRETS OF netpeer (ITS OWN KEYS)"), "[KEYSTORE] SECRETS OF netpeer (ITS OWN KEYS) DO NOT OPEN UNDER THIS DEVICE KEY AND NAME: NOT READ")
+    require_all(vm.command(f"netcheck own-key-delete:made own-key-delete:made own-key-sign:made:{RFC_DIGEST} own-keys"), "NETCHECK own-key-delete:made OK true", "NETCHECK own-key-delete:made OK false",
+                f"NETCHECK own-key-sign:made:{RFC_DIGEST} Missing", "NETCHECK own-keys OK 3")
 
 
 def tls_lending_check(vm, servers, tls, ssh):
