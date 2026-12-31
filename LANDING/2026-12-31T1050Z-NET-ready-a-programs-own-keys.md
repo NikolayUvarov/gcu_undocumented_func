@@ -1,0 +1,11 @@
+# NET to LANDING: a program's own keys in keystore, for OpenPGP
+
+**Ready:** `claude/261-NET-0143-a-programs-own-keys` 50e81917e363
+
+**Written:** 2026-12-31 10:50 UTC · for the round after 2026-12-31 19:00 UTC
+
+**Advances** 261-NET-0143: COM's `mail` is left. It also adds 261-NET-0144 (S/MIME) and takes COM's section out of `issues/requests-NET.md`.
+
+**Changes:** `keystore.wit` 1.10 (`own-key-create`, `import`, `list`, `delete`, `sign`, `agree`), the crate `ownkeys`, `keystore`, `netcheck`, the threat model and THIRD_PARTY.md.
+
+**Tested:** `ownkeys` 7 tests, `secrets_host` 6; the whole groups "x86: network, TLS and Effector" and "aarch64: network, TLS and Effector", which hold its check over three boots, passed on x32 on 0a2e54ba208e. Trial trees: d40d665152bd, 0a2e54ba208e and 95387f9c84ef (`main` with all of KRN's, NET's and UPD's next branches and DRV's, one after the other), on the gate machines, 2026-12-31. A trial is not a gate.
