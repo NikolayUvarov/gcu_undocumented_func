@@ -1,14 +1,14 @@
-# 550-DRV-0036 — `bcm_wifi` logs its traffic, so a lost ping can be placed
+# 550-DRV-0036 — `bcm_wifi` logs its traffic, so a lost ping can be placed — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), through [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-10.2, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), through [550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-10.2, MC-12.1, MC-12.3
 
 ## Problem
 
-On 2026-10-20 the MacBook Pro joined CoolNet2 by hand and got a DHCP lease ([550-ASR-0007](550-ASR-0007-wifi-join-tests.md)). The maintainer then found that `ping` mostly answers 2 of its 3 requests.
+On 2026-10-20 the MacBook Pro joined CoolNet2 by hand and got a DHCP lease ([550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md)). The maintainer then found that `ping` mostly answers 2 of its 3 requests.
 
 Nothing in the log says where the third goes. It could be:
 - a data frame the access point never acknowledged within `wlan`'s 4 tries at one rate;
-- an answer the radio did not receive. [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) found OFDM at 54 Mbit/s received in only 0 to 3 of 3 tries;
+- an answer the radio did not receive. [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) found OFDM at 54 Mbit/s received in only 0 to 3 of 3 tries;
 - an answer received and then lost above the driver.
 
 `netstack` holds a request until ARP resolves rather than dropping it, so ARP alone is not the likely cause.
@@ -25,8 +25,8 @@ Nothing in the log says where the third goes. It could be:
 
 ## Acceptance criteria
 
-- [ ] On the MacBook Pro, a run of pings and the lines for it: the share of lost data frames, and of answers that never reached the host, at each rate.
-- [ ] What the numbers show, recorded here, and the next task named.
+- [x] On the MacBook Pro, a run of pings and the lines for it: the share of lost data frames, and of answers that never reached the host, at each rate.
+- [x] What the numbers show, recorded here, and the next task named.
 
 Evidence for this machine only (MC-12.1). The line counts what the driver sees; it is not a measure of the air (MC-12.3).
 
@@ -40,7 +40,7 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 - **What it shows:**
   - The radio does not receive OFDM from this access point. The answers it sends at OFDM rates are lost, and only those it retries at CCK rates arrive. That fits a ping answering 2 of 3.
   - Sending works.
-  - Next: [550-DRV-0037](../issues-done/550-DRV-0037-802-11b-until-ofdm-is-received.done) offers the station 802.11b only, so the access point keeps to CCK. [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) goes on looking for why OFDM fails.
+  - Next: [550-DRV-0037](550-DRV-0037-802-11b-until-ofdm-is-received.done) offers the station 802.11b only, so the access point keeps to CCK. [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) goes on looking for why OFDM fails.
 - **The line was cut:** a log record keeps 200 bytes, so the counts after `HT … BAD` were lost. They are now two lines, `SENT` and `RECEIVED`.
 - **2026-10-22, the MacBook Pro under the Effector session: the lost data frames are the sending side's, and 7 tries keep them.**
   - **The build:** a `bcm_wifi` of the disk's release (50995da9, ABI 16), put in with `replace` through `effector485` on COM22 and put back after each run. It logged each lost data frame (time, length, rate, tries, the status word, the time since the last beacon), and every other 10 s gave unicast data up to 7 tries in place of `wlan`'s 4.
@@ -96,4 +96,15 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 
 ## Related
 
-[550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), [550-ASR-0007](550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md).
+[550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md).
+
+## Resolution
+
+The runs of 2026-10-22 and 23 above met both criteria: a lost ping was a request that never got out, and `NET` raised `wlan`'s tries from 4 to 7 and then 15 (550-NET-0042, 550-NET-0043).
+
+**The same machine with 15 tries, 2026-12-30** (release 202612130732, joined on channel 8, the log read over the cable for uptimes of 9 minutes to 11.4 hours):
+- **200 pings** to 1.1.1.1, four a second: 200 answered, 41 ms at least and 58 ms on average, three replies of the first hundred later than 100 ms.
+- **Data frames:** 102,111 sent, none lost; 35,091 of them (34%) needed more than one try. By rate, in the periods logged one by one: 11 Mbit/s 17,776, 5.5 Mbit/s 7,600, 2 Mbit/s 2,464, 1 Mbit/s 2,088, all acknowledged.
+- **The receiver still goes deaf for half a second at a time.** 1,251 of the 4,110 periods with traffic had such a spell, five beacons or more missed in a row, 2,318 spells in all; 55% of the beacons due were heard in those periods. The tries hide it from the programs; it costs airtime and speed.
+
+**Next:** the receiver itself, [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) and [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md). Evidence for this machine, place and access point only (MC-12.1).

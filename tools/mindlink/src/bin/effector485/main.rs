@@ -83,6 +83,10 @@ commands: submit <kind> [<field>=<value>...] --key <idempotency key> --reason <r
                                                                every pace_ms (default 20; MIND Core: init's input
                                                                capability, 800-LNK-0032)
                 type text=<text> [pace_ms=<n>]                 types the text there, a character every pace_ms
+                pointer steps=<step>... [pace_ms=<n>]          moves and presses the pointer there, an event every pace_ms:
+                                                               at X Y (percent of the screen), move DX DY, click, double,
+                                                               down, up (left, right or middle after it), wheel N,
+                                                               across N: steps=\"at 50 25 click\"
                 replace unit=<service> file=<path here> [name=<there>] | unit=<service> back=true
                                                                starts a service from the file, unverified, until the
                                                                next boot; back=true: from its boot image (MIND Core:

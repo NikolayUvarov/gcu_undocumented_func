@@ -46,6 +46,8 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 
   - `nvme` disabling its controller before it is let master (KRN's, 2026-12-25, for 205-KRN-0449): [205-DRV-0163](205-DRV-0163-nvme-stops-its-controller-before-it-masters.md), made by DRV; init's part stays KRN's.
 
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
+
 ## Requests
 
 ### A733 NPU driver boundary (MOB's, 2026-12-09)

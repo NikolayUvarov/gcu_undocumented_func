@@ -69,7 +69,7 @@ KRN answered the CC.EN question on 2026-12-16 (`MOB/2026-12-16T0404Z-KRN-review-
 
 ## Handoff model and Linux reference, 2026-12-13
 
-The initial driver argument landed in [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md).
+The initial driver argument landed in [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done).
 The init policy is in 205-KRN-0350. The original model in
 `common/a733_pcie.rs` qualifies the board's v300 binding. At 7682f3551 it had no live caller. It assumes the retained DXE mapping, with a fixed CFG0 target of
 01:00.0 and noncoherent DMA. The reference SunxiPcieDxe.c has SHA-256

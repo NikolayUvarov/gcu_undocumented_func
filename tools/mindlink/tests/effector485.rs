@@ -108,6 +108,11 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     assert!(code == 1 && out.contains(": failed") && out.contains("does not serve this"), "{code}: {out}");
     let (code, out) = e485(&at2, &["submit", "key", "names=ctrl-nope", "--key", "T-key2", "--reason", "test: key", "--wait"]);
     assert!(code == 1 && out.contains("is not a key name"), "{code}: {out}");
+    // 800-LNK-0035: the pointer's steps, in the same way.
+    let (code, out) = e485(&at2, &["submit", "pointer", "steps=at 50 25 click", "--key", "T-pointer", "--reason", "test: pointer", "--wait"]);
+    assert!(code == 1 && out.contains(": failed") && out.contains("does not serve this"), "{code}: {out}");
+    let (code, out) = e485(&at2, &["submit", "pointer", "steps=down left", "--key", "T-pointer2", "--reason", "test: pointer", "--wait"]);
+    assert!(code == 1 && out.contains("add up"), "{code}: {out}");
     let (code, out) = e485(&at2, &["submit", "type", "--key", "T-type", "--reason", "test: type"]);
     assert!(code == 1 && out.contains("a type needs \"text\""), "{code}: {out}");
     std::fs::remove_dir_all(&d).ok();
@@ -715,7 +720,8 @@ fn no_hello_while_the_line_prints() {
 /// refuses MKDIR with READ_ONLY. It starts programs of four names, numbered from 1 in each boot, the worst case
 /// for a stale STOP (000-LNK-0065; MIND Core's `link` starts elsewhere at each boot): `quick` prints its boot and ends, `sleeper` runs until stopped, `guarded` and `unstoppable` run
 /// for 3 s and refuse STOP with DENIED and UNSUPPORTED. A line for its shell, `wait <ms>`, holds it silent for that long
-/// once its answer is out, as MIND Core's `link` waits for the shell (000-LNK-0066). A quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
+/// once its answer is out, as MIND Core's `link` did before 000-LNK-0069 (000-LNK-0066); `work <ms>` takes as long, and
+/// it answers meanwhile. A quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
 /// kernel's, the SPL's, U-Boot's countdown, which `stop` typed in it stops at a prompt that takes `boot`, and the loader's
 /// window; then it answers again. Each byte it gets is kept with its time and the stage it came in.
 #[cfg(target_os = "linux")]
@@ -848,7 +854,7 @@ mod standin {
                     let id = self.runs.len() as u32 + 1;
                     self.log.lock().unwrap().asked.push(format!("boot {}: COMMAND {id} {line}", self.boot));
                     self.shell = line.strip_prefix("wait ").map(|ms| Duration::from_millis(ms.parse().unwrap()));
-                    self.runs.push(Run { name: "quick".into(), at: Instant::now(), stopped: false });
+                    self.runs.push(Run { name: if line.starts_with("work ") { line } else { "quick".into() }, at: Instant::now(), stopped: false });
                     reply[..4].copy_from_slice(&id.to_le_bytes());
                     Ok(4)
                 }
@@ -858,7 +864,8 @@ mod standin {
                     let cursor = u64::from_le_bytes(p[4..12].try_into().unwrap());
                     let text = if run.name == "quick" { format!("ran in boot {boot}\n") } else { String::new() };
                     let left = &text.as_bytes()[(cursor as usize).min(text.len())..];
-                    let ended = run.name == "quick" || (run.name != "sleeper" && run.at.elapsed() > Duration::from_secs(3));
+                    let lasts = run.name.strip_prefix("work ").map_or(Duration::from_secs(3), |ms| Duration::from_millis(ms.parse().unwrap()));
+                    let ended = run.name == "quick" || (run.name != "sleeper" && run.at.elapsed() > lasts);
                     reply[0] = if run.stopped { RUN_STOPPED } else if ended { RUN_ENDED } else { RUN_RUNNING };
                     reply[1..5].copy_from_slice(&if ended { 0 } else { EXIT_UNKNOWN }.to_le_bytes());
                     reply[5..13].copy_from_slice(&cursor.to_le_bytes());
@@ -1167,9 +1174,9 @@ fn a_run_that_a_restart_ended() {
     std::fs::remove_dir_all(&d).ok();
 }
 
-// 000-LNK-0066: the machine answers nothing while its shell runs a line, for longer than an exchange lasts. It stays online
-// and says busy; what is queued waits and is then done, the line is sent once, and the next call needs no new hello. A
-// restart meanwhile is still noticed by its lines, and a machine silent with no shell line is still lost.
+// 000-LNK-0066: a machine that answers nothing while its shell runs a line, for longer than an exchange lasts. It stays online
+// and says busy; what is queued waits and is then done, the line is sent once, and the next call needs no new hello. One
+// that answers meanwhile (000-LNK-0069) is read, and what changes it waits all the same. A restart meanwhile is still noticed by its lines, and a machine silent with no shell line is still lost.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_shell_line_that_takes_long() {
@@ -1188,7 +1195,8 @@ fn a_shell_line_that_takes_long() {
     let at = first.split_whitespace().nth(3).unwrap().trim_end_matches(',').to_string();
     assert!(endpoints_until(&at, "boot 1, protocol 1", 10).0);
     let submit = |kind: &str, param: &str, key: &str| {
-        let (code, out) = e485(&at, &["submit", kind, param, "--key", key, "--reason", "test: a long shell line"]);
+        let words = ["submit", kind, param, "--key", key, "--reason", "test: a long shell line"];
+        let (code, out) = e485(&at, &words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>());
         assert_eq!(code, 0, "{out}");
         field(&out, "id").to_string()
     };
@@ -1213,6 +1221,22 @@ fn a_shell_line_that_takes_long() {
     assert_eq!(board.asked(), ["boot 1: COMMAND 1 wait 6000", "boot 1: RUN 2 quick"]);
     let said = std::fs::read_to_string(&log).unwrap();
     assert!(said.matches("stand-in board, boot 1").count() == 1 && !said.contains("no answer"), "{said}");
+
+    // 000-LNK-0069: a machine that answers while its shell works is read meanwhile, and what changes it keeps its place.
+    let began = Instant::now();
+    let line = submit("shell", "line=work 4000", "shell-3");
+    assert!(endpoints_until(&at, "\"busy\":\"its shell runs a line", 4).0);
+    let next = submit("run", "name=quick", "run-2");
+    let second = submit("shell", "line=work 100", "shell-4");
+    let read = submit("hello", "", "hello-1");
+    while !status(&read).contains("\"status\":\"completed\"") { assert!(began.elapsed() < Duration::from_secs(3), "{}", status(&read)); std::thread::sleep(Duration::from_millis(50)); }
+    for id in [&next, &second] { assert!(status(id).contains("\"status\":\"queued\""), "{}", status(id)); }
+    assert!(status(&line).contains("\"status\":\"running\"") && began.elapsed() < Duration::from_secs(4), "{}", status(&line));
+    for id in [&line, &next, &second] {
+        while !status(id).contains("\"status\":\"completed\"") { assert!(began.elapsed() < Duration::from_secs(12), "{}", status(id)); std::thread::sleep(Duration::from_millis(50)); }
+    }
+    assert!(endpoints_until(&at, "\"busy\":null", 2).0);
+    assert_eq!(board.asked()[2..], ["boot 1: COMMAND 3 work 4000", "boot 1: RUN 4 quick", "boot 1: COMMAND 5 work 100"]);
 
     // A restart while the shell runs a line: noticed by its lines, and the line is lost with the boot.
     let line = submit("shell", "line=wait 20000", "shell-2");

@@ -1,6 +1,6 @@
-# 800-LNK-0018 — `effector485` shows the cable's traffic: bytes each way since it started, and the speed
+# 800-LNK-0018 — `effector485` shows the cable's traffic: bytes each way since it started, and the speed — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-10-22) · **Blocked by:** — · **Main task:** [800](800-mind-link.md), through [800-LNK-0017](800-LNK-0017-effector485-page.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md), through [800-LNK-0017](800-LNK-0017-effector485-page.done) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,10 +18,18 @@ The maintainer asked on 2026-10-22 for "the bytes sent and received in total (on
 
 - [x] **Host tests:** the feed's `traffic` with bytes each way after the operations, and the endpoint's totals (`the_page_its_feed_and_other_sites`); the sizes' format (a unit test).
 - [x] **Against `mindlink serve` over a pseudo-terminal**, a 3 MB put: the log's line, the feed's messages each second during the put, and the page's header in a headless Chromium.
-- [ ] **On the maintainer's machine:** the Windows build on COM22, the speed seen during a put to the MacBook Pro.
+- [x] **On the maintainer's machine** (2026-12-30, on COM17): the Windows build on COM22, the speed seen during a put to the MacBook Pro.
 
 The figures are what this daemon wrote to and read from its port, frames and their headers included. They are not the payload's rate (MC-12.3). Over a pseudo-terminal or TCP the line has no speed of its own, so the share of `--baud` can pass 100%.
 
 ## Related
 
-[800-LNK-0017](800-LNK-0017-effector485-page.md), [docs/link/effector485.md](../docs/link/effector485.md).
+[800-LNK-0017](800-LNK-0017-effector485-page.done), [docs/link/effector485.md](../docs/link/effector485.md).
+
+## Resolution
+
+On 2026-12-30 (20:22 to 20:25 UTC) the Windows build on COM17 at 460800 baud put a file of 3 MiB on the MacBook Pro (release 202612130732) and read it back, with the same SHA-256:
+- **the put:** 32.7 to 34.8 KiB/s in the daemon's log, the line 74 to 78% busy;
+- **the get:** 35.6 to 36.0 KiB/s, the line 81 to 82% busy, the same figures on the page and in the log.
+
+These are the port's bytes, frames and headers included, and this cable's alone (MC-12.1).

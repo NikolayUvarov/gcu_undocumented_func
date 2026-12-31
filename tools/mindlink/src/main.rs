@@ -50,6 +50,10 @@ commands: hello                       the other end's name and version, and its 
                                       names joined by - (ctrl-alt-f6, alt-0, shift-a, ret), one chord at a time, --pace
                                       ms apart (default 20; MIND Core: init's input capability for link)
           type <text> [--pace <ms>]   type the text there, a character's keys every --pace ms (default 20)
+          pointer <step>... [--pace <ms>]  move and press the other end's pointer, an event every --pace ms (default
+                                      20). Steps: at X Y (percent of the screen), move DX DY (as a mouse), click,
+                                      double, down, up (each: left, right or middle after it; default left),
+                                      wheel N (positive: towards the user), across N: pointer at 50 25 click
           sniff [<seconds>]           the line's raw bytes as they come, in hex, for a check of the wiring (default 10 s)
           board <line>                a MIND Link board's control port: one command (hello, status, type <text>,
                                       key <chord>, move <dx> <dy>, click, abs <x> <y>; docs/link/multi-device.md)
@@ -201,7 +205,7 @@ fn main() {
         ("log", []) => log(&mut c, false),
         ("log", ["-f"]) => log(&mut c, true),
         ("console", []) => console(&mut c),
-        ("key" | "type", rest) if !rest.is_empty() => keys(&mut c, cmd == "type", rest),
+        ("key" | "type" | "pointer", rest) if !rest.is_empty() => input(&mut c, &cmd, rest),
         _ => { eprintln!("{USAGE}"); std::process::exit(2); }
     };
     if let Err(e) = result { die(explain(e)); }
@@ -323,8 +327,8 @@ fn replace(c: &mut Client<port::Port>, unit: &str, file: &Path, name: Option<&st
 }
 
 /// One line for the other end's shell: its output; a refusal or failure exits 1 (800-LNK-0015).
-/// MIND Core's `link` answers nothing while its shell runs the line (a `ping` waits), so a silent other end is waited
-/// for, up to two minutes, before the line counts as lost.
+/// MIND Core's `link` from before 000-LNK-0069 answers nothing while its shell runs the line, and the cable is the way
+/// to its update: a silent other end is waited for, up to two minutes, before the line counts as lost.
 fn sh(c: &mut Client<port::Port>, line: &str) -> Result<(), Error> {
     let run = c.command(line)?;
     let started = std::time::Instant::now();
@@ -384,18 +388,22 @@ fn log(c: &mut Client<port::Port>, follow: bool) -> Result<(), Error> {
     }
 }
 
-/// `key` and `type` (800-LNK-0032): each chord or character's events in one INPUT, `--pace` ms apart; with 0, as many
-/// as a frame holds at once.
-fn keys(c: &mut Client<port::Port>, text: bool, args: &[&str]) -> Result<(), Error> {
+/// `key` and `type` (800-LNK-0032), `pointer` (800-LNK-0035): each chord or character's events, or one of the pointer's,
+/// in one INPUT, `--pace` ms apart; with 0, as many as a frame holds at once.
+fn input(c: &mut Client<port::Port>, kind: &str, args: &[&str]) -> Result<(), Error> {
     let mut pace = 20u64;
     let mut words: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if *a == "--pace" { pace = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| die("--pace takes milliseconds")); } else { words.push(a); }
     }
-    if words.is_empty() { die(if text { "type takes a text" } else { "key takes chords: ctrl-alt-f6 alt-0 …" }); }
+    if words.is_empty() { die(match kind { "type" => "type takes a text", "key" => "key takes chords: ctrl-alt-f6 alt-0 …", _ => "pointer takes steps: at 50 25 click" }); }
     let mut keyboard = mindlink::keys::Keyboard::new();
-    let groups = if text { keyboard.text(&words.join(" ")) } else { words.iter().map(|w| keyboard.chord(w)).collect() }.unwrap_or_else(|e| die(e));
+    let groups = match kind {
+        "type" => keyboard.text(&words.join(" ")),
+        "key" => words.iter().map(|w| keyboard.chord(w)).collect(),
+        _ => mindlink::pointer::steps(&words),
+    }.unwrap_or_else(|e| die(e));
     let count = groups.len();
     let groups: Vec<Vec<u64>> = if pace == 0 { vec![groups.concat()] } else { groups };
     let (mut sent, max) = (0usize, c.input_max());
@@ -403,14 +411,14 @@ fn keys(c: &mut Client<port::Port>, text: bool, args: &[&str]) -> Result<(), Err
         if i > 0 && pace > 0 { std::thread::sleep(Duration::from_millis(pace)); }
         for frame in group.chunks(max) {
             let posted = match c.input(frame) {
-                Err(Error::Refused(code::DENIED)) => die("the other end takes no keys: MIND Core needs init's input capability for link (800-LNK-0032)"),
+                Err(Error::Refused(code::DENIED)) => die("the other end takes no input: MIND Core needs init's input capability for link (800-LNK-0032)"),
                 r => r?,
             } as usize;
             sent += posted;
             if posted < frame.len() { die(format!("the other end posted {posted} of {} events; {sent} in all", frame.len())); }
         }
     }
-    println!("{sent} events posted, {count} {}", if text { "characters" } else { "chords" });
+    println!("{sent} events posted, {count} {}", match kind { "type" => "characters", "key" => "chords", _ => "of the pointer" });
     Ok(())
 }
 

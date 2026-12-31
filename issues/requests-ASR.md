@@ -41,7 +41,7 @@ The assurance track numbers its own tasks (`NNN-ASR-MMMM`), so requests from oth
 
 ## A fuzz target for the key file's parser (351-UPD-0026): taken as 351-ASR-0017
 
-UPD's request of 2026-11-13 is [351-ASR-0017](351-ASR-0017-a-fuzzer-of-the-key-file.md) (`tests/release_keys_fuzz_host.rs`), 2026-11-28.
+UPD's request of 2026-11-13 is [351-ASR-0017](../issues-done/351-ASR-0017-a-fuzzer-of-the-key-file.done) (`tests/release_keys_fuzz_host.rs`), 2026-11-28.
 
 ## Continuous fuzz targets for `mmp/1` wire, JSON, flat-token and SSE decoders (from `COM`, 2026-12-11, for `950-COM-0001`)
 
