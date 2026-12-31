@@ -8,6 +8,7 @@ mod contents;
 pub mod ends;
 mod fields;
 mod figures;
+mod inner;
 mod looks;
 mod numbering;
 mod outline;
@@ -45,7 +46,7 @@ pub type Relations = BTreeMap<String, Relation>;
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its notes, its heads and its feet lead
 /// to, the names of the comments, which heads and feet are there with nothing in them, and how many more there are.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** The words of tables begin where the text does. */ pub out: bool }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** The words of tables begin where the text does. */ pub out: bool, /** It is only shown: what would have to be kept as it is for a file is read as what it shows. */ pub seen: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
@@ -61,7 +62,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     }
 }
 fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<crate::office::refers::Known>) -> Result<Document, &'static str> {
-    let mut document = reading::parsed(content, &texts.parts, &Around { refers, ..texts.around() })?;
+    let mut around = Around { refers, ..texts.around() };
+    let mut document = reading::parsed(content, &texts.parts, &around)?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
     let leads = texts.leads();
     parts::read(&mut document, texts.parts[0].clone(), &|id| texts.end(&leads, id));
@@ -69,7 +71,6 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     crate::sheets::held(&mut document);
     document.widened(files, &|raw, paper, _| reading::shown(raw, paper));
     crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, paper, &texts.theme));
-    figures::drawn(&mut document, &texts.theme);
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let numbers = numbering::read(&texts.numbering);
@@ -80,5 +81,11 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     single(&mut document, &[], (&book, &names), |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
+    // Words in shapes are as the file has them: their numbers and references are not reckoned anew.
+    (around.refers, around.series, around.seen) = (Some(Default::default()), Some(Default::default()), true);
+    let text = core::mem::take(&mut document.source.text);
+    let mut ways = inner::Ways { files, theme: &texts.theme, kinds: figures::Kinds::of(&text), around, styles: &styles, numbers: &numbers, book: &book, names, looks: document.styles, paper: document.source.paper };
+    figures::drawn(&mut document, &mut ways, 0);
+    document.source.text = text;
     Ok(document)
 }

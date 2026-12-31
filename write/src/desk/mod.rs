@@ -839,7 +839,7 @@ impl Desk {
                         wrong.extend(words.marked(editor, spot.paragraph, held.start, held.end).iter().filter_map(|word| spot.under(word, &mut desk.fonts)));
                     }
                 }
-                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None, grounds: &grounds, wrong: &wrong };
+                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None, grounds: &grounds, wrong: &wrong, bare: true };
                 easel.page(&seen.leaf.page, numbered);
                 for spot in spots { easel.spot(spot); }
                 if let Some((y, colour)) = talks.thread.filter(|&(y, _)| (seen.y..seen.y + desk.scale.px(seen.leaf.page.sheet.height)).contains(&(y as i32))) { easel.thread(seen.leaf.page.sheet.width, y as i32, colour); }

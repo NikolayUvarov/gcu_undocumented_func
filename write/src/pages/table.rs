@@ -31,10 +31,10 @@ pub struct Columns { pub first: usize, pub depth: usize, pub edges: Vec<i32>, pu
 pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub columns: Rc<Columns>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>>, /** How high the rows are at the least, and whether that is all they are. */ least: Vec<(i32, bool)>, /** The lines, the heavier ones last; none: there is a usual one around each cell. */ pub lines: Option<Vec<Rule>> }
 
 impl Boxed {
-    // Down to its last line and to the end of its pictures, which may be lower; `seen`: only what is to be seen, without room.
-    fn needs(&self, seen: bool) -> i32 {
-        let own = self.placed().filter(|(_, piece)| !seen || shown(piece)).map(|(y, piece)| y - self.top + piece.high.max(piece.needs())).max().unwrap_or(0);
-        if seen { own } else { self.room[0] + own + self.room[1] }
+    // Down to its last line and to the end of its pictures, which may be lower; `only`: what is to be seen, without room.
+    fn needs(&self, only: bool) -> i32 {
+        let own = self.placed().filter_map(|(y, piece)| Some(y - self.top + if only { seen(piece)? } else { piece.high.max(piece.needs()) })).max().unwrap_or(0);
+        if only { own } else { self.room[0] + own + self.room[1] }
     }
     /// The pieces with how far below the cell's top they begin.
     pub fn placed(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().scan(self.top, |y, piece| { let own = *y; *y += piece.high; Some((own, piece)) }) }
@@ -132,8 +132,25 @@ impl Band {
     }
 }
 
-// Whether something of a piece is to be seen.
-fn shown(piece: &Piece) -> bool { match &piece.what { What::Space | What::Edge(_) | What::Page => false, What::Line { text, nth, .. } => text.lines[*nth].to > text.lines[*nth].from || !piece.signs.is_empty() || !text.pictures.is_empty(), _ => true } }
+// How far down in a piece something is to be seen; none: nothing of it is.
+fn seen(piece: &Piece) -> Option<i32> {
+    let whole = || Some(piece.high.max(piece.needs()));
+    match &piece.what {
+        What::Space | What::Edge(_) | What::Page => None,
+        What::Line { text, nth, .. } => if text.chars[text.lines[*nth].from..text.lines[*nth].to].iter().any(|c| !c.is_whitespace()) || !text.pictures.is_empty() { whole() } else { None },
+        // Of a table without lines and grounds only its words are.
+        What::Rows(band) if band.lines.as_ref().is_some_and(|lines| lines.iter().all(|rule| rule.line == crate::walls::NONE)) && band.cells.iter().all(|cell| cell.behind.is_none()) => band.cells.iter().filter_map(|cell| Some(band.span(cell).0 + cell.placed().filter_map(|(y, piece)| Some(y + seen(piece)?)).max()?)).max(),
+        _ => whole(),
+    }
+}
+
+/// Takes away what stands below a box so `high` and has no words, such as the sign of an empty item.
+pub fn held(piece: &mut Piece, high: i32) {
+    let What::Rows(band) = &mut piece.what else { return };
+    for cell in &mut band.cells {
+        while cell.placed().last().is_some_and(|(y, last)| y + last.high > high && seen(last).is_none()) { cell.pieces.pop(); }
+    }
+}
 
 // What of some pieces does not fit in `room`; the others stay.
 fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {

@@ -1,8 +1,9 @@
-//! What a file has drawn on the pages of the screen (000-APP-0406), for tests/write_screen_host.rs: its dots, what a press takes, and what
-//! is kept of it.
+//! What a file has drawn on the pages of the screen (000-APP-0406), for tests/write_screen_host.rs: its dots, the words and the pictures in
+//! it (000-APP-0407), what a press takes, and what is kept of it.
 use super::*;
 use crate::desk::figures;
-use crate::figure::{Figure, Line, Part, Step, Tint, POINT};
+use crate::figure::{Figure, Inner, Inside, Line, Part, Step, Tint, Words, POINT};
+use crate::pose::Pose;
 use crate::site::{Across, Down, Site, Wrap};
 use std::rc::Rc;
 
@@ -14,7 +15,19 @@ fn line(ink: [u8; 3], thick: i32) -> Option<Line> { Some(Line { tint: Tint::whol
 /// Of 60 by 30 points: a red ground on its left half, and a blue frame around it all.
 fn sample(site: Option<Site>) -> Figure {
     let parts = vec![Part { steps: through(&[(0, 0), (30, 0), (30, 30), (0, 30)], true), ground: Some(Tint::whole(RED)), line: None }, Part { steps: through(&[(0, 0), (60, 0), (60, 30), (0, 30)], true), ground: None, line: line(BLUE, 3) }];
-    Figure { wide: 60 * POINT, high: 30 * POINT, site, parts, whole: true }
+    Figure { wide: 60 * POINT, high: 30 * POINT, site, parts, inner: Vec::new(), whole: true }
+}
+/// A box with these words, as those in shapes are kept.
+fn boxed(text: &str, braces: &str) -> (Rc<Document>, u32) {
+    let (document, _) = files::read(format!("---\nwrite: 2\n---\n\nIt[^box-1]{{align=right width=60mm lines=none room=1.3,2.5,1.3,2.5mm{braces}}}\n\n[^box-1]: {text}\n").as_bytes()).unwrap();
+    let id = document.things.iter().position(|thing| matches!(thing, Thing::Box(_))).unwrap() as u32 + 1;
+    (Rc::new(document), id)
+}
+/// Of 200 by 100 points, with words in it, whose place is in points.
+fn worded(text: &str, braces: &str, place: [i32; 4], turn: u16, long: bool, ground: Option<[u8; 3]>) -> Figure {
+    let (of, id) = boxed(text, braces);
+    let parts = vec![Part { steps: through(&[(0, 0), (200, 0), (200, 100), (0, 100)], true), ground: ground.map(Tint::whole), line: None }];
+    Figure { wide: 200 * POINT, high: 100 * POINT, site: None, parts, inner: vec![Inner { after: 1, what: Inside::Words(Words { of, id, place: place.map(|n| n * POINT), turn, long, ground }) }], whole: true }
 }
 fn kept(figure: Figure) -> Thing { Thing::Kept(Kept { what: "shape".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(Rc::new(figure)) }) }
 /// The words of a text with it in place of each `@`.
@@ -39,7 +52,7 @@ fn ink([r, g, b]: [u8; 3]) -> u32 { u32::from_be_bytes([0, r, g, b]) }
 #[test]
 fn a_figure_is_drawn_as_dots() {
     const WHITE: u32 = 0xFF_FFFF;
-    let drawn = |figure: &Figure, scale: f64| { let mut dots = vec![WHITE; 100 * 60]; figures::draw(&mut faces::Dots { dots: &mut dots, width: 100, height: 60 }, figure, (10, 10), scale / f64::from(POINT), &|own| ink(own)); dots };
+    let drawn = |figure: &Figure, scale: f64| { let mut dots = vec![WHITE; 100 * 60]; figures::draw(&mut faces::Dots { dots: &mut dots, width: 100, height: 60 }, &figure.parts, (10, 10), scale / f64::from(POINT), &|own| ink(own)); dots };
     let dots = drawn(&sample(None), 1.0);
     let dot = |x: usize, y: usize| dots[y * 100 + x];
     // A line of three dots is a dot and a half to each side of where it goes: on whole ones.
@@ -64,7 +77,7 @@ fn a_figure_is_drawn_as_dots() {
     let row: String = (0..60).map(|x| if dots[20 * 100 + 10 + x] == ink(BLUE) { '#' } else { ' ' }).collect();
     assert_eq!(row, format!("{:14}", "########").repeat(5)[..60]);
     // What is off the dots there are is no harm.
-    for place in [(-1000, -1000), (90, 50), (5000, 0), (-30, 40)] { let mut dots = vec![WHITE; 100 * 60]; figures::draw(&mut faces::Dots { dots: &mut dots, width: 100, height: 60 }, &sample(None), place, 7.0 / f64::from(POINT), &|own| ink(own)); }
+    for place in [(-1000, -1000), (90, 50), (5000, 0), (-30, 40)] { let mut dots = vec![WHITE; 100 * 60]; figures::draw(&mut faces::Dots { dots: &mut dots, width: 100, height: 60 }, &sample(None).parts, place, 7.0 / f64::from(POINT), &|own| ink(own)); }
 }
 
 /// On the page it stands in the line of words, or where it is told; the words go around it.
@@ -90,11 +103,85 @@ fn a_figure_is_on_its_page() {
     assert_eq!(night(bare), [false, false]);
 }
 
+/// Where dots of a colour are among those of a page: the least and the most of both ways, and how many there are.
+fn spread(dots: &[u32], wide: usize, of: impl Fn(u32) -> bool) -> Option<[usize; 5]> {
+    let on: Vec<(usize, usize)> = (0..dots.len()).filter(|at| of(dots[*at])).map(|at| (at % wide, at / wide)).collect();
+    Some([on.iter().map(|at| at.0).min()?, on.iter().map(|at| at.1).min()?, on.iter().map(|at| at.0).max()?, on.iter().map(|at| at.1).max()?, on.len()])
+}
+
+/// Words in a shape are where the file has them, turned as it says, and as large as their shape has room for.
+#[test]
+fn words_in_a_figure_are_on_its_page() {
+    // Where the ground is, and where the words are in it, in points.
+    let of = |figure: Figure| {
+        let mut s = with("@ end", figure);
+            press(&mut s, KEY_END);
+        let (dots, wide, _) = sheets(&mut s, 100, 50);
+        let [left, top, right, low, _] = spread(&dots, wide, |dot| dot == ink(RED)).unwrap();
+        assert!((right - left).abs_diff(266) < 3 && (low - top).abs_diff(133) < 3, "{left} {top} {right} {low}");
+        // They are white on this ground, which is a dark one.
+        let inside: Vec<u32> = (top..=low).flat_map(|y| dots[y * wide + left..=y * wide + right].to_vec()).collect();
+        let [a, b, c, d, count] = spread(&inside, right - left + 1, |dot| dot >> 8 & 0xFF > 0x80)?;
+        Some(([a, b, c, d].map(|n| n * 3 / 4), count))
+    };
+    let plain = of(worded("Word", "", [50, 40, 100, 20], 0, false, Some(RED))).unwrap();
+    let ([left, top, right, low], count) = plain;
+    // The room within a box is a tenth of an inch at its sides, half of that above.
+    assert!((56..60).contains(&left) && (43..50).contains(&top) && right < 95 && low < 60 && count > 60, "{plain:?}");
+    // Around the middle of their place, which is that of the figure too: a quarter, a half and any part of a turn.
+    let near = |a: [usize; 4], b: [usize; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+    let turned = |turn: u16| of(worded("Word", "", [50, 40, 100, 20], turn, false, Some(RED))).unwrap();
+    assert!(near(turned(1800).0, [200 - right, 100 - low, 200 - left, 100 - top]), "{:?} {plain:?}", turned(1800));
+    assert!(near(turned(900).0, [100 - (low - 50), left - 50, 100 - top + 50, right - 50]), "{:?} {plain:?}", turned(900));
+    let (at, dots) = turned(300);
+    assert!(at[2] - at[0] < right - left + 4 && at[3] - at[1] > low - top + 8 && dots * 2 > count, "{at:?} {dots} {plain:?}");
+    // From the lower edge up, and in the middle.
+    assert!(of(worded("Word", " stands=bottom", [50, 0, 100, 100], 0, false, Some(RED))).unwrap().0[1] > 78);
+    assert!((40..50).contains(&of(worded("Word", " stands=middle", [50, 0, 100, 100], 0, false, Some(RED))).unwrap().0[1]));
+    // More than its place has room for is made smaller; what does not fit as small as that is there all the same.
+    let many = of(worded(&"words of it ".repeat(6), "", [50, 20, 100, 60], 0, false, Some(RED))).unwrap();
+    assert!(many.0[1] >= 20 && many.0[3] <= 80, "{many:?}");
+    assert!(of(worded(&"words of it ".repeat(30), "", [50, 20, 100, 60], 0, false, Some(RED))).unwrap().0[3] > 80);
+    // A line that is as long as its words are goes beyond its place.
+    let one = of(worded("words of a line", "", [90, 40, 30, 20], 0, true, Some(RED))).unwrap();
+    assert!(one.0[2] > 150 && one.0[3] < 62, "{one:?}");
+    // They are black on a light ground, and are drawn before what follows them.
+    const LIGHT: [u8; 3] = [0xF0, 0xF0, 0x80];
+    let black = |figure: Figure| { let mut s = with("@ end", figure);
+            press(&mut s, KEY_END); let (dots, wide, _) = sheets(&mut s, 100, 50); let [left, top, right, low, _] = spread(&dots, wide, |dot| dot == ink(LIGHT)).unwrap(); (top..low).flat_map(|y| (left..right).map(move |x| (x, y))).filter(|(x, y)| dots[y * wide + x] >> 8 & 0xFF < 0x60).count() };
+    let mut light = worded("Word", "", [50, 40, 100, 20], 0, false, Some(LIGHT));
+    assert!(black(light.clone()) > 40);
+    light.parts.push(light.parts[0].clone());
+    assert_eq!(black(light), 0);
+}
+
+/// Pictures in a shape: between its parts, cut and turned.
+#[test]
+fn pictures_in_a_figure_are_on_its_page() {
+    let of = |pose: Pose, after: usize, from: &str| {
+        let parts = vec![Part { steps: through(&[(0, 0), (200, 0), (200, 100), (0, 100)], true), ground: Some(Tint::whole(RED)), line: None }];
+        let figure = Figure { wide: 200 * POINT, high: 100 * POINT, site: None, parts, inner: vec![Inner { after, what: Inside::Picture { from: from.into(), place: [80, 40, 40, 20].map(|n| n * POINT), pose } }], whole: true };
+        let mut s = with("@ end", figure);
+            press(&mut s, KEY_END);
+        (s.load, s.root) = (|path: &str, most: usize| if path.ends_with("a cat.png") { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None }, "ram:".into());
+        let (dots, wide, _) = sheets(&mut s, 100, 50);
+        let [left, top, right, low, _] = spread(&dots, wide, |dot| dot == ink(RED)).unwrap();
+        let inside: Vec<u32> = (top..=low).flat_map(|y| dots[y * wide + left..=y * wide + right].to_vec()).collect();
+        spread(&inside, right - left + 1, |dot| dot != ink(RED)).map(|[a, b, c, d, count]| ([a, b, c, d].map(|n| (n * 3 + 2) / 4), count))
+    };
+    let near = |got: Option<([usize; 4], usize)>, is: [usize; 4]| assert!(got.is_some_and(|(at, _)| at.iter().zip(is).all(|(a, b)| a.abs_diff(b) <= 1)), "{got:?} {is:?}");
+    near(of(Pose::default(), 1, "a cat.png"), [80, 40, 120, 60]);
+    near(of(Pose { turn: 900, ..Pose::default() }, 1, "a cat.png"), [90, 30, 110, 70]);
+    // One that is not there is a grey place; one behind the ground is not seen.
+    near(of(Pose::default(), 1, "none.png"), [80, 40, 120, 60]);
+    assert_eq!(of(Pose::default(), 0, "a cat.png"), None);
+}
+
 /// A press takes it where something of it is, and nothing makes it larger, moves it or asks what it is to be; it goes with a key.
 #[test]
 fn a_figure_is_taken_by_a_press() {
     let site = Some(Site { across: Across::At(300), down: Down::Lower(200), wrap: Wrap::Over });
-    let level = Figure { wide: 60 * POINT, high: 0, site, parts: vec![Part { steps: through(&[(0, 0), (60, 0)], false), ground: None, line: line(BLUE, 1) }], whole: true };
+    let level = Figure { wide: 60 * POINT, high: 0, site, parts: vec![Part { steps: through(&[(0, 0), (60, 0)], false), ground: None, line: line(BLUE, 1) }], inner: Vec::new(), whole: true };
     for (figure, on, off) in [(sample(site), vec![(10, 20), (0, 20), (78, 20), (60, 39)], vec![(60, 20), (90, 20), (20, 60)]), (level, vec![(5, 0), (70, 3), (40, -3)], vec![(40, 12), (100, 0)])] {
         let mut s = with(&format!("@{}", "words of it ".repeat(60)), figure);
         let (dots, wide, _) = sheets(&mut s, 100, 50);
@@ -131,13 +218,26 @@ fn a_figure_is_kept_with_its_document() {
         let mut dice = random::Dice(seed);
         let point = |dice: &mut random::Dice| [dice.roll(400_000) as i32 - 100_000, dice.roll(400_000) as i32 - 100_000];
         let tint = |dice: &mut random::Dice| Tint { ink: [dice.roll(256) as u8, dice.roll(256) as u8, dice.roll(256) as u8], there: *dice.one(&[255, 128, 5]) };
-        let parts = (0..dice.roll(5)).map(|_| Part {
+        let parts: Vec<Part> = (0..dice.roll(5)).map(|_| Part {
             steps: core::iter::once(Step::Move(point(&mut dice))).chain((0..dice.roll(8)).map(|_| match dice.roll(4) { 0 => Step::Move(point(&mut dice)), 1 => Step::Close, 2 => { let ([a, b], [c, d], [x, y]) = (point(&mut dice), point(&mut dice), point(&mut dice)); Step::Curve([a, b, c, d, x, y]) } _ => Step::Line(point(&mut dice)) }).collect::<Vec<_>>()).collect(),
             ground: (dice.roll(2) == 0).then(|| tint(&mut dice)),
             line: (dice.roll(2) == 0).then(|| Line { tint: tint(&mut dice), thick: dice.roll(9000) as i32, dash: dice.roll(11) as u8, round: dice.roll(2) == 0, sharp: dice.roll(2) == 0 }),
         }).collect();
+        // Words of one document or of another one, and pictures, before or behind any of its parts.
+        let texts = ["one", "**Two** words\n\n    - and an item", ""].map(|text| boxed(text, ""));
+        let mut places: Vec<usize> = (0..dice.roll(4)).map(|_| dice.roll(parts.len() + 1)).collect();
+        places.sort();
+        let inner = places.into_iter().map(|after| {
+            let ([x, y], [a, b]) = (point(&mut dice), point(&mut dice));
+            let place = [x, y, a.abs() + 1, b.abs() + 1];
+            let turn = *dice.one(&[0, 0, 900, 1234, 3599]);
+            Inner { after, what: if dice.roll(3) == 0 { Inside::Picture { from: "a cat.png".into(), place, pose: Pose { cut: [0, 100, 0, 250], mirrored: dice.roll(2) == 0, turn, ..Pose::default() } } } else {
+                let (of, id) = dice.one(&texts).clone();
+                Inside::Words(Words { of, id, place, turn, long: dice.roll(2) == 0, ground: (dice.roll(2) == 0).then_some(BLUE) })
+            } }
+        }).collect();
         let site = *dice.one(&[None, Some(Site::LEFT), Some(Site { across: Across::At(-40), down: Down::Sheet(300), wrap: Wrap::Behind }), Some(Site { across: Across::Right, down: Down::Lower(77), wrap: Wrap::Both })]);
-        let figure = Figure { wide: dice.roll(300_000) as i32, high: dice.roll(300_000) as i32, site, parts, whole: dice.roll(2) == 0 };
+        let figure = Figure { wide: dice.roll(300_000) as i32, high: dice.roll(300_000) as i32, site, parts, inner, whole: dice.roll(2) == 0 };
         // Whatever it is, it is drawn.
         let mut s = with("one @ two @ three", figure.clone());
         sheets(&mut s, 100, 50);

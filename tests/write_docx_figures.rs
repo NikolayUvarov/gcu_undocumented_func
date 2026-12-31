@@ -1,7 +1,7 @@
 //! What `.docx` files have drawn (000-APP-0406), for tests/write_docx_host.rs: shapes, groups and lines of both ways of drawing, what is
 //! told of what is not drawn, and the file left as it was.
 use super::*;
-use crate::figure::{Figure, Head, Step, DASHES, FAR, POINT};
+use crate::figure::{Figure, Head, Inside, Step, DASHES, FAR, POINT};
 use crate::site::{Across, Down, Site, Wrap};
 use std::rc::Rc;
 
@@ -42,6 +42,18 @@ fn said(figure: &Figure) -> String {
     }
     if !figure.whole { out.push_str(" ..."); }
     out
+}
+/// The words and the pictures in what is drawn: behind which part, where, and how they are; `^`: words as long as they are.
+fn holds(figure: &Figure) -> Vec<String> {
+    let at = |place: &[i32; 4]| place.map(point).join(",");
+    figure.inner.iter().map(|one| match &one.what {
+        Inside::Words(words) => {
+            let own = words.of.paragraphs.iter().filter(|paragraph| paragraph.within.contains(&Frame::Box(words.id)) && paragraph.kind != Kind::Kept).map(|paragraph| format!("{}{}", paragraph.rich.text, paragraph.rich.runs.first().and_then(|run| run.look.colour).map_or(String::new(), |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")))).collect::<Vec<_>>().join("/");
+            let Some(Thing::Box(one_of)) = words.of.get(words.id) else { panic!("no box {}", words.id) };
+            format!("{} {}{} {own} {:?} {:?}{}", one.after, at(&words.place), if words.turn > 0 { format!("@{}", words.turn) } else { String::new() }, one_of.walls.room, one_of.walls.stand, if words.long { " ^" } else { "" }) + &words.ground.map_or(String::new(), |[r, g, b]| format!(" on #{r:02x}{g:02x}{b:02x}"))
+        }
+        Inside::Picture { from, place, pose } => format!("{} {} {from} {:?}", one.after, at(place), (pose.cut, pose.mirrored, pose.turn)),
+    }).collect()
 }
 fn says(drawn: &str) -> String { figure(drawn).map_or("nothing".into(), |figure| said(&figure)) }
 const RECT: &str = "100x50 | M0,0 L100,0 L100,50 L0,50 Z";
@@ -143,7 +155,7 @@ fn groups_hold_shapes_in_lengths_of_their_own() {
     let locked = |words: &str| format!("<lc:lockedCanvas xmlns:lc=\"locked\"><a:nvGrpSpPr/><a:grpSpPr><a:xfrm><a:off x=\"9\" y=\"9\"/><a:ext cx=\"2540000\" cy=\"1270000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"2540000\" cy=\"1270000\"/></a:xfrm></a:grpSpPr><a:grpSp><a:grpSpPr/>{}</a:grpSp></lc:lockedCanvas>", other.replace("</a:wsp>", &format!("{words}</a:wsp>")).replace("a:wsp>", "a:sp>"));
     assert_eq!(says(&newer(&locked(""))), "100x50 | M50,25 L100,25 L100,50 L50,50 Z #ff0000");
     let document = opened(&holding(&body(&newer(&locked("<a:txSp><a:txBody><a:p><a:r><a:t>Said in it</a:t></a:r></a:p></a:txBody></a:txSp>"))))).unwrap();
-    assert!(document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == "shapes" && kept.words == "Said in it" && kept.drawn.as_ref().is_some_and(|figure| !figure.whole))), "{:?}", document.things);
+    assert!(document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == "shapes" && kept.words == "Said in it" && kept.drawn.as_ref().is_some_and(|figure| figure.whole && holds(figure) == ["1 50,25,50,25 Said in it [6, 13, 6, 13] Top on #ff0000"]))), "{:?}", document.things);
 }
 
 /// What the theme of the file has for a shape is its look where it says none itself.
@@ -254,7 +266,7 @@ fn what_is_not_drawn_is_told() {
     let known = "<v:rect style=\"width:100pt;height:50pt\" filled=\"f\" strokeweight=\"1pt\"/>";
     let either = |new: &str| format!("<w:r><mc:AlternateContent {NAMES}><mc:Choice Requires=\"wps\">{}</mc:Choice><mc:Fallback><w:pict>{known}</w:pict></mc:Fallback></mc:AlternateContent></w:r>", new.strip_prefix("<w:r>").unwrap().strip_suffix("</w:r>").unwrap());
     for (drawn, there, told) in [
-        (newer(&plain), true, None), (newer(&plain.replace("<wps:bodyPr/>", words)), true, Some("frames")), (newer(&plain.replace("ellipse", "somethingNew")), false, Some("shapes")),
+        (newer(&plain), true, None), (newer(&plain.replace("<wps:bodyPr/>", words)), true, None), (newer(&plain.replace("<wps:bodyPr/>", &words.replace("said", "so").replace("<wps:txbx>", "<wps:linkedTxbx id=\"1\" seq=\"1\"/><wps:txbx>"))), true, Some("frames")), (newer(&plain.replace("ellipse", "somethingNew")), false, Some("shapes")),
         (newer(&shape(&whole(), &form("rect"), "<a:blipFill/>")), false, Some("shapes")), (older("<v:shape style=\"width:9pt;height:9pt\"><v:textpath on=\"t\" string=\"WordArt\"/></v:shape>"), false, Some("shapes")),
         (newer("<pic:pic/>"), false, Some("shapes")), (newer(&shape(&whole(), &form("rect"), "")), true, None),
         // What stands beside it for programs that know less is drawn where the first is of a form not known here.
@@ -307,4 +319,143 @@ fn hostile_drawings_have_bounds() {
             for step in figure.parts.iter().flat_map(|part| &part.steps) { let all: &[i32] = match step { Step::Move(p) => p, Step::Line(p) => p, Step::Curve(p) => p, Step::Close => &[] }; assert!(all.iter().all(|n| (-FAR..=FAR).contains(n)), "seed {seed}"); }
         }
     }
+}
+
+fn paragraph(words: &str) -> String { format!("<w:p><w:r><w:t>{words}</w:t></w:r></w:p>") }
+/// A shape with these words in it: its looks, what is said of the words' colour, and how they stand.
+fn wordy(place: &str, look: &str, style: &str, words: &str, body: &str) -> String { shape(place, &form("rect"), look).replace("<wps:bodyPr/>", &format!("{style}<wps:txbx><w:txbxContent>{words}</w:txbxContent></wps:txbx><wps:bodyPr{body}/>")) }
+
+/// Words in shapes stand where the file has them, and are as it says.
+#[test]
+fn words_in_shapes_are_read() {
+    let none = "<a:noFill/><a:ln><a:noFill/></a:ln>";
+    let of = |drawn: &str| { let figure = figure(drawn).unwrap(); assert!(figure.whole, "{drawn}"); holds(&figure) };
+    let white = "<wps:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"0\"/><a:effectRef idx=\"0\"/><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></wps:style>";
+    let one = |look: &str, style: &str, body: &str| of(&newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&whole(), look, style, &paragraph("said"), body))));
+    assert_eq!(one(none, "", ""), ["0 0,0,100,50 said [13, 25, 13, 25] Top"]);
+    // Their colour is that of the shape where they say none; its ground is behind them.
+    let blue = format!("{}<a:ln><a:noFill/></a:ln>", solid("0000FF"));
+    assert_eq!(one(&blue, white, " lIns=\"0\" anchor=\"ctr\""), ["1 0,0,100,50 said#ffffff [13, 25, 13, 0] Middle on #0000ff"]);
+    // From above down, from below up, and in lines as long as their words.
+    assert_eq!(one(none, "", " vert=\"vert\" anchor=\"b\""), ["0 25,-25,50,100@900 said [25, 13, 25, 13] Bottom"]);
+    assert_eq!(one(none, "", " vert=\"vert270\" wrap=\"none\""), ["0 25,-25,50,100@2700 said [25, 13, 25, 13] Top ^"]);
+    // They turn with their shape or stay upright; a shape that is upside down has them so too, and a mirrored one does not mirror them.
+    let turned = |more: &str, body: &str| of(&newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&placed(0, 0, 1_270_000, 635_000, more), none, "", &paragraph("said"), body))));
+    assert_eq!(turned(" rot=\"2700000\"", ""), ["0 0,0,100,50@450 said [13, 25, 13, 25] Top"]);
+    assert_eq!(turned(" rot=\"2640000\"", " upright=\"1\""), ["0 0,0,100,50 said [13, 25, 13, 25] Top"]);
+    assert_eq!(turned(" rot=\"5400000\"", " upright=\"1\""), ["0 25,-25,50,100 said [13, 25, 13, 25] Top"]);
+    assert_eq!(turned(" flipV=\"1\"", ""), ["0 0,0,100,50@1800 said [13, 25, 13, 25] Top"]);
+    assert_eq!(turned(" flipV=\"1\" rot=\"10800000\"", ""), ["0 0,0,100,50 said [13, 25, 13, 25] Top"]);
+    assert_eq!(turned(" flipH=\"1\"", ""), ["0 0,0,100,50 said [13, 25, 13, 25] Top"]);
+    // In an ellipse they stand within its line.
+    assert_eq!(of(&newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&whole(), none, "", &paragraph("said"), "").replace("\"rect\"", "\"ellipse\"")))), ["0 14.6,7.3,70.7,35.4 said [13, 25, 13, 25] Top"]);
+    // A group within one that is half as large as it says: the place is, the words are not made smaller.
+    let deep = format!("<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"635000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"2540000\" cy=\"1270000\"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>", wordy(&placed(0, 0, 1_270_000, 635_000, ""), &blue, "", &paragraph("one"), ""), wordy(&placed(1_270_000, 635_000, 1_270_000, 635_000, ""), none, "", &(paragraph("two") + &paragraph("three")), ""));
+    assert_eq!(of(&newer(&deep)), ["1 0,0,50,25 one [13, 25, 13, 25] Top on #0000ff", "1 50,25,50,25 two/three [13, 25, 13, 25] Top"]);
+    // What a control has that leads to a field of the file is there as what it shows.
+    let bound = "<w:sdt><w:sdtPr><w:dataBinding w:xpath=\"/a\"/><w:text/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>bound</w:t></w:r></w:p></w:sdtContent></w:sdt>";
+    assert_eq!(of(&newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&whole(), none, "", bound, "")))), ["0 0,0,100,50 bound [13, 25, 13, 25] Top"]);
+}
+
+/// The words of the older way: in a group, from above down, and upright in a shape that is turned.
+#[test]
+fn words_of_the_older_way_are_read() {
+    let of = |drawn: &str| { let figure = figure(&older(drawn)).unwrap(); assert!(figure.whole, "{drawn}"); holds(&figure) };
+    let one = |style: &str, place: &str, inset: &str| of(&format!("<v:group style=\"width:100pt;height:50pt\" coordsize=\"1000,500\"><v:rect style=\"position:absolute;left:0;top:0;width:500;height:250;{style}\" stroked=\"f\"{place}><v:textbox{inset}><w:txbxContent>{}</w:txbxContent></v:textbox></v:rect></v:group>", paragraph("said")));
+    assert_eq!(one("", "", ""), ["1 0,0,50,25 said [13, 25, 13, 25] Top on #ffffff"]);
+    assert_eq!(one("v-text-anchor:middle", " filled=\"f\"", " inset=\"0,10pt,1mm,0\""), ["0 0,0,50,25 said [35, 10, 0, 0] Middle"]);
+    assert_eq!(one("rotation:90", " filled=\"f\"", ""), ["0 12.5,-12.5,25,50 said [13, 25, 13, 25] Top"]);
+    assert_eq!(one("", " filled=\"f\"", " style=\"layout-flow:vertical\""), ["0 12.5,-12.5,25,50@900 said [25, 13, 25, 13] Top"]);
+    assert_eq!(one("", " filled=\"f\"", " style=\"layout-flow:vertical;mso-layout-flow-alt:bottom-to-top\""), ["0 12.5,-12.5,25,50@2700 said [25, 13, 25, 13] Top"]);
+}
+
+/// Words that the drawing language says itself: how large they are, their colour, which is not that of the line around them, and what a
+/// list has for them.
+#[test]
+fn words_of_the_drawing_language_are_read() {
+    let line = "<a:ln w=\"9000\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln>";
+    let text = format!("<a:txBody><a:bodyPr wrap=\"square\" anchor=\"b\"/><a:lstStyle><a:lvl1pPr algn=\"r\"><a:defRPr sz=\"1400\" i=\"1\"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr sz=\"3200\" b=\"1\" cap=\"all\">{line}{}</a:rPr><a:t>one &amp; two</a:t></a:r></a:p><a:p><a:pPr><a:buChar char=\"•\"/></a:pPr><a:r><a:rPr/><a:t>three</a:t></a:r><a:br/><a:r><a:rPr/><a:t>four</a:t></a:r></a:p></a:txBody>", solid("FF0000"));
+    let drawn = |wide: i64| {
+        let one = shape(&placed(0, 0, 2_540_000, 1_270_000, ""), &form("rect"), "<a:noFill/><a:ln><a:noFill/></a:ln>").replace("wps:", "a:").replace("</a:wsp>", &format!("<a:txSp>{text}</a:txSp></a:sp>")).replace("<a:wsp>", "<a:sp>");
+        figure(&sized(&format!("<lc:lockedCanvas xmlns:lc=\"locked\"><a:nvGrpSpPr/><a:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2540000\" cy=\"1270000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"2540000\" cy=\"1270000\"/></a:xfrm></a:grpSpPr>{one}</lc:lockedCanvas>"), wide, wide / 2)).unwrap()
+    };
+    // What is there half as large has words half as large.
+    for (wide, sizes, room) in [(2_540_000, [640, 280], "[13, 25, 13, 25]"), (1_270_000, [320, 140], "[6, 13, 6, 13]")] {
+        let figure = drawn(wide);
+        assert!(figure.whole);
+        assert_eq!(holds(&figure), [format!("0 0,0,{},{} ONE & TWO#ff0000/• three{}four {room} Bottom", wide / 12_700, wide / 25_400, HARD)]);
+        let Inside::Words(words) = &figure.inner[0].what else { panic!() };
+        let said: Vec<(u16, bool, bool, Align)> = words.of.paragraphs.iter().filter(|p| p.within.contains(&Frame::Box(words.id))).map(|p| { let look = p.rich.runs[0].look; (look.size.unwrap_or(words.of.styles.manner(p).size), look.marks & STRONG != 0, look.marks & EMPHASIS != 0, words.of.styles.align(p)) }).collect();
+        assert_eq!(said, [(sizes[0], true, true, Align::Centre), (sizes[1], false, true, Align::Right)]);
+    }
+}
+
+/// Pictures in groups: where they are and what is cut off them, those that are the ground of a shape, and what cannot be shown.
+#[test]
+fn pictures_among_shapes_are_read() {
+    let empty = holding("");
+    let relations = part(&empty, "word/_rels/document.xml.rels").replace("</Relationships>", "<Relationship Id=\"rIdA\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.png\"/><Relationship Id=\"rIdB\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/b.emf\"/></Relationships>");
+    let of = |drawn: &str| {
+        let bytes = with(&holding(&body(drawn)), &[("word/_rels/document.xml.rels", &relations), ("word/media/a.png", "a picture"), ("word/media/b.emf", "another")]);
+        let mut all = figures(&opened(&bytes).unwrap());
+        assert!(all.len() < 2);
+        all.pop().map(|figure| (holds(&figure), figure.parts.len(), figure.whole))
+    };
+    let pose = |cut: [u16; 4], mirrored: bool, turn: u16| format!("{:?}", (cut, mirrored, turn));
+    let plain = pose([0; 4], false, 0);
+    let picture = |id: &str, place: &str, more: &str| format!("<wpg:wgp><pic:pic><pic:nvPicPr/><pic:blipFill><a:blip r:embed=\"{id}\"/>{more}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>{place}{}</pic:spPr></pic:pic></wpg:wgp>", form("rect"));
+    let there = placed(127_000, 127_000, 254_000, 254_000, "");
+    assert_eq!(of(&newer(&picture("rIdA", &there, ""))), Some((vec![format!("0 10,10,20,20 word/media/a.png {plain}")], 0, true)));
+    let turned = placed(127_000, 127_000, 254_000, 254_000, " rot=\"5400000\" flipH=\"1\"");
+    assert_eq!(of(&newer(&picture("rIdA", &turned, "<a:srcRect l=\"10000\" r=\"25000\"/>"))), Some((vec![format!("0 10,10,20,20 word/media/a.png {}", pose([0, 250, 0, 100], true, 900))], 0, true)));
+    // One of a kind that is not shown here, and one that is not there.
+    assert_eq!(of(&newer(&picture("rIdB", &there, ""))), None);
+    assert_eq!(of(&newer(&picture("rIdC", &there, ""))), None);
+    // The ground of a shape, whose line is before it.
+    let filled = |name: &str| newer(&format!("<wpg:wgp>{}</wpg:wgp>", shape(&there, &form(name), &format!("<a:blipFill><a:blip r:embed=\"rIdA\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:ln w=\"12700\">{}</a:ln>", solid("000000")))));
+    assert_eq!(of(&filled("rect")), Some((vec![format!("0 10,10,20,20 word/media/a.png {plain}")], 1, true)));
+    assert_eq!(of(&filled("ellipse")), Some((vec![], 1, false)));
+    // The older way.
+    let old = older("<v:group style=\"width:100pt;height:50pt\" coordsize=\"1000,500\"><v:shape style=\"position:absolute;left:100;top:100;width:200;height:200\" stroked=\"f\" filled=\"f\"><v:imagedata r:id=\"rIdA\" cropleft=\".1\"/></v:shape></v:group>");
+    assert_eq!(of(&old), Some((vec![format!("0 10,10,20,20 word/media/a.png {}", pose([0, 0, 0, 100], false, 0))], 0, true)));
+}
+
+/// Shapes in the words of shapes are drawn as well, down to so many; those of a head lead where its part does.
+#[test]
+fn words_in_shapes_can_have_shapes_themselves() {
+    let none = "<a:noFill/><a:ln><a:noFill/></a:ln>";
+    let group = |words: &str| newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&whole(), none, "", words, "")));
+    fn depth(figure: &Figure) -> usize { 1 + figure.documents().flat_map(|document| figures(document)).map(|inner| depth(&inner)).max().unwrap_or(0) }
+    for (deep, drawn, whole) in [(0, 1, true), (1, 2, true), (3, 4, true), (4, 5, false), (9, 5, false)] {
+        let mut words = paragraph("innermost");
+        for _ in 0..deep { words = format!("<w:p>{}</w:p>", group(&words)); }
+        let document = opened(&holding(&body(&group(&words)))).unwrap();
+        let figure = figures(&document).pop().unwrap();
+        fn all_whole(figure: &Figure) -> bool { figure.whole && figure.documents().flat_map(|document| figures(document)).all(|inner| all_whole(&inner)) }
+        assert_eq!((depth(&figure), all_whole(&figure)), (drawn, whole), "{deep}");
+        // What is kept of it is read again.
+        let (again, _) = crate::packed::unpack(&crate::packed::pack(&document, Place::default())).unwrap();
+        assert_eq!(figures(&again), figures(&document), "{deep}");
+    }
+}
+/// What stands in the shapes of a page's head leads where the head's own part does, not where the text does.
+#[test]
+fn words_in_the_shapes_of_a_head_lead_from_there() {
+    let none = "<a:noFill/><a:ln><a:noFill/></a:ln>";
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let picture = "<w:p><w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"127000\" cy=\"127000\"/><wp:docPr id=\"1\" name=\"one\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"pic\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:blipFill><a:blip r:embed=\"rIdA\"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>";
+    let group = newer(&format!("<wpg:wgp>{}</wpg:wgp>", wordy(&whole(), none, "", picture, "")));
+    let bytes = holding(&body(&group));
+    let text = part(&bytes, "word/document.xml");
+    let at = text.rfind("<w:sectPr").unwrap();
+    let at = at + text[at..].find('>').unwrap() + 1;
+    let text = [&text[..at], "<w:headerReference w:type=\"default\" r:id=\"rIdH\"/>", &text[at..]].concat();
+    let lead = |id: &str, what: &str, to: &str| format!("<Relationship Id=\"{id}\" Type=\"{kind}/{what}\" Target=\"{to}\"/>");
+    let relations = part(&bytes, "word/_rels/document.xml.rels").replace("</Relationships>", &format!("{}{}</Relationships>", lead("rIdH", "header", "header1.xml"), lead("rIdA", "image", "media/of-the-text.png")));
+    let head = format!("<w:hdr {}>{}</w:hdr>", &text[text.find("xmlns").unwrap()..text.find("<w:body>").unwrap() - 1], body(&group));
+    let own = format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>", lead("rIdA", "image", "media/of-the-head.png"));
+    let types = part(&bytes, "[Content_Types].xml").replace("</Types>", "<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/></Types>");
+    let document = opened(&with(&bytes, &[("word/document.xml", &text), ("word/_rels/document.xml.rels", &relations), ("word/header1.xml", &head), ("word/_rels/header1.xml.rels", &own), ("[Content_Types].xml", &types), ("word/media/of-the-text.png", "a picture"), ("word/media/of-the-head.png", "another")])).unwrap();
+    let all: Vec<String> = figures(&document).iter().flat_map(|figure| figure.documents().flat_map(|inner| inner.things.iter().filter_map(|thing| match thing { Thing::Image { from, .. } => Some(from.clone()), _ => None })).collect::<Vec<_>>()).collect();
+    assert_eq!(all, ["word/media/of-the-text.png", "word/media/of-the-head.png"]);
 }

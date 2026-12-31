@@ -779,7 +779,7 @@ fn figures_are_drawn_as_they_are() {
     let line = Line { tint: Tint::whole(BLUE), thick: 4 * POINT, dash: 0, round: false, sharp: true };
     // Two squares of 40 points over each other by a half, the second of which lets half through, and a line of dashes under them.
     let parts = vec![Part { steps: square(0), ground: Some(Tint::whole(RED)), line: None }, Part { steps: square(20), ground: Some(Tint { ink: BLUE, there: 128 }), line: None }, Part { steps: through(&[(0, 60), (100, 60)], false), ground: None, line: Some(Line { dash: 2, ..line }) }, Part { steps: through(&[(70, 5), (95, 5), (95, 35), (70, 35)], true), ground: Some(Tint::whole(RED)), line: Some(line) }];
-    let own = Figure { wide: 100 * POINT, high: 64 * POINT, site: None, parts, whole: true };
+    let own = Figure { wide: 100 * POINT, high: 64 * POINT, site: None, parts, inner: Vec::new(), whole: true };
     let begun = |figure: Figure| {
         let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
         let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
@@ -823,6 +823,61 @@ fn figures_are_drawn_as_they_are() {
     // 45 mm from the sheet's edge.
     let at: Vec<f64> = drawn.lines().find(|line| line.ends_with(" cm") && line.starts_with("q 1 0 0 1 ")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
     assert!((at[4] - 45.0 / 25.4 * 72.0).abs() < 0.2, "{at:?}");
+}
+
+/// The words and the pictures in a figure are where it has them, and turned as it says; nothing in it is told beside the figure itself
+/// (000-APP-0407).
+#[test]
+fn words_and_pictures_in_figures_are_drawn() {
+    use figure::{Figure, Inner, Inside, Part, Step, Tint, Words, POINT};
+    let (inner, _) = files::read(b"---\nwrite: 2\n---\n\nIt[^box-1]{align=right width=60mm lines=none room=1.3,2.5,1.3,2.5mm}\n\n[^box-1]: Said **in** a [shape](https://example.org/)\n").unwrap();
+    let id = inner.things.iter().position(|thing| matches!(thing, Thing::Box(_))).unwrap() as u32 + 1;
+    let (inner, blue) = (std::rc::Rc::new(inner), [0x10, 0x10, 0xE0]);
+    let steps = |x: i32, y: i32, wide: i32, high: i32| { let at = |x: i32, y: i32| [x * POINT, y * POINT]; vec![Step::Move(at(x, y)), Step::Line(at(x + wide, y)), Step::Line(at(x + wide, y + high)), Step::Line(at(x, y + high)), Step::Close] };
+    let words = |place: [i32; 4], turn: u16, ground: Option<[u8; 3]>| Inside::Words(Words { of: inner.clone(), id, place: place.map(|n| n * POINT), turn, long: false, ground });
+    let picture = |place: [i32; 4], pose: pose::Pose| Inside::Picture { from: "p.png".into(), place: place.map(|n| n * POINT), pose };
+    let figure = Figure {
+        wide: 300 * POINT, high: 200 * POINT, site: None, whole: true, parts: vec![Part { steps: steps(0, 0, 150, 50), ground: Some(Tint::whole(blue)), line: None }, Part { steps: steps(0, 100, 20, 20), ground: Some(Tint::whole(blue)), line: None }],
+        inner: vec![Inner { after: 1, what: words([0, 0, 150, 50], 0, Some(blue)) }, Inner { after: 1, what: picture([0, 100, 40, 20], pose::Pose::default()) }, Inner { after: 2, what: picture([200, 100, 40, 20], pose::Pose { turn: 900, ..Default::default() }) }, Inner { after: 2, what: words([200, 0, 100, 50], 900, None) }],
+    };
+    let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
+    let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: "Said in a shape".into(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
+    document.paragraphs[0].rich = Rich::default();
+    document.paragraphs[0].rich.push(&OBJECT.to_string(), Look { object, ..Look::default() });
+    let cat = |_: &str, most: usize| Some(CAT[..CAT.len().min(most)].to_vec());
+    let (out, pages, left) = made(&document, &cat);
+    assert!(pages == 1 && left.is_empty(), "{left:?}");
+    let mut told = Told::new(out);
+    assert_eq!(told.elements(), "Document\n P {Said in a shape}\n");
+    // The upright words are read as a line, as those of the text are.
+    assert!(lines_of(&told.book, 0).iter().any(|line| line.1.contains("Said in a shape")), "{:?}", lines_of(&told.book, 0));
+    let page = told.book.pages[0].clone();
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    // What is of the figure is within its marks, and has none itself.
+    let (from, to) = (drawn.find("/Figure").unwrap(), drawn.rfind("EMC").unwrap());
+    assert!(drawn[from..to].matches("BDC").count() == 1 && !drawn[from..to].contains("BMC") && !drawn[from..to].contains("EMC") && drawn[from..to].matches(" Do").count() == 2, "{drawn}");
+    assert_eq!(drawn.matches("q ").count() + drawn.matches("q\n").count(), drawn.matches("Q\n").count(), "{drawn}");
+    let (wide, high) = page.size();
+    let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+    let (layer, lacking) = pdf::draw::page(&told.book.file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+    assert!(lacking.is_empty(), "{lacking:?}");
+    // Which of the dots in a part of the figure are so, from the least to the most, in points.
+    let spread = |[x, y, wide, high]: [i32; 4], of: &dyn Fn(u32) -> bool| {
+        let at = |x: f64, y: f64| layer.pixels[((20.0 / 25.4 * 72.0 + y) * 2.0) as usize * across as usize + ((25.0 / 25.4 * 72.0 + x) * 2.0) as usize] & 0xFF_FFFF;
+        let all: Vec<(i32, i32)> = (0..high * 2).flat_map(|b| (0..wide * 2).map(move |a| (a, b))).filter(|&(a, b)| of(at(f64::from(x) + f64::from(a) / 2.0 + 0.25, f64::from(y) + f64::from(b) / 2.0 + 0.25))).collect();
+        [all.iter().map(|at| at.0).min(), all.iter().map(|at| at.1).min(), all.iter().map(|at| at.0).max(), all.iter().map(|at| at.1).max()].map(|n| n.map_or(-1, |n| n / 2))
+    };
+    // White ones on the dark ground, in one line at the top; the link after them is blue.
+    let [left, top, right, low] = spread([1, 1, 148, 48], &|dot| dot >> 8 & 0xFF > 0x90);
+    assert!((6..10).contains(&left) && (3..10).contains(&top) && (40..55).contains(&right) && low < 22, "{left} {top} {right} {low}");
+    // The same words turned by a quarter around the middle of their place, 250 and 25: they go down from its upper end, at its right.
+    let [a, b, c, d] = spread([200, -30, 100, 110], &|dot| dot >> 8 & 0xFF < 0x70 && dot & 0xFF < 0x90);
+    assert!((d - b).abs_diff(right - left) < 3 && c - a < 12 && (60..75).contains(&c) && (8..18).contains(&b), "{a} {b} {c} {d}");
+    // The upright picture under the second part, the turned one around the same middle.
+    let picture = |place| spread(place, &|dot| dot != 0xFF_FFFF);
+    let near = |got: [i32; 4], is: [i32; 4]| assert!(got.iter().zip(is).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} {is:?}");
+    near(picture([-10, 90, 60, 40]), [10, 10, 49, 29]);
+    near(picture([190, 80, 60, 60]), [20, 10, 39, 49]);
 }
 
 /// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph
