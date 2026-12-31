@@ -29,7 +29,28 @@ What stays as it was: a task that used up its slice on its own CPU stays there a
 
 - [ ] All QEMU suites on 4 CPUs, and SMP, isolation, heap and services on 1 CPU, on x86-64 and aarch64.
 - [x] `kbench`: the IPC round trip no slower than before, on the same machine. Three runs in turn of `kbench ipc`, twelve times in each, QEMU 8.2.2, x86-64, TCG, 4 CPUs, 2026-12-31: medians 210 µs before, 214 µs with the change, 223 µs before again. A sleep of 10 ms: 10.8 to 10.9 ms before, 10.9 to 11.1 ms with it, two runs each.
-- [ ] On the A733 (DRV): the late waits behind another task, the wake IPIs, and the camera with the short ring.
+- [x] On the A733 (DRV): the late waits behind another task and the camera with the short ring, below. The wake IPIs of that run were not reported.
+
+## On the A733
+
+DRV, 2026-12-31, 15:37 to 15:44 UTC, an Orange Pi 4 Pro with 8 CPUs, one run of each image (`KRN/2026-12-31T1545Z-DRV-0484-measured-on-the-a733.md` on `internal-dev-messages`; ring log `BD-8.txt`, SHA-256 2cf98d5fc18b96f7…). The images with and without the change differ in `kernel.elf` and the manifest alone. Camera 0 (26E0:6203) has its ring of 4 ms in both; the last column is 000-DRV-0190's ring of 16 ms without the change. Good / broken pictures:
+
+| Phase | Without | With 35b2bda19f | The 16 ms ring, without |
+|---|---|---|---|
+| Four cameras, the engine, 45 s | 526 / 414 | 1065 / 4 | 1112 / 0 |
+| Four cameras, the CPU, 45 s | 0 / 101 | 1109 / 1 | 1119 / 0 |
+| Alone, the CPU, 40 s | 248 / 267 | 986 / 3 | 992 / 0 |
+| Alone, the engine, 40 s | 724 / 83 | 981 / 0 | 991 / 0 |
+
+Waits that ran more than 2 ms late, of them behind another task:
+
+| Minute | Without | With 35b2bda19f | The 16 ms ring, without |
+|---|---|---|---|
+| 0 | 733 (58) | 557 (1) | 715 (25) |
+| 1 | 4336 (4295) | 2 (0) | 3665 (3643) |
+| 2 | 2604 (2592) | 2 (0) | 3976 (3968) |
+
+**What this does not show.** One run on one board. The late waits of minute 0 stay: 546 of 557 were found by the boot CPU's tick, the longest was 64 ms, none but one behind another task, and their cause was not looked for. The energy of the additional wakes was not measured. The losses that are left are single waits of about 2 ms, which a ring of 4 ms cannot hold; 000-DRV-0190's longer ring stays beside this change.
 
 ## Related
 
