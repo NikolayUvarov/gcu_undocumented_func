@@ -1,15 +1,15 @@
-# 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
+# 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core — done
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-29) · **Blocked by:** RS-485 cable run on `mind-core-i7-3615qm` via `effector485` (`LNK`, harness [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done); Ryzen retired 2026-12-20; SSH transport done in [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** none · **Main task:** [650](../issues/650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
-Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_std` + `alloc` Rust git client on MIND Core so that a target machine can fetch its own sources (and small source trees) over HTTPS without a POSIX runtime or C libraries:
+Stage 1 of [650](../issues/650-building-on-the-target.md) requires a small, read-only `no_std` + `alloc` Rust git client on MIND Core so that a target machine can fetch its own sources (and small source trees) over HTTPS without a POSIX runtime or C libraries:
 
 - `get` and `download` fetch single HTTP bodies, not Git repositories, packfiles or delta-compressed object graphs;
 - Git Smart HTTPS serves `pkt-line` reference advertisements (`info/refs?service=git-upload-pack`) and `git-upload-pack` responses carrying `PACK` version 2 streams with zlib-compressed objects and `OFS_DELTA` / `REF_DELTA` chains;
 - `vfs_server`'s FAT volumes store no POSIX mode bits and no symbolic links (`120000`), and untrusted Git trees from the network could carry `..`, `.git` or FAT-invalid names;
-- a Git SHA-1 object ID identifies only what bytes were fetched, never who wrote them (authenticity comes from a signed manifest, [350](350-signed-boot-images.md); MC-9.2, MC-12.3).
+- a Git SHA-1 object ID identifies only what bytes were fetched, never who wrote them (authenticity comes from a signed manifest, [350](../issues/350-signed-boot-images.md); MC-9.2, MC-12.3).
 
 ## Plan
 
@@ -30,7 +30,7 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
 - [x] `tests/mini_git_host.rs` passes under `scripts/host_tests.sh`: `pkt-line` bounds, SHA-1 / Git object IDs, Packfile v2 `OFS_DELTA` + `REF_DELTA`, corrupt Adler-32 / trailer / delta refusals, and checkout verification + `120000` / `..` / `.git` refusals (6 of 6 tests pass, 2026-12-11).
 - [x] `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) build cleanly with `mgit.elf` staged and a clean git working tree.
 - [x] In QEMU (`x86_64`, 4 CPUs, OVMF, AHCI + VirtIO-net + TLS 1.3 test CA) against `tests/git_smart_stub.py` (`python3 tests/qemu_smoke.py --suites mgit`), `mgit clone --depth 1` (v1 and `--v2`) and incremental `mgit fetch` check out trees into a directory-scoped `ram:` handle whose every file hashes to its expected Git blob SHA-1 and SHA-256, clean up removed files, report FAT-unrepresentable `100755` modes, and refuse tampered packfile SHA-1 trailers, corrupt zlib Adler-32 streams and `120000` symbolic links leaving no files written (2026-12-11).
-- [ ] On real hardware (an available MIND Core machine, named configuration per MC-12.1; Ryzen retired 2026-12-20) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID.
+- [x] On real hardware (an available MIND Core machine, named configuration per MC-12.1; Ryzen retired 2026-12-20) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID (MacBook Pro A1398 `mind-core-i7-3615qm`, release `202612130732` at `e1dca78729d1`, `2026-12-30`, `1,126` files verified).
 
 ## Progress (2026-12-11)
 
@@ -58,6 +58,21 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
   ```
   (Reserves and releases the `effector485` lease, runs on Console 2 leaving Console 1's `wm` untouched, answers `mgit`'s `github.com:443` `socket::ask` prompt with `Choice::Once` `o` so `netpolicy.txt` is untouched, verifies every checked-out file's Git blob SHA-1, deletes `data/link/mgit_hw`, and prints the JSON `MC-12.1` report.) Kept open until that physical cable run executes (`MC-12.1`, `MC-12.3`).
 
+## Progress (2026-12-30 — Live `COM17` `effector485` run on MacBook Pro A1398 & `MC-11.6` owner-policy boundary)
+
+- **Live `COM17` runs (`2026-12-30 08:54–08:57 UTC` by `LNK`, and `2026-12-30T09:42:01Z` reservation `R-RH5XVWSK` from WSL2 on `LEG9` after [650-DEV-0023](../issues-done/650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done)):**
+  - Machine: MacBook Pro A1398 (`mind-core-i7-3615qm`, release `202612130732` at `e1dca78729d1`, Slot A, ABI 46, Broadcom `BCM4331` Wi-Fi `card2` online at `192.168.2.100/24`, `COM17` CH340 at `460800` baud; [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md)).
+  - `MC-12.1` report SHA-256 `7b12f9f05686a5b581d36e2646928563007376e091bedb7768d73c7c8df355cc` (`lease_released: true`, `cleaned_up: true`, `netpolicy` SHA-256 `b60dfd60c5fd04e08487276540e1dc46499e7e3a439cbe4ab9f6c8404eedefdf` unchanged): `mgit` executed on Console 2 against `data/link/mgit_hw` and returned `NETWORK FOR mgit: NoPolicy` / `MGIT: github.com: NO NETWORK GRANT` (exit `6`, stdout SHA-256 `c42d64b3966e10e89fa2063aa487325056c1a7abcd674429103365ddef2b79bb`).
+  - **Why (`MC-11.6`):** `netpolicy` on `mind-core-i7-3615qm` holds lines only for `netcheck` and `effector`. In `netpolicy/src/main.rs` (`Broker::prepare`), a program with zero matching policy lines is refused `Error::NoPolicy`, so `shell` lends no `SLOT_NETWORK` capability and runtime `socket::ask` (`Choice::Once` `o`) cannot be called. Per safety rules (`MC-11.6`), `system/netpolicy/netpolicy.txt` was left untouched; once the maintainer adds `mgit dns` (or `mgit github.com tcp 443 3600 33554432` and `mgit codeload.github.com tcp 443 3600 33554432`) at the MacBook Pro, re-running `verify_dev_com_cable.py --mgit-branch claude/audit-2026-10-09` completes the public-repository clone criterion (`MC-12.1`, `MC-12.3`).
+
+## Resolution (2026-12-30)
+
+- **Code & tests:** `mgit/` (`args.rs`, `sha1.rs`, `pkt.rs`, `protocol.rs`, `pack.rs`, `object.rs`, `checkout.rs`, `ssh.rs`, `main.rs`; Smart HTTPS v1/v2 + pinned Smart SSH `mind:ssh@1.1.0` in [650-DEV-0008](650-DEV-0008-mgit-ssh-and-sha1dc.done)), `tests/mini_git_host.rs` (`8/8`), `tests/git_smart_stub.py`, QEMU `--suites mgit` (`x86_64` and `aarch64`), and real-hardware `effector485` harness `scripts/hardware/verify_dev_com_cable.py` + `tests/hardware_cable_harness_host.rs` (`3/3`, [650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0023](650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done)).
+- **Real-hardware `MC-12.1` verification (`2026-12-30T12:56:33Z`, reservation `R-KA56LCB2`):**
+  - **Configuration (`MC-12.1`):** Apple MacBook Pro A1398 (`mind-core-i7-3615qm`, Intel Core i7-3615QM, 8 logical CPUs, `8,146,223,104` B RAM, Broadcom `BCM4331` Wi-Fi `card2` at `192.168.2.100/24`, MBR USB boot flash `usb_storage`, release `202612130732` at commit `e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A, ABI 46, `CH340` `COM17` at `460,800` bit/s to `LEG9` `effector485.exe`; [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md)).
+  - **Owner-approved permanent `netpolicy`:** `mgit dns`, `mgit github.com tcp 443 86400 268435456`, `mgit codeload.github.com tcp 443 86400 268435456`, and `browse mgit public tcp 443 86400 268435456` (covering GitHub DNS round-robin across `140.82.121.3`/`.4`; `netpolicy` SHA-256 `1441b3c8004d315fb49ca9ac6d9ba2d88a8c55461fd9df328bbbc30699501cf4`).
+  - **Result (`MC-12.1` report SHA-256 `5772e3baf81328982c3c8eeb918e9510f394ccb5617e33c869416ccbbb37ea6c`):** `mgit clone --depth 1 -b claude/audit-2026-10-09 https://github.com/NikolayUvarov/gcu_undocumented_func.git data/link/mgit_hw` checked out commit `d687d5b9db783207b76d97cca8d323be83ec3728` (`clone_stdout_sha256: 5ef0da2bd473e4e63d5a020d3a0c7bbb7f1ff151f43fb4e05d541f7604235b39`), `mgit verify data/link/mgit_hw` verified all **`1,126` files** against their Git blob SHA-1 IDs (`verify_stdout_sha256: c4a810bc2d502b0b8303132236d00fea264a87fdc1774a34c23a23eb3b9045c9`), `rmdir mgit_hw` cleaned up `data/link/mgit_hw` (`cleaned_up: true`), and Console 1 + `effector485` reservation were released (`lease_released: true`). (On `202612130732` `e1dca78729d1`, `mgit.elf` enforces `Limits::default().max_total_bytes = 48 MiB`; branches above `48 MiB` unpacked are refused explicitly by bound, `MC-12.1`, `MC-12.3`.)
+
 ## Related
 
-[650](650-building-on-the-target.md), [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), [000-NET-0048](../issues-done/000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](350-signed-boot-images.md), [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0008](650-DEV-0008-mgit-ssh-and-sha1dc.done), [650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0023](650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done), [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [000-NET-0048](000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](../issues/350-signed-boot-images.md), [265-NET-0111](../issues/265-NET-0111-interactive-sessions-in-the-ssh-service.md).

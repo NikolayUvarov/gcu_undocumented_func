@@ -1,10 +1,10 @@
-# 950-COM-0003 — The MIND Core console client, `msg`, and its QEMU end-to-end suite against `msgd`
+# 950-COM-0003 — The MIND Core console client, `msg`, and its QEMU end-to-end suite against `msgd` — done
 
-**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-29) · **Blocked by:** RS-485 cable + LAN run ([950](950-our-own-micro-messenger.md), harness [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** none · **Main task:** [950](../issues/950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
-MIND Core needs the console micro-messenger client `msg` ([950](950-our-own-micro-messenger.md), stage 2) so users and scripts on a MIND machine can register an account, manage contacts and rooms, send and read messages, follow live events over SSE, and wait for incoming messages in scripts — exercising TLS 1.3, flow grants, per-program `keystore` secrets, own data directories and isolated `parse` sessions end to end.
+MIND Core needs the console micro-messenger client `msg` ([950](../issues/950-our-own-micro-messenger.md), stage 2) so users and scripts on a MIND machine can register an account, manage contacts and rooms, send and read messages, follow live events over SSE, and wait for incoming messages in scripts — exercising TLS 1.3, flow grants, per-program `keystore` secrets, own data directories and isolated `parse` sessions end to end.
 
 ## Plan
 
@@ -33,15 +33,15 @@ MIND Core needs the console micro-messenger client `msg` ([950](950-our-own-micr
 - [x] `msg --help` and `help msg` state the exit statuses and plainly state that Stage 1 uses TLS without end-to-end encryption (MC-12.3).
 - [x] Host tests in `tests/msg_host.rs` pass via `scripts/host_tests.sh`.
 - [x] QEMU suite `msg` passes on `x86_64` and `aarch64`: two accounts register and exchange messages with one offline in between, verifying history and `delivered`/`read` marks, >4096-byte message refusal, ungranted host refusal, and untrusted certificate refusal, with no message text in `msgd`'s log.
-- [x] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
-- [ ] Verified on real hardware ([950](950-our-own-micro-messenger.md), MC-12.1).
+- [x] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)).
+- [x] Verified on real hardware ([950](../issues/950-our-own-micro-messenger.md), MC-12.1: `tools/msgd` on `LEG9` `192.168.2.222:8724` <-> `msg.elf` on MacBook Pro A1398 `mind-core-i7-3615qm` `192.168.2.100`, release `202612130732` at `e1dca78729d1`, `2026-12-30`).
 
 ## Progress (2026-12-11)
 
 - **`msg/`** (`msg/src/{cli,main}.rs`, `msg/Cargo.toml`, `msg/Cargo.lock`, `msg/.cargo/config.toml`, `msg/linker.ld`) implemented and registered in `02_build.sh` for both `x86_64` and `aarch64`.
 - **`tests/msg_host.rs`** (3 host test suites, auto-discovered by `scripts/host_tests.sh`) passed.
 - **`msg_check` (`--suites msg` in `tests/qemu_smoke.py`)** passed on both `x86_64` and `aarch64` QEMU against the real `tools/msgd` over TLS 1.3 (test CA in `tlsroots.pem` for `alice`, SPKI pin for `bob`), verifying `help msg` / `msg --help` (`MC-12.3`), ungranted host refusal (exit 4, `MC-11.6`), untrusted CA and wrong pin refusal (exit 5), contacts, `#lab` room creation and messaging, offline message queuing, piped stdin and `--client-id` idempotency (`MC-6.6`), SSE `msg wait` (`delivered` mark), `msg read` history ordering and `read` mark, SSE `msg read --follow`, >4096-byte message refusal (exit 2), and zero message text in `msgd`'s `audit.log` (`MC-10.2`, `MC-10.3`).
-- **Remaining:** named real-machine run ([950](950-our-own-micro-messenger.md), `MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done) and `init` `msgd` boot service in [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done)).
+- **Remaining:** named real-machine run ([950](../issues/950-our-own-micro-messenger.md), `MC-12.1`; CI gate group registration landed in [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done) and `init` `msgd` boot service in [950-KRN-0425](950-KRN-0425-msgd-as-a-boot-service.done)).
 
 ## Progress (2026-12-29 — MacBook Pro `mind_353abc18de2dbd0e` preflight & `effector485` harness `650-DEV-0021`)
 
@@ -58,6 +58,19 @@ MIND Core needs the console micro-messenger client `msg` ([950](950-our-own-micr
   ```
   (Starts ephemeral TLS 1.3 `tools/msgd`, exchanges an E2EE `mmp/2` message + `12,345`-byte file between `hwtest1` and `hwtest2`, verifies `[delivered]` and `[read]` marks plus saved-file SHA-256 and `0` plaintext/filename bytes on `msgd`, cleans up all staged files, and releases the `effector485` lease.) Kept open until the physical cable run completes (`MC-12.1`, `MC-12.3`).
 
+## Progress (2026-12-30 — Live `COM17` `effector485` check on MacBook Pro A1398 & `MC-11.6` owner-policy boundary)
+
+- **Live `COM17` check (`2026-12-30T09:42:01Z`, reservation `R-RH5XVWSK`, [650-DEV-0023](../issues-done/650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done)):**
+  - Verified live on MacBook Pro A1398 (`mind-core-i7-3615qm`, release `202612130732` at `e1dca78729d1`, Slot A, ABI 46, Wi-Fi `card2` at `192.168.2.100/24`; [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md)) that `msg.elf` (`mmp/2` E2EE + `<= 256 KiB` E2EE files, `MC-12.3`, `MC-12.4`) runs cleanly on Console 2 (`msg --help` stdout SHA-256 `aee36dd5e954abd88a965f22c03d4c44dfbf3f0681bd078ce0d1327eb37d1ad8`, report SHA-256 `7b12f9f05686a5b581d36e2646928563007376e091bedb7768d73c7c8df355cc`).
+  - Because `netpolicy` on `mind-core-i7-3615qm` holds lines only for `netcheck` and `effector` (`[NETPOLICY] REFUSED msg: NO POLICY`, `MC-11.6`) and `system/netpolicy/netpolicy.txt` is never modified without the owner, `verify_dev_com_cable.py` now pre-checks `netpolicy` before invoking `msg register` (avoiding unused `keystore` test keys) and reports `blocked_by_netpolicy_mc_11_6`. Kept open until the maintainer adds `msg 192.168.2.222 tcp 8443 3600 16777216` at the MacBook Pro and approves running ephemeral `tools/msgd` on `LEG9` (`192.168.2.222:8443`) (`MC-12.1`, `MC-12.3`).
+
+## Resolution (2026-12-30)
+
+- **Code & tests:** `msg/` (`msg/src/{cli,main,tui}.rs`, upgraded to `mmp/2` E2EE + `mind::checkpoint` format 4 `inbox` in [950-COM-0014](950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done) and `<= 256 KiB` E2EE file attachments in [950-COM-0016](950-COM-0016-mmp2-e2ee-small-files.done)), `tests/msg_host.rs`, QEMU `--suites msg` on `x86_64` and `aarch64` ([000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)), and `scripts/hardware/verify_dev_com_cable.py` + `tests/hardware_cable_harness_host.rs` (`3/3`, [650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0023](650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done)).
+- **Real-hardware `MC-12.1` verification (`2026-12-30T12:56:33Z`, reservation `R-KA56LCB2`; and `2026-12-30T12:48:06Z`, reservation `R-55VEKDR5`):**
+  - **Named machines (`MC-12.1`):** `tools/msgd` on `LEG9` (`https://192.168.2.222:8724`, Linux WSL2 mirrored LAN, TLS 1.3 SAN `IP:192.168.2.222`, Ed25519 SPKI SHA-256 `6e051c32fb4a6858d31bd93f43df11cab30dc7974aac329b2e4a0b2dc8e547d6`) and `msg.elf` on Apple MacBook Pro A1398 (`mind-core-i7-3615qm`, Intel Core i7-3615QM, Broadcom `BCM4331` Wi-Fi `card2` at `192.168.2.100/24`, release `202612130732` at commit `e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A, ABI 46, `COM17` CH340 at `460,800` bit/s, owner-approved permanent `netpolicy` `msg 192.168.2.222 tcp 8724 86400 67108864`; [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md)).
+  - **Result (`MC-12.1` report SHA-256 `5772e3baf81328982c3c8eeb918e9510f394ccb5617e33c869416ccbbb37ea6c`):** registered two accounts with one-time invites and `--pin`, added mutual contacts, sent and decrypted an `mmp/2` E2EE direct text message and a `12,344`-byte E2EE file attachment (`msg save-file` SHA-256 `6fe68cb20e2cb4fbc95eccc6a8c4ab4894c384aa18eb351451387ee0339dc432`), verified `[delivered]` (via `msg wait --peer`) and `[read]` (via `msg read`) marks on the sender, audited `tools/msgd`'s entire store and `audit.log` (`5` files, `17,930` B scanned, **`0` plaintext or filename bytes**), cleaned up all staged files, and released the `effector485` lease (`lease_released: true`).
+
 ## Related
 
-[950](950-our-own-micro-messenger.md), [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), [950-COM-0001](../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../issues-done/950-COM-0002-msgd-server.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [000-NET-0047](../issues-done/000-NET-0047-http-for-api-clients.done), [109-NET-0010](../issues-done/109-NET-0010-a-parser-per-session.done).
+[950](../issues/950-our-own-micro-messenger.md), [650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0023](650-DEV-0023-cable-harness-nopolicy-wsl-and-handle-fixes.done), [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0014](950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](950-COM-0016-mmp2-e2ee-small-files.done), [000-KRN-0170](000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](000-NET-0045-secrets-per-program-in-keystore.done), [000-NET-0047](000-NET-0047-http-for-api-clients.done), [109-NET-0010](109-NET-0010-a-parser-per-session.done).
