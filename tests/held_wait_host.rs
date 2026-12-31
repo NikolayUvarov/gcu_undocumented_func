@@ -5,7 +5,8 @@ extern crate alloc;
 #[allow(dead_code)]
 mod held_wait;
 
-mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer } pub type Result<T> = core::result::Result<T, Error>; }
+mod abi { pub const CAP_WRITE: u8 = 2; }
+mod sys { #[derive(Clone, Copy, Debug, PartialEq)] pub enum Error { Peer } pub type Result<T> = core::result::Result<T, Error>; }
 mod time {
     thread_local! { pub static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
     /// The loop's clock, which each test turns itself.
@@ -24,19 +25,20 @@ mod ipc {
     use std::time::Duration;
     #[derive(Clone, Copy)] pub struct Message { pub data: [usize; 2] }
     impl Message { pub fn new(a: usize, b: usize) -> Self { Self { data: [a, b] } } }
-    #[derive(Clone, Copy, Debug)] pub struct Received { pub data: [usize; 2], pub sender: u64, pub is_call: bool, pub irq: Option<usize> }
+    #[derive(Clone, Copy, Debug)] pub struct Received { pub data: [usize; 2], pub badge: u16 }
     type Call = (Received, mpsc::Sender<[usize; 2]>);
     // Endpoints by number: each test has its own; the replies a loop saved, by slot (1 onwards).
     static CALLS: Mutex<Vec<(usize, Call)>> = Mutex::new(Vec::new());
     static SAVED: Mutex<Vec<Option<mpsc::Sender<[usize; 2]>>>> = Mutex::new(Vec::new());
     thread_local! { static LAST: std::cell::RefCell<Option<mpsc::Sender<[usize; 2]>>> = const { std::cell::RefCell::new(None) }; }
+    // A handle's low 16 bits name the endpoint, the next its badge.
     #[derive(Clone, Copy)] pub struct Endpoint(pub usize);
+    pub fn mint_badged(handle: usize, _: u8, badge: u16) -> Result<usize> { if handle == crate::NO_RIGHT { Err(crate::sys::Error::Peer) } else { Ok(handle | (badge as usize) << 16) } }
     impl Endpoint {
-        pub fn call(&self, message: &Message, _: usize) -> Result<Received> { self.call_as(crate::OWN, message) }
-        pub fn call_as(&self, sender: u64, message: &Message) -> Result<Received> {
+        pub fn call(&self, message: &Message, _: usize) -> Result<Received> {
             let (answer, answered) = mpsc::channel();
-            CALLS.lock().unwrap().push((self.0, (Received { data: message.data, sender, is_call: true, irq: None }, answer)));
-            answered.recv().map(|data| Received { data, sender: crate::OWN, is_call: false, irq: None }).map_err(|_| crate::sys::Error::Peer)
+            CALLS.lock().unwrap().push((self.0 & 0xFFFF, (Received { data: message.data, badge: (self.0 >> 16) as u16 }, answer)));
+            answered.recv().map(|data| Received { data, badge: 0 }).map_err(|_| crate::sys::Error::Peer)
         }
         // The loop's receive: a call that comes within `ms`.
         pub fn recv(&self, ms: u64) -> Option<Received> {
@@ -53,78 +55,56 @@ mod ipc {
             None
         }
     }
-    pub fn reply(message: &Message) -> Result<()> { LAST.with(|last| last.borrow_mut().take()).unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
     pub fn save_reply() -> Result<usize> { let mut saved = SAVED.lock().unwrap(); saved.push(LAST.with(|last| last.borrow_mut().take())); Ok(saved.len()) }
     pub fn reply_saved(slot: usize, message: &Message) -> Result<()> { SAVED.lock().unwrap()[slot - 1].take().unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
 }
 
-use held_wait::{after, source, HeldWaits, BUSY, EMPTY_RUN, LOOK_MS, PAUSE_MS};
+use held_wait::{after, HeldWaits, BUSY, EMPTY_RUN, LOOK_MS, PAUSE_MS};
 use ipc::{Endpoint, Received};
 use std::sync::atomic::{AtomicUsize, Ordering};
-const OWN: u64 = 77;
-
-// The first wake teaches the loop its own PID and is answered at once; nothing is held by it.
-fn learn<const N: usize>(waits: &mut HeldWaits<N>, service: Endpoint) {
-    assert!(waits.take(&service.recv(2000).unwrap()));
-    assert_eq!((waits.wakes, (0..N).any(|index| waits.held(index))), ([0; N], false));
-}
+const LOOP: u16 = 0xFFFD;
+const NO_RIGHT: usize = 9;
+const CLIENT: Received = Received { data: [2, 0], badge: 0 };
 
 #[test]
-fn only_a_call_of_the_service_itself_is_a_wake() {
+fn only_a_call_with_the_loops_own_badge_is_a_wake() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     let service = Endpoint(1);
-    let mut waits = HeldWaits::<3>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
+    let mut waits = HeldWaits::<3>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(2, true).unwrap();
-    learn(&mut waits, service);
     let wake = service.recv(2000).unwrap();
-    assert_eq!(source(&wake, 3), Some(2));
-    // A client that says the same words has a PID of its own.
+    assert_eq!((wake.badge, wake.data[0]), (LOOP, 2));
+    // A client that says the same words has another badge, or none.
+    for badge in [0, 1, LOOP - 1, LOOP + 1] { assert!(!waits.take(&Received { badge, ..wake })); }
+    assert!(!waits.held(2));
     assert!(waits.take(&wake) && waits.held(2) && !waits.held(0));
-    assert!(!waits.take(&Received { sender: 78, ..wake }));
-    assert_eq!(source(&Received { is_call: false, ..wake }, 3), None);
-    assert_eq!(source(&Received { irq: Some(5), ..wake }, 3), None);
-    assert_eq!(source(&Received { data: [wake.data[0] + 1, 2], ..wake }, 3), None);
-    assert_eq!(source(&Received { data: [wake.data[0], 3], ..wake }, 3), None);
     assert_eq!(waits.wakes, [0, 0, 1]);
 }
 
 #[test]
-fn a_client_that_makes_the_same_call_first_is_not_taken_for_the_service() {
-    let service = Endpoint(6);
-    let mut waits = HeldWaits::<1>::new(service, |_| true);
-    // Before any thread: the client is answered with a number, which it cannot write where the loop looks for it.
-    let word = { let mut other = HeldWaits::<1>::new(Endpoint(7), |_| true); other.want(0, true).unwrap(); Endpoint(7).recv(2000).unwrap().data[0] };
-    let client = move || std::thread::spawn(move || service.call_as(78, &ipc::Message::new(word, 0)).unwrap().data);
-    for number in 1..=3 {
-        let answer = client();
-        assert!(waits.take(&service.recv(2000).unwrap()));
-        assert_eq!(answer.join().unwrap(), [1, number]);
-        assert!(!waits.held(0), "a client's call is not kept");
-    }
-    // The service's own thread is known by its second call, and the client's calls are requests like any other from then on.
-    waits.want(0, true).unwrap();
-    assert!(waits.take(&service.recv(2000).unwrap()) && !waits.held(0));
-    let wake = service.recv(2000).unwrap();
-    assert!(waits.take(&wake) && waits.held(0));
-    assert_eq!(wake.sender, OWN);
-    assert!(!waits.take(&Received { sender: 78, ..wake }));
+fn a_service_that_may_not_badge_its_endpoint_is_told_so_once() {
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
+    let service = Endpoint(NO_RIGHT);
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
+    assert_eq!((waits.want(0, true), waits.want(0, true)), (Err(sys::Error::Peer), Ok(())));
+    assert!(service.recv(40).is_none() && !waits.held(0));
+    assert_eq!(WAITS.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn a_driver_passed_over_is_not_waited_for_again_until_it_is_read() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     let service = Endpoint(2);
-    let mut waits = HeldWaits::<1>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(0, true).unwrap();
-    learn(&mut waits, service);
     assert!(waits.take(&service.recv(2000).unwrap()));
     // The driver still says that a frame waits, and the loop has no budget for it: nothing comes meanwhile.
     assert!(service.recv(60).is_none());
-    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 1);
     waits.read(0, true);
     assert!(!waits.held(0));
     assert!(waits.take(&service.recv(2000).unwrap()));
-    assert_eq!(WAITS.load(Ordering::SeqCst), 3);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
     // Read without a wake to answer: nothing to do.
     waits.read(0, true); waits.read(0, true);
 }
@@ -133,16 +113,15 @@ fn a_driver_passed_over_is_not_waited_for_again_until_it_is_read() {
 fn a_driver_out_of_use_is_not_waited_for() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     let service = Endpoint(3);
-    let mut waits = HeldWaits::<2>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
+    let mut waits = HeldWaits::<2>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(1, false).unwrap();
     assert!(service.recv(40).is_none());
     waits.want(1, true).unwrap(); waits.want(1, true).unwrap();
-    learn(&mut waits, service);
     assert!(waits.take(&service.recv(2000).unwrap()));
     waits.want(1, false).unwrap();
     waits.read(1, true);
     assert!(service.recv(60).is_none(), "its thread waits for nothing once the card is gone");
-    assert_eq!(WAITS.load(Ordering::SeqCst), 2);
+    assert_eq!(WAITS.load(Ordering::SeqCst), 1);
     waits.want(1, true).unwrap();
     assert!(service.recv(2000).is_some(), "and waits again when it is back");
 }
@@ -151,7 +130,7 @@ fn a_driver_out_of_use_is_not_waited_for() {
 fn a_wait_that_fails_is_tried_at_the_loops_own_period() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     let service = Endpoint(4);
-    let mut waits = HeldWaits::<1>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); false });
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); false });
     waits.want(0, true).unwrap();
     assert!(service.recv(200).is_none());
     let tries = WAITS.load(Ordering::SeqCst);
@@ -171,14 +150,12 @@ fn wakes_that_bring_nothing_end_in_a_pause() {
 fn a_loop_busy_with_its_clients_keeps_the_thread_until_they_stop() {
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     let service = Endpoint(8);
-    let mut waits = HeldWaits::<1>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true }).keeping();
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true }).keeping();
     waits.want(0, true).unwrap();
-    learn(&mut waits, service);
-    let client = Received { data: [1, 0], sender: 78, is_call: true, irq: None };
     let waited = |ns: u64| time::NOW.set(time::NOW.get() + ns);
     // One request between two wakes, however soon; or many, and a loop that then waited a millisecond: the thread is let go.
     for (requests, ns) in [(BUSY - 1, 10), (9, LOOK_MS as u64 * 1_000_000)] {
-        for _ in 0..requests { assert!(!waits.take(&client)); }
+        for _ in 0..requests { assert!(!waits.take(&CLIENT)); }
         assert_eq!(waits.period(10), 10);
         waited(ns);
         assert!(waits.take(&service.recv(2000).unwrap()));
@@ -188,11 +165,11 @@ fn a_loop_busy_with_its_clients_keeps_the_thread_until_they_stop() {
     }
     // Two, and the wake finds the loop waiting for less: the thread stays, though the driver is read again and again, and the loop
     // looks by itself after a millisecond.
-    for _ in 0..BUSY { assert!(!waits.take(&client)); }
+    for _ in 0..BUSY { assert!(!waits.take(&CLIENT)); }
     waits.period(10);
     waited(999_999);
     assert!(waits.take(&service.recv(2000).unwrap()));
-    for brought in [true, false, false] { waits.read(0, brought); assert!(waits.held(0)); assert!(!waits.take(&client)); assert_eq!(waits.period(10), LOOK_MS); }
+    for brought in [true, false, false] { waits.read(0, brought); assert!(waits.held(0)); assert!(!waits.take(&CLIENT)); assert_eq!(waits.period(10), LOOK_MS); }
     let held = WAITS.load(Ordering::SeqCst);
     assert!(service.recv(40).is_none());
     assert_eq!(WAITS.load(Ordering::SeqCst), held);
@@ -205,11 +182,10 @@ fn a_loop_busy_with_its_clients_keeps_the_thread_until_they_stop() {
 
 #[test]
 fn a_loop_that_does_not_keep_answers_every_wake_it_has_read() {
-    let service = Endpoint(9);
-    let mut waits = HeldWaits::<1>::new(service, |_| true);
+    let service = Endpoint(5);
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| true);
     waits.want(0, true).unwrap();
-    learn(&mut waits, service);
-    for _ in 0..9 { assert!(!waits.take(&Received { data: [1, 0], sender: 78, is_call: true, irq: None })); }
+    for _ in 0..9 { assert!(!waits.take(&CLIENT)); }
     assert!(waits.take(&service.recv(2000).unwrap()));
     waits.read(0, true);
     assert!(!waits.held(0));
