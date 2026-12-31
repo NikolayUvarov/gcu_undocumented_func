@@ -27,7 +27,7 @@ def inspect_segments(data):
     size, count = unpack_from("<HH", data, 42)
     if (kind, machine, version, entry) != (2, 94, 1, 0x34000000) or size != 32 or table + count * size > len(data):
         raise ValueError("unexpected DSP program table")
-    spans = []
+    spans, overlaps = [], []
     for index in range(count):
         tag, offset, _, address, length, room, flags, _ = unpack_from("<8I", data, table + index * size)
         if tag != 1:
@@ -36,12 +36,13 @@ def inspect_segments(data):
             raise ValueError("invalid load extent")
         if not any(base <= address and address + room <= base + limit for base, limit in WINDOWS):
             raise ValueError("load outside the described windows")
-        if any(a < address + room and address < b for a, b, _, _ in spans):
-            raise ValueError("overlapping DSP extents")
-        spans.append((address, address + room, address + length, flags))
-    if not any(a <= entry < end and flags & 1 for a, _, end, flags in spans):
+        for a, b, _, _, prior in spans:
+            if a < address + room and address < b:
+                overlaps.append((prior, index, max(a, address), min(b, address + room)))
+        spans.append((address, address + room, address + length, flags, index))
+    if not any(a <= entry < end and flags & 1 for a, _, end, flags, _ in spans):
         raise ValueError("DSP entry outside executable data")
-    return len(spans)
+    return len(spans), overlaps
 
 
 def check_dsp(image):
@@ -51,7 +52,11 @@ def check_dsp(image):
         if len(data) != size or sha256(data).hexdigest() != digest:
             raise ValueError("unexpected firmware member: " + name)
         if name == "adsp.bin":
-            print(inspect_segments(data), "load segments in the four described windows")
+            count, overlaps = inspect_segments(data)
+            print(count, "load segments in the four described windows")
+            if overlaps != [(25, 28, 0x96462310, 0x9646D228)]:
+                raise ValueError("unrecognized DSP layout")
+            print("BLOCKED: PT_LOAD 25 and 28 overlap in physical memory, no direct loading")
         print(name, size, "bytes verified")
 
 
