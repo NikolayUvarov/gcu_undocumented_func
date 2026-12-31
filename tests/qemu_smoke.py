@@ -31141,6 +31141,10 @@ def slow_radio_check(args):
             scans = re.findall(r"\[WIFI\] (?:THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED|NOT HEARD YET MIND-TEST: SCAN [23] OF 3), \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
             assert not scans or scans[-1] == "IT AMONG THEM", joined
             require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.4.15"), "[NETSTACK] DHCP 10.0.4.15/24 GATEWAY 10.0.4.1")
+            # 550-NET-0147: the network's server left the first DISCOVER unanswered; the stack asked again after 4 s.
+            again = re.search(r"\[WLANSIM\] THE FIRST DHCP DISCOVER NOT ANSWERED\n(?:.*\n)*?.*DHCP DISCOVER AGAIN AFTER (\d+) MS",
+                              until("wlansim", r"DHCP DISCOVER AGAIN AFTER \d+ MS", 20))
+            assert again and 3_900 <= int(again[1]) <= 6_000, again
             # The station's radio goes silent: the station's card stops answering, and the wired card keeps working.
             vm.command("ping 10.0.4.99")
             require(vm.service_logs("wlansim", "[WLANSIM] SILENT FOR 20 S"), "[WLANSIM] SILENT FOR 20 S")
@@ -31178,6 +31182,7 @@ def slow_radio_check(args):
         finally:
             vm.close()
             web.shutdown()
+    print(f"PASS: a first DHCP DISCOVER with no answer (550-NET-0147): the stack asked again after {again[1]} ms and had its lease", flush=True)
     print(f"PASS: a lease no server renewed (100005-NET-0132): the stack said after {ended[1]} s that the station's lease had ended with its link up, "
           f"{ended[2]} frames taken since it began, and took a new one", flush=True)
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
