@@ -31,5 +31,8 @@ pub mod screens;
 pub mod shortcuts;
 pub mod settings;
 /// MIND Hub's requests that wait for the user, which `improve` keeps in the user's files (100003-APP-0153).
+#[allow(dead_code)]
+#[path = "../../shell/src/found.rs"]
+pub mod found;
 #[path = "../../improve/app/src/waiting.rs"]
 pub mod waiting;

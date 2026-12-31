@@ -116,6 +116,13 @@ fn hub_waiting() -> Vec<u64> {
     core::str::from_utf8(&buffer[..n]).ok().and_then(wm::waiting::read).map(|w| w.ids).unwrap_or_default()
 }
 
+// The update the updater found, from data/update/found (351-APP-0201): nothing when it is missing or not of its format.
+fn update_found() -> wm::found::Found {
+    let mut buffer = [0u8; wm::found::BYTES];
+    let read = mind::fs::File::open(wm::found::FILE).ok().and_then(|file| file.read_at(0, &mut buffer).ok());
+    read.and_then(|n| core::str::from_utf8(&buffer[..n]).ok()).and_then(wm::found::read).unwrap_or_default()
+}
+
 // The lease of window `id`'s surface and its wake endpoint.
 fn adopt(id: u32) -> Option<Live> {
     if !matches!(api::surface(BROKER, id, RECEIVE), Ok(Ok(()))) { return None; }
@@ -1587,6 +1594,20 @@ fn main(info: &'static BootInfo) {
                     mind::println!("[WM] HUB WINDOW: {}", text);
                     manager.wm.notice = Some(text);
                 }
+                Action::UpdateWindow => {
+                    // Shown and asked about in the shell's window, which alone holds a client that fetches and applies.
+                    let said = wm::found::said(&manager.wm.update);
+                    let text = if !holds(SLOT_SHELL) { said } else {
+                        match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::update_window(Endpoint(SLOT_SHELL))) {
+                            Ok(Ok(())) => String::from("The update: shown and asked about in the shell's window"),
+                            Ok(Err(mind::idl::shell::Error::Busy)) => format!("The shell's window runs a program: {said}"),
+                            Ok(Err(error)) => format!("The shell did not ask ({error:?}): {said}"),
+                            Err(_) => format!("The shell does not answer: {said}"),
+                        }
+                    };
+                    mind::println!("[WM] UPDATE WINDOW: {}", text);
+                    manager.wm.notice = Some(text);
+                }
                 Action::Detach => {
                     // The screens show the first again at once (177-APP-0094); the compositor would at wm's end too.
                     if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
@@ -1849,6 +1870,12 @@ fn main(info: &'static BootInfo) {
             if read != manager.wm.hub {
                 mind::println!("[WM] HUB: REQUESTS THAT WAIT FOR THE USER: {}", read.len());
                 manager.wm.hub = read;
+                relayout = true;
+            }
+            let found = update_found();
+            if found != manager.wm.update {
+                mind::println!("[WM] UPDATE: OFFERED {}, STAGED {}", found.offered, found.staged);
+                manager.wm.update = found;
                 relayout = true;
             }
         }

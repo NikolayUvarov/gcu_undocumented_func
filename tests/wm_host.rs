@@ -46,6 +46,9 @@ mod settings;
 mod scale;
 #[path = "../wm/src/pointer.rs"]
 mod pointer;
+#[allow(dead_code)]
+#[path = "../shell/src/found.rs"]
+mod found;
 #[path = "../improve/app/src/waiting.rs"]
 mod waiting;
 #[path = "../wm/src/screens.rs"]
@@ -2955,6 +2958,34 @@ fn the_line_s_moves_are_logged_between_still_and_traffic() {
     let mut many = background::NetMoves::default();
     let logged = (0..100).filter_map(|i| many.next(if i % 2 == 0 { still } else { "NET IN 1/S OUT 0/S" })).count();
     assert_eq!(logged, background::NetMoves::MOST);
+}
+
+#[test]
+fn the_updates_mark_left_of_the_hubs() {
+    // 351-APP-0201: none while the updater found nothing; else a mark whose press asks for the shell's questions.
+    let mut wm = Wm::new(160, 50);
+    wm.desk.add(text(1, "fm"));
+    assert!(!wm.status().contains("UPDATE"));
+    let shown = |wm: &mut Wm| {
+        let mut cells = vec![Cell::BLANK; 160 * 50];
+        let mut grid = Grid::new(&mut cells, 160, 50);
+        wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        (0..160).map(|x| grid.get(x, 0).ch).collect::<String>()
+    };
+    wm.update = found::Found { offered: 7, staged: 0 };
+    assert!(shown(&mut wm).ends_with(" fm  UPDATE "), "{}", shown(&mut wm));
+    assert!(wm.status().ends_with(" UPDATE=7/0"), "{}", wm.status());
+    assert_eq!(wm.pointer(155, 0, 1, 0), Action::UpdateWindow);
+    wm.pointer(155, 0, 0, 0);
+    // With the hub's mark and the battery's item, each takes the press on itself.
+    wm.battery = charge::Battery::Read(background::Power { on_ac: true, charging: false, percent: 87, to_empty: background::NO_MINUTES, to_full: background::NO_MINUTES });
+    wm.hub = vec![1];
+    assert!(shown(&mut wm).ends_with(" fm  UPDATE  HUB 1  ⚡ 87% "), "{}", shown(&mut wm));
+    assert!(wm.top_bar().0.iter().all(|&(at, width, _)| at + width <= 160 - 7 - 7 - 8 - 4), "the items leave them room");
+    for (x, action) in [(138, Action::UpdateWindow), (145, Action::UpdateWindow), (146, Action::HubWindow), (152, Action::HubWindow), (153, Action::Redraw)] {
+        assert_eq!(wm.pointer(x, 0, 1, 0), action, "{x}");
+        wm.pointer(x, 0, 0, 0);
+    }
 }
 
 #[test]

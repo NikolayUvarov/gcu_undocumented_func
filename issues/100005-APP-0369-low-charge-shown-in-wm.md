@@ -1,6 +1,6 @@
 # 100005-APP-0369 — `wm` says when the battery is nearly empty
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-30) · **Blocked by:** `battery.wit` 1.1's `sample`, [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) · **Asked by:** MOB, for [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-31) · **Blocked by:** — (`battery.wit` 1.1's `sample`, [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md), is in `main` since round 263) · **Asked by:** MOB, for [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 

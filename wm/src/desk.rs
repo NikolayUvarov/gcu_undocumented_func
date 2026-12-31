@@ -573,6 +573,8 @@ pub enum Action {
     Run(String),
     /// MIND Hub's window, which the shell starts in its window (shell.wit 1.13, 100003-APP-0163).
     HubWindow,
+    /// The update the updater found, shown and asked about in the shell's window (351-APP-0201).
+    UpdateWindow,
     /// Leave: the programs keep running, their windows hidden, until the next `wm`.
     Detach,
     /// Ask every program to end, then leave.
@@ -782,6 +784,8 @@ pub struct Wm {
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
+    /// The update the updater found, as the shell last saw it (351-APP-0201): a mark left of the hub's.
+    pub update: crate::found::Found,
     /// The lines entered in the Run window, ↑ and ↓ bringing them back (000-APP-0154), and whether one came since they were
     /// last kept (`RUNS_FILE`).
     pub runs: alloc::boxed::Box<History<RUNS>>,
@@ -891,7 +895,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: Battery::Unread, low: Warning::default(), low_press: false, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, finger: None, giving: false, owed: Vec::new(), keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: Battery::Unread, low: Warning::default(), low_press: false, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), update: crate::found::Found::default(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, finger: None, giving: false, owed: Vec::new(), keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -1464,8 +1468,10 @@ impl Wm {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
             if self.chip().is_some_and(|chip| bx + chip.chars().count() >= first.w) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
             // The hub's mark (100003-APP-0153): a click opens MIND Hub's window, where what waits is answered (100003-APP-0163).
-            let (battery, hub) = self.right_chips();
+            let (battery, hub, update) = self.right_chips();
             if hub > 0 && bx + battery < first.w && bx + battery + hub >= first.w { return Action::HubWindow; }
+            // The update's mark (351-APP-0201), left of it.
+            if update > 0 && bx + battery + hub < first.w && bx + battery + hub + update >= first.w { return Action::UpdateWindow; }
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| bx >= at && bx < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
@@ -1767,14 +1773,16 @@ impl Wm {
     /// MIND Hub's mark now, left of the battery (100003-APP-0153).
     pub fn hub_chip(&self) -> Option<String> { crate::waiting::mark(&self.hub) }
 
-    // The cells the battery's item and the hub's mark take at the bar's right end.
-    fn right_chips(&self) -> (usize, usize) { (self.chip().map_or(0, |c| c.chars().count()), self.hub_chip().map_or(0, |c| c.chars().count())) }
+    // The cells the battery's item, the hub's mark and the update's take at the bar's right end.
+    fn right_chips(&self) -> (usize, usize, usize) {
+        (self.chip().map_or(0, |c| c.chars().count()), self.hub_chip().map_or(0, |c| c.chars().count()), crate::found::mark(&self.update).map_or(0, str::len))
+    }
 
     /// The top bar now: its items and those in `more ▼`'s menu, the title and the battery kept at its right
     /// (`bar_layout`).
     pub fn top_bar(&self) -> (Vec<(usize, usize, Bar)>, Vec<Bar>) {
-        let (battery, hub) = self.right_chips();
-        let right = self.title_chip().map_or(0, |t| t.chars().count()) + battery + hub;
+        let (battery, hub, update) = self.right_chips();
+        let right = self.title_chip().map_or(0, |t| t.chars().count()) + battery + hub + update;
         bar_layout(self.first().w, right)
     }
 
@@ -1992,7 +2000,13 @@ impl Wm {
             let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w < cols && x + chip_w + hub_w >= cols);
             grid.text_right(cols.saturating_sub(chip_w), 0, hub, if hovered { lit } else { Style::new(0x000000, 0xE0C040) });
         }
-        if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
+        // The update's mark left of that (351-APP-0201).
+        let update_w = self.right_chips().2;
+        if let Some(mark) = crate::found::mark(&self.update) {
+            let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w + hub_w < cols && x + chip_w + hub_w + update_w >= cols);
+            grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, mark, if hovered { lit } else { Style::new(0x000000, 0x80D080) });
+        }
+        if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w + update_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
         let status_y = grid.rows.saturating_sub(1);
         let status = match (&self.mode, &self.notice) {
             (Mode::Move { .. }, _) => String::from("MOVE: arrows move (Ctrl: 8 cells), Shift+arrows resize; Enter: done (snaps at the edges); Esc: back"),
@@ -2104,7 +2118,8 @@ impl Wm {
         };
         let mut battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));
         if let Some((charge, step)) = self.low.shown() { battery.push_str(&format!(" LOW={}/{}", charge, step)); }
-        let hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
+        let mut hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
+        if self.update.any() { hub.push_str(&format!(" UPDATE={}/{}", self.update.offered, self.update.staged)); }
         // Touch mode and the shortcuts, when there are (100005-APP-0197, 100005-APP-0203).
         let touch = if self.touch { " TOUCH=ON" } else { "" };
         let pinned = if self.background.shortcuts.is_empty() { String::new() } else { format!(" SHORTCUTS={}", self.background.shortcuts.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(",")) };

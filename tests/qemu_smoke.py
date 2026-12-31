@@ -19325,7 +19325,7 @@ def update_suite(args):
             require(out.replace("\r", ""), line)
         require(out, ", READ FROM THE SOURCE")
         require(vm.command("update check", raw=True, timeout=60), "UPDATE: THE CHANNEL NAMES THE RUNNING VERSION OR AN OLDER ONE")
-        require(vm.command("update apply 10", raw=True), "USAGE: UPDATE [STATUS | KEPT | CHECK | FETCH | APPLY [TRIES, 1 TO 9] | ROLLBACK]")
+        require(vm.command("update apply 10", raw=True), "USAGE: UPDATE [STATUS | KEPT | CHECK | PLAN | FETCH [VERSION] | APPLY [TRIES, 1 TO 9] | INSTALL | ROLLBACK]")
         vm.send("update rollback\n")
         require(vm.expect("(Y/N)", timeout=30), "ROLL BACK TO SLOT A? ")
         vm.send_bytes(b"n")
@@ -19586,7 +19586,7 @@ def update_bootkey_suite(args):
     vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, *network])
     try:
         require(ANSI.sub("", vm.log), "BOOT: MIND\\A\\KEYS: VERSION 1, CHECKED UNDER THE ROOT KEYS BUILT IN (THE TEST ROOT KEYS)")
-        out = vm.command("update fetch", raw=True, timeout=1500)
+        out = vm.command("update fetch 7", raw=True, timeout=1500)
         require(out, "UPDATE: VERSION 7 STAGED IN THE OTHER SLOT")
         log = updater_log(vm, "[UPDATER] KEY FILE VERSION 2 TAKEN", 60)
         assert "SIGNED BY NO BOOT KEY" not in log, log[-3000:]
@@ -19632,6 +19632,141 @@ def update_bootkey_suite(args):
           "boot key its key file does not name; slot B boots instead (351-UPD-0029); the file system is consistent", flush=True)
 
 
+def update_consent_suite(args):
+    """The user's two yeses (351-APP-0201, `update.wit` 2.2 of 351-UPD-0062), with `automatic check`: the updater finds
+    release 6 and fetches nothing; the shell says so once and keeps it for wm's mark; `update plan` lists what it would
+    fetch; a no to "download?" fetches nothing. While the question about release 6 stands, the channel moves to release 7:
+    the yes to 6 fetches neither, 7 is shown and asked about, and its yes fetches it. A no to "apply?" leaves it staged,
+    also after wm's mark is pressed, which asks in the shell's window; the yes there boots release 7 on trial."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: update-consent suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    temp = Path(tempfile.mkdtemp(prefix="mind-update-consent-"))
+    arch = args.arch
+    volume, newer, server, kept, good6, _, manifest6, _, _ = update_releases(temp, arch, changed="uptime.elf")
+    commit, toolchain, locks = sign_manifest.build_inputs()
+    sign_manifest.sign_volume(newer, inputs=("release-7-of-the-consent-suite", toolchain, locks), version=7)
+    release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server)
+    good7 = (server / "channels/stable").read_bytes()
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port = https.server_address[1]
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())
+    (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"# the test release server (351-APP-0201)\nsource https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\n"
+                                       "channel stable\nautomatic check\nevery 7\n")
+    image = boot_slots.Image.create(temp / "consent.img", layout)
+    serve_channel(server, kept)
+    cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", tablet=True,
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    blobs = lambda: [path for path, _ in https.requests if path.startswith("/blobs/")]
+
+    def asked(keys, question, timeout=60):
+        # What came up to a question's end after `keys`, the question in it.
+        vm.send_bytes(keys)
+        out = vm.expect("(Y/N)", timeout=timeout)
+        require(" ".join(out.split()), question)
+        return out
+    try:
+        # Nothing newer: checked, and nothing said or kept.
+        updater_log(vm, "[UPDATER] CHECK: REFUSED: Older", 180)
+        assert "UPDATE: " not in vm.command("dmesg -s shell", raw=True)
+        start = len(vm.log)
+        serve_channel(server, good6)
+        log = logged(vm, start, "UPDATE: VERSION 6 CAN BE DOWNLOADED (update install SHOWS IT AND ASKS FIRST)", timeout=120)
+        require(vm.command("cat data/update/found", raw=True), "offered 6")
+        listed = [(name, size) for name, size, _ in release_tool.manifest_files(manifest6)]
+        out = " ".join(vm.command("update plan", raw=True, timeout=120).split())
+        require(out, "UPDATE: VERSION 6 (RUNNING 5), MINIMUM ")
+        files, size = re.search(r"UPDATE: (\d+) FILES, ([\d ]+) BYTES AT THE MOST: WHAT THE DISK HOLDS OF THEM ALREADY IS NOT FETCHED", out).groups()
+        assert 0 < int(files) <= len(listed) and 0 < int(size.replace(" ", "")) <= sum(size for _, size in listed), (out, len(listed))
+        asked(b"update fetch\r", "UPDATE: VERSION 6 (RUNNING 5)", timeout=120)
+        vm.send_bytes(b"n")
+        require(vm.expect("MIND> ", timeout=30), "UPDATE: NOT DOWNLOADED")
+        time.sleep(15)  # two checks more: said once, and nothing fetched by itself
+        log = vm.command("dmesg -s updater", raw=True)
+        assert not blobs() and "[UPDATER] FETCH" not in log, (blobs(), log[-3000:])
+        assert vm.log[start:].count("CAN BE DOWNLOADED") <= 2, vm.log[start:]  # the line and its copy in the log service
+        # The channel moves while release 6 is asked about: the yes to it is no yes to release 7.
+        out = asked(b"update install\r", "DOWNLOAD VERSION 6 INTO SLOT B? NOTHING IS INSTALLED YET.", timeout=120)
+        serve_channel(server, good7)
+        out = asked(b"y", "DOWNLOAD VERSION 7 INTO SLOT B? NOTHING IS INSTALLED YET.", timeout=120)
+        require_all(" ".join(out.split()), "UPDATE: THE CHANNEL NAMES ANOTHER VERSION NOW: NOTHING FETCHED", "UPDATE: VERSION 7 (RUNNING 5)")
+        assert not blobs(), blobs()
+        asked(b"y", "APPLY VERSION 7 (RUNNING 5)? THE MACHINE RESTARTS INTO SLOT B ON TRIAL WITH 3 TRIES, FALLING BACK TO SLOT A.", timeout=1500)
+        assert blobs(), "release 7's changed files came from the server"
+        start = len(vm.log)
+        vm.send_bytes(b"n")
+        require(" ".join(vm.expect("MIND> ", timeout=60).split()), "UPDATE: NOT APPLIED: VERSION 7 STAYS STAGED IN SLOT B")
+        logged(vm, start, "UPDATE: VERSION 7 IS DOWNLOADED AND NOT INSTALLED (update install ASKS FIRST)", timeout=60)
+        assert "[UPDATER] APPLY" not in vm.command("dmesg -s updater", raw=True)
+        # wm's mark at the top bar's right end; its press asks in the shell's window.
+        start = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        logged(vm, start, "[WM] UPDATE: OFFERED 7, STAGED 7", timeout=60)
+        width, height = map(int, vm.screenshot().split(b"\n", 2)[1].split())
+        vm.serial(enter=False)
+        for answer in (b"n", b"y"):
+            vm.collect(); vm.output = ""
+            since = len(vm.log)
+            vm.tablet_at(width - 24, 8, width, height)
+            time.sleep(.3)
+            vm.tablet_click()
+            logged(vm, since, "[WM] UPDATE WINDOW: The update: shown and asked about in the shell's window", timeout=60)
+            cells = (8, 16)
+            for _ in range(60):
+                time.sleep(.5)
+                lines = screen_text(vm, cells)
+                vm.serial(enter=False)
+                if any("(Y/N)" in l and "(Y/N) " + answer.decode().upper() not in l for l in lines) and not any("NOT APPLIED" in l for l in lines[-3:]):
+                    break
+            else:
+                raise AssertionError(lines)
+            vm.keep(f"update-consent-{answer.decode()}", vm.screenshot())
+            vm.serial(enter=False)
+            vm.send_bytes(answer)
+            if answer == b"n":
+                for _ in range(60):
+                    time.sleep(.5)
+                    lines = screen_text(vm, cells)
+                    vm.serial(enter=False)
+                    if any("NOT APPLIED" in l for l in lines):
+                        break
+                else:
+                    raise AssertionError(lines)
+        trial_confirmed(vm, since, 1500)
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK", 120)
+        # Installed: nothing is offered any more, and the file the shell kept says so.
+        for _ in range(40):
+            held = vm.command("cat data/update/found", raw=True)
+            if "offered 0" in held and "staged 0" in held:
+                break
+            time.sleep(2)
+        else:
+            raise AssertionError(held)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        https.shutdown()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-consent-{args.cpus}cpu.log").write_text(vm.log)
+    newest = boot_slots.newest(boot_slots.records(image.path))[1]
+    assert (newest["slot"], newest["confirmed"]) == ("B", True), newest
+    boot_slots_check.fsck(image)
+    shutil.rmtree(temp, ignore_errors=True)
+    print("PASS: update-consent (351-APP-0201): with `automatic check` release 6 was found, said once and fetched only on a yes; a yes to it "
+          "after the channel had moved to release 7 fetched neither, and 7 was shown and asked about; staged, it was applied only after "
+          "the second yes, given in the shell's window that wm's mark opened", flush=True)
+
+
 def update_proxied_suite(args):
     """104000-UPD-0059: an update in the proxy-only mode. A raw image with release 5 in slot A; the release server is named
     mind.test, which only the proxy, unred, can look up and reach. While its rules do not name the server, `update fetch`
@@ -19664,7 +19799,7 @@ def update_proxied_suite(args):
     try:
         require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
         updater_log(vm, "[UPDATER] SLOT A, VERSION 5", 120)
-        out = vm.command("update fetch", raw=True, timeout=300)
+        out = vm.command("update fetch 6", raw=True, timeout=300)
         assert "STAGED" not in out, out
         require(updater_log(vm, "[UPDATER] TLS: Denied", 60), "[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:3128")
         require(vm.command("dmesg -s tls", raw=True), "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403")
@@ -19672,7 +19807,7 @@ def update_proxied_suite(args):
         # The rules changed as the owner changes them: unred reads its file again.
         require(vm.command(f"write data/unred/config.json {rules(f'mind.test:{port}', f'10.0.2.2:{port}')}", raw=True, timeout=30), "WROTE")
         require(vm.service_logs("unred", "READ AGAIN: 2 ALLOW"), "READ AGAIN: 2 ALLOW")
-        out = vm.command("update fetch", raw=True, timeout=1500)
+        out = vm.command("update fetch 6", raw=True, timeout=1500)
         require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
         require(vm.command("dmesg -s tls", raw=True), "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY")
         vm.collect(); vm.output = ""
@@ -19868,7 +20003,7 @@ def update_store_suite(args):
         logged(vm, changes + "NOT APPLIED UNATTENDED; THE STORE WOULD BE WRITTEN AGAIN BY HAND", 1500)
         log = logged(vm, "[UPDATER] APPLY: REFUSED: Denied", 60)
         assert "[UPDATER] APPLY: VERSION" not in log, log[-3000:]
-        out = vm.command("update fetch", raw=True, timeout=1500)
+        out = vm.command("update fetch 6", raw=True, timeout=1500)
         require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
         log = logged(vm, "[UPDATER] STORE KEEPS VERSIONS 6, 5", 60)
         pin6, root6, files6, put6, slot6, taken6 = pinned(log, 6)
@@ -29157,10 +29292,10 @@ def mbuild_check(args, disk):
         manifest6_lines = (releases_dir / "releases/6" / arch / "MANIFEST").read_text().splitlines()
         assert manifest6_lines[5] == "version 6" and manifest6_lines[6] == f"store {expected_store_layout}", manifest6_lines[:8]
 
-        # Install the signed release SOLELY through `self-update` (`update check`, `update fetch`, `update apply`) into slot B on trial!
+        # Install the signed release SOLELY through `self-update` (`update check`, `update fetch 6`, `update apply`) into slot B on trial!
         chk_out = vm.command("update check", raw=True, timeout=60)
         require(chk_out, "UPDATE: CHANNEL stable OFFERS VERSION 6")
-        fetch_out = vm.command("update fetch", raw=True, timeout=900)
+        fetch_out = vm.command("update fetch 6", raw=True, timeout=900)
         require(fetch_out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT; UPDATE APPLY BOOTS IT ON TRIAL")
 
         vm.collect()
@@ -41974,6 +42109,7 @@ def main():
             update_keys_suite(args)
             update_bootkey_suite(args)
             update_proxied_suite(args)
+            update_consent_suite(args)
             update_recovery_suite(args)
             install_suite(args, args.updater_elf)
             update_store_suite(args)
@@ -42007,6 +42143,9 @@ def main():
             continue
         if suite == "updaterecovery":
             update_recovery_suite(args)
+            continue
+        if suite == "updateconsent":
+            update_consent_suite(args)
             continue
         if suite == "updateproxied":
             update_proxied_suite(args)

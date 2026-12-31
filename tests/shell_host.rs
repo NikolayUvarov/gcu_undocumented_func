@@ -45,6 +45,10 @@ mod pick;
 mod pipe;
 #[path = "../shell/src/updates.rs"]
 mod updates;
+#[path = "../shell/src/consent.rs"]
+mod consent;
+#[path = "../shell/src/found.rs"]
+mod found;
 #[path = "../shell/src/nnclients.rs"]
 mod nnclients;
 #[path = "../shell/src/flowask.rs"]
@@ -649,13 +653,16 @@ fn update_takes_its_requests_and_says_what_the_updater_holds() {
     assert_eq!(parse(""), Ok(Asked::Status));
     assert_eq!(parse("status"), Ok(Asked::Status));
     assert_eq!(parse("CHECK"), Ok(Asked::Check));
-    assert_eq!(parse("fetch"), Ok(Asked::Fetch));
+    assert_eq!(parse("fetch"), Ok(Asked::Fetch(None)));
+    assert_eq!(parse("fetch 6"), Ok(Asked::Fetch(Some(6))));
+    assert_eq!(parse("plan"), Ok(Asked::Plan));
+    assert_eq!(parse("Install"), Ok(Asked::Install));
     assert_eq!(parse("apply"), Ok(Asked::Apply(3)));
     assert_eq!(parse("apply 1"), Ok(Asked::Apply(1)));
     assert_eq!(parse("apply 9"), Ok(Asked::Apply(9)));
     assert_eq!(parse("rollback"), Ok(Asked::Rollback));
     assert_eq!(parse("kept"), Ok(Asked::Kept));
-    for line in ["apply 0", "apply 10", "apply x", "apply 3 4", "status now", "install", "rollback a", "kept 6"] { assert_eq!(parse(line), Err(USAGE), "{}", line); }
+    for line in ["apply 0", "apply 10", "apply x", "apply 3 4", "status now", "install 6", "rollback a", "kept 6", "fetch 0", "fetch x", "fetch 6 7", "plan 6"] { assert_eq!(parse(line), Err(USAGE), "{}", line); }
     // 351-APP-0132: the releases the block store keeps (update.wit 1.5 `kept`), newest first, their bytes grouped by
     // thousands; a release whose blobs were not read, and none kept.
     let mut kept = String::new();
@@ -716,7 +723,144 @@ fn update_takes_its_requests_and_says_what_the_updater_holds() {
     assert_eq!(updates::refused(&View { trial: false, ..trial }), None);
     assert_eq!(updates::refused(&staged), None);
     assert_eq!(updates::error(8), "THE CHANNEL NAMES THE RUNNING VERSION OR AN OLDER ONE");
+    assert_eq!(updates::error(15), "THE CHANNEL, OR THE OTHER SLOT, HOLDS ANOTHER VERSION NOW THAN THE ONE NAMED");
     assert_eq!(updates::error(99), "THE UPDATER ANSWERED AN ERROR");
+}
+
+// An updater whose channel moves as the test says, and a person whose answers are given beforehand (351-APP-0201).
+#[derive(Default)]
+struct Bench {
+    channel: Vec<u64>, // what the channel names at each call from now on, the last one for good (0: nothing newer)
+    staged: u64, layout: bool, words: u32, // it reads the store in another layout, and how many yeses of the shell it took
+    down: Option<consent::Refusal>, // what `offered` says instead
+    answers: Vec<bool>, said: Vec<String>, done: Vec<String>,
+}
+
+impl Bench {
+    fn new(channel: &[u64], answers: &[bool]) -> Bench { Bench { channel: channel.to_vec(), answers: answers.to_vec(), ..Bench::default() } }
+    fn named(&mut self) -> u64 { if self.channel.len() > 1 { self.channel.remove(0) } else { self.channel[0] } }
+    fn said(&self, what: &str) -> usize { self.said.iter().filter(|line| line.contains(what)).count() }
+}
+
+impl consent::Desk for Bench {
+    fn offered(&mut self) -> Result<u64, consent::Refusal> {
+        if let Some(why) = self.down { return Err(why); }
+        match self.named() { 0 => Err(consent::Refusal::Error(updates::OLDER)), version => Ok(version) }
+    }
+    fn plan(&mut self, version: u64) -> Result<consent::Release, consent::Refusal> {
+        if self.named() != version { return Err(consent::Refusal::Error(updates::CHANGED)); }
+        Ok(consent::Release { version, minimum: 5, expires: "2027-01-01T00:00:00Z".into(), files: 80, bytes: 65_354_651, changes_store: self.layout })
+    }
+    fn fetch(&mut self, version: u64) -> Result<u64, consent::Refusal> {
+        if self.named() != version { return Err(consent::Refusal::Error(updates::CHANGED)); }
+        self.done.push(format!("fetch {version}"));
+        self.staged = version;
+        Ok(version)
+    }
+    fn apply(&mut self, version: u64, tries: u8) -> Result<(), consent::Refusal> {
+        if self.staged != version { return Err(consent::Refusal::Error(updates::CHANGED)); }
+        self.words += 1;
+        if self.layout && self.words < 2 { return Err(consent::Refusal::Error(updates::DENIED)); }
+        self.done.push(format!("apply {version} {tries}"));
+        Ok(())
+    }
+    fn say(&mut self, line: &str) { self.said.push(line.into()); }
+    fn ask(&mut self, question: &str) -> bool {
+        self.said.push(format!("? {question}"));
+        assert!(!self.answers.is_empty(), "a question too many: {:?}", self.said);
+        self.answers.remove(0)
+    }
+}
+
+#[test]
+fn an_update_takes_two_yeses_each_for_the_version_shown() {
+    use consent::{both, download, show, Refusal};
+    let view = updates::View { slot: b'A', trial: false, running: 5, recorded: b'A', confirmed: true, staged: 0, failure: "" };
+    // Shown, fetched after the first yes, booted after the second.
+    let mut desk = Bench::new(&[6], &[true, true]);
+    both(&mut desk, &view, 3);
+    assert_eq!(desk.done, ["fetch 6", "apply 6 3"]);
+    assert_eq!(desk.said, ["VERSION 6 (RUNNING 5), MINIMUM 5, EXPIRES 2027-01-01T00:00:00Z", "80 FILES, 65 354 651 BYTES AT THE MOST: WHAT THE DISK HOLDS OF THEM ALREADY IS NOT FETCHED",
+                           "? DOWNLOAD VERSION 6 INTO SLOT B? NOTHING IS INSTALLED YET.", "VERSION 6 STAGED IN THE OTHER SLOT",
+                           "? APPLY VERSION 6 (RUNNING 5)? THE MACHINE RESTARTS INTO SLOT B ON TRIAL WITH 3 TRIES, FALLING BACK TO SLOT A.", "THE MACHINE RESTARTS INTO SLOT B ON TRIAL"]);
+    // Not yet: nothing is fetched; and with the first yes alone nothing is applied.
+    let mut desk = Bench::new(&[6], &[false]);
+    both(&mut desk, &view, 3);
+    assert!(desk.done.is_empty() && desk.said.last().unwrap() == "NOT DOWNLOADED", "{:?}", desk.said);
+    let mut desk = Bench::new(&[6], &[true, false]);
+    both(&mut desk, &view, 3);
+    assert_eq!((desk.done.as_slice(), desk.said.last().unwrap().as_str()), (["fetch 6".to_string()].as_slice(), "NOT APPLIED: VERSION 6 STAYS STAGED IN SLOT B"));
+    // The channel names 7 between the list and the yes to 6: nothing of either is fetched, 7 is shown and asked about.
+    let mut desk = Bench::new(&[6, 6, 7], &[true, false]);
+    both(&mut desk, &view, 3);
+    assert!(desk.done.is_empty() && desk.said("THE CHANNEL NAMES ANOTHER VERSION NOW: NOTHING FETCHED") == 1, "{:?}", desk.said);
+    assert_eq!((desk.said("? DOWNLOAD VERSION 6"), desk.said("? DOWNLOAD VERSION 7"), desk.said("? APPLY")), (1, 1, 0));
+    let mut desk = Bench::new(&[6, 6, 7], &[true, true]);
+    assert_eq!(download(&mut desk, &view).map(|r| r.version), Some(7));
+    assert_eq!(desk.done, ["fetch 7"]);
+    // It moves while it is being shown: read again without a word, but not for ever.
+    let mut desk = Bench::new(&[6, 7, 7], &[]);
+    assert_eq!(show(&mut desk, 5).map(|r| r.version), Some(7));
+    assert_eq!(desk.said("VERSION 6"), 0);
+    let mut desk = Bench::new(&[6, 7, 6, 7, 6, 7, 6], &[]);
+    assert_eq!(show(&mut desk, 5), None);
+    assert_eq!(desk.said, ["THE CHANNEL CHANGES WHILE IT IS READ: ASK AGAIN LATER"]);
+    // Nothing newer, or no answer: said, and no question.
+    let mut desk = Bench::new(&[0], &[]);
+    both(&mut desk, &view, 3);
+    assert_eq!(desk.said, [updates::error(updates::OLDER)]);
+    let mut desk = Bench { down: Some(Refusal::Silent), ..Bench::new(&[6], &[]) };
+    both(&mut desk, &view, 3);
+    assert_eq!(desk.said, ["THE UPDATER DOES NOT ANSWER"]);
+}
+
+#[test]
+fn an_update_staged_before_is_asked_about_once_more() {
+    use consent::{both, install, Refusal};
+    let view = updates::View { slot: b'A', trial: false, running: 5, recorded: b'A', confirmed: true, staged: 6, failure: "" };
+    let staged = |channel: &[u64], answers: &[bool]| Bench { staged: 6, ..Bench::new(channel, answers) };
+    // The slot holds what the channel names, or the source is away: the second question alone.
+    for (channel, down, words) in [(6, None, 1), (0, None, 1), (6, Some(Refusal::Error(3)), 2)] {
+        let mut desk = Bench { down, ..staged(&[channel], &[true]) };
+        both(&mut desk, &view, 2);
+        assert_eq!((desk.done.as_slice(), desk.said.len()), (["apply 6 2".to_string()].as_slice(), 1 + words), "{:?}", desk.said);
+    }
+    // A newer one is offered: it is shown first, and a no leaves the one staged as it is.
+    let mut desk = staged(&[7], &[false]);
+    both(&mut desk, &view, 3);
+    assert!(desk.done.is_empty() && desk.staged == 6 && desk.said("? DOWNLOAD VERSION 7") == 1, "{:?}", desk.said);
+    // Another version came into the slot by the yes: refused, not applied.
+    let mut desk = Bench { staged: 7, ..staged(&[6], &[true]) };
+    desk.staged = 7;
+    install(&mut desk, &view, 6, 3, false);
+    assert!(desk.done.is_empty() && desk.said("HOLDS ANOTHER VERSION NOW") == 1, "{:?}", desk.said);
+    // A release that writes the store anew takes a third yes, for the store (310-UPD-0066).
+    let fresh = updates::View { staged: 0, ..view };
+    for (answers, done) in [(vec![true, true, true], vec!["fetch 6", "apply 6 3"]), (vec![true, true, false], vec!["fetch 6"])] {
+        let mut desk = Bench { layout: true, ..Bench::new(&[6], &answers) };
+        both(&mut desk, &fresh, 3);
+        assert_eq!(desk.done, done, "{:?}", desk.said);
+        assert_eq!((desk.said("WHAT THE STORE KEEPS WOULD BE LOST"), desk.said("APPLY IT ALL THE SAME?")), (1, 1));
+    }
+}
+
+#[test]
+fn what_the_updater_found_is_kept_and_said() {
+    use found::{mark, notice, read, said, text, Found};
+    // The channel's version counts when it came from the source, holds, and is above the running one; never without a slot.
+    assert_eq!(Found::new(b'A', 5, 6, true, 0), Found { offered: 6, staged: 0 });
+    for (slot, version, current, staged) in [(b'A', 5, true, 0), (b'A', 4, true, 5), (b'A', 6, false, 0), (0, 6, true, 6)] {
+        assert!(!Found::new(slot, 5, version, current, staged).any(), "{slot} {version} {current} {staged}");
+    }
+    for found in [Found::default(), Found { offered: 202612310900, staged: 0 }, Found { offered: 7, staged: 6 }] { assert_eq!(read(&text(&found)), Some(found)); }
+    assert_eq!(read(""), Some(Found::default()));
+    for bad in ["offered", "offered x", "offered 6 7", "running 5", "-1"] { assert_eq!(read(bad), None, "{bad}"); }
+    let (new, both, ready) = (Found { offered: 7, staged: 0 }, Found { offered: 7, staged: 6 }, Found { offered: 7, staged: 7 });
+    assert_eq!(notice(&new).unwrap(), "UPDATE: VERSION 7 CAN BE DOWNLOADED (update install SHOWS IT AND ASKS FIRST)");
+    assert_eq!(notice(&both), notice(&new));
+    assert_eq!(notice(&ready).unwrap(), "UPDATE: VERSION 7 IS DOWNLOADED AND NOT INSTALLED (update install ASKS FIRST)");
+    assert_eq!(said(&ready), "Version 7 is downloaded: update install in the shell's window");
+    assert_eq!((notice(&Found::default()), mark(&Found::default()), mark(&ready)), (None, None, Some(" UPDATE ")));
 }
 
 // The badges of nnd's clients (262-APP-0112, docs/nn/runtime.md section 1): none before nnd answered retire-all, the
