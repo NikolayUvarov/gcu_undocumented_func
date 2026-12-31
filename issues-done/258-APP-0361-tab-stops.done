@@ -1,0 +1,56 @@
+# 258-APP-0361 — Tab stops in `write`, in its files, on its pages and on its ruler — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has rulers for indents and tab stops. The ruler came with [258-APP-0360](258-APP-0360-a-ruler-above-the-pages.done).
+
+## Problem
+
+A tab in a text is a space as wide as a letter is high, whatever the file says. A letter's date at the right edge, a form's lines to fill in, a table of contents with dots before its page numbers stand anywhere on our pages. In 1972 real `.docx` files there are 3078 tabs in 123 files, and 162 files have paragraphs with stops of their own; in 362 `.odt` files 139 tabs in 26 files.
+
+## Plan
+
+- A paragraph has stops of its own: how far each is from where the text begins, whether the words behind the tab begin, end or stand in the middle there, or have their decimal sign there, and what fills the way: dots, dashes, a line. Behind the last of them there is a stop at equal distances, which the document says.
+- They are read from `.docx` and `.odt` files, with what the styles say, and written back only where they were changed; kept in Markdown in braces and in our web pages.
+- On the pages and in a PDF a tab goes to its stop; the lines of a paragraph with tabs end by it.
+- Tab types one outside of lists and tables; Ctrl+Tab anywhere. A dialog has the stops in words. On the ruler each has a sign: a press on an empty place puts one, it is moved by the mouse, and drawn away it is gone.
+
+## Acceptance criteria
+
+- The words behind a tab stand where the stop says, for each of the kinds, in random documents and beside LibreOffice in real files.
+- Stops of real `.docx` and `.odt` files changed in `write` are read back as set; files opened and saved are as they were.
+- QEMU: a stop put by the mouse and one by the dialog, words behind tabs, and the file saved.
+
+## Resolution
+
+**For the user:** the words behind a tab stand where the paragraph's stop says. A stop is put by a press on the ruler, moved by the mouse and drawn away; the dialog "Tab stops" in the menu Paragraph has them in words, with how the words stand there (they begin, end, have their middle or their decimal sign there) and what leads there: dots, dashes or a line. Tab types one outside of lists and tables, Ctrl+Tab anywhere. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/stops.rs` (new) has the stops, `write/src/pages/tabs.rs` (new) how far each tab goes and how a line with them is filled ([docs/write/pages.md](../docs/write/pages.md)).
+- They are in all the files: braces before the paragraph and `write-tabs: every=20mm` in Markdown ([format.md](../docs/write/format.md)), `w:tabs` with what the styles say in `.docx` ([docx.md](../docs/write/docx.md)), `style:tab-stops` in `.odt` ([odt.md](../docs/write/odt.md)), our own web pages, and the PDF.
+- **An old fault found and mended** (`write/src/docx/fields.rs`, since 258-APP-0342): `<w:tab/>` among the stops of a paragraph was taken for a tab in its words, as both have one name. A list of contents whose first paragraph has stops was then no longer one block, and a paragraph next to it could be lost when it was changed.
+- **A paragraph takes less memory than before the stops**: 287 bytes for one of a word in place of 303 (319 with the stops as they were first). QEMU found it: a file of 110 000 paragraphs no longer fitted. A host test now asserts that so many fit.
+- **A line that is spread and has a tab** had its spaces made wider but never narrower: its last word stood up to four millimetres past the edge. A real file showed it (1463 of the `.docx` files, as PDF). It is spread like any other now, but where a stop lets the words go farther than the lines.
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_stops.rs`** (new, in `write_screen_host`). One test puts random stops into random texts and asks whether the words behind each tab stand where the stop says, for each of the four kinds: 60 000 rounds.
+- **Real files of other programs:** other stops were set in 2742 paragraphs of 1020 `.docx` files and in 922 of 241 `.odt` files, and read back as set; two more `.docx` files are damaged and were refused. All of 1969 `.docx` and 362 `.odt` files are as before when they are opened and saved.
+- **Beside LibreOffice 24.2.7:** 170 of 290 pairs of words behind tabs in 151 files stand within two points of where it has them; the others are in lines that already begin or break elsewhere. Of 18 awkward cases made by hand all agree but two ([knowledge/59](../knowledge/59-docx-files-changed-in-place.md)).
+- **Host tests** as CI compiles them: `write_screen_host` 136, `write_host` 20, `write_docx_host` 18, `write_changes_host` 18, `write_odt_host` 17, `write_web_host` 11, `write_desk_host` 9, `write_comments_host` 7, `write_pdf_host` 6, those of `read`, `calc`, `edit`, `fm` and the spelling. With more random documents: 1200 rounds of keys, 5000 documents through `.docx` and `.odt` each, 20 000 with comments, 60 000 moves on the ruler, 14 000 as PDF; and the 652 examples of CommonMark.
+- **QEMU** (TCG, 4 CPUs): `write_stops_check` (new, in the `edit` suite), `write_check` and the other sixteen checks of `write`, and eight checks of `read`, whose lines are broken by the same code. All pass. After the last change, of how a line with a tab is spread, those of the stops, the ruler, the pages and the PDF ran again.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine; Word itself.
+
+**Known limits:**
+
+- Behind the last stop the equal distances are counted from where the text begins, as Word does it. An `.odt` file may ask for them from the paragraph's indent; there they may stand a little elsewhere than in LibreOffice.
+- Words behind a stop at their right end that are too long for the room before it get a space's width; LibreOffice gives them none. A stop beyond the text's edge stands at the edge.
+- Lists of contents of other programs' files stay in them as they are, and are not on the pages.
+- Another stop is not recorded as a change, and that is told.
+
+## Related
+
+- [docs/write/pages.md](../docs/write/pages.md), [docs/write/format.md](../docs/write/format.md), [docs/tools/README.md](../docs/tools/README.md)

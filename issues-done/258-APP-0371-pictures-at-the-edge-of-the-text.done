@@ -1,0 +1,66 @@
+# 258-APP-0371 — Pictures at an edge of the text with the words beside them, in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](258-wysiwyg-document-editor.done). Follows [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done), which made pictures as large as their file says.
+
+## Problem
+
+A picture in `write` stood in a line, as a letter does, and the line was as high as the picture. Letters, reports and web pages have small pictures at the side with the words beside them. `write` could not make one, and showed those of a `.docx` or `.odt` file in a line of their own.
+
+## Plan
+
+- **A picture stands among the words or at an edge of the text,** the left or the right one. Its dialog asks which.
+- **On the pages** the words stand beside it, down to its bottom. Nothing lies over it.
+- **Every kind of file has it:** Markdown in `write`'s own signs, `.docx` and `.odt` files in the way Word and LibreOffice write theirs, PDF files, web pages in both directions.
+- **What a file has beside its words** is shown at the edge where it stands, or the nearer one, and stays in the file as it is until somebody moves it.
+
+## Acceptance criteria
+
+- No word, picture or line of a table lies over a picture at an edge, in random documents too.
+- A file in which nothing was changed is the same byte for byte, but for its date and the program's name.
+- Random documents with such pictures are read from all kinds of files as they were written.
+- LibreOffice shows the pictures of our files at the same edges, as large as `write` does.
+- QEMU: a picture put at each edge by the dialog, its place on the pages in dots, and the same in `.docx` and `.odt` files opened again.
+
+## Resolution
+
+**For the user:** "Where it stands" in the dialog "Picture" (Shift+F8, or one more press on the picture). [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/doc.rs`: a picture has a place besides its width: `Align::Own` among the words, `Left`, `Right`.
+- `write/src/pages/`: `text.rs` sets the lines beside a picture and says how far it hangs; `flow.rs` hands what still hangs to the paragraphs after it; `paging.rs` keeps on one page what stands beside one another; `table.rs` makes a cell as high as its pictures.
+- `write/src/docx/` and `write/src/odt/`: which pictures of a file stand at an edge, and how one is written or moved; the rest of its frame stays. `write/src/web/walk.rs`: `float`, `align` and the usual classes of a page.
+- `write/src/packed.rs`: its form is 15.
+
+What the rules are is in [docs/write/pages.md](../docs/write/pages.md), section 4, and [docs/write/odt.md](../docs/write/odt.md), section 3. What real files have, and what LibreOffice makes of a frame's width, is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_desk_host.rs`:** `nothing_lies_over_a_picture_at_an_edge` over 60 000 random documents: no word, picture, mark of an item or line of a table over such a picture, all of it on one page. It found three faults, which are mended: a picture among the words wider than the room beside, notes at the foot of a page, and a row cut shorter than its picture. Words beside a picture, places under a press, and a picture taken and sized by the mouse have tests of their own.
+- **Tests of each kind of file and of the dialog** (`write_host`, `write_web_host`, `write_docx_host`, `write_odt_host`, `write_screen_host`). All nine host tests of `write` pass, 312 in all, without warnings.
+- **Random documents** with such pictures through `.docx`, `.odt`, web pages, Markdown and PDF, among the tests above, and 15 000 more as PDF files.
+- **1986 real `.docx` and 362 real `.odt` files:** left as they were, written anew as a whole, and changed at random, with the same results as the program before.
+- **By the schemas** (ECMA-376 transitional, OpenDocument 1.3): 400 random `.docx` files are valid; 400 random `.odt` files have the findings that those of the program before have, and no other.
+- **The pages of 72 real files** with pictures beside words were laid beside LibreOffice 24.2.7's: the pictures stand at the same edges, but for those in the middle.
+- **LibreOffice 24.2.7** opens two documents of `write` with such pictures in lists, quotes, cells and beside one another, as `.docx` and as `.odt`: at the same edges, as large, with the words beside them.
+- **QEMU** (TCG, 4 CPUs), `write_aside_check` (new, in the `edit` suite): a picture of an inch put at the left and at the right by the dialog, with its place, the words 12 dots from it and those below it measured on the screen; saved in `.docx` and `.odt` files, opened from there at the same dots, moved and saved again; and in Markdown, a web page and a PDF file.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the other checks of `write` in QEMU and the whole suites; the group "host tests"; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+
+- **A picture in the middle of a line** goes to the nearer edge, and has words at one side only.
+- **How far down from its paragraph** a file puts a picture is not shown: it stands at the paragraph's top. The file keeps it.
+- Two pictures that lie one over the other in a file stand one below the other.
+- A picture is 12 points wide at least. In a cell that is narrower it stands over the cell's side, as before.
+- In LibreOffice a table or a line across is not put below such a picture, and two pictures at the same edge of one paragraph lie over one another, in `.docx` and `.odt` files. `write` has them one below the other. In paragraphs of their own they stand as here.
+- One with words above and below only (`wrapTopAndBottom`, `none`), and one over the text or behind it, is among the words.
+- GIF pictures are not drawn, so their words stand in their place. The words under a picture (a caption) are a paragraph of their own.
+- Not opened in Word.
+
+## Related
+
+- [docs/write/docx.md](../docs/write/docx.md), [docs/write/format.md](../docs/write/format.md), [docs/write/web.md](../docs/write/web.md)

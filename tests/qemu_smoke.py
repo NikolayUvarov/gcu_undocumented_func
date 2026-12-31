@@ -11,6 +11,7 @@ import base64
 import calendar
 import cmath
 import codecs
+import collections
 import datetime
 import hashlib
 import io
@@ -731,6 +732,24 @@ def task_rows(vm):
     return {int(m[0]) - BASE: m[1:] for m in re.findall(
         r"^(-?\d+) ([\w-]+) (READY|RUNNING|SLEEPING|EXITED|IPC_WAIT|IRQ_WAIT) (BG|FG) (\d+) (\d+) (\d+) (\d+)(?: CONSOLE=\d)?$", output, re.M)
         if m[1] not in SERVICES}
+
+
+def all_tasks(vm):
+    """The names of `ps`, services and workers too, each as often as it is there (000-APP-0365)."""
+    return collections.Counter(re.findall(r"^-?\d+ (\S+) [A-Z_]+ [BF]G ", vm.command("ps"), re.M))
+
+
+def heap_back(vm, baseline, before):
+    """The kernel's heap is `baseline` again; if not, the message says what else is on: `before` is all_tasks at the
+    baseline. task_rows leaves out the services, so a program of such a name that stayed is seen only here
+    (000-APP-0365, MOB's question about 456 bytes)."""
+    for _ in range(20):
+        used = heap_used(vm)
+        if used == baseline:
+            return
+        time.sleep(.2)
+    now = all_tasks(vm)
+    raise AssertionError(f"The kernel's heap: {baseline} bytes before, {used} now; tasks more: {dict(now - before)}, fewer: {dict(before - now)}; {vm.command('stat memory')}")
 
 
 def task_rows_reaped(vm, seconds=5):
@@ -13110,6 +13129,2239 @@ def calc_large_check(args):
     print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s; its reading " + ("was over before it could be stopped" if None in waits else f"stopped in {waits[0]:.1f} s, and over a sheet in {waits[1]:.1f} s, which stayed when its worker was killed"), flush=True)
 
 
+def write_check(vm):
+    """258-APP-0339: `write`, the editor of documents: a letter typed with its signs, looks, a list, a table and a note, saved
+    and read again, looks Markdown has no signs for, copies, a search and a replacement, files of other kinds refused, and the
+    shell's command of the same name beside it."""
+    def keys(data, text, timeout=15):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, f3, f4, f5, f7, f8, f9, f10, f11 = b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~", b"\x1b[23~"
+    down, right, home, end = b"\x1b[B", b"\x1b[C", b"\x1b[1;5H", b"\x1b[1;5F"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    # With a text it is the shell's command, without one the program.
+    require(vm.command("write data/note.md see [the letter](letter.md)"), "WROTE 28 BYTES TO data/note.md")
+    vm.send_bytes(b"write data/letter.md\n")
+    line = status_line(vm, "[WRITE] READY", timeout=20, whole=True)
+    assert "PARAGRAPH=1/1 AT=0/0 KIND=Text UNDO=0/0 FILE=data/letter.md SAID=A new file" in line, line
+    keys(b"# Garden\r", "PARAGRAPH=2/2 AT=0/0 KIND=Text ")
+    keys(b"We " + ctrl("b") + b"dug", "AT=6/6 KIND=Text LOOK=bold ")
+    keys(ctrl("b") + b" and planted.\r- roses\r\ttulips\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text, in a list, in a list ")
+    keys(b"\r\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text UNDO=")
+    # A table from the menu; Tab goes from cell to cell.
+    keys(f9 + right * 5, "MENU=New table")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"\x7f2\r", "KIND=Text, cell A1 of 2 by 3 ")
+    keys(b"Bed\tPlants\tFirst\t12\tSecond\t7", "AT=1/1 KIND=Text, cell B3 of 2 by 3 ")
+    keys(end + b"Done.", "AT=5/5 KIND=Text UNDO=")
+    # A note by the menu, for a serial line has no Alt+N; and back to its mark.
+    keys(f9 + right * 2 + down * 3 + b"\r", ", in note 1 ")
+    keys(b"All of it.", "AT=10/10 KIND=Text, in note 1 ")
+    keys(f11, "/6 KIND=Text UNDO=")
+    text = "# Garden\n\nWe **dug** and planted.\n\n- roses\n  - tulips\n\n| Bed | Plants |\n| --- | --- |\n| First | 12 |\n| Second | 7 |\n\nDone.[^1]\n\n[^1]: All of it.\n"
+    keys(f4, f"[WRITE] SAVED {len(text)} BYTES TO data/letter.md")
+    vm.send_bytes(f10)
+    leave()
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert text in shown, shown
+    # Read again it is the same document, and drawn as one.
+    vm.send_bytes(b"write data/letter.md\n")
+    status_line(vm, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md", timeout=20)
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for words in ("write: letter.md", "H1  ", "arden", "We dug and planted.", " roses", " tulips", "│ First  │ 12     │", "Done.[1]", "[1] All of it."): assert any(canon(words) in line for line in screen), (words, screen)
+    row = next(at for at, line in enumerate(screen) if canon("We dug") in line)
+    x = screen[row].index(canon("We dug"))
+    check_text16(vm, x * 8, row * 16, "We ", 0x2B2B2B, 0xF7F4EA)
+    check_text16(vm, (x + 3) * 8, row * 16, "dug", 0x0B2F8F, 0xF7F4EA)
+    vm.serial(enter=False)
+    # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
+    keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f4, "SAID=Saved")
+    assert "with write's own signs for what Markdown has none for" in vm.log
+    # Copies with their looks, and as Markdown for others.
+    keys(ctrl("a") * 2 + ctrl("c"), "[WRITE] COPIED ")  # QEMU takes one of the two
+    keys(end + ctrl("v"), "PARAGRAPH=24/24 ")
+    keys(ctrl("u"), "PARAGRAPH=12/12 ")
+    # A search, and a replacement in all of it at once.
+    keys(home + f7 + b"plant\r", "SELECTED=2:11-2:16")
+    keys(b"\x1b[18;2~", "SELECTED=6:0-6:5")
+    keys(home + b"\x1b[18;5~" + b"\x7f" * 20 + b"tulip" + down + b"lily" + down * 4 + b" \r", "SAID=Replaced 1")
+    keys(f5, "DIALOG=HEADINGS")
+    keys(b"\r", "PARAGRAPH=1/12 AT=0/6 ")
+    # Another file from the list, after the question; a link in it leads back, and what is no document is refused.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"note\r", "DIALOG=UNSAVED")
+    keys(b"\r", "FILE=data/note.md")
+    assert "OPENED 1 PARAGRAPHS OF data/note.md" in vm.log
+    keys(end + f11, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md")
+    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is a workbook, which calc opens")
+    # A copy as a web page, and the way out with a change that is not wanted.
+    keys(f9 + down * 4 + b"\r\r", "FILE=data/letter.md SAID=A copy in letter.html: ")
+    keys(b"x", "CHANGED")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    assert "roses" in vm.command("cat data/letter.html") and "SAVED" in vm.log
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert shown.count("write: 2") == 1 and "[We ]{.underline color=#c00000}" in shown and "  - lilys" in shown, shown
+    for name in ("note.md", "letter.md", "letter.html"): require(vm.command(f"rm data/{name}"), "OK")
+    print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
+
+
+def write_kept_check(args):
+    """258-APP-0340: what is typed in `write` and not saved comes back: the program killed, the machine switched off, a
+    document without a name, and one whose file cannot be opened from where `write` was started; how the user has the page
+    stays; and a save asks when another program changed the file."""
+    with tempfile.TemporaryDirectory(prefix="smoke-write-kept-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/diary.md": b"# Diary\n\nyesterday\n"})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f4, f9, f10 = b"\x1bOS", b"\x1b[20~", b"\x1b[21~"
+        def begun():
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+            def keys(data, wanted, timeout=20):
+                vm.send_bytes(data)
+                return status_line(vm, wanted, timeout=timeout)
+            return vm, keys
+        def stopped():
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            return pid
+        def killed():
+            pid = stopped()
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        vm, keys = begun()
+        try:
+            keys(b"write data/diary.md\n", "[WRITE] READY PARAGRAPH=1/2 ")
+            # The page as the user has it: night, and the whole width.
+            keys(f9 + right * 6 + down * 8 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 9 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(end + b"\rtoday \x02dug", "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+            killed()
+            require(vm.command("ls system/own/write"), "DENIED")
+            keys(b"write data/diary.md\n", "UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert any(canon("data/diary.md as it was at 20") in line for line in screen) and any(canon("[ Restore ] [ Later ] [ Throw away ]") in line for line in screen), screen
+            row = next(at for at, line in enumerate(screen) if canon("yesterday") in line)
+            assert screen[row].index(canon("yesterday")) == 5, screen[row]
+            check_text16(vm, 40, row * 16, "yesterday", 0xC9D1D9, 0x161B22)
+            vm.serial(enter=False)
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(right, "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold UNDO=1/0 CHANGED FILE=data/diary.md")
+            # Another program writes the file meanwhile.
+            pid = stopped()
+            require(vm.command("write data/diary.md nothing at all"), "WROTE 15 BYTES")
+            vm.send(f"fg {pid}\n")
+            time.sleep(.3)
+            keys(f4, "DIALOG=CHANGED")
+            keys(b"\x1b[D\r", "[WRITE] SAVED 34 BYTES TO data/diary.md")
+            status_line(vm, "[WRITE] NO LONGER KEPT: ")
+            # The machine goes off with more of it.
+            keys(b"\rand slept", "PARAGRAPH=4/4 AT=9/9 ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+        finally:
+            vm.close()
+        vm, keys = begun()
+        try:
+            # Without a file: the list has it, and `write` was given `ram:` only, so it goes into a new document.
+            keys(b"write\n", "SAID=A document was not saved last time: Menu, File, Not saved")
+            keys(f9 + down * 6 + b"\r", "DIALOG=NOTSAVED")
+            keys(b"\r", "DIALOG=KEPT WRONG=data/diary.md: ")
+            keys(b"\x1b", "[WRITE] LEFT ")
+            keys(b"no name", "AT=7/7 ")
+            status_line(vm, " BYTES OF A NEW DOCUMENT IN ")
+            killed()
+            keys(b"write data/diary.md\n", "PARAGRAPH=1/3 AT=0/5 KIND=Heading 1 UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(home, "PARAGRAPH=1/4 AT=0/5 KIND=Heading 1 UNDO=1/0 CHANGED")
+            keys(f4, "[WRITE] SAVED 49 BYTES TO data/diary.md")
+            left(f10)
+            # The one without a name, thrown away; nothing of it comes back.
+            keys(b"write\n", "DIALOG=KEPT")
+            keys(right * 2 + b"\r", "[WRITE] THROWN AWAY: ")
+            left(f10)
+            began = len(vm.log)
+            keys(b"write\n", "[WRITE] READY ")
+            time.sleep(1); vm.collect()
+            assert "KEPT" not in vm.log[began:] and "last time" not in vm.log[began:], vm.log[began:]
+            left(f10)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\n"
+        rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
+        assert not [name for name in rest if name.endswith(".kept")], rest
+    print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
+
+
+def write_odt_check(args):
+    """258-APP-0341: `write` opens an OpenDocument text that LibreOffice wrote, read by a worker, changes a paragraph of it and
+    saves it with everything else as it was; what a Markdown copy has no place for is told first; and the reading of a large
+    file is stopped by Esc, and loses only itself when its worker is killed."""
+    theirs = (ROOT / "tests/data/write/libreoffice.odt").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("content.xml").decode()
+    def of(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", before.read("mimetype"), compress_type=zipfile.ZIP_STORED)
+            for name in ("styles.xml", "META-INF/manifest.xml"): book.writestr(name, before.read(name))
+            book.writestr("content.xml", old[:old.index("<text:h ")] + body + old[old.rindex("</office:text>"):])
+        return packed.getvalue()
+    large = of("".join(f'<text:p text:style-name="Text_20_body">a{n}</text:p>' for n in range(count)))
+    # Much to read, and little to show for it.
+    slow = of("<text:p>" + "<text:soft-page-break/>" * 1_400_000 + "slow</text:p>")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": theirs, "data/large.odt": large, "data/slow.odt": slow})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            said = keys(b"write data/their.odt\n", "[WRITE] READY ")
+            # The file asks for changes to be recorded: whose they are is asked.
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "Kept, not shown" not in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.odt", " sample", "The first part", "bold ones", "a link", "Is it?", "[section: Columns]", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            # A word at the end of the second paragraph, and one bold.
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            # Markdown has no place for all of it, which is said before the copy; the document stays in its own file.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"copy.md\r", "DIALOG=LEFT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("copy.md has no place for:", "fields, which become their words"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt SAID=A copy in copy.md: ")
+            assert "The document itself is in their.odt" in vm.log
+            keys(f4, "FILE=data/their.odt SAID=Saved ")
+            # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
+            def begun():
+                keys(f3, "DIALOG=OPEN")
+                line = keys(b"slow\r", "[WRITE] ", timeout=60)
+                while not re.match(r"\[WRITE\] (READING|OPENED)", line): line = status_line(vm, "[WRITE] ", timeout=60)
+                return "READING" in line
+            stopped, lost = None, False
+            if begun():
+                began = time.monotonic()
+                keys(b"\x1b", "FILE=data/their.odt WRONG=data/slow.odt: reading it was stopped", timeout=60)
+                stopped = time.monotonic() - began
+                # Its worker killed: that is said, and the document is there.
+                if begun():
+                    pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=write", r"READING slow.odt FOR \d+ S BY PID=(\d+)"))
+                    assert pid != worker
+                    vm.send_bytes(b"\x1a")
+                    require(vm.expect("MIND> "), "MIND> ")
+                    lost = "KILLED PID=" in vm.command(f"kill {worker}", raw=True)
+                    told = ""
+                    for _ in range(60):
+                        told += vm.command(f"logs {pid}", raw=True)  # each line once
+                        if ("FILE=data/their.odt WRONG=data/slow.odt: its reader broke off: it is damaged, or too large" if lost else "PARAGRAPHS OF data/slow.odt") in told: break
+                        time.sleep(.5)
+                    else: raise AssertionError(told[-2000:])
+                    vm.send(f"fg {pid}\n", raw=True)
+                    status_line(vm, "FOREGROUND PID=")
+            keys(f3, "DIALOG=OPEN")
+            # Its head is counted too, after the text.
+            keys(b"large\r", f"[WRITE] OPENED {count + 2} PARAGRAPHS OF data/large.odt", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 2} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+            # A new one is written whole.
+            keys(b"write data/new.odt\n", "SAID=A new file")
+            keys(b"# Ours\r- one\r\r\rand \x02more", "PARAGRAPH=3/3 ")
+            keys(f4, "[WRITE] SAVED ")
+            left(f10)
+            shown = vm.command("cat data/copy.md").replace("\r", "")
+            assert "{.title}\nA sample\n\n# The first part\n" in shown and re.search(r'\[ Ours \*\*too\*\*\]\{\.insertion author="Eve" date="[-0-9T:]+"\}', shown) and "[Is it?]{.comment-start " in shown, shown[:2000]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = part("their.odt")
+        assert after.testzip() is None and [(i.filename, i.compress_type) for i in after.infolist()][0] == ("mimetype", zipfile.ZIP_STORED), after.infolist()
+        for name in before.namelist():
+            if name.endswith("/") or name.startswith("Thumbnails/") or name in ("meta.xml", "content.xml", "META-INF/manifest.xml"): continue
+            assert after.read(name) == before.read(name), name
+        # What was put in is said beside the text, after what somebody else had put into the same paragraph.
+        ways = re.compile(r"<text:tracked-changes[^>]*>(.*?)</text:tracked-changes>", re.S)
+        hands = lambda text: re.findall(r"<text:insertion>.*?<dc:creator>(.*?)</dc:creator><dc:date>([-0-9T:]+)</dc:date>", ways.search(text)[1])
+        now = hands(after.read("content.xml").decode())
+        assert len(now) == 2 and now[:1] == hands(old) and now[1][0] == "Eve", now
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (ways.sub("", text[text.index("<office:text"):]) for text in (old, after.read("content.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part</" in new[:head].replace('<text:bookmark-end text:name="first"/>', "") and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as book: were = book.read("content.xml").decode()
+        now = part("large.odt").read("content.xml").decode()
+        assert [who for who, _ in hands(now)] == ["Eve"], ways.search(now)
+        assert re.sub(r"<text:change-(start|end) [^>]*/>", "", ways.sub("", now)) == ways.sub("", were).replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ours.read("mimetype") == b"application/vnd.oasis.opendocument.text" and text.count("<text:list ") == 1 and ">Ours</text:h>" in text and ">more</text:span>" in text, text
+    print("PASS: write's OpenDocument texts (258-APP-0341): one of LibreOffice's opened by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, what a Markdown copy has no place for told first, a new one written; the reading of a long one "
+        + ("was over before it could be stopped" if stopped is None else f"stopped in {stopped:.1f} s" + (" and its killed worker told of" if lost else "") + ", with the document as it was") + f"; one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+def write_docx_check(args):
+    """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
+    paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture in it, as large as
+    the picture's file is and half as wide as the text, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350)
+    and as Markdown (258-APP-0351), with the pictures as wide (258-APP-0352); a large one is changed and saved."""
+    theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("word/document.xml").decode()
+    def book(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+            for name in before.namelist():
+                if name != "word/document.xml": out.writestr(name, before.read(name))
+            out.writestr("word/document.xml", old[:old.index("<w:body>") + 8] + body + old[old.rindex("<w:sectPr>"):])
+        return packed.getvalue()
+    large = book("".join(f'<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>a{n}</w:t></w:r></w:p>' for n in range(count)))
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 192) * 96)) + chunk(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"---\nwrite: 2\n---\n\n# Ours\n\n- one\n\n![A square](pic.png) and **more**, ![half](pic.png){width=50%}\n"})
+        down, end = b"\x1b[B", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            # What fm starts on a file may change what is in its directory: calc by Enter, write by F4. fm then has the screen again.
+            vm.send("fm data/word\n")
+            require(vm.expect("[FM] READY"), "[FM] READY")
+            time.sleep(.5)
+            keys(down + b"\r", "[CALC] READY ", timeout=40)
+            keys(b"7\r", "UNDO=1/0 CHANGED FILE=data/word/a table.csv")
+            keys(f4, "FILE=data/word/a table.csv SAID=Saved")
+            keys(f10, "[CALC] DONE")
+            time.sleep(.5)
+            said = keys(down + f4, "[WRITE] READY ", timeout=40)
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "not shown" not in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.docx", " sample", "The first part", "bold ones", "a link", "Is it?", "In the middle", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            keys(f4, "FILE=data/word/their.docx SAID=Saved ")
+            keys(f10, "[WRITE] DONE")
+            time.sleep(.3)
+            left(f10, "FM")
+            # A new one, with a picture that goes into it; the same as an OpenDocument text; and that one as a Word text again.
+            keys(b"write data/new.md\n", "[WRITE] READY ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.docx\r", " bytes, 1 picture put in it")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.odt\r", " bytes, 1 picture put in it")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"new.odt\r", "PARAGRAPHS OF data/new.odt")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"again.docx\r", " bytes, 1 picture put in it")
+            # Out of the file again, beside a Markdown text.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"plain.md\r", " bytes, 1 picture in plain-pictures")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count} PARAGRAPHS OF data/large.docx", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count}/{count} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        assert subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/word/a table.csv"], env=MTOOLS_ENV, check=True, capture_output=True).stdout == b"7,2\r\n"
+        after = part("word/their.docx")
+        assert after.testzip() is None and sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        for name in before.namelist():
+            if name != "word/document.xml" and not name.startswith("docProps/"): assert after.read(name) == before.read(name), name
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (text[text.index("<w:body>"):] for text in (old, after.read("word/document.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and re.search(r'<w:ins [^>]*w:author="Eve"[^>]*>.*Ours ', new[head:-tail]) and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as were: were = were.read("word/document.xml").decode()
+        now, marked = re.subn(r'<w:ins [^>]*w:author="Eve"[^>]*><w:r><w:t>!</w:t></w:r></w:ins>', "", part("large.docx").read("word/document.xml").decode())
+        assert marked == 1 and now[now.index("<w:body>"):] == were[were.index("<w:body>"):], now[-900:]
+        for name in ("new.docx", "again.docx"):
+            ours = part(name)
+            text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and re.findall(r'<wp:extent cx="(\d+)" cy="(\d+)"', text) == [("1828800", "914400"), ("2970000", "1485000")] and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert b"![A square](plain-pictures/pic.png) and **more**, ![half](plain-pictures/pic.png){width=50%}" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ">more</text:span>" in text and re.findall(r'svg:width="([^"]+)" svg:height="([^"]+)"(?: style:rel-width="([^"]+)")?', text) == [("2.0000in", "1.0000in", ""), ("3.2480in", "1.6240in", "50%")] and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351), half as wide as the text in each where it was that (258-APP-0352); "
+        f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+# A letter with a picture, a photo that was taken sideways, a table, a note and links on two pages.
+WRITE_LETTER = """---
+write: 2
+---
+
+# A letter
+
+Words of the first page with [a link](https://example.org/x) and a note.[^n]
+
+![A square](pic.png) and ![A photo](photo.jpg)
+
+| Name | Price |
+|---|---|
+| Tea | 2.50 |
+
+{page-break}
+## Вторая часть
+
+- one
+- [the first part](#a-letter)
+
+[^n]: At the foot of the page.
+""".encode()
+
+
+def write_book(count):
+    """A text of so many chapters, each a heading and 18 paragraphs of different lengths."""
+    some = "the pages of a long book go on and on, один за другим, пока не кончатся слова и строки, with a word that is **bold** or *leant* here".split(" ")
+    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, count + 1)]
+    return ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+
+
+def write_web_check(args):
+    """258-APP-0353: `write` opens web pages, read by a worker: one with a table, a note, a list and pictures beside it and in
+    it, which stays as it is when F4 saves a Markdown text of it with the pictures, and a `.docx`; one in Windows-1251 that a
+    link of the first leads to; and one of 4 MB."""
+    if not raw_tools():
+        print("SKIP: write's check of web pages needs mkfs.fat and mtools", flush=True)
+        return
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    def square(grey): return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([grey]) * 192) * 96)) + chunk(b"IEND", b"")
+    beside, inside = square(0x80), square(0x40)
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Not shown</title>
+<style>.big {{ font-weight: bold }} .gone {{ display: none }}</style><script>document.write("<p>never</p>")</script></head>
+<body><nav class="gone">menu</nav><h1>A page</h1>
+<p>Words <span class="big">of weight</span>, <i>leant</i>, a <a href="other.htm">link</a> and a note<a href="#fn1" id="r1" role="doc-noteref"><sup>1</sup></a>.</p>
+<p><img src="pic.png" alt="Beside" width="312"> <img src="data:image/png;base64,{base64.b64encode(inside).decode()}" alt="Inside"></p>
+<ul><li>one<ol><li>inner</ol><li>two</ul>
+<table><tr><th>Name<th>Price<tr><td>Tea<td align="right">2.50</table>
+<form><input name="q"><button>Go</button></form>
+<section role="doc-endnotes"><hr><ol><li id="fn1">At the end. <a href="#r1" role="doc-backlink">↩</a></li></ol></section></body></html>
+""".encode()
+    other = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\"></head><body><p>Привет, мир".encode("cp1251")
+    count = 40_000
+    large = b"<!DOCTYPE html><title>L</title>" + b"".join(b"<p>Paragraph <b>%d</b> of a page that is large, with <a href=\"#p%d\">a link</a>.</p>\n" % (n, n) for n in range(count))
+    with tempfile.TemporaryDirectory(prefix="smoke-write-web-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/web/page.html": page, "data/web/pic.png": beside, "data/web/other.htm": other, "data/large.html": large})
+        f3, f4, f10, f11, save = b"\x1bOR", b"\x1bOS", b"\x1b[21~", b"\x1b[23~", b"\x1b[14;2~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            said = keys(b"write data/web/page.html\n", "[WRITE] READY ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/page.html SAID=A web page, which stays as it is: F4 saves a document. Not in it: controls of forms (2)"), said
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: page.html", "Words of weight, leant, a link and a note", "Beside", "Inside", "inner", "Name", "Tea", "2.50", "At the end."):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            for words in ("menu", "never", "Not shown", "Go", "font-weight"): assert not any(re.search(rf"\b{words}\b", line) for line in screen[2:-3]), (words, screen)
+            # Nothing was typed, and F4 asks for a name of its own.
+            keys(f4, "DIALOG=SAVEAS")
+            keys(b"\r", " FILE=data/web/page.md SAID=Saved ")
+            keys(save, "DIALOG=SAVEAS")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"page.docx\r", " bytes, 2 pictures put in it")
+            # The link of the page leads to another one.
+            keys(f3, "DIALOG=OPEN")
+            keys(b"page.html\r", "PARAGRAPHS OF data/web/page.html")
+            keys(b"\x1b[B" + b"\x1b[C" * 26, "AT=26/")
+            said = keys(f11, "PARAGRAPH=1/1 ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/other.htm SAID=A web page in Windows-1251, which stays as it is: F4 saves a document"), said
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            assert any(canon("ривет, мир") in line for line in screen), screen  # Under the cursor is no letter.
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            began = time.monotonic()
+            keys(b"write data/large.html\n", f"[WRITE] READY PARAGRAPH=1/{count} ", timeout=120)
+            opened = time.monotonic() - began
+            keys(b"\x1b[1;5F", f"PARAGRAPH={count}/{count} ")
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-web.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("web/page.html") == page and raw("web/other.htm") == other
+        text = raw("web/page.md").decode()
+        assert text == """---
+write: 2
+---
+
+# A page
+
+Words **of weight**, *leant*, a [link](other.htm) and a note[^1].
+
+![Beside](pic.png){width=50%} ![Inside](page-pictures/picture-1.png)
+
+- one
+  1. inner
+- two
+
+| Name | Price |
+| --- | ---: |
+| Tea | 2.50 |
+
+[^1]: At the end.
+""", text
+        assert raw("web/page-pictures/picture-1.png") == inside
+        ours = zipfile.ZipFile(io.BytesIO(raw("web/page.docx")))
+        assert ours.testzip() is None and sorted(ours.read(name) for name in ours.namelist() if name.startswith("word/media/")) == sorted((beside, inside)) and b">of weight<" in ours.read("word/document.xml"), ours.namelist()
+    print(f"PASS: write's web pages (258-APP-0353): one with a style sheet, a table, a note, a list and two pictures read by a worker and left as it was, saved as Markdown with its picture beside it and as .docx with both in it, one in Windows-1251 opened by a link of it, and one of {len(large) / 1e6:.1f} MB opened in {opened:.1f} s", flush=True)
+
+
+def write_paper_check(args):
+    """258-APP-0354: a document has its own paper in `write`: that of a `.docx` and an `.odt` file which LibreOffice wrote is
+    changed in the dialog and saved with everything else of the file as it was, and a Markdown text says its own in its first
+    lines. The pages on the screen and in a PDF file are as large."""
+    if not raw_tools():
+        print("SKIP: write's check of the paper needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = {end: (ROOT / f"tests/data/write/libreoffice.{end}").read_bytes() for end in ("docx", "odt")}
+    text = b"# A card\n\n" + b"Words that go on. " * 90 + b"\n"
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-paper-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": theirs["docx"], "data/a.odt": theirs["odt"], "data/card.md": text})
+        down, copy, over = b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        paper = b"\x1b[20~" + b"\x1b[D" * 2 + down * 14 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/a.docx", timeout=40)
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "ENDS=20.3,12.5 ")):
+                if name == "a.odt":
+                    keys(b"\x1bOR", "DIALOG=OPEN")
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/a.odt", timeout=40)
+                # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
+                keys(paper, "DIALOG=FORM")
+                vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
+                for _ in range(20):
+                    time.sleep(.3)
+                    said = screen_text(vm)
+                    if any(canon("25.4 mm of text each way") in line for line in said): break
+                else: raise AssertionError(said)
+                vm.serial(enter=False)
+                vm.collect(); vm.output = ""
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Saved ")
+            # A size of its own, seen as pages.
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
+            keys(paper, "DIALOG=FORM")
+            keys(down * 2 + over + b"100 x 150" + down + over + b"10, 12, 20, 14\r", "CHANGED PAPER=100x150 MARGINS=10,12,20,14 FILE=data/card.md SAID=The paper: 100 ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            rows = seen.rows(0, 32, 1272, 736)
+            vm.keep("write-paper", vm.screenshot())
+            left = (1272 - 378) // 2
+            assert rows[400][:(left - 3) * 3] == ground * (left - 3) and rows[400][(left + 381) * 3:] == ground * (1272 - left - 381), "a sheet of 100 mm on the desk"
+            assert rows[400][(left + 2) * 3:(left + 50) * 3] == sheet * 48 and rows[400][(left + 336) * 3:(left + 376) * 3] == sheet * 40, "its margins"
+            assert any(row[(left + 54) * 3:(left + 332) * 3] != sheet * 278 for row in rows[380:420]), "its text"
+            top = next(at for at, row in enumerate(rows) if row[(left + 180) * 3:][:3] == sheet)
+            foot = next(at for at in range(top, 736) if rows[at][(left + 180) * 3:][:3] == ground)
+            assert abs(foot - top - 567) < 5, f"a sheet of 150 mm, not {foot - top} points"
+            keys(b"\x1bOS", "SAID=Saved ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"card.pdf\r", "SAID=A copy in card.pdf: 2 pages, ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-paper.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("card.md").startswith(b"---\nwrite: 2 paper=100x150 margins=10,12,20,14\n---\n\n# A card\n"), raw("card.md")[:80]
+        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("card.pdf"), re.S))
+        box = re.search(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)
+        assert abs(float(box[1]) - 283.46) < .1 and abs(float(box[2]) - 425.2) < .1, box
+        # Another paper in every section or layout that had the old one, and nothing else.
+        for name, inside, size, sides in (
+                ("docx", "word/document.xml", r'<w:pgSz w:w="11906" w:h="8391" w:orient="landscape"/>', r'(?=[^>]*w:left="879")(?=[^>]*w:right="879")(?=[^>]*w:top="879")(?=[^>]*w:bottom="879")'),
+                ("odt", "styles.xml", None, None)):
+            before, after = (zipfile.ZipFile(io.BytesIO(file)) for file in (theirs[name], raw(f"a.{name}")))
+            parts = [part for part in before.namelist() if part != "Thumbnails/thumbnail.png"]
+            assert after.testzip() is None and sorted(parts) == sorted(after.namelist()), after.namelist()
+            for part in parts:
+                if part not in (inside, "content.xml", "meta.xml", "META-INF/manifest.xml") and not part.startswith("docProps/"): assert before.read(part) == after.read(part), part
+            old, new = (file.read(inside).decode() for file in (before, after))
+            if name == "docx":
+                assert new.count(size) == old.count("<w:sectPr>") == 3 and len(re.findall(r"<w:pgMar" + sides, new)) == 3, re.findall("<w:pg[SM][^>]*>", new)
+                away = lambda text: re.sub(r"<w:pg(Sz|Mar)[^>]*>", "", text[text.index("<w:body>"):])
+            else:
+                layout = re.search(r"<style:page-layout-properties[^>]*>", new)[0]
+                # Its width is what the height of an A5 sheet is, and stays; its header stays as far from the edge, and the text begins below it.
+                assert all(f' {word}"' in layout for word in ('fo:page-width="8.2701in', 'fo:page-height="148mm', 'style:print-orientation="landscape', 'fo:margin-top="20.3mm', 'fo:margin-bottom="15.5mm', 'fo:margin-left="15.5mm')), layout
+                away = lambda text: re.sub(r"<style:(page-layout|header-footer)-properties[^>]*>", "", text)
+                assert len({(text := file.read("content.xml"))[text.index(b"<office:body>"):] for file in (before, after)}) == 1, "the text itself"
+            assert away(old) == away(new), "the rest of the file"
+    print("PASS: write's documents have their own paper: that of a .docx and an .odt file changed with the rest as it was, a size of its own in a Markdown text, on the screen's pages and in a PDF file")
+
+
+def write_styles_check(args):
+    """258-APP-0355, 0356: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
+    pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. Copies as
+    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text."""
+    if not raw_tools():
+        print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
+        return
+    text = b"# One\n\nSome words.\n\n# Two\n\nMore words.\n\n> Somebody's words.\n"
+    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt color=#c00000\nwrite-quote: font=sans\n---\n\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-styles-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, copy, looks, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x1b[12;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # The rows of the sheet that have red letters, as bands from a row to a row.
+        def red():
+            rows = seen.rows(0, 16, 1272, 752)
+            marked = [y for y, row in enumerate(rows) if any(row[x] > 170 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [(y, next(end for end in range(y, 753) if end not in marked)) for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            assert red() == []
+            # The cursor is in a heading, whose kind is chosen in the list: the third colour, and 24 points.
+            keys(looks, "DIALOG=STYLES")
+            keys(b"\r", "DIALOG=FORM")
+            keys(down + right * 3 + down * 4 + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, red, ")
+            bands = red()
+            vm.keep("write-styles", vm.screenshot())
+            assert len(bands) == 2 and all(18 <= end - begins <= 30 for begins, end in bands), f"both headings are red and larger: {bands}"
+            # Undone and done again in one step.
+            keys(b"\x15", "UNDO=0/1 VIEW=PAGES")
+            assert red() == []
+            keys(b"\x19", "UNDO=1/0 CHANGED VIEW=PAGES")
+            assert red() == bands
+            keys(looks, "DIALOG=STYLES")
+            keys(down * 6 + b"\r", "DIALOG=FORM")
+            keys(right + right + b"\r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, ")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "STYLES=2 FILE=data/a.md", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"STYLES=2 FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/a.{kind}\n".encode(), f"STYLES=2 FILE=data/a.{kind}", timeout=40)
+                keys(looks, "DIALOG=STYLES")
+                keys(b"\r", "DIALOG=FORM")
+                keys(down * 5 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, red, ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-styles.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("a.md") == says + text, raw("a.md")
+        page = raw("a.html").decode()
+        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2),
+                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1)}
+        for kind, (styles, body, style, size, colour, times) in heading.items():
+            for name, points in (("a", 24), ("b", 20)):
+                of = re.search(style, part(f"{name}.{kind}", styles), re.S)[0]
+                assert size.format(points * times) in of and colour in of, of
+            assert part(f"a.{kind}", body) == part(f"b.{kind}", body), f"the text of the .{kind} file is as it was"
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
+
+
+def write_letters_check(args):
+    """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
+    pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
+    changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-letters-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One two three.\n\nMore words.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def pressed(name, wanted):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.serial(enter=False)
+            vm.logged(wanted, since, timeout=20, line=True)
+        # The lines of the sheet, as bands of rows with dark letters.
+        def lines():
+            rows = seen.rows(300, 60, 600, 400)
+            marked = [y for y, row in enumerate(rows) if any(row[x] < 90 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [next(end for end in range(y, 401) if end not in marked) - y for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            before = lines()
+            keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
+            time.sleep(.5)
+            after = lines()
+            vm.keep("write-letters", vm.screenshot())
+            assert len(before) == len(after) == 2 and after[0] > before[0] * 3 // 2 and after[1] == before[1], f"the first line is higher, the second as it was: {before} {after}"
+            pressed("alt-dot", "SAID=The size of the letters: 36 pt")
+            pressed("alt-comma", "SAID=The size of the letters: 28 pt")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                # The file says it itself; other words of it get a size too, and what it had stays.
+                keys(f"write data/a.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(b"\x1b[1;5F\x1b[1;2H", "PARAGRAPH=2/2 AT=0/11 KIND=Text SELECTED=2:0-2:11 ")
+                pressed("alt-dot", "LOOK=12 pt ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/b.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-letters.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        first = b"[One ]{font=sans size=28pt}two three.\n\n"
+        assert raw("a.md") == b"---\nwrite: 2\n---\n\n" + first + b"More words.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert raw(f"{kind}.md").endswith(b"\n---\n\n" + first + b"[More words.]{size=12pt}\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<span style=\"[^\"]*font-size: ?28pt", page), page[-2000:]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 28 Tf\n", drawn)) == 1, "the first word in the PDF file"
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
+        assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
+    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_room_check(args):
+    """258-APP-0358: single paragraphs in `write` get room, lines and indents of their own, by a dialog and by keys, stand so on
+    the pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
+    changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of room and indents needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-room-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo.\n\nThree.\n"})
+        down, copy, room, over = b"\x1b[B", b"\x1b[14;2~", b"\x1b[17;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def pressed(name, wanted):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.serial(enter=False)
+            vm.logged(wanted, since, timeout=20, line=True)
+        # Where the lines of the sheet stand: the first row with dark letters, and the first dark column in them.
+        def lines():
+            time.sleep(.5)
+            rows = [[x // 3 for x in range(0, len(row), 3) if max(row[x:x + 3]) < 90] for row in seen.rows(260, 60, 700, 500)]
+            marked = [y for y, row in enumerate(rows) if row]
+            tops = [y for y in marked if y - 1 not in marked]
+            return [(y, min(min(rows[at]) for at in range(y, next(end for end in range(y, 501) if end not in marked)))) for y in tops]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(down, "PARAGRAPH=2/3 ")
+            before = lines()
+            keys(room, "DIALOG=FORM")
+            keys(over + b"38" + down * 3 + over + b"25.4\r", "KIND=Text, room 38 and 8, in 25.4, 0, 0 UNDO=1/0 CHANGED VIEW=PAGES")
+            after = lines()
+            vm.keep("write-room", vm.screenshot())
+            assert len(before) == len(after) == 3 and before[0] == after[0], f"the first line stays: {before} {after}"
+            # 30 pt more and an inch are 40 and 96 dots.
+            moved = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(before, after)]
+            assert abs(moved[1][0] - 40) <= 1 and abs(moved[1][1] - 96) <= 1 and abs(moved[2][0] - 40) <= 1 and moved[2][1] == 0, f"the second stands lower and farther in: {moved}"
+            pressed("alt-i", "KIND=Text, room 38 and 8, in 37.5, 0, 0 UNDO=2/0")
+            pressed("alt-o", "KIND=Text, room 38 and 8, in 25, 0, 0 UNDO=3/0")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                # The file says it itself; another paragraph of it is set in too, and what was there stays.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40)
+                keys(down, "PARAGRAPH=2/3 AT=0/4 KIND=Text, room 38 and 8, in 25, 0, 0 ")
+                keys(down, "PARAGRAPH=3/3 AT=0/6 KIND=Text ")
+                pressed("alt-i", "KIND=Text, in 12.5, 0, 0 ")
+                keys(room, "DIALOG=FORM")
+                keys(down * 2 + over + b"200 %\r", "KIND=Text, line 200 %, in 12.5, 0, 0 ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-room.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        first = b"One.\n\n{above=38pt left=25mm}\nTwo.\n\n"
+        assert raw("a.md") == b"---\nwrite: 2\n---\n\n" + first + b"Three.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert raw(f"{kind}.md").endswith(b"\n---\n\n" + first + b"{line=200% left=12.5mm}\nThree.\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<p style=\"[^\"]*margin-top: ?38pt[^\"]*margin-left: ?25mm[^\"]*\"[^>]*>Two\.", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert 'w:before="760"' in document and 'w:left="1417"' in document and 'w:line="480"' in document, document
+        assert 'fo:margin-top="38pt"' in content and 'fo:margin-left="25mm"' in content and 'fo:line-height="200%"' in content, content
+    print("PASS: single paragraphs in write get room, lines and indents by a dialog and by Alt+I and Alt+O: they stand so on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_widths_check(args):
+    """258-APP-0359: the columns of a table in `write` get widths and the table its place by a dialog; the pages show it, and it
+    stays in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with it and changed again, in a
+    web page and in a PDF file. A column put in takes the width of the one beside it."""
+    if not raw_tools():
+        print("SKIP: write's check of the widths of columns needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-widths-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def dialog():
+            since = len(vm.log)
+            vm.hmp("sendkey alt-t")
+            vm.serial(enter=False)
+            vm.logged("DIALOG=FORM", since, timeout=20, line=True)
+        # The lines that go down the table: where a column of dots is dark in nearly all of its rows.
+        def sides():
+            time.sleep(.5)
+            rows = [[row[x] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+            across = [y for y, row in enumerate(rows) if sum(dot < 200 for dot in row) > 40]
+            assert across, "a table has lines across"
+            inner = rows[across[0]:across[-1] + 1]
+            marked = [x for x in range(len(rows[0])) if sum(row[x] < 200 for row in inner) > len(inner) * .9]
+            return [x for x in marked if x - 1 not in marked]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            narrow = sides()
+            dialog()
+            keys(b"30 50.8 mm\r", "KIND=Text, cell A1 of 2 by 2, 30 mm wide UNDO=1/0 CHANGED VIEW=PAGES")
+            wide = sides()
+            vm.keep("write-widths", vm.screenshot())
+            # An inch has 96 dots.
+            assert len(narrow) == len(wide) == 3 and narrow[0] == wide[0] and narrow[2] - narrow[0] < 80, f"by its words: {narrow}, by its widths: {wide}"
+            assert abs(wide[1] - wide[0] - 30 / 25.4 * 96) <= 1.5 and abs(wide[2] - wide[1] - 192) <= 1.5, f"30 and 50.8 mm: {wide}"
+            dialog()
+            keys(down + right + b"\r", "cell A1 of 2 by 2, 30 mm wide, the table in the middle UNDO=2/0")
+            middle = sides()
+            # The text is 165 mm wide.
+            assert all(abs((a - middle[0]) - (b - wide[0])) <= 1 for a, b in zip(middle, wide)) and abs(middle[0] - wide[0] - (165 - 80.8) / 2 / 25.4 * 96) <= 1.5, f"in the middle: {middle}, it was {wide}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # The file says it itself. Another width of its columns, in parts of the text's, and one column more.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                keys(down, "cell A1 of 2 by 2, 30 mm wide, the table in the middle ")
+                dialog()
+                keys(over + b"40 25 %" + down + b"\x1b[D" * 2 + down + over + b"5\r", "cell A1 of 2 by 2, 40 % wide, the table 5 mm in ")
+                # The menu Table has "Column after" as its fifth.
+                keys(b"\x1b[20~" + right * 5 + down * 4 + b"\r", "cell B1 of 3 by 2, 38 % wide, the table 5 mm in ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/8 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-widths.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\nOne.\n\n{align=center columns=30,50.8mm}\n| a | b |\n"), text
+        said = {kind: re.search(rb"\n\{(columns=[^}]*)\}\n\| a \|", raw(f"{kind}.md")) for kind in ("docx", "odt")}
+        assert all(said.values()) and said["docx"][1] == said["odt"][1] == b"columns=38,38,23.8% indent=5mm", said
+        page = raw("a.html").decode()
+        assert re.search(r"<table data-write=\"align=center columns=30,50.8mm\" style=\"[^\"]*width:80.8mm;margin-left:auto;margin-right:auto\">\s*<colgroup><col style=\"width:30.0mm\" />", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        assert '<w:tblW w:w="4581" w:type="dxa"/><w:jc w:val="center"/>' in document and '<w:gridCol w:w="1701"/><w:gridCol w:w="2880"/>' in document, document
+        assert 'table:align="center"' in content and 'style:column-width="30mm"' in content and 'style:column-width="50.8mm"' in content, content
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert 'w:type="pct"' in document and document.count("<w:gridCol ") == 3 and 'style:rel-width="99.8%"' in content, (document, content)
+    print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_walls_check(args):
+    """000-APP-0378: how the cells of a table in `write` look, by a dialog: their lines, the ground behind them, where their words
+    stand, how high a row is. The pages show it, and it stays in every kind of file: in a text's braces, in `.docx` and `.odt`
+    files, which are opened with it and changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of tables needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-walls-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, first, last, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 5 + down * 16 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def dots():
+            # The part of the page the table is in, a row of colours after another.
+            time.sleep(.5)
+            return [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+        def of(rows, colour):
+            return [(y, [x for x, dot in enumerate(row) if dot == colour]) for y, row in enumerate(rows) if colour in row]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        head = "cell A1 of 2 by 2, line-above=none line-right=none line-below=1.5pt,#c00000 line-left=none background=#deebf7 stands=middle height=exactly-12mm "
+        # A usual line is of #808080 and half a point thick, less than a dot, so it is drawn paler.
+        grey, blue, red = b"\xa0" * 3, b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            assert len(of(dots(), grey)) > 20, "a new table has grey lines"
+            # The whole table has no line; then its first row one below, a ground, its words in the middle, and 12 mm.
+            looks(down + right + down + last, "cell A1 of 2 by 2, lines=none UNDO=1/0 CHANGED VIEW=PAGES")
+            looks(first + right + down + right * 5 + down + first + right * 2 + down + first + right * 2 + down + first + right * 7 + down + right + down + b"exactly 12", head + "UNDO=2/0 ")
+            rows = dots()
+            vm.keep("write-walls", vm.screenshot())
+            # An inch has 96 dots.
+            ground, line = of(rows, blue), of(rows, red)
+            # A dot at a letter's edge may have that grey too.
+            assert len(of(rows, grey)) < 5, f"no line of the table is left: {of(rows, grey)}"
+            assert abs(len(ground) - 12 / 25.4 * 96) <= 3, f"a row of 12 mm: {len(ground)} dots"
+            assert 1 <= len(line) <= 3 and ground[-1][0] - 2 <= line[0][0] and abs(len(line[0][1]) - (ground[5][1][-1] - ground[5][1][0] + 1)) <= 3, f"a line below it: {[(y, len(all)) for y, all in line]}, the ground {ground[5][1][0]}..{ground[5][1][-1]}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. Its other cells get lines around them, and one row is as high as its words again.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(down, head)
+                looks(first + right + down * 6 + over, head.replace(" height=exactly-12mm", "") + "UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/6 ")
+                looks(first + right + down + right * 2 + down + first + right * 4 + down + first, "cell A2 of 2 by 2, line-above=0.75pt,double,#000000 line-right=none line-below=0.75pt,double,#000000 line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-walls.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        # Of two looks that are as frequent the first one is the table's, and the others say what they have otherwise.
+        table = "::: table" + head.split(",", 1)[1].rstrip()
+        assert text.startswith(f"---\nwrite: 2\n---\n\nOne.\n\n{table}\n::: row head\n::: cell\na\n") and "\n::: cell line-above=1.5pt,#c00000 line-below=none background=head stands=top height=own\nc\n" in text, text
+        said = {kind: raw(f"{kind}.md").decode() for kind in ("docx", "odt")}
+        cells = {kind: re.findall(r"^::: (?:table|row|cell).*$", text, re.M) for kind, text in said.items()}
+        assert cells["docx"] == cells["odt"] and "0.75pt,double,#000000" in said["odt"] and "height" not in said["odt"], cells
+        page = raw("a.html").decode()
+        assert "background:#deebf7" in page and "height:12mm" in page and "border-bottom:1.5pt solid #c00000" in page, page[-2500:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        for there in ('<w:bottom w:val="single" w:sz="12" w:space="0" w:color="C00000"/>', '<w:shd w:val="clear" w:color="auto" w:fill="DEEBF7"/>', '<w:vAlign w:val="center"/>', '<w:trHeight w:val="680" w:hRule="exact"/>'):
+            assert there in document, (there, document)
+        for there in ('fo:border-bottom="1.5pt solid #c00000"', 'fo:background-color="#deebf7"', 'style:vertical-align="middle"', 'style:row-height="12mm"'):
+            assert there in content, (there, content)
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert "<w:trHeight " not in document and '<w:left w:val="double" w:sz="6" w:space="0" w:color="000000"/>' in document, document
+        assert 'fo:border-left="2.25pt double #000000" style:border-line-width-left="0.75pt 0.75pt 0.75pt"' in content, content
+    print("PASS: the cells of a table in write get lines, grounds, a height and a place of their words by a dialog: the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF", flush=True)
+
+
+def write_frames_check(args):
+    """000-APP-0380: lines around paragraphs of `write` and a ground behind them, by a dialog: two alike stand in one frame on the
+    page. They stay in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and changed
+    again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of paragraphs needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-frames-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo of them.\n\nThree.\n\nFour.\n"})
+        down, right, first, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 4 + down * 21 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        frame = "lines=1.5pt,#c00000 background=#deebf7"
+        less = "line-above=1.5pt,#c00000 line-right=1.5pt,#c00000 line-left=1.5pt,#c00000 background=#deebf7"
+        blue, red = b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/4 AT=0/12 KIND=Text ")
+            seen.asked(b"\x1b[1;2B\x1b[1;2F", "PARAGRAPH=3/4 AT=6/6 KIND=Text SELECTED=2:0-3:6 ")
+            looks(right + down + first + right * 2 + down + first + right * 2 + down + first + right * 7, f"KIND=Text, {frame} SELECTED=2:0-3:6 UNDO=1/0 CHANGED VIEW=PAGES")
+            # Without the selection, which has a colour of its own.
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/4 AT=0/4 KIND=Text UNDO=1/0")
+            time.sleep(.5)
+            rows = [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(100, 60, 1080, 300)]
+            vm.keep("write-frames", vm.screenshot())
+            whole = [y for y, row in enumerate(rows) if row.count(red) > 300]
+            behind = [y for y, row in enumerate(rows) if row.count(blue) > 300]
+            # One line above both and one below both, two dots each, and the ground from one to the other.
+            assert 2 <= len(whole) <= 6 and whole[len(whole) // 2] - whole[len(whole) // 2 - 1] > 30, f"one frame around both: {whole}"
+            assert behind == list(range(behind[0], behind[-1] + 1)) and behind[0] - 2 <= whole[len(whole) // 2 - 1] and behind[-1] + 2 >= whole[len(whole) // 2], f"a ground without a gap: {behind} in {whole}"
+            sides = [x for x, dot in enumerate(rows[(whole[0] + whole[-1]) // 2]) if dot == red]
+            assert len(sides) >= 2 and sides[-1] - sides[0] > 600, f"a line at each side: {sides}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. The second one loses its line below, and the last one gets one at the left.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(down, f"PARAGRAPH=2/4 AT=0/12 KIND=Text, {frame} ")
+                seen.asked(down, f"PARAGRAPH=3/4 AT=0/6 KIND=Text, {frame} ")
+                looks(right * 3 + down + first + right * 7, f"KIND=Text, {less} UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/4 AT=0/5 KIND=Text ")
+                looks(right * 5 + down + first + right * 4, "KIND=Text, line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-frames.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        assert text == f"---\nwrite: 2\n---\n\nOne.\n\n{{{frame}}}\nTwo of them.\n\n{{{frame}}}\nThree.\n\nFour.\n", text
+        for kind in ("docx", "odt"):
+            text = raw(f"{kind}.md").decode()
+            assert text.endswith(f"One.\n\n{{{frame}}}\nTwo of them.\n\n{{{less}}}\nThree.\n\n{{line-left=0.75pt,double,#000000}}\nFour.\n"), text
+        page = raw("a.html").decode()
+        assert page.count("border-top:1.5pt solid #c00000") == 2 and page.count("background:#deebf7") == 2 and raw("a.pdf").startswith(b"%PDF-"), page
+    print("PASS: paragraphs in write get a frame and a ground by a dialog: two alike stand in one frame on the page, and it stays in a text's braces, in .docx and .odt files, which are opened with it and changed again, in a web page and in a PDF file", flush=True)
+
+def write_aside_check(args):
+    """258-APP-0371: a picture in `write` is put at the left or the right edge of the text by its dialog, and the words stand
+    beside it on the pages. It stays there in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are
+    opened with it at the same dots and change it again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of pictures at an edge needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    # A square inch of red.
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    words = b"Some words that stand beside the picture and go on below it. " * 12
+    with tempfile.TemporaryDirectory(prefix="smoke-write-aside-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"![red](red.png) " + words.strip() + b"\n\nAfter.\n", "data/red.png": red})
+        right, copy, over = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The picture's sides, those of the words beside it, and those of the words below it.
+        def places():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            is_red = lambda dot: dot[0] > 180 and dot[1] < 90 and dot[2] < 90
+            is_word = lambda dot: max(dot) < 120
+            def box(test, lines):
+                across = [x for y in lines for x, dot in enumerate(rows[y]) if test(dot)]
+                return (min(across), max(across)) if across else None
+            marked = [y for y, row in enumerate(rows) if sum(map(is_red, row)) > 40]
+            assert marked, "the picture is on the page"
+            high = (marked[0], marked[-1])
+            assert high[1] - high[0] == 95 and len(marked) == 96, f"an inch high: {high}"
+            return high, box(is_red, marked), box(is_word, marked), box(is_word, range(high[1] + 8, len(rows)))
+        def dialog(steps, wanted):
+            keys(b"\x1b[19;2~", "DIALOG=FORM")
+            return keys(b"\t" * 4 + steps + b"\r", wanted)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            dialog(right, "picture red.png at the left UNDO=1/0")
+            high, picture, beside, below = places()
+            vm.keep("write-aside", vm.screenshot())
+            # The text is 165 mm wide, 624 dots; the words are 9 points from the picture, 12 dots.
+            assert picture[1] - picture[0] == 95 and abs(below[0] - picture[0]) <= 2, f"at the left: {picture}, the words below it {below}"
+            assert 11 <= beside[0] - picture[1] <= 14 and abs(beside[1] - below[1]) < 90 and below[1] - picture[0] > 540, f"words beside it: {beside}, below it {below}"
+            dialog(right * 2, "picture red.png at the right UNDO=2/0")
+            other = places()
+            assert other[0] == high and abs(other[1][1] - picture[0] - 623) <= 1, f"at the right: {other[1]}"
+            assert abs(other[2][0] - picture[0]) <= 2 and 9 < other[1][0] - other[2][1] < 90, f"words beside it: {other[2]}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # Opened from there it stands where it stood; then at the other edge, in a file of the same kind.
+                # `write` begins with the pages now, as they were shown last.
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40), "VIEW=PAGES ")
+                again = places()
+                assert again[:2] == other[:2], f"in the .{kind} file: {again}, it was {other}"
+                dialog(b"\x1b[D", " at the left UNDO=1/0")
+                assert places()[:2] == (high, picture), f"moved in the .{kind} file"
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-aside.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\n![red](red.png){align=right} Some words"), text
+        for kind in ("docx", "odt"):
+            assert re.search(rb"\n!\[red\]\([^)]*\)\{align=left\} Some words", raw(f"{kind}.md")), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<img [^>]*float:right", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        for name, side in (("a", "right"), ("b", "left")):
+            document, content = part(f"{name}.docx", "word/document.xml"), part(f"{name}.odt", "content.xml")
+            assert "<wp:anchor " in document and f"<wp:align>{side}</wp:align>" in document and "<wp:wrapSquare " in document and "<wp:inline" not in document, document
+            assert f'style:horizontal-pos="{side}"' in content and 'text:anchor-type="char"' in content and 'style:wrap="parallel"' in content, content
+    print("PASS: a picture in write is put at the left or the right edge of the text by its dialog (Shift+F8), the words stand beside it on the pages, and it stays there in a text's braces, in .docx and .odt files, which are opened with it at the same dots and change it, in a web page and in a PDF file", flush=True)
+
+
+def write_ruler_check(args):
+    """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
+    table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
+    asks for the numbers, the file has what was drawn, and a ruler that is hidden stays so."""
+    if not raw_tools():
+        print("SKIP: write's check of its ruler needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ruler-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nOne.\n\n{columns=30,50.8mm}\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down = b"\x1b[B"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def drag(x, y, by, wanted, given_up=False):
+            # The arrow goes there in two steps, as a hand would take it, and what is held is said on the way.
+            since = len(vm.log)
+            hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+            vm.tablet_at(round(x), y)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (by / 2, by):
+                vm.tablet_at(round(x + step), y)
+                time.sleep(.2)
+            vm.logged(wanted[0], since, timeout=20)
+            if given_up:
+                vm.keep("write-ruler", vm.screenshot())
+                vm.send_bytes(b"\x1b")
+                time.sleep(.5)
+            hold(False)
+            if not given_up: vm.logged(wanted[1], since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        # An inch has 96 dots; the sheet of 210 mm is in the middle of 1272 of them, and its margins are of 25 mm at the left and 20 at the right.
+        mm = lambda n: n / 25.4 * 96
+        text, sign, first = (1272 - 794) / 2 + mm(25), 16 + 12, 16 + 3
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            ruler = lambda: seen.rows(0, 16, 1272, 16)
+            was = ruler()
+            drag(text, sign, mm(20), ("SAID=In from the left: 20 mm", ", in 20, 0, 0 UNDO=1/0 CHANGED"))
+            drag(text + mm(20), first, mm(10), ("SAID=The first line: 10 mm farther in", ", in 20, 0, 10 UNDO=2/0 CHANGED"))
+            assert ruler() != was, "its signs go along"
+            # The margin has its sign beside the text's edge.
+            drag(text + mm(165) + 7, sign, -mm(10), ("SAID=The margin at the right: 30 mm", "UNDO=3/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 PAPER=210x297 MARGINS=20,30,20,25"))
+            # A key gives it up.
+            drag(text + mm(20), sign, mm(30), ("SAID=In from the left: 50 mm", ""), given_up=True)
+            seen.asked(down, ", cell A1 of 2 by 2, 30 mm wide UNDO=3/0 CHANGED")
+            # The line between the columns is taken on the page: it is dark from the table's first line to its last.
+            rows = seen.rows(round(text + mm(30)) - 3, 60, 7, 200)
+            inner = [y for y, row in enumerate(rows) if min(row[at] for at in range(0, 21, 3)) < 200]
+            assert len(inner) > 20, inner
+            drag(text + mm(30), 60 + inner[-1] - 12, mm(10), ("SAID=Column 1: 40 mm, column 2: 40.8 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=4/0 CHANGED"))
+            # And its last one on the ruler.
+            drag(text + mm(80.8), sign, mm(10), ("SAID=Column 2: 51 mm, the table: 91 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=5/0 CHANGED"))
+            # A press that moves nothing asks for the numbers.
+            since = len(vm.log)
+            seen.click(round(text + mm(91)), sign)
+            vm.logged("DIALOG=FORM", since)
+            assert any(canon("40 51 mm") in line for line in screen_text(vm)), "the widths in the dialog"
+            vm.serial(enter=False)
+            seen.asked(b"\x1b", "UNDO=5/0 CHANGED")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Hidden by the last item of the menu View, it is so the next time as well.
+            shown = ruler()
+            seen.asked(b"\x1b[20~" + b"\x1b[D" * 2 + down * 15 + b"\r", "[WRITE] ")
+            time.sleep(1)
+            assert ruler() != shown, "it is hidden"
+            hidden = seen.rows(0, 16, 1272, 200)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            seen.asked(b"write data/a.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            again = seen.rows(0, 16, 1272, 200)
+            ground = again[0][:3]
+            assert all(row[600 * 3:][:3] == ground for row in again[:6]) and all(row[600 * 3:][:3] == ground for row in hidden[:6]), "no ruler where it was"
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ruler.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        file = raw("a.md")
+        assert file.startswith(b"---\nwrite: 2 paper=A4 margins=20,30,20,25\n---\n\n{left=20mm first=10mm}\nOne.\n\n{columns=40,51mm}\n| a | b |\n"), file
+    print("PASS: the ruler above write's pages: an indent, the first line, a margin and the edge of a table are moved on it by the mouse, a line between columns on the page; given up by a key, asked for in numbers by a press, written into the file as drawn; hidden, it stays so", flush=True)
+
+
+def write_stops_check(args):
+    """258-APP-0361: tab stops in `write`: the key Tab leads to one, with Ctrl it types a tab in a cell too; a press on the ruler
+    puts a stop there, the mouse moves it and takes it off; the dialog has them in numbers. The words stand at them on the page
+    with dots on their way, and the file has the stops as they were drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of tab stops needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-stops-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nChapter\n\nOther\n\n| a | b |\n|---|---|\n"})
+        down, right, end = b"\x1b[B", b"\x1b[C", b"\x1b[F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        def drag(x, by, away, wanted):
+            # What is held is said on the way and stays said once it is let go.
+            since = len(vm.log)
+            vm.tablet_at(round(x), 16 + 4)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (.5, 1):
+                vm.tablet_at(round(x + by * step), round(20 + away * step))
+                time.sleep(.2)
+            hold(False)
+            vm.logged(wanted, since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        mm = lambda n: n / 25.4 * 96
+        text = (1272 - 794) / 2 + mm(25)
+        def dark(first, last, rows):
+            # The columns between two places of the text in which something is drawn on some lines of the screen.
+            left = round(text + mm(first))
+            part = seen.rows(left, rows[0], round(mm(last - first)), rows[1] - rows[0])
+            return [(at + left - text) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            # Tab in a text is one; the words behind it go to the next stop of all documents.
+            seen.asked(end + b"\t12", "PARAGRAPH=1/4 AT=10/10 KIND=Text UNDO=")
+            # The first line of the text is the first below the margin.
+            rows = (32 + 10 + round(mm(20)), 32 + 10 + round(mm(20)) + 22)
+            words = dark(0, 160, rows)
+            assert 24 < max(words) < 31, words
+            # A press where nothing is on the ruler puts a stop there.
+            since = len(vm.log)
+            seen.click(round(text + mm(100)), 20)
+            vm.logged(", stops 100 UNDO=", since, timeout=20)
+            time.sleep(.5)
+            words = dark(30, 160, rows)
+            assert 99.5 < min(words) and max(words) < 106, words
+            # The dialog: the sixteenth item of the menu Paragraph.
+            seen.asked(b"\x1b[20~" + right * 4 + down * 16 + b"\r", "DIALOG=FORM")
+            assert any("Tab stops" in line for line in screen_text(vm)), "the dialog of stops"
+            vm.serial(enter=False)
+            seen.asked(end + b"\x7f" * 10 + b"160 right dots\r", ", stops 160 right dots UNDO=")
+            time.sleep(.5)
+            words = dark(30, 164, rows)
+            assert 159 < max(words) < 160.5 and len([at for at in words if at < 150]) > 60, words
+            vm.keep("write-stops", vm.screenshot())
+            drag(text + mm(160), -mm(20), 0, ", stops 140 right dots UNDO=")
+            words = dark(30, 164, rows)
+            assert 139 < max(words) < 140.5, words
+            # One more is put and drawn away from the ruler: it is gone.
+            drag(text + mm(60), mm(10), 80, "SAID=The stop is taken off")
+            # In a cell the key goes to the next one, and with Ctrl it is a tab.
+            seen.asked(b"\x1b[H" + down * 2, ", cell A1 of 2 by 1")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-tab")
+            vm.logged("PARAGRAPH=3/4 AT=1/2", since, line=True)
+            seen.asked(b"\t", ", cell B1 of 2 by 1")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-stops.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file.startswith(b"---\nwrite: 2\n---\n\n{tabs=140mm:right:dots}\nChapter\t12\n\nOther\n\n| &#9;a | b |\n"), file
+    print("PASS: tab stops in write: Tab leads to the next one, a press on the ruler puts one there, the mouse moves it and takes it off, the dialog has it with a side and dots, which the page draws; Ctrl+Tab is a tab in a cell; the file has them as they were drawn", flush=True)
+
+
+def write_ends_check(args):
+    """258-APP-0362: heads and feet of the pages in `write`: the menu makes a foot with the page's number in it, and how many
+    pages there are beside it; the first page gets a head and a foot of its own; a press leads into a head. Each page has its own
+    on the screen and in a PDF, and the file has them as notes of certain names."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n{page-break}\nThree\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, end, menu = b"\x1b[B", b"\x1b[C", b"\x1b[F", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        # The line of the cursor stands beside the words it is in.
+        near = lambda one, other: one and other and all(abs(a - b) < 1 for a, b in zip(one, other))
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert ink(0, 8, 18) is None, "a head that nobody made"
+            # A foot is made with the number in it, and more is typed around that.
+            seen.asked(menu + right * 2 + down * 9 + b"\r", "KIND=Text, middle, in the foot of the pages UNDO=1/0")
+            seen.asked(b"Page " + end + b" of ", "AT=10/10 ")
+            seen.asked(menu + right * 2 + down * 11 + b"\r", "AT=11/11 KIND=Text, middle, in the foot of the pages")
+            time.sleep(.5)
+            feet = [ink(page, 71, 79) for page in (0, 1)]
+            assert all(foot and 55 < foot[0] < 68 and 80 < foot[1] < 93 and abs(foot[0] + foot[1] - 148) < 2 for foot in feet), feet
+            vm.keep("write-ends", vm.screenshot())
+            # The first page has its own: a head that is typed, and no foot.
+            seen.asked(menu + right * 2 + down * 12 + b"\r", "DIALOG=FORM")
+            assert any("Heads and feet of the pages" in line for line in screen_text(vm)), "the dialog of heads and feet"
+            vm.serial(enter=False)
+            seen.asked(b" \r", "in the head of the first page UNDO=")
+            seen.asked(b"Report", "AT=6/6 KIND=Text, in the head of the first page")
+            time.sleep(.5)
+            head = ink(0, 11, 19)
+            assert head and 19 < head[0] < 21 and head[1] < 36 and ink(0, 71, 79) is None and ink(1, 71, 79), (head, ink(0, 71, 79), ink(1, 71, 79))
+            # From the second page's text its head is another one, that of all pages.
+            seen.click(round(left + mm(24)), round(tops[1] + mm(23)))
+            seen.asked(menu + right * 2 + down * 8 + b"\r", "in the head of the pages")
+            seen.asked(b"All", "AT=3/3 KIND=Text, in the head of the pages")
+            time.sleep(.5)
+            heads = ink(0, 11, 19), ink(1, 11, 19)
+            assert near(heads[0], head) and heads[1] and heads[1][1] < 28, (head, heads)
+            # A press puts the cursor into the head of the page it is on, and Down leads to the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(14.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(down, "PARAGRAPH=1/7 AT=")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Opened again it is the same; a PDF has them on its pages, and `read` finds the numbers there.
+            def quits(key, program):
+                vm.send_bytes(key)
+                require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+                time.sleep(.1); vm.collect(); vm.output = ""
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = [ink(0, 11, 19), ink(1, 11, 19), ink(1, 71, 79)]
+            assert all(map(near, again, [*heads, feet[1]])) and ink(0, 71, 79) is None, (again, heads, feet)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.pdf\r", "SAID=A copy in a.pdf: 3 pages, ", timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            for words, page in (("Report", 1), ("Page 2 of 3", 2), ("Page 3 of 3", 3)):
+                seen.asked(b"/" + (b"" if page == 1 else b"\x19") + words.encode() + b"\r", f"[READ] FOUND ON PAGE {page}:")
+            seen.asked(b"/\x19Page 1 of 3\r", "[READ] NOT FOUND")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file == text + b"\n[^page-foot]: {align=center}\n    Page [#]{.page-number} of [#]{.page-count}\n\n[^first-page-head]: Report\n\n[^first-page-foot]:\n\n[^page-head]: All\n", file
+    print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
+
+
+def write_contents_check(args):
+    """258-APP-0366: a list of contents in `write`: the menu makes it from the headings, with the page of each at the edge of the text; a
+    press with Ctrl on one of its lines leads to the heading; what is typed there is in the list at once; the same form changes
+    how far down it goes. The file has its title alone, a PDF the lines with their pages, and a web page links."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-", dir=ROOT / IMAGE) as temp:
+        front, rest = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n", b"# One\n\na\n\n{page-break}\n# %s\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + rest % b"Two"})
+        down, right, left, menu = b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        edge, top = (1272 - mm(148)) / 2, 42
+        def lines():
+            # Where the lines of the page have ink at the right edge of the text, from its upper edge down, in dots: the pages' numbers.
+            part = seen.rows(round(edge + mm(124)), round(top + mm(20)), round(mm(4)) + 1, round(mm(80)))
+            dark = [any(row[at] < 128 for at in range(0, len(row), 3)) for row in part]
+            return [at for at in range(1, len(dark)) if dark[at] and not dark[at - 1]]
+        def key(name, held):
+            vm.qmp("input-send-event", events=[{"type": "key", "data": {"down": held, "key": {"type": "qcode", "data": name}}}])
+            time.sleep(.2)
+        def listed():
+            # The lines below the title in the text view, up to the first heading; the cursor covers the title's first letter.
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("ontents"))
+            aside = len(rows[at]) - len("Contents")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert not lines(), "numbers where no list is"
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            assert any("It is made of the headings" in line for line in screen_text(vm)), "the dialog of a list of contents"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "KIND=List of contents, headings 1 to 3 UNDO=1/0")
+            time.sleep(1)
+            numbers = lines()
+            assert len(numbers) == 4, numbers
+            vm.keep("write-contents", vm.screenshot())
+            # A press on a line is one on the title; with Ctrl it leads to the heading, which is typed in.
+            there = round(edge + mm(60)), round(top + mm(20)) + numbers[1] + 4
+            since = len(vm.log)
+            seen.click(*there)
+            vm.logged("AT=8/8 KIND=List of contents", since, timeout=20)
+            since = len(vm.log)
+            key("ctrl", True)
+            seen.click(*there)
+            key("ctrl", False)
+            vm.logged("AT=0/3 KIND=Heading 1", since, timeout=20)
+            seen.asked(b"Part ", "AT=5/8 KIND=Heading 1")
+            # In the text the same lines stand below the title, without numbers; one level less is one line less.
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=4/8 AT=5/8 KIND=Heading 1")
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/8 AT=0/8 KIND=List of contents")
+            assert listed() == ["  One", "  Part Two", "    Inside", "  Three"], listed()
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            seen.asked(left * 2 + b"\r", "KIND=List of contents, headings 1 UNDO=")
+            assert listed() == ["  One", "  Part Two", "  Three"], listed()
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name, said in (("a.pdf", "SAID=A copy in a.pdf: 3 pages, "), ("a.html", "SAID=A copy in a.html")):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", said, timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/Part Two\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file, page = (subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout for name in ("a.md", "a.html"))
+        assert file == front + b"{.contents levels=1}\nContents\n\n" + rest % b"Part Two", file
+        for part in (b'<p><a href="#part-two">Part Two</a></p>', b'<h1 id="part-two"'):
+            assert part in page, (part, page)
+    print("PASS: a list of contents in write: made of the headings with their pages, led from by a press with Ctrl, changed as they are and by its form; in the file by its title, in a PDF and a web page with its lines", flush=True)
+
+
+def write_numbers_check(args):
+    """000-APP-0376: headings of `write` numbered: the menu's form gives all levels a way of counting, a heading made before others
+    makes their numbers others at once, and one of them may have none. The pages and the text show the numbers, which are not in the
+    words; `.docx` and `.odt` files have them as lists of their own, where one level is then counted otherwise; a PDF has them drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of numbered headings needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-numbers-", dir=ROOT / IMAGE) as temp:
+        front = b"---\nwrite: 2 paper=148x120 margins=20\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"---\n\n# One\n\na\n\n## Inside\n\nb\n\n# Two\n\nc\n"})
+        down, right, menu, first = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H"
+        home, end, form = b"\x1b[1;5H", b"\x1b[1;5F", menu + right * 4 + down * 19 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        def across():
+            # The first and the last dot with ink in the first line of the page, the cursor being elsewhere.
+            wide = round(mm(108))
+            part = seen.rows(round((1272 - mm(148)) / 2 + mm(20)), round(42 + mm(20)), wide, round(mm(6)))
+            dark = [at for at in range(wide) if any(row[at * 3] < 128 for row in part)]
+            return dark[0], dark[-1]
+        def lines(words):
+            # The headings as the text view has them; the cursor is elsewhere.
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if row.endswith(words)]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def pressed(key, line):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {key}")
+            vm.logged(line, since, timeout=20)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            before = across()
+            seen.asked(home, "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 ")
+            seen.asked(form, "DIALOG=FORM")
+            assert any("Below: level 1, now without numbers" in line for line in screen_text(vm)), "the form of the numbers of headings"
+            vm.serial(enter=False)
+            seen.asked(right * 2 + b"\r", "KIND=Heading 1 NUMBER=1 UNDO=1/0")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            after = across()
+            assert abs(after[0] - before[0]) < 4 and after[1] > before[1] + 8, (before, after)
+            # What is made a heading takes a number of those after it.
+            seen.asked(b"\x1b[A" + first, "PARAGRAPH=5/6 AT=0/3 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            pressed("ctrl-1", "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            vm.keep("write-numbers", vm.screenshot())
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=6/6 ")
+            words = ("One", " a", "Inside", "Two")
+            assert lines(words) == ["1 One", "2 a", "2.1 Inside", "3 Two"], lines(words)
+            # One of them without.
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            seen.asked(form, "DIALOG=FORM")
+            seen.asked(down * 6 + b" \r", "KIND=Heading 1, without a number UNDO=")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            assert lines(words) == ["1 One", "1.1 Inside", "2 Two"], lines(words)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 1 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/1.1 Inside\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # The files are counted by the same rules, and one level otherwise.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 NUMBER=1 ", timeout=40)
+                seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1, without a number ")
+                seen.asked(down, "PARAGRAPH=3/6 AT=0/6 KIND=Heading 2 NUMBER=1.1 ")
+                seen.asked(home, "PARAGRAPH=1/6 ")
+                seen.asked(form, "DIALOG=FORM")
+                seen.asked(down + b"\x7f" * 8 + b"Chapter %1." + down + right * 2 + b"\r", "KIND=Heading 1 NUMBER=Chapter I. ")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-numbers.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        assert text.startswith(front + b'write-heading-1: number="%1"\nwrite-heading-2: number="%1.%2"\n') and text.endswith(b"---\n\n# One\n\n{number=no}\n# a\n\n## Inside\n\nb\n\n# Two\n\nc\n"), text
+        # Nothing of the numbers is among the words of the files.
+        for name, own in (("a.docx", "word/document.xml"), ("b.docx", "word/document.xml"), ("a.odt", "content.xml"), ("b.odt", "content.xml")):
+            assert re.search(r">\s*(\d|Chapter)", re.sub(r"<(w:instrText|dc:date|meta:[a-z-]+)[^>]*>[^<]*", "<", part(name, own))) is None, (name, part(name, own))
+        lists = part("b.docx", "word/numbering.xml")
+        assert '<w:numFmt w:val="upperRoman"/><w:pStyle w:val="Heading1"/>' in lists and 'w:lvlText w:val="Chapter %1."' in lists and 'w:lvlText w:val="%1.%2"' in lists, lists
+        outline = part("b.odt", "styles.xml").split("<text:outline-style", 1)[1].split("</text:outline-style>")[0]
+        assert 'style:num-prefix="Chapter " style:num-suffix="." style:num-format="I"' in outline and 'text:level="2" text:display-levels="2" style:num-format="1"' in outline, outline
+    print("PASS: headings of write numbered: by the menu's form, anew when one is made before them, and one without a number; on the pages, in the text and in a PDF; in .docx and .odt files as lists of their own, one level counted otherwise there", flush=True)
+
+
+def write_references_check(args):
+    """000-APP-0377: references of `write`: the menu puts the number of a heading, a figure's number and the page of a heading into the
+    text; they follow when a heading is made before these, and a key goes from one to what it names. `.docx` and `.odt` files have them
+    as fields with their places, where another word of a heading then changes what is said of it; a PDF and a web page have links."""
+    if not raw_tools():
+        print("SKIP: write's check of references needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-references-", dir=ROOT / IMAGE) as temp:
+        front = b'---\nwrite: 2 paper=148x120 margins=20\nwrite-heading-1: number="%1."\n---\n\n'
+        caption = b'Figure [#]{.number of="Figure"}. A bridge\n'
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"# One\n\nSee\n\n{page-break}\n# Two\n\n{.caption}\n" + caption})
+        down, right, menu, first, last = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H", b"\x1b[F"
+        home, refer = b"\x1b[1;5H", menu + right * 2 + down * 15 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def line(words):
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return next((row for row in rows if row.startswith(words)), rows)
+        def put(before, after, says):
+            # Which one it leads to, and what it says of that.
+            seen.asked(b" ", "PARAGRAPH=2/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            seen.asked(before + b"\r", "DIALOG=FORM")
+            seen.asked(after + b"\r", f"LOOK=reference {says} ")
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            seen.asked(home + down + last, "PARAGRAPH=2/4 AT=3/3 ")
+            # The one after the cursor is offered first, and its number.
+            seen.asked(b" ", "PARAGRAPH=2/4 AT=4/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            rows = screen_text(vm)
+            vm.serial(enter=False)
+            assert all(any(name in row for row in rows) for name in ("1. One", "2. Two", "Figure 1. A bridge")), rows
+            seen.asked(b"\r", "DIALOG=FORM")
+            seen.asked(b"\r", "LOOK=reference number ")
+            put(down, b"", "number")
+            put(b"", right * 2, "page")
+            vm.keep("write-references", vm.screenshot())
+            # A heading made before them.
+            seen.asked(home + last + b"\rZero", "PARAGRAPH=2/5 AT=4/4 ")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-1")
+            vm.logged("KIND=Heading 1 NUMBER=2. ", since, timeout=20)
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=2/5 ")
+            assert line("See") == "See 3 Figure 1 [page]", line("See")
+            # From one of them to what it names, and back to the file.
+            seen.asked(down + first + right * 4, "PARAGRAPH=3/5 AT=4/")
+            seen.asked(b"\x1b[23~", "PARAGRAPH=4/5 AT=0/3 KIND=Heading 1, begins a page NUMBER=3. ")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # A web page has no pages, and that is said before.
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.html\r", "DIALOG=LEFT")
+            assert any("the numbers of pages among the words" in line for line in screen_text(vm)), "what a web page has not"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "SAID=", timeout=60)
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 2 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/See 3 Figure 1 2\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # In a file one more is put in, of the words of the heading, which has another word then.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/5 AT=0/3 KIND=Heading 1 NUMBER=1. ", timeout=40)
+                assert line("See") == "See 3 Figure 1 [page]", line("See")
+                seen.asked(home + down * 2 + last, "PARAGRAPH=3/5 ")
+                seen.asked(b" ", "PARAGRAPH=3/5 ")
+                seen.asked(refer, "DIALOG=TARGETS")
+                seen.asked(b"\r", "DIALOG=FORM")
+                seen.asked(right + b"\r", "LOOK=reference words ")
+                seen.asked(down + last, "PARAGRAPH=4/5 ")
+                seen.asked(b"s", "PARAGRAPH=4/5 ")
+                assert line("See") == "See 3 Figure 1 [page] Twos", line("See")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-references.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        said = b" ".join(b'[#]{.reference to="ref-%d" by=%s}' % one for one in ((1, b"number"), (2, b"number"), (1, b"page")))
+        assert text == front + b"# One\n\n# Zero\n\nSee " + said + b"\n\n{#ref-1 page-break}\n# Two\n\n{#ref-2 .caption}\n" + caption, text
+        page = read("a.html").decode()
+        assert '<a href="#ref-1" data-reference="ref-1 number">3</a>' in page and '<a href="#ref-2" data-reference="ref-2 number">Figure 1</a> </p>' in page, page
+        # What a field says, and what it has said last.
+        for name, words in (("a.docx", []), ("b.docx", ["Twos"])):
+            body = part(name, "word/document.xml")
+            fields = re.findall(r'<w:instrText xml:space="preserve"> ((?:PAGE)?REF) (\S+) ([^<]*)</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t[^>]*>([^<]*)</w:t>', re.sub(r"<w:rPr>.*?</w:rPr>", "", body))
+            assert [(kind, way.strip(), shows) for kind, _, way, shows in fields] == [("REF", "\\n \\h", "3"), ("REF", "\\h", "Figure 1"), ("PAGEREF", "\\h", "2")] + [("REF", "\\h", one) for one in words], (name, fields)
+            assert all(f'w:name="{to}"' in body for _, to, _, _ in fields), (name, body)
+        for name, words in (("a.odt", []), ("b.odt", ["Twos"])):
+            body = part(name, "content.xml")
+            fields = re.findall(r'<text:(bookmark|sequence)-ref text:reference-format="([a-z-]+)" text:ref-name="([^"]+)">([^<]*)<', body)
+            assert [(kind, way, shows) for kind, way, _, shows in fields] == [("bookmark", "number-no-superior", "3"), ("sequence", "category-and-value", "Figure 1"), ("bookmark", "page", "2")] + [("bookmark", "text", one) for one in words], (name, fields)
+            assert all(re.search(f'<text:sequence [^>]*text:ref-name="{to}"' if kind == "sequence" else f'<text:bookmark-start text:name="{to}"/>', body) for kind, _, to, _ in fields), (name, body)
+    print("PASS: references of write: a heading's number and page and a figure's number put in by the menu, made others by a heading before them, followed by a key; in a PDF, a web page and .docx and .odt files, where the words of a heading change with it", flush=True)
+
+
+def write_captions_check(args):
+    """258-APP-0372: captions in `write`: the menu puts one below a picture on the pages and one above a table, each with its own
+    count; one more before them makes the later number another one at once. The numbers are in the `.docx`, `.odt` and web
+    files, not in the text; a `.docx` file with a number that is no longer right is counted anew."""
+    if not raw_tools():
+        print("SKIP: write's check of captions needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-captions-", dir=ROOT / IMAGE) as temp:
+        text = b"![red](red.png)\n\nBetween.\n\n![red](red.png)\n\n| a | b |\n| --- | --- |\n| c | d |\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text, "data/red.png": red})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        home, end = b"\x1b[1;5H", b"\x1b[1;5F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def caption(says, wanted):
+            seen.asked(menu + right * 2 + down * 14 + b"\r", "DIALOG=FORM")
+            seen.asked(b"\t" + says + b"\r", wanted)
+        def lines(words):
+            # The captions as the text view has them; the cursor is elsewhere.
+            rows = [row.strip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if any(row.endswith(end) for end in words)]
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        said = ("One", "Two", "Cells", "New")
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(home + down * 2, "PARAGRAPH=3/")
+            caption(b"Two", "KIND=Caption")
+            vm.keep("write-captions", vm.screenshot())
+            seen.asked(end, "PARAGRAPH=8/8 ")
+            caption(b"Cells", "KIND=Caption")
+            seen.asked(home, "PARAGRAPH=1/9 ")
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=1/9 ")
+            assert lines(said) == ["Figure 1. Two", "Table 1. Cells"], lines(said)
+            caption(b"One", "PARAGRAPH=2/10 ")
+            seen.asked(home, "PARAGRAPH=1/10 ")
+            assert lines(said) == ["Figure 1. One", "Figure 2. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.docx", "a.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "SAID=", timeout=60)
+            quits()
+            # In a file of Word's one more before them makes both others.
+            seen.asked(b"write data/a.docx\n", "PARAGRAPH=1/10 ", timeout=40)
+            caption(b"New", "PARAGRAPH=2/11 ")
+            seen.asked(home, "PARAGRAPH=1/11 ")
+            assert lines(said) == ["Figure 1. New", "Figure 2. One", "Figure 3. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"b.docx\r", "FILE=data/b.docx SAID=Saved ", timeout=60)
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-captions.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        captions = [f"{{.caption}}\n{word} [#]{{.number of=\"{word}\"}}. {says}".encode() for word, says in (("Figure", "One"), ("Figure", "Two"), ("Table", "Cells"))]
+        assert read("a.md") == b"---\nwrite: 2\n---\n\n" + b"\n\n".join([b"![red](red.png)", captions[0], b"Between.", b"![red](red.png)", captions[1], captions[2], b"| a | b |\n| --- | --- |\n| c | d |\n"]), read("a.md")
+        assert re.findall(r'<p class="caption">(\w+) <span data-number="(\w+)">(\d+)</span>\. (\w+)</p>', read("a.html").decode()) == [("Figure", "Figure", "1", "One"), ("Figure", "Figure", "2", "Two"), ("Table", "Table", "1", "Cells")]
+        assert re.findall(r'<text:sequence [^>]*text:name="(\w+)"[^>]*>(\d+)<', part("a.odt", "content.xml")) == [("Figure", "1"), ("Figure", "2"), ("Table", "1")]
+        for name, wanted in (("a.docx", ["Figure 1", "Figure 2", "Table 1"]), ("b.docx", ["Figure 1", "Figure 2", "Figure 3", "Table 1"])):
+            body = part(name, "word/document.xml")
+            assert [" ".join(found) for found in re.findall(r'> SEQ (\w+) \\\* ARABIC <.*?"separate"/></w:r><w:r>(?:<w:rPr>.*?</w:rPr>)?<w:t>(\d+)</w:t>', body)] == wanted, (name, body)
+    print("PASS: captions in write: put below a picture and above a table from the menu, counted by their words, and counted anew when one more came before them; the numbers in .docx, .odt and web files and none in the text; a .docx file opened with them and one more put in", flush=True)
+
+
+def write_odt_ends_check(args):
+    """258-APP-0364: heads and feet of the pages of an OpenDocument text in `write`: a first page of a kind of its own, a foot with the
+    page's number at the right are read, and the text begins below their room; a word is typed into the head, and the saved
+    file has it in styles.xml while all else there is as it was. A new text saved as such a file has its head where it was, and
+    no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in OpenDocument texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.odt")
+    line = lambda words: f'<text:p text:style-name="Mend">{words}</text:p>'
+    layout = '<style:page-layout style:name="Mthree"><style:page-layout-properties fo:page-width="148mm" fo:page-height="90mm" style:num-format="1" fo:margin="10mm" fo:margin-left="20mm" fo:margin-right="20mm"/><style:header-style><style:header-footer-properties fo:min-height="10mm" fo:margin-bottom="2mm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="10mm" fo:margin-top="2mm"/></style:footer-style></style:page-layout>'
+    style = '<style:style style:name="Mend" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="108mm" style:type="right"/></style:tab-stops></style:paragraph-properties></style:style>'
+    masters = f'<style:master-page style:name="Front" style:page-layout-name="Mthree" style:next-style-name="Standard"><style:header>{line("Of the first")}</style:header></style:master-page><style:master-page style:name="Standard" style:page-layout-name="Mthree"><style:header>{line("Of all pages")}</style:header><style:footer>{line("Foot<text:tab/><text:page-number text:select-page=" + chr(34) + "current" + chr(34) + ">9</text:page-number>")}</style:footer></style:master-page>'
+    own = '<style:style style:name="Mfront" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Front"/><style:style style:name="Mpage" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="page"/></style:style>'
+    body = '<text:p text:style-name="Mfront">One</text:p><text:p text:style-name="Mpage">Two</text:p><text:p text:style-name="Mpage">Three</text:p>'
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name).decode() if name in ("content.xml", "styles.xml") else theirs.read(name)
+            if name == "content.xml": data = re.sub(r"(<office:text[^>]*>).*(</office:text>)", lambda at: at[1] + body + at[2], data, flags=re.S).replace("</office:automatic-styles>", own + "</office:automatic-styles>")
+            if name == "styles.xml": data = re.sub(r"(<office:master-styles>).*(</office:master-styles>)", lambda at: at[1] + masters + at[2], data, flags=re.S).replace("</office:automatic-styles>", layout + style + "</office:automatic-styles>")
+            out.writestr(theirs.getinfo(name), data)
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20 ends=10\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 16), ink(1, 10, 16)
+            feet = ink(0, 71, 80), ink(1, 71, 80)
+            vm.keep("write-odt-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room; the text below the room of the heads.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            assert ink(1, 16.5, 19.5) is None and ink(1, 20, 26), "where the text begins"
+            # A word in the head of the first page.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, stops 108 right, in the head of the first page")
+            seen.asked(b"\x1bOS", "FILE=data/their.odt SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 16), ink(1, 10, 16)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as such a file none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number, head = ink(0, 72, 82), ink(0, 10, 16)
+            assert number and 70 < number[0] and number[1] < 78 and head, (number, head)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.odt\r", "FILE=data/new.odt SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 16) == head, "the pages of such a file have what is in it"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.odt")
+        assert after.read("content.xml") == before.read("content.xml"), "the text was not changed"
+        styles = after.read("styles.xml")
+        assert b"New: Of the first" in styles and styles.replace(b"New: ", b"") == before.read("styles.xml"), styles[-1500:]
+        ours = saved("new.odt").read("styles.xml").decode()
+        assert ours.count("Ours</text:p></style:header>") == 1 and 'text:select-page="current"' in ours[ours.index("<style:footer>"):], ours[-1500:]
+        assert 'fo:margin-top="10mm"' in ours and ours.count('fo:min-height="10mm"') == 2, ours[-3000:]
+    print("PASS: write shows, changes and makes the heads and feet of OpenDocument texts", flush=True)
+
+
+def write_contents_files_check(args):
+    """258-APP-0367: the list of contents of a Markdown text goes into a `.docx` and an `.odt` file with its lines: the pages of the headings
+    and what leads to them. `write` opens the list from there, and once a heading has more words and another page, so have the lines."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents in files needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-files-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n{.contents levels=2}\nWhat is in it\n\n# One\n\na\n\n{page-break}\n# Two\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        seen = Painted(vm)
+        up, end, last = b"\x1b[A", b"\x1b[F", b"\x1b[1;5F"
+        def listed():
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("hat is in it"))
+            aside = len(rows[at]) - len("What is in it")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            for kind in ("docx", "odt"):
+                # Saved as it is, opened again, then a page and three words more before the last heading, and saved once more.
+                for name in (f"a.{kind}", f"b.{kind}"):
+                    seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                    seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "[WRITE] SAVED ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
+                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                seen.asked(up + end, "PARAGRAPH=6/8 ")
+                seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
+                seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three and more"], listed()
+                seen.asked(b"\x1bOS", "SAID=Saved ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + b"a.md\r", "PARAGRAPHS OF data/a.md", timeout=60)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents-files.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("a.md") == text
+        for kind in ("docx", "odt"):
+            for name, wanted in ("a", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three", "3")]), ("b", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three and more", "4")]):
+                body = zipfile.ZipFile(io.BytesIO(read(f"{name}.{kind}"))).read("word/document.xml" if kind == "docx" else "content.xml").decode()
+                if kind == "docx":
+                    lines = [(places[0], re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", line)) for line in body.split("<w:p>") if (places := re.findall(r'<w:hyperlink w:anchor="([^"]*)"', line))]
+                    there = lambda place: body.partition(f'w:name="{place}"')[2].partition("</w:p>")[0]
+                else:
+                    lines = [(place, re.findall(r">([^<>]+)<", line)) for line in body.partition("<text:index-body>")[2].partition("</text:index-body>")[0].split("<text:p ") for place in re.findall(r'xlink:href="#([^"]*)"', line)[:1]]
+                    there = lambda place: body.partition(f'text:name="{place}"')[2].partition("</text:h>")[0]
+                assert [tuple(words) for _, words in lines] == wanted, (kind, name, lines)
+                assert all(re.sub("<[^>]*>", "", there(place).partition(">")[2]).endswith(words[0]) for place, words in lines), (kind, name, lines)
+    print("PASS: lists of contents in write's .docx and .odt files: each heading with its page and a link to it, opened again as a list, and made anew with the headings", flush=True)
+
+
+def write_docx_ends_check(args):
+    """258-APP-0363: heads and feet of the pages of a Word text in `write`: a first page with its own, a foot with the page's
+    number at the right are read; a word is typed into the head, and the saved file has it in
+    that part while every other part is as it was, but for the text that was changed. A new text saved as a Word file gets parts
+    of its own, and no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in Word texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.docx")
+    space = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    line = lambda words: f"<w:p><w:r><w:t>{words}</w:t></w:r></w:p>"
+    field = lambda name: f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{name}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    tab = '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>'
+    ends = {"header11": ("hdr", line("Of all pages")), "header12": ("hdr", line("Of the first")), "footer11": ("ftr", f'<w:p><w:r><w:t>Foot</w:t></w:r>{tab}{field("PAGE")}</w:p>'), "footer12": ("ftr", "<w:p/>")}
+    names = "".join(f'<w:{kind}Reference w:type="{on}" r:id="{part}"/>' for kind, on, part in (("header", "default", "header11"), ("header", "first", "header12"), ("footer", "default", "footer11"), ("footer", "first", "footer12")))
+    # Three pages of 148 by 90 mm.
+    body = line("One") + "".join(f'<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>' for words in ("Two", 'Three</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:t>'))
+    body += f'<w:sectPr>{names}<w:pgSz w:w="8391" w:h="5103"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/><w:titlePg/></w:sectPr>'
+    kind = lambda part: "header" if part.startswith("header") else "footer"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name)
+            if name == "word/document.xml": data = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {space}><w:body>{body}</w:body></w:document>'.encode()
+            if name == "word/_rels/document.xml.rels": data = data.replace(b"</Relationships>", "".join(f'<Relationship Id="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind(part)}" Target="{part}.xml"/>' for part in ends).encode() + b"</Relationships>")
+            if name == "word/settings.xml": data = data.replace(b"<w:trackRevisions/>", b"")
+            if name == "[Content_Types].xml": data = data.replace(b"</Types>", "".join(f'<Override PartName="/word/{part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind(part)}+xml"/>' for part in ends).encode() + b"</Types>")
+            out.writestr(name, data)
+        for part, (root, words) in ends.items(): out.writestr(f"word/{part}.xml", f"<w:{root} {space}>{words}</w:{root}>")
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.docx": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 18), ink(1, 10, 18)
+            feet = ink(0, 72, 80), ink(1, 72, 80)
+            vm.keep("write-docx-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            # A word in the head of the first page, and one in the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, in the head of the first page")
+            seen.asked(b"\x1b[1;5F", "in note 1 UNDO=1/0")
+            seen.asked(b"\x1b[A", "KIND=Text, begins a page ")
+            seen.asked(b"!", "UNDO=2/0")
+            seen.asked(b"\x1bOS", "FILE=data/their.docx SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 18), ink(1, 10, 18)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as a Word text none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number = ink(0, 72, 82)
+            assert number and 70 < number[0] and number[1] < 78, number
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.docx\r", "FILE=data/new.docx SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 18), "the pages of a Word text have what is in the file"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.docx")
+        assert sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        others = [name for name in before.namelist() if after.read(name) != before.read(name) and not name.startswith("docProps/")]
+        assert others == ["word/document.xml", "word/header12.xml"], others
+        assert "New: Of the first" in re.sub("<[^>]*>", "", after.read("word/header12.xml").decode())
+        text = after.read("word/document.xml").decode()
+        assert text[text.index("<w:sectPr>"):] == body[body.index("<w:sectPr>"):] + "</w:body></w:document>", text
+        ours = saved("new.docx")
+        parts = {name: re.sub("<[^>]*>", "", ours.read(name).decode()) for name in ours.namelist() if re.match("word/(header|footer)", name)}
+        assert "Ours" in parts["word/header1.xml"] and " PAGE " in parts["word/footer1.xml"] and len(parts) == 2, parts
+        assert ours.read("word/document.xml").decode().count("Reference ") == 2
+    print("PASS: heads and feet of a Word text in write: a first page with its own, a foot with its number at the right, a word typed into a head changes that part alone; a new text saved as a Word file has parts for them, and no number that is not in the file is shown", flush=True)
+
+
+def write_pdf_check(args):
+    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
+    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
+    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    long = write_book(100)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-pdf-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
+        save, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def told(data, line, timeout=40):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(line, since, timeout=timeout)
+        try:
+            keys(b"write data/ours.md\n", "[WRITE] READY ")
+            keys(b"X", "UNDO=1/0")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "UNDO=1/0 CHANGED FILE=data/ours.md SAID=A copy in ours.pdf: 2 pages, ")
+            # A file that is there is written over only when that is said; then the document's own changes go away with it.
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "DIALOG=OVERWRITE")
+            keys(b"\x1b", "UNDO=1/0 CHANGED FILE=data/ours.md")
+            keys(b"\x15", "UNDO=0/1 FILE=data/ours.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"less.md\r", "FILE=data/less.md")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"less.pdf\r", "DIALOG=LEFT")
+            keys(b"\x1b", "FILE=data/less.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"long.md\r", "FILE=data/long.md", timeout=60)
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            began = time.monotonic()
+            said = keys(b"long.pdf\r", "SAID=A copy in long.pdf: ", timeout=180)
+            took = time.monotonic() - began
+            pages = int(re.search(r"long\.pdf: (\d+) pages", said).group(1))
+            left(b"\x1b[21~")
+            shown = vm.command("ls data").upper()
+            assert "OURS.PDF" in shown and "LESS.PDF" not in shown, shown
+            # In the reader: how many pages and headings, words of the second page, the link back, and the last page of the long one.
+            told(b"read data/ours.pdf\n", " BYTES, PDF, 2 PAGES, 2 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            vm.keep("write-pdf", vm.screenshot())
+            told("/первая часть\r".encode(), "[READ] NOT FOUND")
+            told("/\x19вторая часть\r".encode(), "[READ] FOUND ON PAGE 2:")
+            told("/\x19foot of the page\r".encode(), "[READ] FOUND ON PAGE 1:")
+            left(b"q", "READ")
+            vm.serial(enter=False)
+            told(b"read data/long.pdf\n", f" BYTES, PDF, {pages} PAGES, 100 IN THE CONTENTS, 0 MARKS")
+            told(f"g{pages}\r".encode(), f"[READ] AT PAGE {pages}:0, ")
+            told(b"/very last words\r", f"[READ] FOUND ON PAGE {pages}:")
+            left(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-pdf.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        for name, count in (("ours", 2), ("long", pages)):
+            data = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}.pdf"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+            assert data.startswith(b"%PDF-1.7\n") and data.endswith(b"%%EOF\n"), data[:20]
+            # Each object is where the list says, and what is packed can be unpacked.
+            at = int(data[data.rindex(b"startxref"):].split()[1])
+            def stream(at):
+                head, body = data[at:].split(b"stream\n", 1)
+                size = int(re.search(rb"/Length (\d+)", head).group(1))
+                return head, body[:size]
+            head, places = stream(at)
+            assert b"/Type/XRef" in head and b"/W[1 4 2]" in head, head
+            places = zlib.decompress(places)
+            rows = [struct.unpack(">BIH", places[n:n + 7]) for n in range(0, len(places), 7)]
+            assert int(re.search(rb"/Size (\d+)", head).group(1)) == len(rows)
+            text = b""
+            for number, (kind, where, _) in enumerate(rows):
+                if kind == 1:
+                    assert data[where:].startswith(b"%d 0 obj" % number), (number, where)
+                    own, body = stream(where)
+                    if b"/DCTDecode" in own: assert body == photo
+                    elif b"/FlateDecode" in own: zlib.decompress(body)
+                    if b"/Type/ObjStm" in own: text += zlib.decompress(body)
+            assert text.count(b"/Type/Page/") == count and b"/Type/Pages/Count %d/" % count in text, (count, text.count(b"/Type/Page/"))
+            if name == "ours": assert data.count(b"/DCTDecode") == 1 and data.count(b"/SMask") <= 1 and b"/URI(https://example.org/x)" in text and b"/Lang(en)" in text, text[:3000]
+        own = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert own == WRITE_LETTER
+    print(f"PASS: write's PDF files (258-APP-0343): a letter with pictures, a table, a note and links on two pages, opened in read with its headings and words; what a file will not have told first, one that is there asked about; {len(long) >> 10} KiB of text on {pages} pages made in {took:.1f} s, each of its objects where its list says", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -13161,6 +15413,7 @@ def edit_suite(args):
             calc_xlsx_check(vm)
             calc_script_check(vm)
             calc_charts_check(vm)
+            write_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -14461,6 +16714,519 @@ class Painted:
         for down in (True, False):
             self.vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(.2)
+
+
+def write_desk_check(args):
+    """258-APP-0344: a document in `write` as its pages: in a window of `wm`, which begins with them, and on the screen, where
+    Ctrl+P shows them. They are typed in; a press puts the cursor into the text or takes a picture, whose handle makes it
+    larger; they are drawn larger and smaller; a menu over them leaves them as they were; those of a long document are counted
+    while nothing else is done, and its end is there at once. A page with one of each thing is the picture kept of it, dot by
+    dot (258-APP-0374)."""
+    if not raw_tools():
+        print("SKIP: write's check of its pages needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    everything, expected = ((ROOT / "tests/data/write" / name).read_bytes() for name in ("page.md", "page.png"))
+    expected = _decode_and_verify_png_rgba(expected, 1272, 736)[0]
+    del expected[3::4]
+    # write is lent the directory of its document alone, so the picture lies beside it here.
+    everything = everything.replace(b"../images/rgba.png", b"rgba.png")
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    colours = lambda rows: {row[at:at + 3] for row in rows for at in range(0, len(row), 3)}
+    with tempfile.TemporaryDirectory(prefix="smoke-write-desk-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30), "data/write/page.md": everything, "data/write/rgba.png": picture})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def press(keys, line=None, timeout=30):
+            since = len(vm.log)
+            for key in keys:
+                vm.hmp(f"sendkey {key}")
+                time.sleep(.12)
+            vm.serial(enter=False)
+            if line:
+                vm.logged(line, since, timeout=timeout)
+            time.sleep(.5)
+            vm.collect()
+        def drag(a, b):
+            vm.tablet_at(*a)
+            time.sleep(.2)
+            for down, to in ((True, b), (False, b)):
+                vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+                time.sleep(.2)
+                vm.tablet_at(*to)
+                time.sleep(.2)
+        try:
+            # In a window the pages are there from the beginning, as wide as the quarter of the screen that wm gives it.
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            press(["alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "write data/ours.md"), "ret"], "[WM] PIXELS ")
+            window = re.search(r'\[WM\] WINDOW (\d+) PID \d+ PIXELS 800X592 "write" AT (\d+),(\d+) 80X24', vm.log)
+            assert window and f"[WM] PIXELS {window[1]} 624X352" in vm.log, vm.log[-2000:]
+            number, left, top = window[1], (int(window[2]) + 1) * 8, (int(window[3]) + 1) * 16
+            time.sleep(2)
+            page = lambda: seen.rows(left, top + 32, 616, 288)
+            first = page()
+            vm.keep("write-desk-window", vm.screenshot())
+            assert first[4][:3] == ground and first[280] == sheet * 616, "a sheet as wide as its window"
+            assert len(colours(row[15 * 3:52 * 3] for row in first[167:188])) > 300, "the picture"
+            press(["x"])
+            typed = page()
+            assert first[89:110] != typed[89:110] and first[120:] == typed[120:], "a letter typed into the heading"
+            # Its frame made larger: more of the desk, and the key bar at the foot.
+            press(["alt-ret"], f"[WM] PIXELS {number} ")
+            time.sleep(1)
+            wider = seen.rows(8, 48, 1256, 704)
+            assert wider[400][:3] == ground and wider[400][-60:-57] == ground and wider[400][628 * 3:][:3] == sheet, "the window at its new size"
+            vm.keep("write-desk-wide", vm.screenshot())
+            # Closed, it asks about what was typed, and is left.
+            press(["alt-w"], f"[WM] CLOSE {number}")
+            assert any("not saved" in row or "Save" in row for row in screen_text(vm)), screen_text(vm)
+            press(["right", "ret"], f"GONE {number}")
+            press(["alt-q"], "SHELL RESUMED.")
+            vm.output = ""
+
+            # On the screen the text is first.
+            seen.asked(b"write data/ours.md\n", "[WRITE] READY ")
+            said = seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            page = lambda: seen.rows(0, 32, 1272, 736)
+            first = page()
+            assert first[400][:237 * 3] == ground * 237 and first[400][240 * 3:1032 * 3] == sheet * 792 and first[400][1035 * 3:] == ground * 237, "a sheet on the desk"
+            assert len(colours(row[334 * 3:374 * 3] for row in first[175:199])) > 300, "the picture"
+            vm.keep("write-desk", vm.screenshot())
+            # A menu is over the pages, and they are whole when it is closed.
+            seen.asked(b"\x1b[20~", "MENU=")
+            assert page() != first
+            seen.asked(b"\x1b", "[WRITE] ")
+            assert page() == first, "the pages under the menu"
+            # The mouse: into the heading, on its second press the word; the arrow is where it was put.
+            since = len(vm.log)
+            seen.click(395, 32 + 105)
+            vm.logged("BUTTONS=1", since)
+            vm.logged(" AT=", since)
+            seen.click(395, 32 + 105)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            taken = page()
+            assert b"\xb4\xd5\xfe" in colours(taken[90:120]) and taken[105][395 * 3:][:3] == b"\0\0\0", "what is selected, and the arrow"
+            # The picture is taken by a press, and its lower right handle makes it four times as wide.
+            since = len(vm.log)
+            seen.click(354, 32 + 187)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            since = len(vm.log)
+            drag((374, 32 + 199), (374 + 121, 32 + 230))
+            vm.logged(" UNDO=1/0 CHANGED ", since)
+            time.sleep(.5)
+            larger = page()
+            assert len(colours(row[334 * 3:490 * 3] for row in larger[165:255])) > 2000, len(colours(row[334 * 3:490 * 3] for row in larger[165:255]))
+            vm.keep("write-desk-picture", vm.screenshot())
+            seen.asked(b"\x1bOS", " BYTES TO data/ours.md")
+            press(["ctrl-equal"], "ZOOM=110 ")
+            press(["ctrl-minus", "ctrl-minus"], "ZOOM=90 ")
+            # A long one: its pages are counted meanwhile, and its end is seen at once.
+            seen.asked(b"\x1bOR", "DIALOG=OPEN")
+            since = len(vm.log)
+            seen.asked(b"long.md\r", "FILE=data/long.md")
+            began = time.monotonic()
+            seen.asked(b"\x1b[1;5F", " PAGE=")
+            at_end = time.monotonic() - began
+            for _ in range(600):
+                count = re.search(r"PAGE=(\d+)/(\d+) FILE=data/long\.md", vm.log[since:])
+                if count:
+                    break
+                time.sleep(.1)
+                vm.collect()
+            assert count and count[1] == count[2] and int(count[1]) > 30, vm.log[since:][-3000:]
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # The next time they are seen at once.
+            seen.asked(b"write data/ours.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # A page with one of each thing there is, as tests/write_desk_host.rs drew it: every dot. The arrow is above it.
+            vm.tablet_at(4, 2)
+            seen.asked(b"write data/write/page.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            time.sleep(.5)
+            vm.keep("write-desk-page", vm.screenshot())
+            others = [(at % 1272, at // 1272) for at, dot in enumerate(zip(*[iter(b"".join(page()))] * 3)) if bytes(dot) != expected[at * 3:at * 3 + 3]]
+            assert not others, f"{len(others)} dots are not as in tests/data/write/page.png: x {min(others)[0]} to {max(others)[0]}, y {min(y for _, y in others)} to {max(y for _, y in others)}"
+            vm.send_bytes(b"\x1b[21~")
+            vm.expect("EXITED. SHELL RESUMED.")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-desk.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        text = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
+        assert width and 25 <= int(width[1]) <= 28, text
+    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted; a page with one of each thing as its picture, dot by dot; the end of the long one seen in {at_end:.1f} s", flush=True)
+
+
+def write_spelling_check(args):
+    """258-APP-0345: words that no dictionary has in a document of `write`: marked in the text and under the letters of its
+    pages, gone through one after another by keys and the mouse, a word of the user's own known at the next start, and the
+    marks switched off."""
+    if not raw_tools():
+        print("SKIP: write's check of its spelling needs mkfs.fat and mtools", flush=True)
+        return
+    ground, red = b"\xff\xc4\xbe", b"\xe0\x20\x20"
+    # The last one is of another language.
+    text = ("# Моя ашибка\n\nA line wiht **teh** word qwrtz, `codee` and qwrtz.\n\nMost of a document tells what language it is in, so there are more words here than there are in the line of another one, and all of them are known.\n\n- [ ] an itme\n\n"
+            "Alle Menschen sind frei und gleich an Würde und Rechten geboren.\n")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-spelling-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/sp.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        right, down, home = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H"
+        def marked(colour, top=16, rows=752):
+            # How many cells of the text, or dots of a page, are of this colour.
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, top, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            vm.keep("write-spelling", vm.screenshot())
+            # Cells of 8 by 16 dots without those of their letters: ашибка, wiht, teh, qwrtz twice, itme.
+            cells = sum(len(word) for word in ("ашибка", "wiht", "teh", "qwrtz", "qwrtz", "itme"))
+            assert cells * 128 * .6 < marked(ground) < cells * 128, (cells, marked(ground))
+            said = seen.asked(b"\x1b[1;2P", " DIALOG=SPELLING WORD=ашибка PLACE=1/")
+            vm.keep("write-spelling-asked", vm.screenshot())
+            seen.asked(b"\r", " WORD=wiht PLACE=1/")
+            # Another word is typed over the one offered.
+            seen.asked(b"\x7f" * 8 + b"with\r", " WORD=teh PLACE=1/")
+            seen.asked(b"\r", " WORD=qwrtz PLACE=")
+            # One of the user's own; the mouse says so.
+            screen = screen_text(vm)
+            row, column = next((at, line.index(canon("F2: my word"))) for at, line in enumerate(screen) if canon("F2: my word") in line)
+            vm.serial(enter=False)
+            since = len(vm.log)
+            seen.click(column * 8 + 20, row * 16 + 8)
+            vm.logged(" WORD=itme PLACE=1/", since)
+            vm.logged("[WRITE] SETTINGS WRITTEN", since)
+            seen.asked(b"\r", "SAID=All words are gone through, 4 changed")
+            assert marked(ground) == 0
+            # Typed at the beginning: marked once it is left, on the pages with a line under it.
+            seen.asked(home + b"Oen", " AT=3/")
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(red) == 0
+            seen.asked(b" ", " AT=4/")
+            dots = marked(red)
+            vm.keep("write-spelling-page", vm.screenshot())
+            assert 20 < dots < 200, dots
+            # Switched off, and on again.
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == 0
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == dots
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[1;2P", "SAID=All words are gone through")
+            seen.asked(b"\x1bOS", " BYTES TO data/sp.md")
+            left()
+            # The user's own word is known the next time.
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[18~", "SAID=All words are gone through")
+            left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-spelling.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        assert read("data/sp.md") == text.replace("Моя ашибка", "Oen Моя ошибка").replace("wiht **teh**", "with **the**").replace("itme", "item"), read("data/sp.md")
+        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
+    print("PASS: write's spelling (258-APP-0345): words that no dictionary has marked in the text and on the pages, a German sentence not; changed one after another with their looks kept, one made the user's own by the mouse and known at the next start; the marks switched off and on")
+
+
+def write_comments_check(args):
+    """258-APP-0346: comments in `write`: made on a word from the menu and by a key, answered, seen on cards beside the text and
+    its pages with their words marked, gone to by a press on a card, settled, and in Markdown, .docx and .odt files."""
+    if not raw_tools():
+        print("SKIP: write's check of its comments needs mkfs.fat and mtools", flush=True)
+        return
+    said, saying, sheet = b"\xfb\xe7\xa8", b"\xff\xd2\x5a", b"\xff\xf0\xb8"
+    text = "# A plan\n\nThe bed by the wall gets tomatoes this year.\n\n- beans in April\n- no slugs\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-comments-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def marked(colour, rows=752):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def card(words):
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            row, column = next((at, line.index(canon(words))) for at, line in enumerate(screen) if canon(words) in line)
+            assert column > 120, (words, row, column)
+            return column * 8 + 20, row * 16 + 8
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            assert marked(said) == marked(saying) == 0
+            to("tomatoes")
+            seen.asked(review + b"\r", "DIALOG=FORM")
+            seen.asked("Which kind? Не красные.".encode() + b"\tAnn\r", " COMMENTS=1 COMMENT=1 REMARKS=1 ")
+            # Cells of 8 by 16 dots without those of their letters, a line to the card, and the card.
+            assert 8 * 128 * .6 < marked(saying) < 8 * 128 and marked(said) == 0, marked(saying)
+            card("Which kind?")
+            key("alt-a", "DIALOG=FORM")
+            seen.asked(b"Yellow ones.\t\x7f\x7f\x7fBob\r", " COMMENTS=1 COMMENT=1 REMARKS=2 ")
+            to("April")
+            key("alt-k", "DIALOG=FORM")
+            seen.asked(b"Or March?\r", " COMMENTS=2 COMMENT=2 REMARKS=1 ")
+            assert marked(said) > 8 * 128 * .6 and marked(saying) > 5 * 128 * .6
+            vm.keep("write-comments", vm.screenshot())
+            # A press on a card goes to its words, and one more shows all that is said.
+            since, place = len(vm.log), card("Which kind?")
+            seen.click(*place)
+            vm.logged(" COMMENT=1 REMARKS=2 ", since)
+            place = card("Which kind?")
+            since = len(vm.log)
+            seen.click(*place)
+            vm.logged("DIALOG=COMMENT", since)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("Comment 1 of 2", "On: tomatoes", "Yellow ones.", "[ Take out ]"): assert any(canon(words) in line for line in screen), (words, screen)
+            vm.keep("write-comments-thread", vm.screenshot())
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=2/")
+            # The other one is settled: its words are no longer marked away from it.
+            key("alt-j", " COMMENT=2 REMARKS=1 ")
+            key("alt-d", " SETTLED ")
+            key("alt-j", " COMMENT=1 REMARKS=2 ")
+            assert marked(said) == 0
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            vm.keep("write-comments-page", vm.screenshot())
+            seen.asked(home, "PARAGRAPH=1/")
+            assert 300 < marked(sheet) < 3000, marked(sheet)
+            card("Which kind?")
+            seen.asked(b"\x1b[15;2~", "DIALOG=COMMENTS")
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=1/")
+            seen.asked(b"\x1bOS", " BYTES TO data/plan.md")
+            for name in ("plan.docx", "plan.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            left()
+            # They come back from each file.
+            for name in ("plan.md", "plan.docx", "plan.odt"):
+                seen.asked(f"write data/{name}\n".encode(), "[WRITE] READY ")
+                key("alt-j", " COMMENTS=2 COMMENT=1 REMARKS=2 ")
+                key("alt-j", " COMMENTS=2 COMMENT=2 REMARKS=1 SETTLED ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-comments.log").write_text(vm.log)
+        assert "Which kind" not in vm.log and "Yellow" not in vm.log, "what is said is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        plan = read("data/plan.md").decode()
+        when = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d"
+        assert re.search(rf'gets \[Which kind\? Не красные\.\]\{{\.comment-start id="?\d+"? author="?Ann"? date="?{when}', plan), plan
+        assert "tomatoes" in plan and "Yellow ones." in plan and "Or March?" in plan, plan
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.docx"))) as word:
+            comments, more = word.read("word/comments.xml").decode(), word.read("word/commentsExtended.xml").decode()
+        assert re.findall(r'w:author="(\w+)"', comments) == ["Ann", "Bob", "Bob"] and "Не красные." in comments and more.count('w15:done="1"') == 1 and more.count("w15:paraIdParent=") == 1, (comments, more)
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert re.findall(r"<dc:creator>(\w+)</dc:creator>", content) == ["Ann", "Bob", "Bob"] and content.count("<office:annotation-end ") >= 2, content
+    print("PASS: write's comments (258-APP-0346): one made from the menu and one by a key, an answer, the cards beside the text and its pages, words marked and those of a settled one not, a press on a card, all that is said, and the same comments read again from Markdown, .docx and .odt files", flush=True)
+
+
+def write_changes_check(args):
+    """258-APP-0347: changes that were recorded in a Word text, in `write`: seen in the text and on the pages in colours of their
+    own, gone through and accepted or taken back one after another, by keys and from the menu, brought back by an undo, and kept
+    with their hands in Markdown, .docx and .odt files; a PDF file has the text as if all of it was accepted."""
+    if not raw_tools():
+        print("SKIP: write's check of changes needs mkfs.fat and mtools", flush=True)
+        return
+    def hand(kind, who, nth): return f'<w:{kind} w:id="{nth}" w:author="{who}" w:date="2026-12-24T10:00:00Z"/>'
+    def run(text, kind="", who="", nth=0):
+        words = f'<w:r><w:{"delText" if kind == "del" else "t"} xml:space="preserve">{text}</w:{"delText" if kind == "del" else "t"}></w:r>'
+        return hand(kind, who, nth)[:-2] + f">{words}</w:{kind}>" if kind else words
+    body = (f'<w:p>{run("The beds get ")}{run("early ", "ins", "Ann", 901)}{run("tomatoes")}{run(" and slugs", "del", "Bob", 902)}{run(" this year.")}</w:p>'
+            f'<w:p><w:pPr><w:rPr>{hand("del", "Bob", 903)}</w:rPr></w:pPr>{run("One of two")}</w:p><w:p>{run(" paragraphs.")}</w:p>'
+            f'<w:p>{run("Beans ")}{run("in March", "del", "Ann", 904)}{run("in April", "ins", "Ann", 905)}{run(".")}</w:p>')
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    came, gone, brown, blue = b"\xd3\xeb\xc8", b"\xeb\xc8\xc1", b"\xa8\x55\x00", b"\x1d\x5f\xad"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-changes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.docx": packed.getvalue()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def marked(colour):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, 752) for at in range(0, 1272 * 3, 3))
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            # The cursor is a line in its cell.
+            for one in words: assert re.search("".join(f"[{re.escape(sign)}?▁]" for sign in canon(one)), screen), (one, screen)
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.docx\n", "SAID=5 changes were recorded in it")
+            has("The beds get early tomatoes and slugs this year.", "One of two¶", "Beans in Marchin April.")
+            # Cells of 8 by 16 dots without those of their letters: 6 and 8 of them, and 10, 1 and 8.
+            assert 14 * 128 * .6 < marked(came) < 14 * 128 and 19 * 128 * .6 < marked(gone) < 19 * 128, (marked(came), marked(gone))
+            vm.keep("write-changes", vm.screenshot())
+            key("alt-g", " CHANGES=5 CHANGE=1 IN ")
+            has("Ann put this in, 24 Dec 2026")
+            key("alt-y", " CHANGES=4 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.", "Accepted. Bob took this out")
+            key("alt-z", " CHANGES=3 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.")
+            # The end of a paragraph, from the menu: one paragraph is left of two.
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=2 ")
+            has("One of two paragraphs.")
+            seen.asked(b"\x15", " CHANGES=3 ")
+            has("One of two¶")
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(brown) > 60 and marked(blue) > 5, (marked(brown), marked(blue))
+            vm.keep("write-changes-page", vm.screenshot())
+            for name in ("plan.md", "plan.odt", "plan.pdf", "again.docx", "done.docx"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            # All of them at once.
+            key("alt-g", " CHANGE=")
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=3 changes are accepted")
+            for _ in range(20):
+                if marked(brown) == marked(blue) == 0: break
+                time.sleep(.3)
+            else: raise AssertionError((marked(brown), marked(blue)))
+            seen.asked(b"\x1bOS", " BYTES TO data/done.docx")
+            left()
+            for name in ("plan.md", "plan.odt", "again.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "SAID=3 changes were recorded in it")
+                key("alt-g", " CHANGES=3 CHANGE=1 OUT ")
+                has("Bob took this out, 24 Dec 2026")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-changes.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "what was taken out is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def body_of(name):
+            with zipfile.ZipFile(io.BytesIO(read(name))) as word: return word.read("word/document.xml").decode()
+        plan = body_of("data/done.docx")
+        assert not re.search(r"<w:(ins|del)\b|delText", plan) and "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", plan)) == "The beds get early tomatoes and slugs this year.One of two paragraphs.Beans in April.", plan
+        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00"}' in read("data/plan.md").decode()
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert content.count("<text:deletion>") == 2 and content.count("<text:insertion>") == 1 and "in March" in content, content
+        assert read("data/plan.pdf").startswith(b"%PDF-") and body_of("data/again.docx").count("delText ") + body_of("data/again.docx").count("delText>") >= 2
+    print("PASS: write's changes (258-APP-0347): those of a Word text seen in the text and on its pages, one accepted and one taken back by keys, the end of a paragraph from the menu and brought back, all accepted, and the same ones read again from Markdown, .odt and .docx files", flush=True)
+
+
+
+def write_recording_check(args):
+    """258-APP-0348: changes that are recorded while a text is edited in `write`: switched on by a key, with a name asked for
+    once, words put in and taken out, a table's row put in, what is not recorded told, all of it in Markdown, .docx and .odt
+    files that ask for it as well, and taken back it is the text as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of recording needs mkfs.fat and mtools", flush=True)
+        return
+    text = "# A plan\n\nThe bed gets tomatoes this year.\n\n| What | When |\n| --- | --- |\n| Beans | April |\n\nNo slugs.\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-recording-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            for one in words: assert canon(one) in screen, (one, screen)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            # An .odt file has no place for a row that was put in: that is told first.
+            if name == "kept.odt": seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "DIALOG=LEFT")
+            else: vm.send_bytes(b"\x7f" * 40 + name.encode())
+            seen.asked(b"\r", "SAID=A copy in kept.odt: " if name == "kept.odt" else f"FILE=data/{name} SAID=Saved ")
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            key("alt-e", " RECORDING FILE=data/plan.md DIALOG=FORM")
+            has("Your name")
+            seen.asked(b"Eve\r", " RECORDING FILE=data/plan.md SAID=Your changes and comments are Eve's from now on")
+            has("write: plan.md * · changes recorded")
+            # One word in the place of another, and one that is put in and taken out again.
+            to("tomatoes")
+            seen.asked(b"peas", " CHANGES=2 CHANGE=2 IN RECORDING")
+            has("The bed gets tomatoespeas")
+            seen.asked(b" ab", " AT=28/")
+            seen.asked(b"\x7f" * 3, " AT=25/")
+            # How words look is no change that is recorded.
+            to("slugs")
+            seen.asked(b"\x02", "SAID=Not recorded as a change")
+            seen.asked(b"\x1b[3~", " CHANGES=3 CHANGE=3 OUT RECORDING")
+            # A row below, with words in it.
+            to("April")
+            seen.asked(b"\x1b[20~" + b"\x1b[C" * 5 + b"\x1b[B" * 2 + b"\r", ", cell B3 of 2 by 3")
+            seen.asked(b"May", " RECORDING")
+            vm.keep("write-recording", vm.screenshot())
+            for name in ("kept.docx", "kept.odt", "kept.md"): saved(name)
+            left()
+            # Its file asks for it, and the name is known.
+            for name in ("kept.md", "kept.odt", "kept.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "What you do is recorded as changes")
+                assert "DIALOG=" not in vm.log[vm.log.rindex("[WRITE] READY"):].split("\n")[0], vm.log[-600:]
+                seen.asked(b"\x1b[1;5F" + b"!", " RECORDING")
+                seen.asked(review + b"\x1b[B" * 15 + b"\r", " changes are taken back.")
+                has("The bed gets tomatoes this year.", "No slugs.")
+                if name == "kept.md": key("alt-e", "SAID=Changes are no longer recorded")
+                seen.asked(b"\x1bOS", "SAID=Saved ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-recording.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "none of the document's words is in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def part(name, inside):
+            with zipfile.ZipFile(io.BytesIO(read(f"data/{name}"))) as packed: return packed.read(inside).decode()
+        assert "<w:trackRevisions/>" in part("kept.docx", "word/settings.xml") and not re.search(r"<w:(ins|del)\b|delText", part("kept.docx", "word/document.xml"))
+        assert "<text:tracked-changes" in part("kept.odt", "content.xml") and 'track-changes="false"' not in part("kept.odt", "content.xml") and "changed-region" not in part("kept.odt", "content.xml")
+        kept = read("data/kept.md").decode()
+        assert kept == "---\nwrite: 2\n---\n\n" + text.replace("slugs", "**slugs**"), kept
+    print("PASS: write's recording (258-APP-0348): switched on by a key with a name asked for once, a word in another's place, a row put in, how words look told as not recorded, all of it kept in Markdown, .odt and .docx files that ask for it, and taken back there", flush=True)
 
 
 def gallery_check(args):
@@ -20093,6 +22859,150 @@ def mindvm_check(args, disk):
     print(f"PASS: mindvm ({args.arch}): on-target mindc.elf (0 network caps) + Stage V4 W^X AOT ({target_maot_sha[:16]}) + "
           f"cross-target identical {len(dash_bytes)}-byte .mapp, P6 PPM ({dash_t1_ppm_sha[:16]}) & CAR ({dash_aot_s1_car_sha[:16]}) + "
           f"host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 ({bench_line}) (105000-MVM-0001..0007)", flush=True)
+
+
+# 105000-APP-0370: what the check of portable packages runs, in MindApp; `mindc` compiles them on the system.
+PACKAGES = {
+    "hello": b"""app "mind.check.hello" version 1
+title "Hello"
+fuel 200000
+require console
+require ui
+fn main(caps: AppCaps) -> i32 {
+    std::console::log(caps, "HELLO FROM A PACKAGE");
+    let win = std::ui::open_window(caps, "Hello", 64, 32);
+    std::ui::clear(win, 0x102030);
+    std::ui::draw_text(win, 4, 8, "HELLO", 0xffffff);
+    std::ui::present(win);
+    return 7;
+}
+""",
+    "files": b"""app "mind.check.files" version 1
+title "Files"
+require console
+require files "docs" ro
+require files "out" rw
+fn main(caps: AppCaps) -> i32 {
+    let mut buf: [u8; 64] = [0; 64];
+    let docs = std::fs::open_ro(caps, "docs");
+    let n = std::fs::read(docs, "guide.txt", buf);
+    if n > 0 { std::console::log(caps, buf.as_str(n)); }
+    std::console::log(caps, std::fmt::concat("UP=", std::fmt::i32_to_str(std::fs::read(docs, "../secret.txt", buf))));
+    std::console::log(caps, std::fmt::concat(" WRITE=", std::fmt::i32_to_str(std::fs::try_write_ro(docs, "new.txt", b"x"))));
+    let out = std::fs::open_rw(caps, "out");
+    std::console::log(caps, std::fmt::concat(" OUT=", std::fmt::i32_to_str(std::fs::write_str(out, "made.txt", "MADE BY A PACKAGE\\n"))));
+    return 3;
+}
+""",
+    "spin": b"""app "mind.check.spin" version 1
+title "Spin"
+fuel 900000000000
+require console
+fn main(caps: AppCaps) -> i32 {
+    let mut i: i64 = 0i64;
+    while i < 900000000000i64 { i += 1i64; }
+    return 0;
+}
+""",
+}
+
+
+def packages_check(args):
+    """105000-APP-0370: `run PATH.mapp` starts a portable package in `mindvm`, which holds what the line names and nothing
+    else: the package's directory to read, or the user's files with `--dir`; the block store only after `--store`; never
+    the network or TLS. A file that is no package, and a version `mindvm` does not know, are refused. In `wm`, Enter on a
+    package in `fm` starts it in the shell's window after the user's yes."""
+    with tempfile.TemporaryDirectory(prefix="smoke-packages-", dir=ROOT / IMAGE) as temp:
+        extra = {f"data/pk/{name}.ma": text for name, text in PACKAGES.items()}
+        extra |= {"data/pk/docs/guide.txt": b"THE GUIDE", "data/pk/secret.txt": b"OUTSIDE", "data/pk/text.mapp": b"no package at all\n",
+                  "data/pk/later.mapp": b"MIND-APP\0\x02\0\0\0" + bytes(64)}
+        image, _, _ = raw_fat_image(Path(temp), extra=extra)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else [])
+        try:
+            for name in PACKAGES:
+                require(vm.command(f"mindc compile data/pk/{name}.ma -o data/pk/{name}.mapp", timeout=60), f"MINDC COMPILED data/pk/{name}.ma")
+            store = "blockstore" in vm.services()
+            alone = "RUNS IN MINDVM WITH ITS OWN DIRECTORY TO READ, NO BLOCK STORE AND NO NETWORK"
+            # From its directory by its name, from elsewhere by its path, with and without `run`.
+            require_all(vm.command("run data/pk/hello.mapp", timeout=30), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+
+            def at(line, prompt="MIND data/pk> ", timeout=60):
+                vm.send(line + "\n")
+                return vm.expect(prompt, timeout=timeout, after=to_ordinal(to_real(line)) + "\n")
+
+            at("cd data/pk")
+            require_all(at("hello.mapp --tui"), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+            told = at("dmesg -s shell")
+            assert told.count(f"data/pk/hello.mapp {alone}") == 2, told[-1500:]
+            # Directories are named from the current one; what is lent to read is not written to, and nothing is above it.
+            require_all(at("run files.mapp --dir docs=docs:ro --dir out=ram:made:rw"), "THE GUIDE", "UP=-5", "WRITE=-4", "OUT=18", "MINDVM EXIT=3 ")
+            require(at("cat ram:made/made.txt"), "MADE BY A PACKAGE")
+            require(at("dmesg -s shell"), "RUNS IN MINDVM WITH THE USER'S FILES FOR WHAT THE LINE NAMES, NO BLOCK STORE AND NO NETWORK")
+            require(at("run files.mapp"), "required Need `docs` (mode Refuse) not granted")
+            # What `mindvm` holds while a package runs: SLOT_FILE (7) badged as a scope, no network (18), TLS (20) or store (25).
+            held = {}
+            # The line's fuel counts where the manifest's is larger; without it a fast machine is through before `kill`.
+            for line in ("spin.mapp --fuel 900000000000", "spin.mapp --fuel 900000000000 --store kept"):
+                shown = int(re.search(r"PID=(\d+) NAME=mindvm BACKGROUND", at(f"run {line} &"))[1])
+                caps = at(f"stat caps {shown}")
+                require(caps, "STAT CAPS VERSION=")
+                held[line] = {int(slot): int(badge) for slot, badge in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+)", caps, re.M)}
+                require(at(f"kill {shown}"), f"KILLED PID={shown}")
+            first, second = held.values()
+            assert 7 in first and not first.keys() & {8, 16, 17, 18, 19, 20, 25, 30}, first
+            assert 7 in second and not second.keys() & {8, 16, 17, 18, 19, 20, 30}, second
+            assert (25 in second) == store, (store, second)
+            require(at("run text.mapp"), "data/pk/text.mapp: NOT A .MAPP PACKAGE")
+            require(at("run nothing.mapp"), "data/pk/nothing.mapp: ")
+            require_all(at("run later.mapp"), "mindvm run refused", "MC-12.4")
+            at("cd /", "MIND> ")
+
+            # In wm: fm's Enter, the shell's question, and the package in the shell's window.
+            def keys(*names):
+                for name in names:
+                    vm.hmp(f"sendkey {name}")
+                    time.sleep(.08)
+                vm.serial(enter=False)
+
+            def shown(*texts, wait=40):
+                deadline = time.monotonic() + wait
+                while True:
+                    screen = screen_text(vm)
+                    vm.serial(enter=False)
+                    if all(any(canon(text) in row for row in screen) for text in texts):
+                        return screen
+                    assert time.monotonic() < deadline, (texts, screen)
+                    time.sleep(.3)
+
+            since = len(vm.log)
+            vm.send_bytes(b"wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            keys("alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "fm data/pk/hello.mapp"), "ret")
+            vm.logged("[WM] STARTED fm PID", since, timeout=40)
+            shown("hello.mapp", "docs")  # in aarch64's 48 columns too (000-APP-0379)
+            keys("alt-f")
+            shown("hello.mapp", "docs")
+            time.sleep(1)
+            for answer, told in (("n", 'THE SHELL DECLINED "run /data/pk/hello.mapp --tui"'), ("y", 'THE SHELL RAN "run /data/pk/hello.mapp --tui"')):
+                since = len(vm.log)
+                keys("ret")
+                shown("RUN IT? (Y/N)")
+                keys("alt-f")  # the whole screen: the question's line on one row again, while it waits for the answer
+                screen = shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "THROUGH THE SHELL'S COMMANDS)", "RUN IT? (Y/N)")
+                assert any(canon("(ASKED BY PID") in row and canon("COMMANDS)") in row for row in screen), screen
+                keys(answer)
+                vm.logged(told, since, timeout=40)
+                if answer == "y":
+                    shown("HELLO FROM A PACKAGE", "MINDVM EXIT=7")
+                vm.keep(f"packages-{answer}", vm.screenshot())
+                vm.serial(enter=False)
+                keys("alt-w")
+                shown("not run: the answer in the shell's window was no" if answer == "n" else "hello.mapp runs in the shell's window")
+        finally:
+            vm.close()
+    print("PASS: portable packages (105000-APP-0370): run and started by their file with their own directory to read, or with the directories named; "
+          "no network or TLS client in mindvm, the block store's only for --store; a file that is no package and one of version 2.0 refused; "
+          "in wm, Enter in fm asks in the shell's window and starts one there", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
@@ -32470,6 +35380,7 @@ def wm_suite(vm):
     require(vm.command("wintest show W 1"), "W DONE AFTER")
     time.sleep(1.2)  # the broker frees a window within 500 ms of its program's end
     baseline = heap_used(vm)
+    tasks_before = all_tasks(vm)
     windows_re = re.compile(r'\[WM\] WINDOW (\d+) PID (\d+) (TEXT|PIXELS) (\d+)X(\d+) "[^"]*" AT (\d+),(\d+) (\d+)X(\d+)')
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
@@ -32600,6 +35511,10 @@ def wm_suite(vm):
         rows = typed(long, "LOGGED")
         assert any(canon("MIND> " + long) in row for row in rows), rows
         assert keys("alt-ret")[2][shell] == quarter
+        # Narrower again, the line goes on in the next row, and nothing of it is lost (000-APP-0379).
+        width = quarter[2] - 2
+        shows(shell, ("MIND> " + long)[:width])
+        shows(shell, ("MIND> " + long)[width:])
         # reboot and poweroff (000-APP-0065) ask there; n keeps the machine running (the answer through wm's keyboard:
         # the shell is busy asking).
         for command, question in (("reboot", "RESTART THE MACHINE? (Y/N)"), ("poweroff", "TURN THE MACHINE OFF? (Y/N)")):
@@ -34715,11 +37630,7 @@ def wm_suite(vm):
     require(wait("RESUMED.", lines=0).replace("\n", ""), "CLOSE ALL: 3 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     assert task_rows_reaped(vm) == {}, task_rows(vm)
-    for _ in range(20):
-        if heap_used(vm) == baseline:
-            break
-        time.sleep(.2)
-    assert heap_used(vm) == baseline
+    heap_back(vm, baseline, tasks_before)
     print("PASS: wm: fm, clock and top in windows (text frames and content, the clock's pixels, drawn again at its frame's size); keys to the window in front only; "
           "halves, quarters, maximize, Alt+M and snapping, a title dragged with the mouse, clicks, a double click and the wheel "
           "in fm's window, [⇕] and a snapped title dragged off the edge give the frame back; record -w records the clock's window "
@@ -38312,6 +41223,34 @@ def main():
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            write_kept_check(args)
+            write_odt_check(args)
+            write_docx_check(args)
+            write_web_check(args)
+            write_paper_check(args)
+            write_styles_check(args)
+            write_letters_check(args)
+            write_room_check(args)
+            write_widths_check(args)
+            write_walls_check(args)
+            write_frames_check(args)
+            write_aside_check(args)
+            write_ruler_check(args)
+            write_stops_check(args)
+            write_ends_check(args)
+            write_contents_check(args)
+            write_captions_check(args)
+            write_numbers_check(args)
+            write_references_check(args)
+            write_contents_files_check(args)
+            write_docx_ends_check(args)
+            write_odt_ends_check(args)
+            write_pdf_check(args)
+            write_desk_check(args)
+            write_spelling_check(args)
+            write_comments_check(args)
+            write_changes_check(args)
+            write_recording_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)
@@ -38653,6 +41592,7 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+                packages_check(args)
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)

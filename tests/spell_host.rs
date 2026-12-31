@@ -6,12 +6,12 @@ extern crate alloc;
 #[path = "../libmind/src/spell.rs"]
 mod spell;
 
-use spell::{plain, script, Script, Speller, Words, SUGGESTED};
+use spell::*;
 
 const RUSSIAN: &[u8] = include_bytes!("../third_party/spell/ru.words");
 const ENGLISH: &[u8] = include_bytes!("../third_party/spell/en.words");
 
-fn speller() -> Speller { Speller::new(RUSSIAN, ENGLISH).unwrap() }
+fn speller() -> Speller { Speller::both().unwrap() }
 
 #[test]
 fn words_that_are_known() {
@@ -70,5 +70,35 @@ fn a_file_that_is_not_one() {
     for cut in [200, 1000, 40_000] {
         let speller = Speller::new(&RUSSIAN[..RUSSIAN.len() / 4 / cut * cut * 4 - 4 * cut + 2 * RUSSIAN[8] as usize % 4], ENGLISH);
         if let Some(speller) = speller { speller.knows("привет"); speller.suggest("превет"); }
+    }
+}
+
+#[test]
+fn letters_of_two_signs() {
+    let speller = speller();
+    // As a Mac names files, and as some programs write.
+    for word in ["мои\u{306}", "е\u{308}жик", "И\u{306}од", "Е\u{308}ЛКА", "за\u{301}мок", "сло\u{AD}во", "don’t"] { assert!(speller.knows(word), "{word}"); }
+    assert_eq!(plain("И\u{306}е\u{308}з\u{306}и\u{301}"), "Йёз\u{306}и");
+    assert_eq!(small("И\u{306}ОД Don’t"), "йод don't");
+}
+
+/// Words of a part of a text are those of the whole one that are partly in it.
+#[test]
+fn words_of_a_part() {
+    let long = "слово".repeat(40);
+    let text = format!("Alpha, бета (gamma) http://a.b/delta x.rs «епсилон»-zeta {long} ета's e.g. theta\u{301}.\nиота {long}kappa lambda-мю ни кси").repeat(3);
+    let of = |text: &[u8]| { let mut all = Vec::new(); words(text, |at, word| all.push((at, word.to_string()))); all };
+    let all = of(text.as_bytes());
+    assert!(all.len() > 30);
+    let bounds: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    for from in bounds.iter().step_by(3) {
+        for to in bounds.iter().filter(|to| *to > from).step_by(7) {
+            let (low, high) = (bounds.iter().rfind(|at| **at + NEAR <= *from).copied().unwrap_or(0), bounds.iter().find(|at| **at >= to + NEAR).copied().unwrap_or(text.len()));
+            let mut part = Vec::new();
+            words_within(&text.as_bytes()[low..high], from - low, to - low, |at, word| part.push((low + at, word.to_string())));
+            // Others beside them may come too, but none twice and none that is not one.
+            for word in &part { assert!(all.contains(word), "{from}..{to}: {word:?}"); }
+            for word in all.iter().filter(|(at, word)| at < to && at + word.len() > *from) { assert!(part.contains(word), "{from}..{to}: no {word:?}"); }
+        }
     }
 }

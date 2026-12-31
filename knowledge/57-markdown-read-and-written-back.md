@@ -32,6 +32,26 @@ The specification says how a text is read, and nothing of how to write one that 
 - **A `|` in a table's cell** ends it even inside of code, and `\|` is the way to say it. So a code that is `\|` itself cannot be said: `write` takes such a table for one that needs its own signs.
 - **HTML that is not ended** (`<!--` with no `-->`) runs to the end of its container. When the block is moved, it takes in what follows.
 
+## Comments: Pandoc's signs
+
+Pandoc 3.1.3 with `--track-changes=all`, both ways between Markdown and `.docx` (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
+
+- **The signs** are `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00Z"}` and `[]{.comment-end id="1"}`. They may stand inside of strong words, headings and tables.
+- **In the braces** `"` and `\` have a backslash before them, entities are decoded, and a line end within quotes is a space.
+- **Attributes it does not know,** such as our `parent` and `.done`, are read but do not reach the `.docx` file. It knows no answers.
+- **A comment of several paragraphs** is written with `\` and a line end. A `<br>` in a table's cell is lost on the way to `.docx`.
+- **Bounds of our own:** a file with 1.28 MB of marks that never end, or that all overlap, is read in 16 to 227 ms on the host and saved in 0.5 to 6.4 s.
+
+## Recorded changes: Pandoc's signs
+
+Pandoc 3.1.3 with `--track-changes=all` (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)):
+
+- **The signs** are `[words]{.insertion author="…" date="…"}`, `[words]{.deletion …}`, and at a paragraph's end `[]{.paragraph-insertion …}` or `[]{.paragraph-deletion …}`.
+- **Both ways:** the marks of words go into a `.docx` file and come back. Those of paragraphs' ends are read from one, and left out when one is made from Markdown.
+- **Words put in and taken out again** come from a `.docx` file as put in only: Pandoc does not look at a `w:del` within a `w:ins`.
+- **There is no sign for "changes are recorded from now on".** `write` says it with a word of its own beside its format's version ([258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)); Pandoc keeps that line as metadata.
+- **Two signs on one stretch** are written one within the other, `[[words]{.deletion …}]{.insertion …}`.
+
 ## Time
 
 - **Naive reading is quadratic** in many places: rows of `[`, of backticks of different lengths, `<` without `>`, `*a **a *a …`, thousands of definitions of one name, nested `<b>`. Each needs its own bound: the last place looked for in vain is remembered, the openers that cannot match are dropped, the names are sorted.
