@@ -18,7 +18,7 @@ use mind::xml::{local, Event, Reader, Tag};
 /// The fonts of a new file for each sort of letters: every system has them, or others of the same widths.
 pub const FONTS: [&str; 3] = ["Times New Roman", "Arial", "Courier New"];
 /// What is so where the file says nothing (ECMA-376-1, 17.7.5).
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
 /// The room that a program chooses itself (`w:beforeAutospacing`), as Word does.
 const ITSELF: u16 = 280;
 
@@ -148,6 +148,7 @@ pub fn own(block: &str, words: &str) -> Own {
         match name {
             "w:jc" => says.align = super::styles::side(&tag),
             "w:pageBreakBefore" => says.page = Some(on(&tag)),
+            "w:contextualSpacing" => says.close = Some(on(&tag)),
             "w:spacing" => {
                 (says.above, says.below) = (room("before", "beforeLines", "beforeAutospacing"), room("after", "afterLines", "afterAutospacing"));
                 says.line = number(&tag, "line").filter(|n| *n >= 0.0).map(|n| match said(&tag, "lineRule") { Some("exact") => Line::Exact(twips(n)), Some("atLeast") => Line::Least(twips(n)), _ => Line::Part(twips(n / 2.4 + 0.5)) });
@@ -224,7 +225,7 @@ pub fn placed(block: &mut Said, place: Option<(u32, usize)>) { let (list, level)
 
 /// Room, lines, indents and sides said in a `w:pPr`, and whether it begins a page.
 pub fn said_of(block: &mut Said, says: &Says) {
-    if let Some(page) = says.page { switch(block, &PARAGRAPH, "w:pageBreakBefore", page); }
+    for (name, on) in [("w:pageBreakBefore", says.page), ("w:contextualSpacing", says.close)] { if let Some(on) = on { switch(block, &PARAGRAPH, name, on); } }
     let set = |own: &mut Attributes, name: &str, value: String| crate::office::xml::put(own, name, &value);
     let without = |own: &mut Attributes, names: &[&str]| own.retain(|(name, _)| !names.contains(&name.as_str()));
     if (says.above, says.below, says.line) != (None, None, None) {
@@ -259,6 +260,7 @@ pub fn unsaid(block: &mut Said, gone: &Says) {
     };
     without("w:spacing", &[(gone.above.is_some(), &["w:before", "w:beforeLines", "w:beforeAutospacing"]), (gone.below.is_some(), &["w:after", "w:afterLines", "w:afterAutospacing"]), (gone.line.is_some(), &["w:line", "w:lineRule"])]);
     without("w:ind", &[(gone.left.is_some(), &["w:left", "w:start", "w:leftChars", "w:startChars"]), (gone.right.is_some(), &["w:right", "w:end", "w:rightChars", "w:endChars"]), (gone.first.is_some(), &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"])]);
+    if gone.close.is_some() { drop(block, &["w:contextualSpacing"]); }
     if gone.align.is_some() { drop(block, &["w:jc"]); }
     if gone.page.is_some() { drop(block, &["w:pageBreakBefore"]); }
     if gone.size.is_some() { large(block, None); }

@@ -154,7 +154,7 @@ fn main(info: &'static BootInfo) {
 
 // Takes the still or the recording the command line asks for, shown meanwhile; returns what it did.
 fn take(info: &'static BootInfo, options: &Options, cameras: &mut Cameras, shape: Shape) -> Result<String, String> {
-    let mut buffer = cameras.open(shape)?;
+    let (shape, mut buffer) = cameras.open(shape)?;
     let shown = mind::windowed::pixels(info, shape.width, shape.height, &cameras.title());
     let windowed = !core::ptr::eq(shown, info);
     cameras.opened(shape);
@@ -164,7 +164,15 @@ fn take(info: &'static BootInfo, options: &Options, cameras: &mut Cameras, shape
     let mut capture = if options.sound { Some(Capture::start().map_err(|e| format!("-a: {}", e))?) } else { None };
     let mut film = None;
     loop {
-        let (frame, pixels) = buffer.read(shape.bytes())?;
+        let (frame, pixels) = match (buffer.read(shape.bytes()), &film) {
+            (Ok(read), _) => read,
+            // The program whose stream is followed gave the camera back: what was recorded so far is a whole file.
+            (Err(_), Some(_)) if cameras.followed => {
+                mind::println!("[CAMERA] THE STREAM FOLLOWED ENDED");
+                return film.take().map_or(Ok(String::new()), Film::end);
+            }
+            (Err(why), _) => return Err(why),
+        };
         if let (None, Some((seconds, path))) = (&film, &options.video) {
             let files = match options.segment { Some(s) => Files::Listed(path.clone(), s * shape.rate.max(1) as u32), None => Files::One(path.clone()) };
             film = Some(Film::start(files, seconds * shape.rate as u32, shape, capture.take(), frame)?);

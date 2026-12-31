@@ -8,6 +8,10 @@ use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
 use crate::containers::mended;
 use crate::contents::Paged;
 use crate::doc::*;
+use crate::boxes::{allowed, Boxed};
+use crate::pictures::Shows;
+use crate::pose::Pose;
+use crate::walls::{High, Stroke, NONE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -15,7 +19,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Align)> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** So the boxes, which come before the notes, and how each stands and looks. */ pub boxes: BTreeMap<Id, core::ops::Range<usize>>, pub looks: BTreeMap<Id, Boxed>, /** What a `.docx` file says of its sections. */ pub sections: crate::docx::parts::Settled, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, Shows> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -23,17 +27,19 @@ pub fn clean(text: &str) -> String { text.chars().filter(|c| sayable(*c)).map(|c
 /// An address without what none has.
 fn address(text: &str) -> String { let mut out = String::new(); for c in text.trim().chars().filter(|c| sayable(*c)) { match c { ' ' | '\n' | '\r' | '\t' => out.push_str("%20"), c => out.push(c) } } out }
 
-/// Which note a paragraph stands in, if it does.
-fn noted(paragraph: &Paragraph) -> Option<(usize, Id)> { paragraph.within.iter().enumerate().rev().find_map(|(at, frame)| if let Frame::Note(id) = frame { Some((at, *id)) } else { None }) }
+/// Which note or box a paragraph stands in, if it does.
+fn noted(paragraph: &Paragraph) -> Option<(usize, Id)> { paragraph.within.iter().enumerate().rev().find_map(|(at, frame)| frame.called().map(|id| (at, id))) }
 
-/// The text of its own that a paragraph stands in: a note, a head or a foot of pages.
+/// The text of its own that a paragraph stands in: a note, a box, a head or a foot of pages.
 fn story(paragraph: &Paragraph) -> Option<(bool, Id)> { crate::ends::of(paragraph).map(|end| (true, end.nth() as Id)).or_else(|| noted(paragraph).map(|(_, id)| (false, id))) }
 
 /// The blocks of the file all of whose paragraphs are there as they were, one after another, and beside nothing new that
 /// belongs to them.
 fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
-    // In a .docx file the items of a list are paragraphs beside others, and notes stand by themselves.
+    // In a .docx file the items of a list are paragraphs beside others, and notes stand by themselves. The words of a box are of the
+    // block that calls it, and so are those of notes elsewhere.
     let flat = to == Format::Docx;
+    let noted = |p: &Paragraph| noted(p).filter(|(at, _)| !flat || matches!(p.within[*at], Frame::Box(_)));
     // The outermost list or table a paragraph is in, within its head or foot of pages.
     let outer = |p: &Paragraph| p.within.get(usize::from(crate::ends::of(p).is_some())).copied();
     // How many paragraphs of each block were met in their order.
@@ -44,8 +50,8 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     for (at, paragraph) in all.iter().enumerate() {
         let Some((block, nth)) = paragraph.origin.map(|origin| (origin.block(), origin.nth())) else { continue };
         let count = met.entry(block).or_insert(0);
-        let note = !flat && noted(paragraph).is_some();
-        let whole = noted(paragraph).filter(|_| note).and_then(|(_, id)| told.insert(id, at)).is_none_or(|last| last + 1 == at);
+        let note = noted(paragraph).is_some();
+        let whole = noted(paragraph).and_then(|(_, id)| told.insert(id, at)).is_none_or(|last| last + 1 == at);
         let along = nth == 0 || note && whole || at > 0 && all[at - 1].origin == Some(Origin::of(block, nth - 1));
         // Another item or cell beside it makes the block another one.
         let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block() != block && !blocks.get(block.min(origin.block())).is_some_and(|block| block.joined)) && crate::ends::of(paragraph) == crate::ends::of(other) && matches!((outer(paragraph), outer(other)), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(&b) && !(flat && matches!(a, Frame::Item(_)))));
@@ -53,7 +59,7 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     }
     // Nor is a block one whose note has something new in it.
     let mut notes: BTreeMap<Id, Option<usize>> = BTreeMap::new();
-    for paragraph in all.iter().filter(|_| !flat) { if let Some((_, id)) = noted(paragraph) {
+    for paragraph in all { if let Some((_, id)) = noted(paragraph) {
         let of = paragraph.origin.map(|origin| origin.block());
         let first = *notes.entry(id).or_insert(of);
         if first != of { for block in [first, of].into_iter().flatten() { met.insert(block, usize::MAX); } }
@@ -79,7 +85,7 @@ impl Fitted {
 
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, stands: BTreeMap<Id, (u8, Align)> }
+struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, stands: BTreeMap<Id, Shows>, looks: BTreeMap<Id, Boxed> }
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
@@ -102,8 +108,9 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let found: core::cell::OnceCell<Vec<usize>> = core::cell::OnceCell::new();
     let paged = |document: &Document| found.get_or_init(|| lists.1(document)).clone();
     let lists = listed(document, &mut other, to, &mut told.left, lists.0, &paged);
-    // A picture's width and its edge are told beside it: what is read of a file's text alone has none.
-    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, align, .. } = thing { let own = (core::mem::take(width), core::mem::take(align)); let own = (own.0, if own.1.edge() { own.1 } else { Align::Own }); if own != (0, Align::Own) { told.stands.insert(nth as Id + 1, own); } } }
+    // A picture's width and where it stands are told beside it: what is read of a file's text alone has none.
+    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, site, pose, .. } = thing { let own = (core::mem::take(width), core::mem::take(site), core::mem::take(pose)); if own != Shows::default() { told.stands.insert(nth as Id + 1, own); } } }
+    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Box(one) = thing { let bare = Boxed::named(one.name.clone()); told.looks.insert(nth as Id + 1, core::mem::replace(one, bare)); } }
     // Only the file they were read from can say that words were moved.
     if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
     unnumbered(&mut other, &mut told.left);
@@ -111,21 +118,24 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
     // Among other margins a picture has another part of the text's width than its file says.
-    let turned = ours && document.paper.text() != document.source.paper.text();
+    let (first, things) = (crate::sheets::first(document), crate::sheets::things(document));
+    let turned = |other: &Document, id: Id| ours && matches!(other.get(id), Some(Thing::Image { .. })) && other.originals.get(&id).is_some_and(|raw| document.source.paper_of(id, raw).text() != things.get(&id).unwrap_or(&first).text());
     let intact = |other: &Document| {
         let mut all = intact(&other.paragraphs, &document.source.blocks, to);
-        if turned { for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| matches!(other.get(run.look.object), Some(Thing::Image { .. }))) { all.remove(&origin.block()); } } } }
+        for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| turned(other, run.look.object)) { all.remove(&origin.block()); } } }
         all
     };
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block(), origin.nth()))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
     let untouched = whole && document.paper == document.source.paper && document.styles.numbers == document.source.styles.numbers;
     let refers = super::refers::fit(document, &mut other, to, untouched, &mut told.left, &paged);
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
+    let parted = if to == Format::Docx { crate::docx::parts::settle(document, &mut other) } else { Default::default() };
+    if parted.flat { leave(&mut told.left, "sheets of other sizes, among sections that the file has in no order"); }
     let mut intact = if ours { intact(&other) } else { BTreeSet::new() };
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
     if to == Format::Odt { sections(&mut other, &mut told); }
-    // The notes stand by themselves, after all else, and the heads and feet after them.
+    // The boxes and the notes stand by themselves, after all else, and the heads and feet after them.
     let (mut body, mut notes): (Vec<Paragraph>, BTreeMap<Id, Vec<Paragraph>>) = (Vec::new(), BTreeMap::new());
     let mut ends: [Vec<Paragraph>; 6] = Default::default();
     for mut paragraph in core::mem::take(&mut other.paragraphs) {
@@ -142,17 +152,34 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         paragraphs.push(paragraph);
     }
     if paragraphs.is_empty() { paragraphs.push(Paragraph::default()); }
-    let (mut all, mut stretches) = (Vec::new(), BTreeMap::new());
-    let mut given: BTreeMap<Id, Id> = BTreeMap::new();
-    for paragraph in &mut paragraphs { referred(&mut other, paragraph, &mut notes, &mut given, &mut all, &mut told, &kept); }
-    for _ in 0..notes.len() { leave(&mut told.left, "notes that nothing points to"); }
+    let mut apart = Apart { words: notes, ..Apart::default() };
+    for paragraph in &mut paragraphs { referred(&mut other, paragraph, &mut apart, &mut told, &kept); }
+    // In a .docx file the words of boxes are read after the text.
+    if to == Format::Docx {
+        let mut boxes = core::mem::take(&mut apart.boxes);
+        for paragraph in boxes.iter_mut().flat_map(|(_, of)| of) { referred(&mut other, paragraph, &mut apart, &mut told, &kept); }
+        apart.boxes = boxes;
+        for (id, words) in &apart.boxes {
+            let Some(own) = told.looks.get_mut(id) else { continue };
+            // A box there is as high as its words or exactly so high; words may be higher than what is said, too.
+            if matches!(own.walls.high, High::Least(least) if least > crate::boxes::high(&other, words, own)) { leave(&mut told.left, "least heights of boxes, which grow and shrink with their words there"); }
+            if own.walls.lines.iter().all(|line| *line == own.walls.lines[0]) { continue; }
+            own.walls.lines = [own.walls.lines.into_iter().reduce(Stroke::heavier).unwrap_or(NONE); 4];
+            leave(&mut told.left, "lines of boxes that are not alike at all sides");
+        }
+    }
+    for id in apart.words.keys() { leave(&mut told.left, if matches!(other.get(*id), Some(Thing::Box(_))) { "boxes that nothing calls" } else { "notes that nothing points to" }); }
     paragraphs = level(paragraphs, to, &mut told, &kept);
     let count = paragraphs.len();
-    for (id, of) in all {
-        let mut of = level(of, to, &mut told, &kept);
-        stretches.insert(id, paragraphs.len()..paragraphs.len() + of.len());
-        paragraphs.append(&mut of);
-    }
+    let [boxes, notes] = [apart.boxes, apart.notes].map(|all| {
+        let mut stretches = BTreeMap::new();
+        for (id, of) in all {
+            let mut of = level(of, to, &mut told, &kept);
+            stretches.insert(id, paragraphs.len()..paragraphs.len() + of.len());
+            paragraphs.append(&mut of);
+        }
+        stretches
+    });
     let ends = ends.map(|of| {
         let mut of = level(of, to, &mut told, &kept);
         let from = paragraphs.len();
@@ -162,8 +189,8 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
-    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, refers, body: count, notes: stretches, ends, lists, stands: told.stands }
+    if to == Format::Odt { for range in core::iter::once(0..count).chain(boxes.values().cloned()).chain(notes.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
+    Fitted { document: other, told: said, to, left: told.left, intact, refers, body: count, notes, boxes, looks: told.looks, sections: parted, ends, lists, stands: told.stands }
 }
 
 /// A heading in a list has none but the list's signs there.
@@ -191,7 +218,7 @@ fn remarks(document: &Document, other: &mut Document, told: &mut Tells, taken: &
     let own: BTreeSet<Id> = source.marks.iter().filter(|_| ours).map(|mark| mark.comment).collect();
     // And Word has none in the heads and feet of pages.
     let away = storied(other, |id| told.to == Format::Docx && !own.contains(&id));
-    for (count, what) in away.into_iter().zip(["places of comments in notes: they stand at the notes' signs", "comments in the heads and feet of pages"]) { for _ in 0..count { leave(&mut told.left, what); } }
+    for (count, what) in away.into_iter().zip(["places of comments in notes and boxes: they stand at the signs of these", "comments in the heads and feet of pages"]) { for _ in 0..count { leave(&mut told.left, what); } }
     comments::mended(other);
     if ours { (other.source.marks, other.source.stood) = (source.marks.clone(), source.stood.clone()); }
     let said;
@@ -271,15 +298,17 @@ fn pages(document: &mut Document) {
         let Some((at, _)) = ending(document, &here.rich) else { continue };
         let rich = without(&here.rich, at);
         (document.paragraphs[pair[0]].rich, document.paragraphs[pair[0]].origin) = (rich, None);
-        (document.paragraphs[pair[1]].page, document.paragraphs[pair[1]].origin) = (true, None);
+        let next = &mut document.paragraphs[pair[1]];
+        if !next.page.on() { next.page = Opens::page(); }
+        next.origin = None;
     }
     for at in body {
         let here = &document.paragraphs[at];
-        if here.page || here.within.iter().any(|frame| matches!(frame, Frame::Cell(_))) || ending(document, &here.rich).is_some() { continue; }
+        if here.page.on() || here.within.iter().any(|frame| matches!(frame, Frame::Cell(_))) || ending(document, &here.rich).is_some() { continue; }
         let Some(from) = beginning(document, &here.rich) else { continue };
         let rich = without(&here.rich, from);
         let here = &mut document.paragraphs[at];
-        (here.rich, here.page, here.origin) = (rich, true, None);
+        (here.rich, here.page, here.origin) = (rich, Opens::page(), None);
     }
 }
 
@@ -309,12 +338,16 @@ fn fields(document: &mut Document, told: &mut Tells) {
 
 /// A head or a foot of pages has no notes.
 fn unnoted(document: &Document, paragraph: &mut Paragraph, told: &mut Tells) {
-    let note = |look: &Look| matches!(document.get(look.object), Some(Thing::Note(_)));
-    if !paragraph.rich.runs.iter().any(|run| note(&run.look)) { return; }
-    leave(&mut told.left, "notes in the heads and feet of pages");
-    let mut rich = Rich::default();
-    for (range, look) in paragraph.rich.spans() { if !note(&look) { rich.push(&paragraph.rich.text[range], look); } }
+    if without_signs(document, paragraph, |thing| matches!(thing, Thing::Note(_))).next().is_some() { leave(&mut told.left, "notes in the heads and feet of pages"); }
+}
+/// The signs of some things go out of a paragraph; gives how each looked.
+fn without_signs(document: &Document, paragraph: &mut Paragraph, goes: impl Fn(&Thing) -> bool) -> alloc::vec::IntoIter<Look> {
+    let is = |look: &Look| document.get(look.object).is_some_and(&goes);
+    if !paragraph.rich.runs.iter().any(|run| is(&run.look)) { return Vec::new().into_iter(); }
+    let (mut rich, mut gone) = (Rich::default(), Vec::new());
+    for (range, look) in paragraph.rich.spans() { if is(&look) { gone.extend(paragraph.rich.text[range].chars().map(|_| look)); } else { rich.push(&paragraph.rich.text[range], look); } }
     paragraph.rich = rich;
+    gone.into_iter()
 }
 
 /// The name Word gives a place: 40 characters at most, of which the first is a letter.
@@ -367,12 +400,16 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
         }
         _ => if document.alone(paragraph).is_none() {
             paragraph.rich = rich(document, &paragraph.rich, told);
-            if told.to == Format::Docx && paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) {
+            if told.to == Format::Docx && paragraph.within.iter().any(|frame| frame.cages()) {
                 let at = paragraph.rich.text.len().saturating_sub(OBJECT.len_utf8());
                 if paragraph.rich.runs.last().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == "section")) { paragraph.rich = without(&paragraph.rich, at); leave(&mut told.left, "sections that end in tables or notes"); }
             }
         } else { paragraph.end = 0; },
     }
+    let boxed = |thing: &Thing| matches!(thing, Thing::Box(_));
+    if !allowed(&paragraph.within) && without_signs(document, paragraph, boxed).next().is_some() { leave(&mut told.left, "boxes called in notes, in other boxes, or in the heads and feet of pages"); }
+    // One among the words of a title would be no list to its program.
+    if told.to == Format::Docx && matches!(paragraph.kind, Kind::Contents(_)) && without_signs(document, paragraph, boxed).next().is_some() { leave(&mut told.left, "boxes called in the title of a list of contents"); }
     true
 }
 
@@ -416,9 +453,9 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         let (mut words, mut title) = (clean(words), clean(title));
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
-                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0, align: Align::Own };
+                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0, site: None, pose: Pose::default() };
                         if document.get(look.object) != Some(&image) {
-                            // One of another width or at another edge is another one.
+                            // One of another width or at another place is another one.
                             let stands = told.stands.get(&look.object).copied();
                             let same = like(document, image.clone(), Some(look.object));
                             look.object = if told.stands.get(&same).copied() == stands { same } else { own(document, image, look.object) };
@@ -428,7 +465,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     Some(Thing::Kept(kept)) if docx && kept.what == "section" => { if section.replace(look.object).is_some() { leave(&mut told.left, "sections that end where others do"); } continue; }
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
-                    Some(Thing::Note(_) | Thing::Kept(_)) => {}
+                    Some(Thing::Note(_) | Thing::Box(_) | Thing::Kept(_)) => {}
                     Some(Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. }) => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }
                 }
@@ -467,32 +504,48 @@ fn like(document: &mut Document, thing: Thing, old: Option<Id>) -> Id {
     id
 }
 
-/// The notes a paragraph refers to get their numbers as they are met, and their paragraphs their place.
-fn referred(document: &mut Document, paragraph: &mut Paragraph, notes: &mut BTreeMap<Id, Vec<Paragraph>>, given: &mut BTreeMap<Id, Id>, all: &mut Vec<(Id, Vec<Paragraph>)>, told: &mut Tells, kept: &impl Fn(&Paragraph) -> bool) {
-    if !paragraph.rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Note(_)))) { return; }
+/// The words that stand by themselves: those of the notes and boxes that were not met yet, by the numbers of their things; what the
+/// others are now; how many notes and boxes there are, and their words in the order in which they were met.
+#[derive(Default)]
+struct Apart { words: BTreeMap<Id, Vec<Paragraph>>, given: BTreeMap<Id, Id>, count: [usize; 2], notes: Vec<(Id, Vec<Paragraph>)>, boxes: Vec<(Id, Vec<Paragraph>)> }
+
+/// The notes and the boxes a paragraph calls get their numbers as they are met, and their paragraphs their place.
+fn referred(document: &mut Document, paragraph: &mut Paragraph, apart: &mut Apart, told: &mut Tells, kept: &impl Fn(&Paragraph) -> bool) {
+    let calls = |document: &Document, look: &Look| document.get(look.object).is_some_and(Thing::calls);
+    if !paragraph.rich.runs.iter().any(|run| calls(document, &run.look)) { return; }
     let mut rich = Rich::default();
     for (range, look) in paragraph.rich.spans() {
-        if !matches!(document.get(look.object), Some(Thing::Note(_))) { rich.push(&paragraph.rich.text[range], look); continue; }
-        // One run may be two notes' signs only if they are one.
-        for _ in paragraph.rich.text[range].chars() {
-            if let Some(&id) = given.get(&look.object) {
+        if !calls(document, &look) { rich.push(&paragraph.rich.text[range], look); continue; }
+        // One run may be two signs only if they are one.
+        let mut signs: Vec<Look> = paragraph.rich.text[range].chars().rev().map(|_| look).collect();
+        while let Some(look) = signs.pop() {
+            let boxed = matches!(document.get(look.object), Some(Thing::Box(_)));
+            if let Some(&id) = apart.given.get(&look.object) {
+                if boxed { leave(&mut told.left, "second signs of one box"); continue; }
                 leave(&mut told.left, "second signs of one note, which become its number");
                 if let Some(Thing::Note(name)) = document.get(id) { let name = name.clone(); rich.push(&name, Look { marks: look.marks & !LOWERED | RAISED, object: 0, ..look }); }
                 continue;
             }
-            let name = format!("{}", given.len() + 1);
-            let id = if document.get(look.object) == Some(&Thing::Note(name.clone())) { look.object } else {
-                let id = document.thing(Thing::Note(name));
-                if let Some(said) = document.originals.get(&look.object).cloned() { document.originals.insert(id, said); }
-                id
-            };
-            given.insert(look.object, id);
-            let mut of = notes.remove(&look.object).unwrap_or_default();
+            let count = &mut apart.count[usize::from(boxed)];
+            *count += 1;
+            let new = if boxed { Thing::Box(Boxed::named(format!("box-{count}"))) } else { Thing::Note(format!("{count}")) };
+            let id = if document.get(look.object) == Some(&new) { look.object } else { own(document, new, look.object) };
+            if let Some(own) = told.looks.get(&look.object).cloned() { told.looks.insert(id, own); }
+            apart.given.insert(look.object, id);
+            let frame = if boxed { Frame::Box(id) } else { Frame::Note(id) };
+            let mut of = apart.words.remove(&look.object).unwrap_or_default();
             of.retain_mut(|p| kept(p) || worded(document, p, told));
-            if of.is_empty() { of.push(Paragraph { within: alloc::vec![Frame::Note(id)], ..Paragraph::default() }); }
-            within(document, &mut of, notes, told, 0);
-            for p in &mut of { p.within[0] = Frame::Note(id); }
-            all.push((id, of));
+            if of.is_empty() { of.push(Paragraph { within: alloc::vec![frame], ..Paragraph::default() }); }
+            if boxed {
+                // Office programs have no notes in boxes.
+                let mut away: Vec<Look> = of.iter_mut().filter(|p| !kept(p)).flat_map(|p| without_signs(document, p, |thing| matches!(thing, Thing::Note(_)))).collect();
+                for _ in &away { leave(&mut told.left, "notes in boxes, whose signs now stand beside the boxes"); }
+                away.reverse();
+                signs.append(&mut away);
+            } else { within(document, &mut of, &mut apart.words, told, 0); }
+            for p in &mut of { p.within[0] = frame; }
+            if boxed && told.to == Format::Odt { for p in &mut of { referred(document, p, apart, told, kept); } }
+            if boxed { apart.boxes.push((id, of)); } else { apart.notes.push((id, of)); }
             rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: id, ..look });
         }
     }
@@ -588,10 +641,10 @@ const LEVELS: usize = 9;
 /// have no sign.
 fn spoken_for(paragraphs: Vec<Paragraph>, kept: &impl Fn(&Paragraph) -> bool) -> Vec<Paragraph> {
     let mut all: Vec<Paragraph> = Vec::with_capacity(paragraphs.len());
-    for paragraph in paragraphs {
+    for mut paragraph in paragraphs {
         if !kept(&paragraph) {
             for depth in all.last().map_or(0, |before| shared(&before.within, &paragraph.within))..paragraph.within.len().saturating_sub(1) {
-                if let [Frame::Item(_), Frame::Item(_)] = paragraph.within[depth..depth + 2] { all.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() }); }
+                if let [Frame::Item(_), Frame::Item(_)] = paragraph.within[depth..depth + 2] { all.push(Paragraph { within: paragraph.within[..=depth].to_vec(), page: core::mem::take(&mut paragraph.page), ..Paragraph::default() }); }
             }
         }
         all.push(paragraph);
@@ -606,25 +659,25 @@ fn signed(paragraphs: Vec<Paragraph>, kept: &impl Fn(&Paragraph) -> bool) -> Vec
     let empty = |within: &[Frame]| Paragraph { within: within.to_vec(), ..Paragraph::default() };
     let cells = |p: &Paragraph| p.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_)));
     let mut rest = paragraphs.into_iter().peekable();
-    while let Some(paragraph) = rest.next() {
+    while let Some(mut paragraph) = rest.next() {
         let anew = !kept(&paragraph);
         let common = all.last().map_or(0, |before| shared(&before.within, &paragraph.within));
         // Two tables beside each other.
         if let (Some(Frame::Cell(old)), Some(Frame::Cell(new))) = (all.last().and_then(|before| before.within.get(common)), paragraph.within.get(common)) { if old.table != new.table && (anew || !all.last().is_some_and(kept)) { let within = paragraph.within[..common].to_vec(); all.push(empty(&within)); } }
-        // An item's sign stands before words that are its own.
+        // An item's sign stands before words that are its own; a page begins with the first.
         for depth in common..paragraph.within.len() {
             if !matches!(paragraph.within[depth], Frame::Item(_)) { continue; }
             let own = paragraph.within.len() == depth + 1 || matches!(paragraph.within[depth + 1..], [Frame::Quote(_)]);
-            if anew && !(own && matches!(paragraph.kind, Kind::Body | Kind::Code)) { all.push(empty(&paragraph.within[..=depth])); }
+            if anew && !(own && matches!(paragraph.kind, Kind::Body | Kind::Code)) { all.push(Paragraph { page: core::mem::take(&mut paragraph.page), ..empty(&paragraph.within[..=depth]) }); }
         }
-        // A cell ends with a paragraph of its own.
+        // A cell ends with a paragraph of its own, and so does a box.
         let last = cells(&paragraph).filter(|&depth| depth > 0 && anew);
         let within = paragraph.within.clone();
         let alone = paragraph.kind == Kind::Kept;
         all.push(paragraph);
         let next = rest.peek();
         let goes = |depth: usize| next.is_some_and(|next| shared(&next.within, &within) > depth);
-        if let Some(deepest) = last { for depth in (0..deepest).rev() { if matches!(within[depth], Frame::Cell(_)) && !goes(depth) { all.push(empty(&within[..=depth])); } } }
+        if let Some(deepest) = last { for depth in (0..deepest).rev() { if matches!(within[depth], Frame::Cell(_) | Frame::Box(_)) && !goes(depth) { all.push(empty(&within[..=depth])); } } }
         if let Some(depth) = cells(all.last().unwrap_or(&Paragraph::default())).filter(|_| alone && anew) { if !goes(depth) { all.push(empty(&within[..=depth])); } }
     }
     all

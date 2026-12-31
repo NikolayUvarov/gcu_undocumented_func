@@ -13,6 +13,7 @@ pub use fitting::{beginning, ending, fitted, fitted_beside, heads, uncolumned, w
 
 use crate::doc::*;
 use crate::styles::{Font, SIZES};
+pub use crate::elsewhere::whole;
 pub use crate::hypertext::GENERATOR;
 use crate::pictures::Album;
 pub use crate::pictures::{LARGEST, LIMIT};
@@ -52,12 +53,6 @@ pub fn colour(text: &str) -> Option<[u8; 3]> {
     let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.is_ascii())?;
     let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
     Some([byte(0)?, byte(2)?, byte(4)?])
-}
-
-/// Whether an address says where it leads from anywhere.
-pub fn whole(to: &str) -> bool {
-    let scheme = to.split(':').next().filter(|scheme| scheme.len() < to.len()).is_some_and(|scheme| scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')));
-    to.is_empty() || to.starts_with(['#', '/']) || scheme
 }
 
 /// Whether something that a `.docx` file has stands among the runs of a paragraph, not in one of them.

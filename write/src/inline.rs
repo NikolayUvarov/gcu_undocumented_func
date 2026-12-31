@@ -1,18 +1,20 @@
 //! The words of a block of Markdown read into text with looks, as CommonMark 0.31.2 says (258-APP-0338): each step goes
 //! forward, so that no text takes longer than its length allows.
 use crate::attributes;
+use crate::boxes::Boxed;
 use crate::changes::{hand, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::hypertext;
-use alloc::collections::BTreeMap;
+use crate::pose::Pose;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use mind::html::whatwg::decode_char_ref;
 
 /// What of the rest of the file a block's words may name.
-pub struct Context<'a> { pub definitions: &'a [(String, String, String, usize)], pub known: &'a BTreeMap<String, usize>, pub notes: BTreeMap<String, Id>, pub own: bool }
+pub struct Context<'a> { pub definitions: &'a [(String, String, String, usize)], pub known: &'a BTreeMap<String, usize>, pub notes: BTreeMap<String, Id>, pub own: bool, /** The notes that a sign with braces makes boxes: none, where a box is not called. */ pub boxes: BTreeSet<Id> }
 
 pub fn blank(text: &str) -> bool { text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r')) }
 
@@ -431,7 +433,11 @@ impl<'a, 'b> Reader<'a, 'b> {
             if let Some(&note) = context.notes.get(&folded(&words[1..])) {
                 self.cut(&bracket);
                 self.object_of(note);
-                return 1;
+                let name = match self.document.get(note) { Some(Thing::Note(name) | Thing::Box(Boxed { name, .. })) => name, _ => return 1 };
+                let Some((given, used)) = attributes::boxed(&text[end..], name).filter(|_| context.own) else { return 1 };
+                let thing = &mut self.document.things[note as usize - 1];
+                if matches!(thing, Thing::Note(_)) && context.boxes.contains(&note) { *thing = Thing::Box(given); return 1 + used; }
+                return if *thing == Thing::Box(given) { 1 + used } else { 1 };
             }
         }
         // Where it leads: said here, or by a name; and words in braces, in a file of our own.
@@ -491,7 +497,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.seal();
                 return 1 + used;
             }
-            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)) {
+            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)).filter(|(given, _)| given.of_words()) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
                 self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, ink: Look { colour: given.colour, behind: given.behind, font: given.font, size: given.size, ..Look::default() }, ..Span::default() });
@@ -502,11 +508,12 @@ impl<'a, 'b> Reader<'a, 'b> {
         let Some((to, title, mut after)) = found else { self.say("]"); return 1 };
         self.match_signs(bracket.signs);
         if bracket.image {
-            let (mut width, mut align) = (0, Align::Own);
-            if context.own { if let Some((given, used)) = attributes::read(&text[after..]).filter(|(given, _)| match given.align { Align::Own => given.width > 0, align => align.edge() }) { (width, align) = (given.width, given.align); after += used; } }
+            let (mut width, mut site, mut pose) = (0, None, Pose::default());
+            // Among the words one is no wider than the text.
+            if context.own { if let Some((given, used, stands)) = attributes::read(&text[after..]).and_then(|(given, used)| { let site = given.site.site(given.align)?; Some((given, used, site)) }).filter(|(given, _, site)| site.is_some() || (1..=100).contains(&given.width) || given.width == 0 && given.pose != Pose::default()) { (width, site, pose) = (given.width, stands, given.pose); after += used; } }
             let words = self.plain(bracket.piece + 1).replace([SOFT, HARD], " ");
             self.cut(&bracket);
-            self.object(Thing::Image { from: to, words, title, width, align });
+            self.object(Thing::Image { from: to, words, title, width, site, pose });
         } else if self.pieces[bracket.piece + 1..].iter().all(|piece| piece.from == piece.to && piece.signs == 0) {
             // No words can carry such a link: its tags stand for it.
             self.cut(&bracket);

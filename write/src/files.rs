@@ -187,6 +187,7 @@ fn named(kept: &Kept, format: Format) -> Option<&'static str> {
         "page break" | "column break" => "breaks of pages and columns within a paragraph",
         "sign" => "signs of fonts of their own", "words with their reading" => "readings over words", "hidden words" => "hidden words", "note" => "notes within notes",
         "field" => "fields, which become their words",
+        "section" if format == Format::Docx && docx::parts::plain(&kept.file) => return None,
         "section" => "sections, whose paragraphs stay",
         "frame" => "frames", "shape" | "shapes" => "shapes", "control" => "controls", "formula" => "formulas", "chart" => "charts", "sheet" => "sheets", "object" => "objects",
         "contents" => "a table of contents", "index" => "an index", "bibliography" => "a bibliography", "table" => "tables without cells",

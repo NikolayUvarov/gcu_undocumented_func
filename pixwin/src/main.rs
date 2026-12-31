@@ -83,8 +83,18 @@ impl Feed {
         let list = video::cameras(CAMERA).map_err(|e| format!("the gateway does not answer: {:?}", e))?;
         let name = list.as_slice().get(index as usize).map(|c| String::from(c.name.as_str())).ok_or_else(|| format!("-c {}: the gateway lists {} cameras", index, list.len()))?;
         let rate = options.frames.unwrap_or(10);
+        let (mut w, mut h, mut rate) = (w, h, rate);
         match video::open(CAMERA, index, w as u16, h as u16, rate as u8) {
             Ok(Ok(())) => {}
+            // Another program holds the camera, a recorder for one: its stream is read beside it (video.wit 1.3), at the
+            // size and rate that program chose, and ends with it.
+            Ok(Err(video::Error::Busy)) => match video::follow(CAMERA, index) {
+                Ok(Ok(f)) => {
+                    (w, h, rate) = (f.width as usize, f.height as usize, f.rate.max(1) as u32);
+                    mind::println!("[PIXWIN] FOLLOWS {} OF ANOTHER PROGRAM: {}X{} AT {}/S", name, w, h, rate);
+                }
+                other => return Err(format!("cannot follow {}, which another program holds: {:?}", name, other)),
+            },
             other => return Err(format!("cannot open {} at {}x{} {}/s: {:?}", name, w, h, rate, other)),
         }
         let Some(buffer) = Buffer::new(w * h * 4) else { let _ = video::close(CAMERA); return Err(String::from("no memory for a frame")) };

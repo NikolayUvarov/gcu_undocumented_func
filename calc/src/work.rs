@@ -40,11 +40,13 @@ enum Part {
     /// A sheet that was there, and at which place; or that there was none.
     Sheet(u32, Option<(usize, Box<Sheet>)>),
     Order(Vec<u32>),
+    /// All of it: another one was put in its place.
+    Book(Box<Book>),
 }
 
 impl Part {
     fn memory(&self) -> usize {
-        match self { Part::Cells(areas, cells) => areas.len() * 24 + cells.len() * 64, Part::Shift { lost, formulas, .. } => lost.len() * 64 + formulas.len() * 24, Part::Sheet(_, Some((_, sheet))) => sheet.columns.iter().map(|column| column.len()).sum::<usize>() * 64, Part::Look(_, look) => 256 + look.rules.iter().filter(|rule| Rc::strong_count(rule) == 1).map(|rule| 24 * rule.areas.len()).sum::<usize>(), _ => 256 }
+        match self { Part::Cells(areas, cells) => areas.len() * 24 + cells.len() * 64, Part::Shift { lost, formulas, .. } => lost.len() * 64 + formulas.len() * 24, Part::Book(book) => book.cells() * 64, Part::Sheet(_, Some((_, sheet))) => sheet.columns.iter().map(|column| column.len()).sum::<usize>() * 64, Part::Look(_, look) => 256 + look.rules.iter().filter(|rule| Rc::strong_count(rule) == 1).map(|rule| 24 * rule.areas.len()).sum::<usize>(), _ => 256 }
     }
 }
 
@@ -101,7 +103,8 @@ impl Work {
 
     // --- Undo ---
 
-    fn now(&self) -> u64 { self.done.back().map_or(0, |step| step.id) }
+    /// The last change that is in the book: no two states of it have the same.
+    pub fn now(&self) -> u64 { self.done.back().map_or(0, |step| step.id) }
     pub fn modified(&self) -> bool { self.now() != self.saved }
     pub fn mark_saved(&mut self) { self.saved = self.now(); }
     /// How many steps can be undone and done again.
@@ -118,6 +121,13 @@ impl Work {
             if self.saved == 0 { self.saved = u64::MAX; }
             self.done.pop_front();
         }
+    }
+
+    /// Another book takes this one's place, which is a change like others.
+    pub fn restore(&mut self, book: Book, at: At) {
+        let before = core::mem::replace(&mut self.book, book);
+        self.did("what was not saved", vec![Part::Book(Box::new(before))]);
+        self.place = Place::at(at);
     }
 
     /// Takes the last change back: what it was, and what was selected then is selected again.
@@ -163,6 +173,7 @@ impl Work {
                 Part::Sheet(number, before)
             }
             Part::Order(order) => Part::Order(core::mem::replace(&mut book.order, order)),
+            Part::Book(other) => Part::Book(Box::new(core::mem::replace(book, *other))),
         }
     }
 

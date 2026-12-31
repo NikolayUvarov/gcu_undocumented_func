@@ -1,18 +1,23 @@
 //! `update`'s command line and text (351-APP-0029): the updater's view, the channel it holds (`update.wit` 1.1
 //! `metadata`, for 351-UPD-0025), the releases the block store keeps for it (1.5 `kept`, 351-APP-0132) and its answers;
-//! the calls are `updatectl.rs`'. Host-tested in tests/shell_host.rs.
+//! the calls are `updatectl.rs`'. The user's two yeses to an update (2.2, 351-APP-0201) are `consent.rs`'. Host-tested in
+//! tests/shell_host.rs.
 use core::fmt::Write;
 
 /// What `update` was asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asked { Status, Kept, Check, Fetch, Apply(u8), Rollback }
+pub enum Asked { Status, Kept, Check, Plan, /** The version named: said yes to as it was typed. */ Fetch(Option<u64>), Apply(u8), Install, Rollback }
 
-pub const USAGE: &str = "USAGE: UPDATE [STATUS | KEPT | CHECK | FETCH | APPLY [TRIES, 1 TO 9] | ROLLBACK]";
+pub const USAGE: &str = "USAGE: UPDATE [STATUS | KEPT | CHECK | PLAN | FETCH [VERSION] | APPLY [TRIES, 1 TO 9] | INSTALL | ROLLBACK]";
 /// Tries of a trial boot when `apply` names none, as update.txt's example (docs/update/updater.md).
 pub const TRIES: u8 = 3;
 /// `update.wit` error codes the shell answers itself before it asks the operator.
 pub const NO_SLOT: usize = 1;
 pub const TRIAL: usize = 2;
+/// Those that `consent.rs` goes on from: nothing newer offered, `apply` refused, another version than the one shown.
+pub const OLDER: usize = 8;
+pub const DENIED: usize = 13;
+pub const CHANGED: usize = 15;
 
 /// `update` alone is `update status`.
 pub fn parse(args: &str) -> Result<Asked, &'static str> {
@@ -21,7 +26,13 @@ pub fn parse(args: &str) -> Result<Asked, &'static str> {
         None | Some("status") => Asked::Status,
         Some("kept") => Asked::Kept,
         Some("check") => Asked::Check,
-        Some("fetch") => Asked::Fetch,
+        Some("plan") => Asked::Plan,
+        Some("install") => Asked::Install,
+        Some("fetch") => match words.next().map(str::parse::<u64>) {
+            None => Asked::Fetch(None),
+            Some(Ok(version)) if version > 0 => Asked::Fetch(Some(version)),
+            Some(_) => return Err(USAGE),
+        },
         Some("rollback") => Asked::Rollback,
         Some("apply") => match words.next().map(str::parse::<u8>) {
             None => Asked::Apply(TRIES),
@@ -45,13 +56,14 @@ pub fn error(code: usize) -> &'static str {
         5 => "THE PARSER REFUSED THE METADATA",
         6 => "A CHANNEL OR MANIFEST NOT SIGNED BY ITS KEY",
         7 => "THE CHANNEL HAS EXPIRED, OR THE CLOCK CANNOT BE READ",
-        8 => "THE CHANNEL NAMES THE RUNNING VERSION OR AN OLDER ONE",
+        OLDER => "THE CHANNEL NAMES THE RUNNING VERSION OR AN OLDER ONE",
         9 => "A FILE NOT AS ITS MANIFEST LISTS IT",
         10 => "THE SLOT OR A BOOT RECORD COULD NOT BE WRITTEN",
         11 => "NO VERIFIED NEWER RELEASE IN THE OTHER SLOT",
         12 => "NO SLOT TO ROLL BACK TO, OR ITS VERSION IS NOT KNOWN OR BELOW THE MINIMUM",
-        13 => "INIT REFUSED THE RESTART",
+        DENIED => "INIT REFUSED THE RESTART",
         14 => "THE PARSER SERVICE DID NOT ANSWER",
+        CHANGED => "THE CHANNEL, OR THE OTHER SLOT, HOLDS ANOTHER VERSION NOW THAN THE ONE NAMED",
         _ => "THE UPDATER ANSWERED AN ERROR",
     }
 }
@@ -62,7 +74,7 @@ pub struct View<'a> { pub slot: u8, pub trial: bool, pub running: u64, pub recor
 /// The slot the system did not boot from.
 pub fn other(slot: u8) -> char { if slot == b'A' { 'B' } else { 'A' } }
 
-struct Version(u64);
+pub struct Version(pub u64);
 
 impl core::fmt::Display for Version {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { if self.0 == 0 { f.write_str("NOT KNOWN") } else { write!(f, "{}", self.0) } }
@@ -108,7 +120,7 @@ pub fn kept(out: &mut impl Write, releases: &[Kept]) {
 }
 
 /// A count with its thousands apart by spaces (26 677 432).
-struct Grouped(u64);
+pub struct Grouped(pub u64);
 
 impl core::fmt::Display for Grouped {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {

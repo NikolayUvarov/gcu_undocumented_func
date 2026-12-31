@@ -52,11 +52,16 @@ mod png;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
 #[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
+#[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
 
 #[path = "../play/src/buttons.rs"]
 mod buttons;
+#[path = "../play/src/keep.rs"]
+mod keep;
 #[path = "../play/src/layout.rs"]
 mod layout;
 #[path = "../play/src/level.rs"]
@@ -70,6 +75,7 @@ mod stream;
 
 use picture::{block, Picture};
 use buttons::{lines, place, Press};
+use keep::{Call, Keep, PART};
 use layout::{Act, Layout, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
 use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
@@ -700,6 +706,28 @@ fn files_of_other_rates_follow_with_nothing_between() {
 }
 
 #[test]
+fn a_filter_made_ahead_changes_no_sound() {
+    let rates = [44_100, 8_000, 44_100, 48_000, 44_100, 96_000, 44_100];
+    let files: Vec<Vec<u8>> = rates.iter().map(|&rate| tone(rate, 0, rate as usize / 10)).collect();
+    let (mut stream, mut made) = (Stream::new(48_000, 8 << 20), Vec::new());
+    for (index, file) in files.iter().enumerate() {
+        let mut source = Source::open(file, 8 << 20).unwrap();
+        stream.begin(rates[index]).unwrap();
+        while stream.feed(&mut source, &[]) {
+            let Some(&next) = rates.get(index + 1).filter(|&&next| stream.needs_filter(next)) else { continue };
+            made.push(next);
+            assert!(!stream.rates().contains(&next));
+            stream.give(next, resample::Resampler::new(next, 48_000, 2, 8 << 20).unwrap());
+            assert!(stream.rates().contains(&next) && !stream.needs_filter(next));
+        }
+    }
+    stream.finish();
+    assert!(stream.pcm == joined(&files, 48_000).1);
+    // The filter of the rate before is kept for the files that come back to it.
+    assert_eq!(made, [8_000, 96_000]);
+}
+
+#[test]
 fn a_stream_starts_again_after_it_is_cleared() {
     let file = tone(44_100, 0, 5_000);
     let mut stream = Stream::new(48_000, 8 << 20);
@@ -725,6 +753,51 @@ fn a_stream_starts_again_after_it_is_cleared() {
     // A rate no filter can be made for is refused, and the next file plays.
     assert!(stream.begin(0).is_err());
     assert_eq!(stream.begin(44_100), Ok(0));
+}
+
+// Every call `keep` makes until it has none, on files in memory; `broken`: the call that fails, counted from 0.
+fn written(keep: &mut Keep, files: &mut std::collections::BTreeMap<String, String>, broken: Option<usize>) -> (usize, Vec<String>) {
+    let (mut calls, mut lost) = (0, Vec::new());
+    while let Some(made) = keep.step(|name, call| {
+        if Some(calls) == broken { return Err("full".into()); }
+        match call {
+            Call::Remove => { files.remove(name); }
+            Call::Create => assert!(files.insert(name.into(), String::new()).is_none(), "{name} is there"),
+            Call::Write(at, part) => {
+                let file = files.get_mut(name).unwrap();
+                assert!(at == file.len() && (1..=PART).contains(&part.len()));
+                file.push_str(std::str::from_utf8(part).unwrap());
+            }
+            Call::Finish => {}
+        }
+        Ok(())
+    }) { calls += 1; if let Err((name, _)) = made { lost.push(name); } }
+    (calls, lost)
+}
+
+#[test]
+fn small_files_are_written_a_call_at_a_time() {
+    let (mut keep, mut files) = (Keep::default(), std::collections::BTreeMap::new());
+    assert_eq!(written(&mut keep, &mut files, None), (0, vec![]));
+    let long = "music/a.flac\n".repeat(5_000);
+    keep.ask("last", long.clone());
+    keep.ask("place", "0,0\n".into());
+    keep.ask("place", "1,0\n".into()); // the one before was not begun: it is never written
+    assert_eq!(written(&mut keep, &mut files, None), (3 + long.len().div_ceil(PART) + 4, vec![]));
+    assert!(files["last"] == long && files["place"] == "1,0\n");
+    // Asked for again in the middle, it is written once more from its beginning.
+    keep.ask("place", "2,0\n".into());
+    for _ in 0..2 { assert_eq!(keep.step(|_, _| Ok(())), Some(Ok(()))); }
+    keep.ask("place", "3,0\n".into());
+    keep.ask("place", "4,0\n".into());
+    files.insert("place".into(), String::new());
+    assert_eq!(written(&mut keep, &mut files, None), (2 + 4, vec![]));
+    assert_eq!(files["place"], "4,0\n");
+    // A file that cannot be written is given up, and the next one is written.
+    keep.ask("last", long);
+    keep.ask("place", "5,0\n".into());
+    assert_eq!(written(&mut keep, &mut files, Some(2)), (3 + 4, vec!["last".into()]));
+    assert_eq!(files["place"], "5,0\n");
 }
 
 #[test]
@@ -1042,6 +1115,50 @@ fn a_wide_picture_is_shrunk_to_the_mean_of_its_pixels() {
     }
 }
 
+// 000-APP-0388: the sound goes on while an interlaced cover's passes are read as well, before it has a first row.
+#[test]
+fn a_covers_passes_are_told_of_as_they_are_read() {
+    const SIDE: usize = 512;
+    let counted = |file: &[u8]| {
+        let mut calls = 0;
+        let cover = Picture::decode(file, 0, (128, 128), &mut || calls += 1).unwrap();
+        assert_eq!((cover.stored, cover.dots.iter().all(|&dot| dot == 0)), ((SIDE, SIDE), true));
+        calls
+    };
+    // A black PNG of one bit a pixel in stored blocks.
+    let png = |woven: bool| {
+        let sizes: &[(usize, usize)] = if woven { &[(64, 64), (64, 64), (128, 64), (128, 128), (256, 128), (256, 256), (512, 256)] } else { &[(512, 512)] };
+        let rows = vec![0; sizes.iter().map(|(w, h)| h * (1 + w / 8)).sum()];
+        let mut packed = vec![0x78, 0x01];
+        for (n, part) in rows.chunks(65535).enumerate() {
+            packed.push((65535 * (n + 1) >= rows.len()) as u8);
+            for length in [part.len() as u16, !(part.len() as u16)] { packed.extend(length.to_le_bytes()); }
+            packed.extend(part);
+        }
+        packed.extend((((rows.len() % 65521) as u32) << 16 | 1).to_be_bytes());
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let header = [&(SIDE as u32).to_be_bytes()[..], &(SIDE as u32).to_be_bytes(), &[1, 0, 0, 0, woven as u8]].concat();
+        for (kind, body) in [(b"IHDR", &header), (b"IDAT", &packed), (b"IEND", &Vec::new())] {
+            file.extend((body.len() as u32).to_be_bytes());
+            file.extend(kind);
+            file.extend(body);
+            file.extend([0; 4]);
+        }
+        file
+    };
+    // A black GIF whose codes stay 8 bits long: they begin anew before there are more.
+    let gif = |woven: bool| {
+        let side = (SIDE as u16).to_le_bytes();
+        let mut file = [b"GIF89a", &side[..], &side, &[0x80, 0, 0, 0, 0, 0, 255, 255, 255, b',', 0, 0, 0, 0], &side, &side, &[(woven as u8) << 6, 7]].concat();
+        let codes: Vec<u8> = (0..SIDE * SIDE).flat_map(|n| if n % 120 == 0 { vec![128, 0] } else { vec![0] }).chain([129]).collect();
+        for block in codes.chunks(255) { file.push(block.len() as u8); file.extend(block); }
+        file.extend([0, b';']);
+        file
+    };
+    // A call for each 65 536 pixels read, and for as many shrunk.
+    assert_eq!([counted(&png(false)), counted(&png(true)), counted(&gif(false)), counted(&gif(true))], [4, 8, 4, 8]);
+}
+
 #[test]
 fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     let read = |name: &str| std::fs::read(format!("tests/data/images/{name}")).unwrap();
@@ -1054,6 +1171,11 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
         let middle = cover.cells(3, 1).nth(1).unwrap();
         assert_eq!((middle.2, middle.3, middle.4), ('▌', 0xC08040, 0x4080C0), "{name}");
         assert_eq!(cover.cells(16, 5).count(), 80);
+    }
+    // A GIF cover and a PNG whose rows come in seven passes, as Pillow decodes them (000-APP-0387).
+    for (name, kind) in [("few.gif", "GIF"), ("woven8.png", "PNG")] {
+        let cover = Picture::decode(&read(name), 0, (128, 128), &mut || {}).unwrap();
+        assert_eq!((cover.kind, cover.dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>()), (kind, read(&format!("{name}.rgb"))), "{name}");
     }
     // 160 by 96 shrunk to 128 by 77: each dot against the mean of its pixels, from the picture's own formula.
     let big = |x: usize, y: usize| { let n = (x * 7919 + y * 104_729 + x * y * 31) % 251; [(x * 3 + n / 8) & 255, (y * 5 + n / 4) & 255, n & 255] };
@@ -1092,7 +1214,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     }
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
-    for (data, why) in [(&b""[..], "neither a JPEG, a PNG nor a BMP"), (b"-->", "neither a JPEG, a PNG nor a BMP"), (b"GIF89a\x10\0\x10\0", "neither a JPEG, a PNG nor a BMP")] {
+    for (data, why) in [(&b""[..], "neither a JPEG, a PNG, a GIF nor a BMP"), (b"-->", "neither a JPEG, a PNG, a GIF nor a BMP"), (b"GIF89a\x10\0\x10\0", "a GIF cut short")] {
         assert_eq!(Picture::decode(data, 0, (128, 128), &mut || {}).err(), Some(why));
     }
     for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Picture::decode(&data[..cut], 0, (128, 128), &mut || {}).is_err(), "{cut} of {}", data.len()); } }

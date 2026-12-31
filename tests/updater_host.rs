@@ -7,6 +7,7 @@ extern crate alloc;
 #[allow(dead_code)]
 #[path = "../bootloader/src/slots.rs"]
 mod slots;
+#[allow(dead_code)]
 #[path = "../updater/src/plan.rs"]
 mod plan;
 #[path = "../updater/src/bundle.rs"]
@@ -539,22 +540,45 @@ fn a_kept_tree_out_of_shape_or_damaged_is_refused() {
 }
 
 #[test]
-fn a_refused_write_is_done_again_three_times_and_no_more() {
+fn a_connection_that_trickles_counts_as_cut_and_a_slow_line_does_not() {
+    use plan::{Pace, PACE_BYTES, PACE_MS};
+    // `bytes` every `every` ms: when the connection was cut, within a day.
+    let cut = |bytes: usize, every: usize| {
+        let mut pace = Pace::new(1000);
+        (1..86_400_000 / every).map(|k| 1000 + k * every).find(|&now| !pace.brought(bytes, now)).map(|now| now - 1000)
+    };
+    // A byte every 14 s, just inside the updater's 15 s without any: cut at the first look.
+    assert_eq!(cut(1, 14_000), Some(PACE_MS.div_ceil(14_000) * 14_000));
+    // 250 bytes a second, a line of 2 kbit/s: never.
+    assert_eq!(cut(250, 1000), None);
+    // Fast at first, then a trickle: cut at the end of the first five minutes that were one.
+    let mut pace = Pace::new(0);
+    assert!(pace.brought(50 << 20, 10_000) && pace.brought(1, PACE_MS) && pace.brought(1, PACE_MS + 14_000) && !pace.brought(1, 2 * PACE_MS));
+    // Just enough, and one byte less.
+    let mut pace = Pace::new(0);
+    assert!(pace.brought(PACE_BYTES, PACE_MS) && !pace.brought(PACE_BYTES - 1, 2 * PACE_MS));
+}
+
+#[test]
+fn a_refused_write_is_done_again_three_times_and_a_silent_drive_is_waited_for() {
+    use plan::{pauses, tried, AGAIN_MS, WRITE_AGAIN};
+    let run = |silent: bool, quick: usize, good: usize| {
+        let (mut tries, mut heard) = (0, Vec::new());
+        let result = tried(|| { tries += 1; if tries < good { Err(tries) } else { Ok(tries) } }, |_| pauses(silent, quick), |&e, next, pause| heard.push((e, next, pause)));
+        (result, tries, heard)
+    };
     // Refused twice, then written: three tries, the pauses before the second and the third.
-    let (mut tries, mut heard) = (0, Vec::new());
-    let result = plan::tried(|| { tries += 1; if tries <= 2 { Err(tries) } else { Ok(()) } }, |&e, next, pause| heard.push((e, next, pause)));
-    assert_eq!((result, tries), (Ok(()), 3));
-    assert_eq!(heard, [(1, 2, 200), (2, 3, 500)]);
+    assert_eq!(run(false, WRITE_AGAIN, 3), (Ok(3), 3, vec![(1, 2, 200), (2, 3, 500)]));
     // Refused every time: four tries over 1.7 s of pauses, and the last refusal back.
-    let (mut tries, mut heard) = (0, Vec::new());
-    let result = plan::tried(|| { tries += 1; Err::<(), _>(tries) }, |&e, next, pause| heard.push((e, next, pause)));
-    assert_eq!((result, tries), (Err(4), 4));
-    assert_eq!(heard, [(1, 2, 200), (2, 3, 500), (3, 4, 1000)]);
-    assert_eq!(plan::WRITE_AGAIN_MS.iter().sum::<u32>(), 1700);
-    // Written at once: one try, nothing heard.
-    let mut tries = 0;
-    assert_eq!(plan::tried(|| { tries += 1; Ok::<(), u8>(()) }, |_, _, _| panic!("no refusal")), Ok(()));
-    assert_eq!(tries, 1);
+    assert_eq!(run(false, WRITE_AGAIN, 99), (Err(4), 4, vec![(1, 2, 200), (2, 3, 500), (3, 4, 1000)]));
+    // Another step refused for a reason that time does not change: once.
+    assert_eq!(run(false, 0, 99), (Err(1), 1, vec![]));
+    // A silent drive: six tries, 23.7 s of pauses in all.
+    let (result, tries, heard) = run(true, 0, 99);
+    assert_eq!((result, tries, heard.iter().map(|h| h.2).collect::<Vec<_>>()), (Err(6), 6, AGAIN_MS.to_vec()));
+    assert_eq!(AGAIN_MS.iter().sum::<u32>(), 23_700);
+    // Done at once: one try, nothing heard.
+    assert_eq!(run(true, WRITE_AGAIN, 1), (Ok(1), 1, vec![]));
 }
 
 #[test]

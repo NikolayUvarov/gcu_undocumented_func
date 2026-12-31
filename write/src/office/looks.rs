@@ -69,12 +69,12 @@ impl Look {
 }
 
 /// Does something with each of what may be said.
-macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(page); } }
+macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
 
 /// All of how a kind looks, as a style says it.
 fn whole(manner: &Manner, sort: usize) -> Says {
-    let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, page } = *manner;
-    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), page: Some(page), number: None }
+    let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, close, page } = *manner;
+    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
 }
 
 /// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.
@@ -223,7 +223,7 @@ pub fn used(document: &Document, mut style: impl FnMut(&str) -> (String, Option<
     let mut faces: BTreeMap<Id, Stands> = BTreeMap::new();
     for paragraph in &document.paragraphs {
         let has = |of: fn(&Frame) -> bool| paragraph.within.iter().any(of);
-        let stands = if has(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) { Stands::Aside } else if has(|frame| matches!(frame, Frame::Item(_))) { Stands::Listed } else { Stands::Text };
+        let stands = if has(|frame| frame.cages()) { Stands::Aside } else if has(|frame| matches!(frame, Frame::Item(_))) { Stands::Listed } else { Stands::Text };
         faces.entry(paragraph.face).and_modify(|old| *old = stands.max(*old)).or_insert(stands);
     }
     let mut used = Used::new();

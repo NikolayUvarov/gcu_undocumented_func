@@ -731,6 +731,13 @@ impl Init {
         let _ = ipc::drop_cap(client);
         table
     }
+    // Whether `driver` has a disk that answers now.
+    fn has_disk(&mut self, driver: &str) -> bool {
+        let Some(client) = self.keeper(driver).and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)).ok() else { return false };
+        let answers = mind::block::Device::open(Endpoint(client)).is_ok_and(|disk| disk.sectors() > 0);
+        let _ = ipc::drop_cap(client);
+        answers
+    }
     // vfs_server's windows of `driver`'s disk (307-KRN-0229), set before it gets them, in `vfs_parts`: on a disk with a
     // partition table, one for each partition it may mount (an MBR entry of a FAT type, or the GPT partition the firmware
     // booted from), from window VFS_WINDOW_FIRST up; none over the store's partition. None for a disk without a table, or
@@ -2187,30 +2194,37 @@ impl Init {
                 // VFS sees only block devices whose drivers are actually running; it alone may write to them (B.6).
                 // It badges the file clients it hands out (idl/vfs.wit), so its endpoint keeps the right to (000-KRN-0073).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "vfs_server")?, ALL | CAP_BADGE);
-                let (mut slot, mut part_slot) = (SLOT_BLOCK_FIRST, SLOT_VFS_PARTS_FIRST);
+                let mut part_slot = SLOT_VFS_PARTS_FIRST;
                 let store = self.store_disks(); // the block store's disk and its copy's: never a file system's (Appendix B.6)
                 // A partitioned disk as windows of the partitions it mounts (307-KRN-0229), and in its arguments where they
-                // lie: `parts`, then for each disk its MBR signature (0 on GPT) and its windows' first sectors, in slot order.
+                // lie: `parts`, then for each disk its MBR signature (0 on GPT) and its windows' first sectors, in slot order,
+                // and `whole` for each whole disk past the slots for those (352-KRN-0473).
                 let mut parts = mind::util::FixedBuf::<ARGS_KEPT>::new();
                 let _ = core::fmt::Write::write_str(&mut parts, "parts");
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
+                // The disks given whole, those of drivers with a disk that answers before the others, which may have none.
+                let mut whole = [None; services::VFS_DRIVERS.len()];
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
-                for driver in services::VFS_DRIVERS {
+                for (n, driver) in services::VFS_DRIVERS.into_iter().enumerate() {
                     if !self.nodes.nvme.may_lend(driver) || Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
-                    if self.vfs_windows(driver).is_none() {
-                        if slot < SLOT_BLOCK_FIRST + BLOCK_DEVICES {
-                            grants.add(slot, self.badged(&mut minted, driver, mind::block::BADGE_WRITE)?, CLIENT);
-                            (slot, self.vfs_whole[service_index(driver)]) = (slot + 1, true);
-                        }
-                        continue;
-                    }
+                    if self.vfs_windows(driver).is_none() { whole[n] = Some((driver, self.has_disk(driver))); continue; }
                     for (n, vfs) in self.vfs_parts.into_iter().flatten().skip(before).enumerate() {
                         grants.add(part_slot, self.badged(&mut minted, driver, mind::block::badge_for(vfs.window, true))?, CLIENT);
                         part_slot += 1;
                         let signature = match vfs.id { partition::Id::Mbr { signature, .. } => signature, partition::Id::Gpt(_) => 0 };
                         let _ = if n == 0 { core::fmt::Write::write_fmt(&mut parts, format_args!(" {:08x}:{}", signature, vfs.first)) } else { core::fmt::Write::write_fmt(&mut parts, format_args!(",{}", vfs.first)) };
                     }
+                }
+                let answering = whole.iter().flatten().filter(|(_, answers)| *answers);
+                for (n, &(driver, answers)) in answering.chain(whole.iter().flatten().filter(|(_, answers)| !*answers)).enumerate() {
+                    let slot = if n < BLOCK_DEVICES { SLOT_BLOCK_FIRST + n } else if part_slot < SLOT_VFS_PARTS_FIRST + VFS_PARTS { part_slot } else {
+                        if answers { mind::println!("[INIT] {}: NO PLACE LEFT IN VFS_SERVER: ITS DISK IS NOT GIVEN", driver); }
+                        continue;
+                    };
+                    grants.add(slot, self.badged(&mut minted, driver, mind::block::BADGE_WRITE)?, CLIENT);
+                    self.vfs_whole[service_index(driver)] = true;
+                    if slot == part_slot { part_slot += 1; let _ = core::fmt::Write::write_str(&mut parts, " whole"); }
                 }
                 if part_slot > SLOT_VFS_PARTS_FIRST { let _ = core::fmt::Write::write_str(&mut args, parts.as_str()); }
                 if self.running(service_index("ramdisk")) { grants.add(SLOT_RAMDISK, self.badged(&mut minted, "ramdisk", mind::block::BADGE_WRITE)?, CLIENT); }
@@ -2235,6 +2249,9 @@ impl Init {
                 self.lend(&mut grants, 6, "tts")?;
                 // The client that alone opens system/own/, where it makes and scopes each program's own directory (000-KRN-0170).
                 grants.add(7, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_OWNERS)?, CLIENT);
+                // The same in the store, for an owner whose store.txt says `own store`: storefs's volume `own`, asked at a
+                // program's start, when storefs, which starts later, serves or does not (311-KRN-0237).
+                grants.add(10, self.badged(&mut minted, "storefs", mind::fs::BADGE_OWNERS)?, CLIENT);
                 // keystore's client that asks for each program's secrets client, which it lends in SLOT_SECRETS (000-KRN-0182).
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }
@@ -2976,7 +2993,10 @@ impl Init {
             mind::println!("[INIT] {} NOT STARTED: NO MODE IS ON", unit_name(index));
             return Err(Error::Rights);
         }
-        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 { self.quiesce(index)?; } }
+        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 {
+            // Not `quiesce`'s own ERR_BUSY, which here says that the service runs (000-KRN-0482).
+            self.quiesce(index).map_err(|_| Error::Other(ERR_IO))?;
+        } }
         self.start(index)
     }
 

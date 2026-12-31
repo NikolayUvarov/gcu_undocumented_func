@@ -48,6 +48,15 @@
 //! itself (`wlanfm`, the H5's BCM43430). Only the station's badge may ask (`wifi-pmk`), just before each join over
 //! such a radio, within the budget of `wifi-keys`, each answer logged. The PMK then reaches the station and the radio's
 //! firmware: over a FullMAC radio a remembered network is no longer kept from them (MC-11.9 holds over `wlanhw` alone).
+//!
+//! 1.10 (261-NET-0143): a program's own keys, so that a mail client signs and opens OpenPGP messages without ever holding
+//! the private key. On its secrets client (1.4; a boot service has none) a program has an Ed25519 key made here for
+//! signatures, or an X25519 key for the messages sent to it, or brings in one it has from elsewhere. From then on no call
+//! returns the private part, `secret-get` and `secret-list` do not reach it, and it leaves with no backup: what a key of
+//! a lost disk opened stays closed. The keys are kept as the program's secrets are, in a file and under a label of their
+//! own. The program, or whoever has taken it over, may use a key within the budgets a minute, each use logged with the
+//! program's and the key's names; what it may not do is take the key away. Only OpenPGP's operations are here (RFC 9580);
+//! S/MIME's certificates need P-256 or RSA, which this service does not have yet (261-NET-0144).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -57,7 +66,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:keystore";
-pub const VERSION: (u8, u8, u8) = (1, 9, 0);
+pub const VERSION: (u8, u8, u8) = (1, 10, 0);
 const MAJOR: usize = 1;
 
 /// Why a request failed. `missing` (1.4): no secret of that name is kept.
@@ -126,6 +135,59 @@ impl KeyState {
     pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Held), 1 => Some(Self::Waiting), 2 => Some(Self::None), _ => None } }
 }
 impl Wire for KeyState {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// A key of the caller's program's own (1.10): `ed25519` signs, `x25519` opens messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OwnKeyKind { #[default] Ed25519 = 0, X25519 = 1 }
+impl OwnKeyKind {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Ed25519), 1 => Some(Self::X25519), _ => None } }
+}
+impl Wire for OwnKeyKind {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// One of them: its name (as a secret's), its kind and its public part (32 bytes, as RFC 8032 and RFC 7748 write it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnKey { pub name: Text<32>, pub kind: OwnKeyKind, pub public: List<u8, 32> }
+impl Wire for OwnKey {
+    const MAX: usize = <Text<32> as Wire>::MAX + <OwnKeyKind as Wire>::MAX + <List<u8, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.kind.encode(w)?; self.public.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, kind: Wire::decode(r)?, public: Wire::decode(r)? }) }
+}
+
+/// What a signature is of. `openpgp-digest`: the digest of an OpenPGP signature (RFC 9580, 5.2.4), 32, 48 or 64 bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SignedData { #[default] OpenpgpDigest = 0 }
+impl SignedData {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::OpenpgpDigest), _ => None } }
+}
+impl Wire for SignedData {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// How a message's session key is wrapped. `openpgp-x25519`: algorithm 25 (RFC 9580, 5.1.6), no parameters.
+/// `openpgp-ecdh`: algorithm 18 with Curve25519Legacy, as version 4 keys have it (RFC 9580, 11.5): the parameters are
+/// its 56 bytes `Param`, SHA-256 and AES-128 alone, the subkey's fingerprint last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Agreement { #[default] OpenpgpX25519 = 0, OpenpgpEcdh = 1 }
+impl Agreement {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::OpenpgpX25519), 1 => Some(Self::OpenpgpEcdh), _ => None } }
+}
+impl Wire for Agreement {
     const MAX: usize = 1;
     fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
@@ -447,6 +509,110 @@ pub fn wifi_pmk(endpoint: Endpoint, ssid: &[u8]) -> Result<core::result::Result<
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<u8, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// Makes a key and keeps it; its public part. `invalid` when a key of the name is kept (none is ever written over) or for
+/// a name a secret may not have, `budget` past 16 keys, `no-key` without the device key, without a random source or
+/// when it could not be written (a secrets client only, as every call below).
+pub fn own_key_create(endpoint: Endpoint, name: &str, kind: OwnKeyKind) -> Result<core::result::Result<List<u8, 32>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<32>(name, &mut w).ok_or(SysError::Invalid)?;
+        kind.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 22 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 34, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<u8, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Keeps a private key made elsewhere, 32 bytes: an Ed25519 seed, or an X25519 scalar with its lowest byte first (an
+/// OpenPGP version 4 key stores it the other way round). The caller wipes its copy. Errors as `own-key-create`'s.
+pub fn own_key_import(endpoint: Endpoint, name: &str, kind: OwnKeyKind, secret: &[u8]) -> Result<core::result::Result<List<u8, 32>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<32>(name, &mut w).ok_or(SysError::Invalid)?;
+        kind.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_slice::<u8, 32>(secret, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 23 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 34, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<u8, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// The caller's program's own keys, in the order they were first kept.
+pub fn own_key_list(endpoint: Endpoint) -> Result<core::result::Result<List<OwnKey, 16>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 24 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1106, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<OwnKey, 16> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Forgets key `name` for ever; false when none was kept.
+pub fn own_key_delete(endpoint: Endpoint, name: &str) -> Result<core::result::Result<bool, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<32>(name, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 25 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <bool as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// The Ed25519 signature of `digest` by key `name`, for versions 4 and 6 alike. `missing` without such a key,
+/// `invalid` for an `x25519` key or another length, `budget` past 60 a minute for one program.
+pub fn own_key_sign(endpoint: Endpoint, name: &str, data: SignedData, digest: &[u8], out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<32>(name, &mut w).ok_or(SysError::Invalid)?;
+        data.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<64>(digest, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 26 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 66, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<64>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
+}
+
+/// The AES-128 key that wraps the session key of the one message whose ephemeral key is `ephemeral` (32 bytes, without
+/// OpenPGP's 0x40 before them), agreed by key `name`; the caller unwraps the session key with it (RFC 3394). `missing`
+/// without such a key, `invalid` for an `ed25519` key, other parameters or a point of low order, `budget` past 240 a
+/// minute for one program.
+pub fn own_key_agree(endpoint: Endpoint, name: &str, form: Agreement, ephemeral: &[u8], parameters: &[u8]) -> Result<core::result::Result<List<u8, 16>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<32>(name, &mut w).ok_or(SysError::Invalid)?;
+        form.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_slice::<u8, 32>(ephemeral, &mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<56>(parameters, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 27 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 18, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<u8, 16> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 16420;
 
@@ -474,6 +640,12 @@ pub enum Request<'a> {
     Unlock { passphrase: Text<128> },
     PassphraseSet { old: Text<128>, new: Text<128> },
     WifiPmk { ssid: List<u8, 32> },
+    OwnKeyCreate { name: Text<32>, kind: OwnKeyKind },
+    OwnKeyImport { name: Text<32>, kind: OwnKeyKind, secret: List<u8, 32> },
+    OwnKeyList,
+    OwnKeyDelete { name: Text<32> },
+    OwnKeySign { name: Text<32>, data: SignedData, digest: &'a [u8] },
+    OwnKeyAgree { name: Text<32>, form: Agreement, ephemeral: List<u8, 32>, parameters: &'a [u8] },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -643,6 +815,61 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::WifiPmk { ssid }, call))
         }
+        22 => {
+            let (call, length) = wire::take_buffer(request, cap, 34, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let kind = <OwnKeyKind as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeyCreate { name, kind }, call))
+        }
+        23 => {
+            let (call, length) = wire::take_buffer(request, cap, 34, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let kind = <OwnKeyKind as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let secret = <List<u8, 32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeyImport { name, kind, secret }, call))
+        }
+        24 => {
+            let (call, length) = wire::take_buffer(request, cap, 1106, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeyList, call))
+        }
+        25 => {
+            let (call, length) = wire::take_buffer(request, cap, 1, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeyDelete { name }, call))
+        }
+        26 => {
+            let (call, length) = wire::take_buffer(request, cap, 66, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let data = <SignedData as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let digest = codec::decode_bytes::<64>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeySign { name, data, digest }, call))
+        }
+        27 => {
+            let (call, length) = wire::take_buffer(request, cap, 18, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let form = <Agreement as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let ephemeral = <List<u8, 32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let parameters = codec::decode_bytes::<56>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::OwnKeyAgree { name, form, ephemeral, parameters }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -731,4 +958,28 @@ pub fn reply_passphrase_set(call: Call, value: core::result::Result<(), Error>) 
 pub fn reply_wifi_pmk(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| codec::encode_slice::<u8, 32>(value, w))
+}
+pub fn reply_own_key_create(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<u8, 32>(value, w))
+}
+pub fn reply_own_key_import(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<u8, 32>(value, w))
+}
+pub fn reply_own_key_list(call: Call, value: core::result::Result<&[OwnKey], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<OwnKey, 16>(value, w))
+}
+pub fn reply_own_key_delete(call: Call, value: core::result::Result<bool, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_own_key_sign(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_bytes::<64>(value, w))
+}
+pub fn reply_own_key_agree(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<u8, 16>(value, w))
 }

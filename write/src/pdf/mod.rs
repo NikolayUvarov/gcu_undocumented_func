@@ -12,14 +12,14 @@ use crate::doc::*;
 use crate::files::When;
 use crate::office::xml;
 use crate::pages::paging::{leads, Pager};
-use crate::pages::{Setting, Sheet, POINT};
+use crate::pages::Setting;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use drawing::{Drawing, Pictures, Spot};
-use file::{decimal, words, File, Sink};
+use drawing::{side, Drawing, Pictures, Spot};
+use file::{words, File, Sink};
 use mind::faces::{Fonts, Shape, Way};
 use pictures::Picture;
 
@@ -27,9 +27,9 @@ pub use crate::pictures::{Load, HEAD};
 
 // How many pages there are, and on which of them each heading is.
 fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
-    let (mut pager, mut heads) = (Pager::new(set), Vec::new());
-    while let Some(page) = pager.next(set, fonts) { heads.push(page.heads(set)); }
-    (heads.len(), leads(set, heads.iter()))
+    let (mut pager, mut begins) = (Pager::new(set), Vec::new());
+    while let Some(page) = pager.next(set, fonts) { begins.push(page.begins(set)); }
+    (begins.len(), leads(set, begins.iter()))
 }
 
 /// On which page each heading of a document with a list of contents is, and what references say the page of, as it is shown and in a file made here: its changes accepted.
@@ -69,7 +69,7 @@ impl<'a> Paper<'a> {
     pub fn pages(&self) -> Vec<usize> {
         let size = |from: &str| self.size(from);
         let mut fonts = Fonts::new();
-        let set = Setting::new(self.document, Sheet::of(&self.document.paper), &size).roomed(&mut fonts);
+        let set = Setting::new(self.document, &size).roomed(&mut fonts);
         if set.contents.paged() { counted(&set, &mut fonts).1.to_vec() } else { Vec::new() }
     }
 
@@ -78,7 +78,7 @@ impl<'a> Paper<'a> {
         let document = self.document;
         let size = |from: &str| self.size(from);
         let mut fonts = Fonts::new();
-        let mut set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(&mut fonts);
+        let mut set = Setting::new(document, &size).roomed(&mut fonts);
         let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
         let number = |nth: usize, words: String| match set.numbers.head(nth) { Some(number) if !words.trim().is_empty() => crate::headings::before(number, &words), _ => words };
@@ -107,10 +107,9 @@ impl<'a> Paper<'a> {
         let root = file.number();
         for (holder, pages) in holders.iter().zip(pages.chunks(100)) { file.object(*holder, &format!("<</Type/Pages/Parent {root} 0 R/Count {}/Kids[{}]>>", pages.len(), all(pages)))?; }
         let sheet = set.sheet;
-        let side = |n: i32| decimal((n as i64 * 100 + POINT as i64 / 2) / POINT as i64, 2);
         file.object(root, &format!("<</Type/Pages/Count {}/MediaBox[0 0 {} {}]/Kids[{}]>>", pages.len(), side(sheet.width), side(sheet.height), all(&holders)))?;
         let mut catalog = format!("/Type/Catalog/Pages {root} 0 R/MarkInfo<</Marked true>>/StructTreeRoot {} 0 R", tree.write(document, &mut file)?);
-        let place = |spot: &Spot| format!("[{} 0 R/XYZ 0 {} null]", spot.page, side(sheet.height - spot.y));
+        let place = |spot: &Spot| format!("[{} 0 R/XYZ 0 {} null]", spot.page, side(spot.up));
         if !spots.is_empty() {
             let mut names: Vec<(String, String)> = spots.iter().map(|(paragraph, spot)| (format!("p{paragraph}"), place(spot))).collect();
             names.sort();

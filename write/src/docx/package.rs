@@ -1,10 +1,12 @@
 //! The parts of a `.docx` file: found by the relations between them, not by their names, and written again with a changed text.
+use super::boxes::Theme;
 use super::looks::Letters;
 use super::remarks::Parts;
 use super::styles::Styles;
 use super::ends::{self, Shown};
 use super::{blank, numbering, Around, Relation, Relations};
-use crate::office::xml::{added, escaped, first, past, usual, Spaces};
+use crate::elsewhere::Home;
+use crate::office::xml::{added, escaped, first, past, readdressed, usual, Spaces};
 use crate::office::GENERATOR;
 use crate::paper::Paper;
 use crate::pictures::Part;
@@ -16,7 +18,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use mind::deflate::Archive;
 use mind::package::{owned, said, Files};
-use mind::xml::{local, Event, Reader};
+use mind::xml::{local, Event, Reader, Tag};
 
 /// The namespaces of what is read and written, those of the standard's strict form after them.
 pub const SPACES: [(&str, &str); 15] = [
@@ -46,7 +48,7 @@ impl Names {
 /// The parts beside the text; one that is not there is empty. `strict`: the names are those of the standard's strict form;
 /// `all`: the names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
+pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub theme: Theme, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
 
 /// The heads and feet of a file: what is shown of them, in the order of `ENDS`; the section they are of, and how many there
 /// are; its paper; how many parts with others there are; and those that cannot be read.
@@ -137,6 +139,8 @@ impl Texts {
         for (name, one) in names.ends.iter_mut().zip(&found.shown) { if let Shown::Part(part) = one { *name = part.clone(); } }
         Ok(found)
     }
+    /// Where the text leads to.
+    pub fn leads(&self) -> Relations { relations(&self.relations[0], self.names.text(0)) }
     /// The part that a section means by the name of a relation, if that can be read.
     pub fn end(&self, leads: &Relations, id: &str) -> Option<String> { headed(leads, id).filter(|name| self.all.contains(name) && !self.ends.broken.contains(name)) }
     /// What a new file has.
@@ -161,8 +165,9 @@ impl Texts {
         let mut relations: [String; PARTS] = Default::default();
         for (nth, to) in relations.iter_mut().enumerate() { *to = of(names.text(nth))?; }
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        let letters = Letters::read(&read(&names.theme).unwrap_or_default(), &read(&names.fonts).unwrap_or_default());
-        Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names, ends })
+        let theme = read(&names.theme).unwrap_or_default();
+        let letters = Letters::read(&theme, &read(&names.fonts).unwrap_or_default());
+        Ok(Texts { styles: read(&names.styles)?, letters, theme: Theme::read(&theme), numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names, ends })
     }
 
     /// Whether the words of a table begin where the text does, and not its edge: so it is in texts for Word before 2013.
@@ -200,7 +205,7 @@ impl Texts {
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others, room: { let paper = self.ends.paper.unwrap_or_default(); [(0, 0), (1, 2)].map(|(end, side)| f32::from(paper.margins[side].saturating_sub(paper.ends[end])) / 254.0) } }
+        Around { series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others }
     }
 }
 
@@ -277,6 +282,13 @@ impl Leads {
     }
 }
 
+// The address of a relation that leads out of the file, as a person says it: what a chart was made from has no address.
+fn leading<'a>(tag: &Tag<'a>) -> Option<&'a [u8]> {
+    let outside = local(tag.name) == b"Relationship" && said(tag, "TargetMode").is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+    let named = |wanted: &[u8]| tag.attributes().find(|(name, _)| *name == wanted).map(|(_, value)| value);
+    named(b"Target").filter(|_| outside && [&b"/hyperlink"[..], b"/image", b"/subDocument", b"/frame"].iter().any(|kind| named(b"Type").is_some_and(|of| of.ends_with(kind))))
+}
+
 /// More elements at the end of a list of them. `more` gets what stands before the names of that list.
 fn longer(old: &str, more: impl Fn(&str) -> String) -> String {
     let Some(root) = first(old) else { return old.into() };
@@ -327,7 +339,7 @@ fn ends(types: &str) -> BTreeMap<String, String> {
 
 /// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were; `more`: the pictures it gets.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretches, styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], gone_ends: Vec<(String, String)>, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretches, styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], gone_ends: Vec<(String, String)>, home: &Home, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -357,6 +369,11 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretch
         let was = if texts.relations[nth].is_empty() { blank::NONE } else { &texts.relations[nth] };
         let xml = longer(&clean(was, name), |space| more.iter().map(|(id, one)| format!("<{space}Relationship Id=\"{}\" Type=\"{}\" Target=\"{}{}\"{}/>", escaped(id), escaped(&one.of), if one.outside { "" } else { "/" }, escaped(&one.to), if one.outside { " TargetMode=\"External\"" } else { "" })).collect());
         related_ones.push((related(name), xml));
+    }
+    // In another directory they lead from there, and so do those of the parts that stay as they are.
+    if home.ways.is_some() {
+        if let Some(old) = old { for name in texts.all.iter().filter(|name| name.contains("/_rels/") && !gone.contains(*name) && !related_ones.iter().any(|(other, _)| other == *name)).collect::<Vec<_>>() { related_ones.push((name.clone(), part(old, name)?)); } }
+        for (_, xml) in &mut related_ones { if let Some(other) = readdressed(xml, leading, |to| home.way(to)) { *xml = other; } }
     }
     let main = format!("/{}", names.main);
     let types = of("[Content_Types].xml", blank::TYPES)?;

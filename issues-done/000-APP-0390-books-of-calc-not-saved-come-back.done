@@ -1,0 +1,57 @@
+# 000-APP-0390 — `calc`: books not saved come back — done
+
+**Type:** task, tools (`calc/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+`edit` and `fm` ([257-APP-0311](257-APP-0311-texts-not-saved-come-back.done)) and `write` ([258-APP-0340](258-APP-0340-documents-not-saved-come-back.done)) keep what is typed and not saved. `calc` did not.
+
+## Problem
+
+- What was changed in a book and not saved was lost with a crash, the power, or a program killed.
+- A save wrote over what another program had put into the file meanwhile, without a word.
+
+## Plan
+
+- **`mind::unsaved::Keeper`** as `write` uses it: a record of the whole book in `calc`'s own directory, 2 s after the last change and at the latest 15 s after the first, written a part at a time between keys.
+- **The record is the book as it is in memory,** in the form in which `calc`'s reading worker already answers: the file's own kind has no place for some of it, the formulas of a `.csv` for example.
+- **It is offered** when the file is opened again, for a new book when `calc` is started without a file, and in a list of all.
+- **A question** before a file changed by another program is written over.
+
+## Acceptance criteria
+
+- [x] The program killed, or the machine switched off: the book comes back as it was, up to the last two seconds of changes, with formulas that its file has no place for (`calc_kept_check`).
+- [x] It is one step for undo.
+- [x] Nothing is left of a book that was saved or given up.
+- [x] A book whose file cannot be opened, or that never had one, is put into a new book.
+- [x] What refers to a sheet or a cell that is gone stays an error, whatever sheets are added after the book came back.
+
+## Resolution
+
+**For the user:** how it is used is in [docs/tools](../docs/tools/README.md), section 4.22. What was changed in a book and not saved is offered when its file is opened again: Restore, Later or Throw away. The menu File, "Not saved last time", lists all such books.
+
+**In the program:**
+- **`calc/src/wire.rs`:** `pack` and `unpack` make the whole book bytes and back, in the form of the reading worker's answers. A sheet is written by its place in the book, and one that is gone as no place at all, so that a sheet added later is not taken for it. The record's form has the number of `calc`'s functions in it: a `calc` with other functions does not read it as its own.
+- **`calc/src/kept.rs`:** when a record is looked for, offered, put back and listed. `Work::restore` puts the book in the place of the file's, as one step.
+- **`calc/src/screen.rs`, `main.rs`:** the three questions, and the file's size and time as it was read. The records are written between keys.
+- **`libmind/src/unsaved.rs`:** a program may say that its document is too large to be kept, before it has packed it whole.
+- **`tests/own_disk.rs`:** the program's directory in memory, shared by the host tests of `write` and `calc`.
+
+**Tested here** (2026-12-31, x86-64):
+- **On the host:**
+  - `calc_screen_host`, 35 passed, 5 of them new: killed and put back, taken back and done again, a file given up while its record is written, a full disk, the list, a file changed by another program. In 60 000 random keys and presses the book on the screen is packed, read and compared now and then.
+  - `calc_files_host`, 32 passed: a book with sheets moved, removed and added, and with names and formulas whose cells are gone, comes back as the same file and computes on alike; each byte of its record cut off or changed is refused or read as some book.
+  - `calc_host` 26, `calc_chart_host` 14, `write_screen_host` 236, `edit_host` 138 and `fm_host` 37 passed.
+  - 500 000 cells are packed into 4.3 MB in 16 ms and read in 28 ms (`how_fast`, optimized).
+- **In QEMU** (TCG, 4 CPUs): `calc_kept_check`, new, `calc_large_check` and `write_kept_check` pass.
+- **Built** for x86-64 and AArch64 without warnings: `calc`, `write`, `edit`, `fm`.
+
+**Not run:** AArch64 in QEMU; a real power cut on a real disk.
+
+**Known limits:**
+- What is being typed in a cell is kept once the cell takes it.
+- A book that packs to more than 16 MiB is not kept, which is said.
+- A record is on the boot disk and not encrypted, wherever the file itself is, as `edit`'s and `write`'s are.
+- Steps back from before the crash are not kept.
+
+## Related
+
+- [259](259-spreadsheet.done), [258-APP-0340](258-APP-0340-documents-not-saved-come-back.done), [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done)

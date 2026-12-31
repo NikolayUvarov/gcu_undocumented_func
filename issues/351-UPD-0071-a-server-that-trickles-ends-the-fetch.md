@@ -17,7 +17,7 @@ A connection that brought less than 64 KiB in the last five minutes counts as cu
 ## Acceptance criteria
 
 - [x] Host test: a byte every 14 s is cut at the end of the first five minutes, a line of 2 kbit/s never, and one that was fast and then trickles at the end of its first slow five minutes (`tests/updater_host.rs`).
-- [ ] The updater's groups pass on both architectures. A trickling server itself is not run in QEMU: it would take the suite 25 minutes.
+- [ ] The updater's groups pass on both architectures (aarch64's `updater` suite did, at ea5f7b9d17, 2026-12-31). A trickling server itself is not run in QEMU: it would take the suite 25 minutes.
 - [ ] ASR's threat table says what is covered.
 
 ## Related

@@ -110,6 +110,7 @@ answer to the console or a file. It is a process of its own, and `help get` list
   - `-s` is silent, `-w` prints the status, the body's bytes and the time, `-f` fails on a status of 400 or more without
     printing the body, `-m S` (`--max-time`) bounds the whole run.
   - `http://` only with `--insecure-http`, said on the console (`GET: PLAIN HTTP TO host:port, NOT ENCRYPTED`).
+  - in the proxy-only mode ([policy.md](policy.md#the-proxy-only-mode-104000-net-0121)) through the proxy: `https://` in its tunnel, `http://` asked of it by the whole URL, which the line then says (`…, THROUGH THE PROXY`). What the proxy refuses comes as its answer, a 403 (104000-APP-0183).
 - **The body:** decoded as it comes (gzip, deflate, chunked; 000-NET-0047). On the console a body that is valid UTF-8 is
   printed; one that is not is counted and `get` says to save it with `-o`.
 - **The exit status** follows `curl`'s, so that a script reads it (msh: `get … or { … }`): 0; 1 a scheme not allowed;

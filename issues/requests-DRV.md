@@ -9,7 +9,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the EC25's command interface on the H5 (MOB's, 2026-12-29): [100001-DRV-0184](100001-DRV-0184-a-modems-command-interface-for-one-client.md);
   - transfers to a gone device: [211-DRV-0021](../issues-done/211-DRV-0021-a-gone-device-fails-at-once.done) (2026-10-09);
   - OFDM named in `idl/wlanhw.wit` 1.1: plan item 2 of [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (2026-10-14);
-  - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md) (2026-10-20).
+  - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done) (2026-10-20).
 - **2026-11-09:**
   - a block client bounded to a range: [307-DRV-0054](../issues-done/307-DRV-0054-a-block-client-bounded-to-a-window.done), made by STO;
   - what a flush reaches: [307-DRV-0055](307-DRV-0055-what-a-flush-reaches-per-driver.md);
@@ -26,11 +26,11 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the boot stick on an Intel xHCI's USB 2 port: [214-DRV-0062](214-DRV-0062-the-boot-stick-on-an-intel-xhci-usb-2-port.md);
   - the Intel i5 PC's sound and Ethernet: [214-DRV-0063](214-DRV-0063-the-intel-i5-pcs-sound-and-ethernet.md);
   - `ata` and `ahci` waits with a deadline: [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done);
-  - BCM4331 applying the country: done in [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), and the log says so at each `set-country`;
+  - BCM4331 applying the country: done in [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done), and the log says so at each `set-country`;
   - `virtio_blk` waiting a whole tick: [000-DRV-0065](../issues-done/000-DRV-0065-virtio-blk-waits-a-whole-tick.done);
   - the AC97 capture ring's overflow: [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done).
 - **2026-11-10:**
-  - `ahci` on a controller the firmware left untouched (STO's, for 307-STO-0044): [307-DRV-0068](307-DRV-0068-ahci-on-a-controller-the-firmware-left-untouched.md).
+  - `ahci` on a controller the firmware left untouched (STO's, for 307-STO-0044): [307-DRV-0068](../issues-done/307-DRV-0068-ahci-on-a-controller-the-firmware-left-untouched.done).
 - **2026-11-28:**
   - `rtw89_wifi` sending under an `unknown` platform word (KRN's, 2026-11-14, for 801-KRN-0243): done in [801-DRV-0071](801-DRV-0071-the-bench-radios-keep-their-network-across-releases.md) (f53716689). The word is taken as held back: `PLATFORM POWER POLICY FROM INIT: UNKNOWN (…): HELD BACK, NOT ENFORCED: SENDING UNDER THE COUNTRY'S LIMITS ALONE`;
   - the drive's own model through `block.wit` (KRN's, 2026-11-21, for the installer): DRV's part is [352-DRV-0118](352-DRV-0118-the-drives-model-for-block-wit.md), after KRN's `block.wit` 2.1. The split suits DRV.
@@ -362,6 +362,28 @@ after this repair has yet to be checked. MOB owns the card comparison.
 
 ## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
 
+**Numbered:** 100001-DRV-0184, made on `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command` (2026-12-30), not landed. The bench check on the H5 is open.
+
+MOB, 2026-12-29, for the USB prerequisite of
+[100001](100001-telephony-sms-and-calls-through-the-modem.md), MC-2.3,
+MC-3.3 and MC-12.1. Please number a DRV task or delegate it to MOB.
+The [H5 inventory](../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
+observed five functions. The candidate command interface is number 2
+on 2c7c:0125 with class FF/00/00 and bulk IN 84 OUT 03. Functions 1 and
+3 share its class triple. The current EHCI driver only opens pipes for
+the classes in SERVED. The serial converter badge is inappropriate.
+
+Please review a versioned USB client grant dedicated to this one
+interface on an explicitly selected development device, with no access
+to other functions or device-wide vendor control. Discover endpoints
+from the validated descriptor, reject ambiguous layouts, bound receive
+time, drop stale handles on disconnect and test with the H5 layout.
+Coordinate the opt-in grant with KRN. The first bench check needs only a
+bounded AT attention exchange. No registration, identity readout,
+messaging, call or data connection is requested.
+
+## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
+
 For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) review
 [boot 206](../docs/boards/poco-c40-cmd25.md) against DRV-0162.
 Capture the number of data blocks fed, pending transfer, stop, reset,
@@ -369,3 +391,11 @@ card state and first subsequent request when CMD25 times out before
 completion. Check a stuck active write and a late completion on the
 host model. Keep uncertain writes failed and verify the medium before
 further traffic. A152 predates DRV-0162.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please agree the output-only audio_gw binding, bounded PCM queue,
+stop/mute and failure reporting with MOB. MOB owns the phone chips.
+The [board record](../docs/boards/poco-c40-audio.md) describes the route.
+

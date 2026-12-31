@@ -70,6 +70,7 @@ fn main(_info: &'static BootInfo) {
         ("start", Some(name)) => match lifecycle::run(LIFECYCLE, name) {
             Ok(pid) => mind::println!("{} started: PID {}", name, pid),
             Err(mind::Error::Other(ERR_BUSY)) => failed("start", name, Ok(lifecycle::Error::Running)),
+            Err(mind::Error::Other(ERR_IO)) => mind::println!("svc: start {}: its device did not stop, so it was not started (dmesg -s init)", name),
             Err(mind::Error::NotFound) => mind::println!("svc: start {}: no such service, or its device is missing", name),
             Err(mind::Error::Rights) => mind::println!("svc: start {}: init cannot start it after boot", name),
             Err(error) => failed("start", name, Err(error)),

@@ -41,6 +41,9 @@ pub const BADGE_READER: u16 = 5;
 /// Badge of the loader's client that alone opens `system/own/`, where it makes each program's own directory and scopes
 /// it into the program's SLOT_OWN (000-KRN-0170); set by init.
 pub const BADGE_OWNERS: u16 = 8;
+/// The store's volume of the programs' own directories, `<name>/` each (311-KRN-0237): the loader's client of `storefs`,
+/// badged BADGE_OWNERS too, alone opens it, where the owner's `store.txt` says `own store`.
+pub const OWN_VOLUME: &str = "own";
 /// Badge of the network time service's client (111-KRN-0206): it alone opens `system/timed`, where it keeps the floor.
 pub const BADGE_TIMED: u16 = 9;
 /// Badge of the installer's client (idl/install.wit, 352-KRN-0269): init mints it on a live boot alone, for the shell's
@@ -207,6 +210,13 @@ fn stat(server: usize, handle: u32) -> Result<Metadata> {
 }
 
 fn close(server: usize, handle: u32) { let _ = vfs::close(Endpoint(server), handle); }
+/// One part of a file, `CHUNK` at most; the bytes written. A store volume holds only so much of a client's writes until a
+/// flush: when it has no room left, what came before is flushed, once, and the part written again (311-KRN-0237). A file
+/// longer than that is so published in parts; a volume that is full says `NoSpace` the second time.
+fn write_part(server: Endpoint, handle: u32, offset: usize, part: &[u8]) -> Result<usize> {
+    let write = || match call(vfs::write(server, handle, offset as u32, part))? { 0 => Err(Error::NoSpace), wrote => Ok(wrote as usize) };
+    match write() { Err(Error::NoSpace) => { call(vfs::flush(server, handle))?; write() } wrote => wrote }
+}
 
 /// A directory handle, and the slot of the server that holds it.
 pub struct Dir { handle: u32, owned: bool, server: usize }
@@ -340,9 +350,7 @@ impl File {
         let mut done = 0;
         while done < data.len() {
             let n = (data.len() - done).min(CHUNK);
-            let wrote = call(vfs::write(self.endpoint(), self.handle, (offset + done) as u32, &data[done..done + n]))? as usize;
-            if wrote == 0 { return Err(Error::NoSpace); }
-            done += wrote;
+            done += write_part(self.endpoint(), self.handle, offset + done, &data[done..done + n])?;
         }
         self.size = self.size.max(offset + done);
         Ok(done)
@@ -397,7 +405,8 @@ pub fn volume(name: &str) -> Result<VolumeInfo> { again(name, || Dir::root(name)
 /// Checks volume `name` (`""`, `"ram"`, `"log"`, `"models"` or a store volume) without changing it.
 pub fn check<T>(name: &str, visit: impl FnOnce(&vfs::Report) -> T) -> Result<T> { Dir::root(name)?.check(visit) }
 
-/// A program's own directory, `system/own/<name>/` (000-KRN-0170): the loader scopes it into SLOT_OWN for a program it
+/// A program's own directory, `system/own/<name>/` (000-KRN-0170), or `own:<name>/` in the store where the owner says so
+/// (311-KRN-0237); the program cannot tell and need not. The loader scopes it into SLOT_OWN for a program it
 /// runs by its name from the booted slot, the volume's root or data/apps/, and no other program reads it. These calls go
 /// there alone, apart from the program's other files; without one they fail with `NotFound`.
 pub mod own {
@@ -450,9 +459,7 @@ pub mod own {
             let mut done = 0;
             while done < data.len() {
                 let n = (data.len() - done).min(CHUNK);
-                let wrote = call(vfs::write(OWN, file, done as u32, &data[done..done + n]))? as usize;
-                if wrote == 0 { return Err(Error::NoSpace); }
-                done += wrote;
+                done += super::write_part(OWN, file, done, &data[done..done + n])?;
             }
             call(vfs::flush(OWN, file))
         })

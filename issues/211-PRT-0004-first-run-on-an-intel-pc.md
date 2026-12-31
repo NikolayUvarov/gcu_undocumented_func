@@ -56,7 +56,7 @@ Seen on the machine:
 
 Open:
 
-- the internal keyboard and trackpad ([211-DRV-0004](211-DRV-0004-ehci.md));
+- the internal keyboard and trackpad ([211-DRV-0004](../issues-done/211-DRV-0004-ehci.done));
 - the checklist of step 4;
 - the profile entry for this machine.
 

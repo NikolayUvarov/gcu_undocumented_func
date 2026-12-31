@@ -436,7 +436,7 @@ pub const ERR_BUSY: usize = usize::MAX - 6; // e.g. the service is already runni
 pub const ERR_LIMIT: usize = usize::MAX - 7; // task limit reached
 pub const ERR_TIMEOUT: usize = usize::MAX - 8; // an IPC deadline passed; the operation left no trace
 pub const ERR_FOCUS: usize = usize::MAX - 9; // SPAWN_FOREGROUND from a task that does not have the focus (issue 160)
-pub const ERR_IO: usize = usize::MAX - 10; // services only: a drive did not answer or a medium could not be read (211-KRN-0050)
+pub const ERR_IO: usize = usize::MAX - 10; // services only: a drive did not answer or a medium could not be read (211-KRN-0050); init: a service's device did not stop, so it was not started (000-KRN-0482)
 pub const ERR_REVOKING: usize = usize::MAX - 11; // a copy, mint or transfer of a capability a revocation in progress covers (000-KRN-0104)
 pub const ERR_FIRST: usize = usize::MAX - 15;
 pub const RTC_UNAVAILABLE: usize = usize::MAX;
@@ -479,7 +479,8 @@ pub const BLOCK_DEVICES: usize = 3;
 pub const SLOT_RAMDISK: usize = 5;
 pub const SLOT_VFS_RTC: usize = 6;
 // For vfs_server, slots 16..21: on a disk with a partition table, a window of each partition it may mount, in place of
-// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows).
+// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows). Slots left are for whole
+// disks past the BLOCK_DEVICES above (`whole` there, 352-KRN-0473).
 pub const SLOT_VFS_PARTS_FIRST: usize = 16;
 pub const VFS_PARTS: usize = 6;
 // Shell: application slots plus process control, the input privilege and the COM1 port range.

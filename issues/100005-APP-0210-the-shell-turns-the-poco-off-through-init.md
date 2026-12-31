@@ -1,6 +1,6 @@
 # 100005-APP-0210 — The shell turns the POCO C40 off through init, the PMIC prepared first
 
-**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md) (init 1.17's `power-off`, MOB makes it for KRN); DRV: the prepare-only `pmic.wit` 1.2 client · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
+**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** the key menu (100005-MOB-0062) in `main`, for its part; the phone's run is MOB's · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -48,6 +48,20 @@ MOB's bench then changed at 5a2ee4d86 (`ALL/2026-12-16T1354Z-MOB-frost-power-ref
 - **Host tests:** the words for each answer of `power-off`, and the choice of route by the arguments init gave, as plain functions with no system.
 - **QEMU:** the aarch64 checks of MOB's bench pass on this code: `shutdown`, `poweroff -f` and `reboot --off`. The x86 shell suite passes unchanged.
 - **The phone:** MOB's run, from the menu, the shell and `-f`, with and without USB power. The look and the hold tests are MOB's and the maintainer's.
+
+## Progress
+
+**2026-12-31, the shell's part.** init's `power-off` and `pmic.wit` 1.2 are in `main`, and with them MOB's first form of the shell's route (4074913d4f). It is now `shell/src/off.rs`, plain functions with no system calls:
+
+- **The route:** init's word among the shell's arguments sends `poweroff`, `shutdown` and `reboot --off` to init, with `-f` or without it. A restart stays the shell's everywhere.
+- **The words:** one line before init is asked, since the PMIC may take seconds, and one for each answer:
+  - going, with the services stopped first or, with `-f`, not;
+  - not turned off, as only the operator's shell may ask;
+  - not turned off, as the PMIC did not confirm or no service drives it. init answers both with `failed`, so the shell cannot tell them apart; init's log has its line `JR510 PREPARE OFF` only where the PMIC was asked;
+  - no answer in time: it is not known whether the phone turns off.
+- **After a refusal nothing else is tried,** nor after no answer. The log has `[SHELL] POWER OFF BY INIT:` and the answer.
+- **Tested here** (2026-12-31, x86-64): `tests/shell_host.rs`, 58 passed, the route and the words among them.
+- **Left:** the key menu's hint and its return to the desktop (Plan, point 3), which come with 100005-MOB-0062: that menu is not in `main`. QEMU gives the shell no such word, so init's route runs on the phone alone.
 
 ## Related
 

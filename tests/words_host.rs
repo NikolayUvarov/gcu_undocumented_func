@@ -1,7 +1,7 @@
 //! common/words.rs: the loader keeps each program's request word by name and size, reads one a turn, and forgets a
 //! program that changed size or went (000-KRN-0433).
 #[path = "../common/words.rs"] mod words;
-use words::{Window, Word, Words};
+use words::{Pace, Window, Word, Words};
 
 /// One pass over a directory: what the list gives for each program.
 fn pass<const N: usize>(words: &mut Words<N>, disk: &[(&str, u64)], whole: bool) -> Vec<Word> {
@@ -127,4 +127,51 @@ fn a_window_keeps_nothing_of_a_read_that_failed() {
     assert_eq!(window.read(0, &mut out, |_, _| 0), 0);
     assert_eq!(window.read(0, &mut out, |_, bytes| { bytes[..4].copy_from_slice(b"\x7fELF"); 4 }), 4);
     assert_eq!(&out, b"\x7fELF");
+}
+
+/// The loader's loop for `until` ms: a turn takes `turn` ms, a request 2; the client asks `pause(n)` ms after its n-th answer.
+/// The turns' starts, the requests' times, and the longest one waited.
+fn paced(until: usize, turn: impl Fn(usize) -> usize, pause: impl Fn(usize) -> usize) -> (Vec<usize>, Vec<usize>, usize) {
+    let (mut now, mut pace, mut turns, mut asked) = (100, Pace::new(100), Vec::new(), Vec::new());
+    let (mut n, mut next, mut longest) = (0, 100 + pause(0), 0);
+    while now < until {
+        let wait = pace.wait(now) as usize;
+        if wait > 0 && next <= now + wait {
+            now = now.max(next);
+            longest = longest.max(now - next);
+            asked.push(next);
+            now += 2;
+            (n, next) = (n + 1, now + pause(n + 1));
+            pace.asked(now);
+            continue;
+        }
+        now += wait;
+        turns.push(now);
+        let began = now;
+        now += turn(turns.len());
+        pace.turn(began, now);
+    }
+    (turns, asked, longest)
+}
+
+#[test]
+fn a_client_that_asks_again_and_again_holds_no_reading_off() {
+    // 000-KRN-0481: one turn of 300 ms, as a host's stall makes it, then a client that asks every 100 ms: the reading goes on.
+    let (turns, _, longest) = paced(60_000, |n| if n == 3 { 300 } else { 20 }, |_| 100);
+    assert!(turns.len() > 500 && longest <= 300, "{} turns, {longest} ms", turns.len());
+    // One that leaves no pause at all: a turn a second, and no request waits for more than one.
+    let (turns, _, longest) = paced(60_000, |_| 40, |_| 0);
+    assert!((50..=60).contains(&turns.len()) && longest <= 40, "{} turns, {longest} ms", turns.len());
+}
+
+#[test]
+fn a_launch_waits_for_one_turn_at_most() {
+    // Twelve requests 5 ms apart, then ten seconds of nothing: no turn begins between two of them.
+    let (turns, asked, _) = paced(100_000, |_| 30, |n| if n % 12 == 0 { 10_000 } else { 5 });
+    let launches: Vec<&[usize]> = asked.chunks_exact(12).collect();
+    assert!(launches.len() == 9 && turns.len() > 1000);
+    for launch in launches { assert!(!turns.iter().any(|t| (launch[0]..launch[11]).contains(t)), "{launch:?}"); }
+    // With no request the disk rests as long as it works.
+    let (turns, ..) = paced(6_100, |_| 30, |_| usize::MAX / 2);
+    assert!((100..=101).contains(&turns.len()), "{}", turns.len());
 }

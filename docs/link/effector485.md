@@ -141,7 +141,7 @@ JSON over HTTP, as Effector's:
 | `GET /` | the page (below) |
 | `GET /api/v1/stream` | the page's live feed, a WebSocket (below) |
 
-**The output** keeps the last 256 KiB of each operation.
+**The output** keeps the last 256 KiB of each operation. Of all ended operations together, the newest 2 MiB: an older one keeps its result, its key and `output_bytes`, and its output is gone (`from` in the answer of `/operations/output` then equals `next`; the command `output` says so on stderr). The state file is written whole at each change, so what it keeps is what each change writes (800-LNK-0071).
 
 **The API's version** is 1.3 (351-LNK-0013). A change of its fields makes a new one (MC-12.4), and `GET /api/v1/version` lists what each version brought: 1.0 is the operations, the endpoints, the reservations and the page's feed; 1.1 adds the version, the console and `--supervised` (800-LNK-0039); 1.2 adds the line's `mode`, the input written to it as it is with `pace_ms`, the break, and `hello_held`; 1.3 adds the operation `stage`.
 

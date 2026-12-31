@@ -32,6 +32,17 @@ In 1973 files that could be read, and in LibreOffice 24.2.7's PDF files of them 
 - **`w:orient` is only what a printer is told.** The width and the height are those of the sheet as it is seen. `w:code`, a printer's number of the size, is wrong once the size is another one.
 - **Checked:** the paper read is the size of LibreOffice's pages in 396 of 399 files, one for each paper and up to three; the other three have sheets of several sizes. Of 1971 files changed to 200 × 260 mm, 1969 have nothing that the schema refuses and did not refuse before; in the other two the order of a section's parts was wrong already. In 271 of 282 of these LibreOffice has such pages alone, in the other 11 those of the sections with another sheet too.
 
+Parts of a document on papers of their own, in the same 1973 files and with LibreOffice 24.2.7.2 (2026-12-31, [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done)):
+
+- **How sections begin:** of those that follow another one 194 go on in the page (`continuous`), 136 begin a page (`nextPage`, or nothing said), 8 an odd page, 4 an even one, 8 a column.
+- **100 files have sections that begin a page, and in 50 of them such pages have another sheet or other margins.** Between two parts on different papers (68 places) the new one begins with a paragraph 52 times, with a table 11 times. The part before ends in an empty paragraph 39 times, in an empty one after a table 10 times and in words 18 times.
+- **How a section begins is said at its own end,** as all it says: `w:type` in the last paragraph of the part it is of.
+- **Sections that go on in the page may say another sheet** (17 files). LibreOffice keeps the sheet of the first of them for the whole page and those after it. `write` takes the one that most of the text is on; they differ in one file (`0160.docx`: Letter here, A4 there).
+- **A section's end may stand in what a field made,** such as an index in two columns or a list of contents (7 of the 170 files with several sections). A reader that keeps such a field as a whole has to look for ends in it, or it counts one section too few and gives all papers after it to the wrong text.
+- **An empty paragraph with nothing but a section's end** after a page break is a page of its own by the text. LibreOffice leaves the paragraph out, so it has a page less in `0919`, `0938`, `1123`, `1181`, `1315`, `1372` and `1524.docx`. What Word does was not seen.
+- **A sheet with next to no room for text** (`1063.docx`: 148.5 × 74.3 mm with margins of 25 mm) is not taken by `write`, which needs 25.4 mm; LibreOffice shows it.
+- **Checked:** of the 50 files the pages have LibreOffice's sizes in its order in 47: in 42 to the point, in 5 with halves of a point rounded the other way. The others are `0160`, `1063` and `1686` (two sections at the end of the text, which no schema allows). The 95 files whose pages changed have as many pages as LibreOffice's in 80; before it was 20.
+
 ## Heads and feet of pages
 
 In 1986 files, of which 1973 can be read, and in LibreOffice 24.2.7's PDF files of them (2026-12-30, [258-APP-0363](../issues-done/258-APP-0363-heads-and-feet-of-docx-files.done)):
@@ -113,7 +124,7 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **A list's looseness is only the room around its paragraphs,** so a paragraph's own room and "this list is loose" are one thing in the file. A writer has to settle first how the list will be read again, and then say of each paragraph what is missing.
 - **A paragraph may be a heading without the style of headings** (`w:outlineLvl` of its own, 17.3.1.20), and then that style's `w:pageBreakBefore` is not its. In `0450.docx` three styles are so: read as headings that begin a page each, they made 130 pages of the 46 LibreOffice has. So a paragraph needs a way to say that it begins none though its kind does.
 - **The end of a column is that of a page where there is one column** (`<w:br w:type="column"/>`, 17.18.4): 2 of 22 files with such breaks have no columns; `0450.docx` starts 40 pages so.
-- **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style) is met in 24 files, 224 pairs of paragraphs. `write` does not look at it there.
+- **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style, 17.3.1.9): see "Paragraphs of one style without room between them" below.
 - **What a style of tables says of paragraphs and letters** in its cells counts too (17.7.6): in `0523.docx` the size of all words of a table comes from there. `write` does not look at it.
 - **Checked:** other room, lines and indents were given to paragraphs of 1969 files, 5907 of 5913 changes without a loss; the other six are in two files with a damaged part, which are not saved. The parts are valid by the schema where the originals are.
 
@@ -191,6 +202,20 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **LibreOffice 24.2.7.2** shows five files with many such tables as `write` does: lines, grounds, heights, places of words.
 - **The first words of a row's cells stand equally low** in LibreOffice, below the largest room above that one of the cells asks for, whatever the others say.
 
+## Paragraphs of one style without room between them
+
+`w:contextualSpacing` (17.3.1.9), in 1971 `.docx` files and with LibreOffice 24.2.7.2 (2026-12-31, [000-APP-0385](../issues-done/000-APP-0385-paragraphs-of-one-kind-without-room-between-them.done)):
+
+- **Each side is its own paragraph's.** Of two of one style, each that has the word leaves out its own room at the side of the other. If only one has it, the other one's room stays: with 20 pt above and 30 pt below each, the two stand 30 pt apart where neither or
+  only the second has it, 20 pt where only the first has it, and 0 where both have. LibreOffice draws it so in a `.docx` and in an `.odt` file, and so does `write`. A note called between two of them changes nothing.
+- **How often:** 960 paragraphs in lists have it, and 501 others, 168 of these by themselves and not by their style. Outside of lists it takes room away in 18 files, between 163 pairs of paragraphs; 42 of the pairs are in cells of tables. In 7 pairs only one has it.
+  The styles are `List Paragraph` (72 pairs), a style of headings of one file (47), `Normal` (41), `List Bullet` (2), `heading 1` (1).
+- **What a list ends with counts too:** in 28 of the 163 pairs one of the two is an item and the other is not. So the room below the last item goes where the next paragraph is of the same style.
+- **Styles are compared, not what they look like.** `write` has kinds, and several styles of a file are one kind. In 11 places two paragraphs of the text stand beside each other that are of one kind and of two styles, where at least one has the word. There the paragraph has to
+  say in `write` that it is not close, and which room is 0.
+- **A style that others are based on gives them the word.** If `Normal` gets it, the items of lists whose style is based on it stand close too, unless they say `<w:contextualSpacing w:val="0"/>`.
+- **Beside LibreOffice:** of 23 distances between lines that this changed in those 18 files, 18 are now within 1.5 pt of what they are there, and none was before. The five others are nearer than they were.
+
 ## Lines and grounds of paragraphs
 
 2026-12-30, [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done). ECMA-376-1, 17.3.1.24 (`w:pBdr`) and 17.3.1.31 (`w:shd`). From 1973 files.
@@ -250,6 +275,38 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   - **How high:** 24 begin below the top of their paragraph, 11 at it, 7 above, 6 at a height of the page.
   - **`wrapText` names the side of the words,** not of the picture: `left` has the words at the left (20.4.3.7).
   - Beside LibreOffice 24.2.7, looked at in PDF: the pictures at an edge stand at the same edge there, in all files that were looked at. One in the middle has words at both sides there.
+- **From what the places are measured** (2026-12-30, [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done)), of 105 such pictures in the texts of 1973 files:
+  - across: from the column 79, the sheet 15, the margins 8, a letter 3; 83 of them by a length, 22 by a word;
+  - down: from the paragraph 75, the sheet 20, the margins 7, the line 3; 94 by a length, 11 by a word;
+  - around them: `wrapSquare` 41, `wrapTopAndBottom` 17, `wrapTight` 11, `wrapThrough` 9; behind the words 17, over them 10.
+- **How LibreOffice 24.2.7.2 places them,** from the PDF files of 57 files with such pictures:
+  - In 30 files all of them stand where `write` has them, within 4 pt across and 12 pt down.
+  - In a cell it moves a picture until it is inside the cell and the sheet: 38 pt up in 0370, 106 pt to the left in 0388. 20.4.2.3 says of `layoutInCell="1"` that the cell grows for it. `write` leaves it where the numbers say.
+  - Pictures that overlap by their numbers and take room lie over one another there (0846). `write` puts the later one below the earlier.
+  - Words stand beside a picture there in less than 72 pt of room (1263, 1334).
+- **Text boxes** (2026-12-31, [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done)). 160 of the 1971 files that open have some that stand at a place of their own, 314 in all. Of the others 87 are in groups (75 files), 48 in the line of words (31), 17 have words from top to bottom, 7 are turned, 8 are ellipses.
+  - **A colour of the theme with `a:shade`** is darkened in light, not in its number: each part goes by sRGB's curve to light, is multiplied, and goes back. So `4F81BD` with 50000 is `385D8A`: that is the line of 39 older shapes in 0065, a file whose first accent is `4F81BD`. LibreOffice 24.2.7.2 draws `3A5F8B` for such a shape.
+    The part for older programs (`mc:Fallback`) of 87 shapes that say no other line has another, darker colour there (`243F60` for the same), so it does not tell which of them Word shows.
+  - **An older shape** (`v:shape`) has a `v:shapetype` before it with a `v:stroke` of its own. That one says how lines are joined, and nothing of the line's kind.
+  - **Room above a box's first paragraph** that is automatic (`w:beforeAutospacing`) is left out by LibreOffice (1004). `write` keeps it.
+- **Stretched, cut, mirrored and turned pictures** (2026-12-31, [000-APP-0386](../issues-done/000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done)), of 291 pictures (`pic:pic`) in the texts of 1959 files whose parts could be read:
+  - 54 in 27 files have other sides than their dots give, by more than 1 % and a dot; 46 of them, in 25 files, by more than 5 %.
+  - 12 in 10 files are cut (`a:srcRect`). The numbers are 100 000ths of a side; they may have a part behind a point (`4912.16291820521`), and less than 0 is room around the picture (0065, 1175).
+  - 10 in 10 files are turned (`rot` of `a:xfrm`, 60 000ths of a degree, clockwise), by 10.7° to 320.3°. 2 are mirrored (`flipH`: 0777, 1763).
+  - Of 242 pictures of the older kind (VML) 3 are cut, 1 is turned, none is mirrored.
+- **The sides of a turned picture:** `wp:extent` and `a:ext` are both those before it is turned, in all of these files. `wp:effectExtent` is how far the corners go beyond them, half of the difference on each side, and 0 where the turned one is narrower. `wp:posOffset` is of the sides before it is turned:
+  LibreOffice 24.2.7.2 has the middle of the turned picture where the middle of these is (1739, 1483).
+- **One in the line of words** gets the room of its corners from LibreOffice, no more.
+- **Nine of the turned pictures beside LibreOffice's,** from the PDF files of both: as large within 2.2 pt, and at the same place within 2.3 pt. Two that stand in the line of words (0641, 1740) begin 12 and 36 pt farther to the left in `write`. A picture wider than the text (1030: 441.9 pt in 425.2) `write` makes as wide as the text.
+- **PNG pictures with interlaced rows:** 15 in 13 files. GIF ones and these are decoded since 2026-12-31: [knowledge/71](71-gif-and-interlaced-png-pictures.md).
+
+## Addresses that lead from the file's directory
+
+2026-12-31, [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done). A relation with `TargetMode="External"` and a relative `Target` leads from the directory the file is in, so it has to be changed when the file is saved in another one.
+
+- **How many real files have them:** 5 of 1971 have links or linked pictures of that kind: `relative.docx`, `New/test.docx`, a mail address that lost its `mailto:` (`../2007/…@…`), and linked pictures beside the file in 2.
+- **Others are not addresses of a file:** what a chart was made from (`Book1`, `Chart%20in%20Microsoft%20Word`; 4 files), and the template (`Normal.dotm`; 1). `write` leaves them.
+- **No field has one** (`HYPERLINK`, `INCLUDEPICTURE` and the like) in these files.
 
 ## Pandoc
 

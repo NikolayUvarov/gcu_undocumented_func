@@ -82,7 +82,7 @@ pub fn copy(document: &mut Document, from: End, to: End) {
     for paragraph in &mut own {
         paragraph.origin = None;
         for frame in &mut paragraph.within {
-            match frame { Frame::End(end) => *end = to, Frame::Quote(id) => other(id, &mut document.last), Frame::Item(item) => { other(&mut item.list, &mut document.last); other(&mut item.item, &mut document.last); } Frame::Cell(cell) => other(&mut cell.table, &mut document.last), Frame::Note(_) => {} }
+            match frame { Frame::End(end) => *end = to, Frame::Quote(id) => other(id, &mut document.last), Frame::Item(item) => { other(&mut item.list, &mut document.last); other(&mut item.item, &mut document.last); } Frame::Cell(cell) => other(&mut cell.table, &mut document.last), Frame::Note(_) | Frame::Box(_) => {} }
         }
     }
     for (old, new) in numbers { if let Some(said) = document.containers.get(&old).cloned() { document.containers.insert(new, said); } }

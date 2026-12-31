@@ -62,10 +62,10 @@ impl Layer {
     fn of(styles: &Styles, name: &str) -> Layer {
         let of = |names: &[&str]| styles.first(Family::Cell, name, names).map(|(_, said)| said);
         Layer {
-            lines: core::array::from_fn(|side| of(&[LINES[side], "fo:border"]).map_or(NONE, |own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref()))),
+            lines: lines(&of),
             ground: of(&[BEHIND]).and_then(|ink| colour(&ink)),
             stand: match of(&[STANDS]).as_deref() { Some("middle") => Stand::Middle, Some("bottom") => Stand::Bottom, _ => Stand::Top },
-            room: core::array::from_fn(|side| of(&[ROOMS[side], "fo:padding"]).map_or(0, |own| long(&own, WIDEST))),
+            room: rooms(&of),
         }
     }
 }
@@ -111,8 +111,11 @@ pub fn dressed(styles: &Styles, name: &str, is: &Walls, want: &Walls, head: bool
     if is.stand != want.stand { put(own, STANDS, ["top", "middle", "bottom"][want.stand as usize]); }
     parts
 }
-/// Other lines at the sides of a cell or a paragraph, whose style says what `of` tells.
-fn bordered(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[Stroke; 4], want: &[Stroke; 4]) {
+/// The lines at the four sides, and the room beside them; `of`: the first of some properties that a style says.
+pub fn lines(of: &dyn Fn(&[&str]) -> Option<String>) -> [Stroke; 4] { core::array::from_fn(|side| of(&[LINES[side], "fo:border"]).map_or(NONE, |own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref()))) }
+pub fn rooms(of: &dyn Fn(&[&str]) -> Option<String>) -> [u16; 4] { core::array::from_fn(|side| of(&[ROOMS[side], "fo:padding"]).map_or(0, |own| long(&own, WIDEST))) }
+/// Other lines at the sides of a cell, a paragraph or a box, whose style says what `of` tells.
+pub fn bordered(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[Stroke; 4], want: &[Stroke; 4]) {
     // The sides that stay say what they said.
     let sides: [(String, Option<String>); 4] = core::array::from_fn(|side| if is[side] == want[side] && of(&[LINES[side], "fo:border"]).is_some_and(|own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref()) == want[side]) {
         let said = of(&[LINES[side], "fo:border"]).unwrap_or_default();
@@ -133,7 +136,7 @@ fn bordered(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[
     }
 }
 /// Other room beside the lines.
-fn padded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[u16; 4], want: &[u16; 4]) {
+pub fn padded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[u16; 4], want: &[u16; 4]) {
     let sides: [String; 4] = core::array::from_fn(|side| if is[side] == want[side] { of(&[ROOMS[side], "fo:padding"]).unwrap_or_else(|| "0mm".into()) } else { wide(want[side]) });
     drop(own, &["fo:padding", ROOMS[0], ROOMS[1], ROOMS[2], ROOMS[3]]);
     if sides.iter().all(|side| *side == sides[0]) { put(own, "fo:padding", &sides[0]); } else { for (side, said) in sides.iter().enumerate() { put(own, ROOMS[side], said); } }
@@ -142,9 +145,7 @@ fn padded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[u1
 /// What the style of a paragraph says of the lines around it and of what is behind it; `of`: the first of some properties that it says,
 /// or one it is made from.
 pub fn around(of: &dyn Fn(&[&str]) -> Option<String>) -> Walls {
-    let lines = core::array::from_fn(|side| of(&[LINES[side], "fo:border"]).map_or(NONE, |own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref())));
-    let room = core::array::from_fn(|side| of(&[ROOMS[side], "fo:padding"]).map_or(0, |own| long(&own, WIDEST)));
-    Walls { lines, ground: of(&[BEHIND]).and_then(|ink| colour(&ink)).map_or(Ground::Bare, Ground::Ink), room, ..Walls::default() }.around()
+    Walls { lines: lines(of), ground: of(&[BEHIND]).and_then(|ink| colour(&ink)).map_or(Ground::Bare, Ground::Ink), room: rooms(of), ..Walls::default() }.around()
 }
 /// Says it so.
 pub fn surrounded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &Walls, want: &Walls) {

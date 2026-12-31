@@ -1,6 +1,6 @@
 # 100005-APP-0369 — `wm` says when the battery is nearly empty
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-30) · **Blocked by:** `battery.wit` 1.1's `sample`, [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) · **Asked by:** MOB, for [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-31) · **Blocked by:** — (`battery.wit` 1.1's `sample`, [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md), is in `main` since round 263) · **Asked by:** MOB, for [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 
@@ -20,10 +20,30 @@ MOB asked for warnings at 10 % and 5 % and a countdown at 3 % that can be cancel
 
 ## Acceptance criteria
 
-- [ ] Host tests: each step said once while the charge falls, readings that jump over a step, an external and an unknown supply, a rise, a reading that is lost and comes back, the same reading asked twice.
-- [ ] In QEMU with a stand-in for the battery service: the warning at each step on 1280×800 and on 720×1650 with insets, put away by a press, gone with an external supply.
-- [ ] The background's line and the top bar with `unavailable`.
+- [x] Host tests: each step said once while the charge falls, readings that jump over a step, an external and an unknown supply, a rise, a reading that is lost and comes back, the same reading asked twice.
+- [x] In QEMU with a stand-in for the battery service: the warning at each step on 1280×800 and on 720×1650 with insets, put away by a press, gone with an external supply.
+- [x] The background's line and the top bar with `unavailable`.
 - [ ] On the POCO C40, by MOB.
+
+## Progress (2026-12-31)
+
+**For the user:**
+
+- At 10, 5 and 3 % `wm` puts a red box over everything on the first screen: how much of the battery is left, for how long where the service knows it, and to plug the charger in. At 3 % it adds that the machine may turn itself off.
+- A press or a tap on it, or Alt+B, puts it away until the next step. It goes by itself with a charger, and once the charge has risen more than 2 % above it.
+- Without a reading nothing is said, and the top bar and the background show no battery. `NO BATTERY` on the background stands for a machine that says it has none.
+
+**In the program:** `wm/src/charge.rs` holds the one reading (`Unread`, `Missing`, `Read`) and the steps said, without system calls.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM on 4 CPUs): `low_battery_check` in the suite `tablet`, with `tests/charge_stub` in the battery service's place, on 1280 by 800 at 100 % and on 720 by 1650 at 200 % in touch mode with a safe area.
+
+- Said at 10, 5 and 3 %, not twice at one step, and once when the charge jumped over a step.
+- Put away by a press and by Alt+B, gone with a supply from outside and with a lost reading, and the top bar's item with it.
+- Over a program that has the whole screen, whose picture was the same dot by dot afterwards.
+
+`tests/wm_host.rs` 102 passed, with the background's line for each kind of reading.
+
+**Left:** the look on the POCO C40, `MOB`'s.
 
 ## Related
 

@@ -1,8 +1,9 @@
 //! The pictures of a document on the screen (258-APP-0344): their sizes, which the pages need, and their dots at the size
 //! they are shown in, kept while there is room for them. No system calls: tested on the host by tests/write_desk_host.rs.
-use crate::doc::Document;
+use crate::doc::{Document, Format};
 use crate::pdf::pictures::Picture as Head;
 use crate::pictures::HEAD;
+use crate::pose::Pose;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -29,12 +30,49 @@ struct Held { wide: usize, high: usize, dots: Vec<u32> }
 
 pub struct Shelf { pub load: Load, pub dir: String, heads: Rc<RefCell<BTreeMap<String, Option<Head>>>>, held: BTreeMap<String, Option<Held>>, count: usize }
 
+/// How many dots all of a picture needs, as it is itself, so that none are lost where it is stretched and cut.
+fn needed(pose: &Pose, own: [i32; 2], full: (u32, u32)) -> (usize, usize) {
+    let (across, down) = pose.left();
+    let part = (own[0] as f32 / across / full.0.max(1) as f32).max(own[1] as f32 / down / full.1.max(1) as f32).min(1.0);
+    let mut all = ((full.0 as f32 * part) as usize + 1, (full.1 as f32 * part) as usize + 1);
+    while all.0 * all.1 > HELD / 2 { all = (all.0 * 3 / 4, all.1 * 3 / 4); }
+    all
+}
+/// Draws one that is cut, mirrored or turned: for each dot what of the picture is there. `from` and `to`: the dots of a line that are seen.
+fn posed(to: &mut Dots, held: &Held, (x, y, wide, high): (i32, i32, i32, i32), (left, right): (i32, i32), pose: &Pose, own: [f32; 2]) {
+    let ((sin, cos), (across, down)) = (pose.sines(), pose.left());
+    let (first, upper) = (f32::from(pose.cut[3]) / 1000.0, f32::from(pose.cut[0]) / 1000.0);
+    let middle = (x as f32 + wide as f32 / 2.0, y as f32 + high as f32 / 2.0);
+    // Its edges are soft where they go across the dots.
+    let slant = pose.turn % 900 != 0;
+    // Between the dots beside it, told in 255ths of a dot.
+    let place = |part: f32, count: usize| { let at = (part * count as f32 - 0.5).max(0.0); let first = (at as usize).min(count - 1); (first, (first + 1).min(count - 1), ((at - first as f32) * 255.0) as u32) };
+    for row in y.max(0)..(y + high).min(to.height as i32) {
+        let line = &mut to.dots[row as usize * to.width + left as usize..row as usize * to.width + right as usize];
+        for (nth, dot) in line.iter_mut().enumerate() {
+            let (a, b) = ((left + nth as i32) as f32 + 0.5 - middle.0, row as f32 + 0.5 - middle.1);
+            let (a, b) = (a * cos + b * sin, b * cos - a * sin);
+            let part = if slant { ((own[0] / 2.0 - a.abs()).min(own[1] / 2.0 - b.abs()) + 0.5).min(1.0) } else { 1.0 };
+            if part <= 0.0 { continue; }
+            let within = |at: f32, of: f32| (at / of + 0.5).clamp(0.0, 1.0);
+            let (a, b) = (first + within(if pose.mirrored { -a } else { a }, own[0]) * across, upper + within(b, own[1]) * down);
+            if !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) { continue; }
+            let ((left, right, after), (up, down, below)) = (place(a, held.wide), place(b, held.high));
+            let at = |x: usize, y: usize| held.dots[y * held.wide + x];
+            let own = mixed(mixed(at(left, up), at(right, up), after), mixed(at(left, down), at(right, down), after), below);
+            *dot = if part < 1.0 { mixed(*dot, own, (part * 255.0) as u32) } else { own };
+        }
+    }
+}
+
 impl Shelf {
     pub fn new(load: Load, dir: String) -> Self { Self { load, dir, heads: Rc::default(), held: BTreeMap::new(), count: 0 } }
 
-    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { document.source.picture(from, most).or_else(|| beside(load, dir, from, most)) }
+    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { document.source.picture(from, most).or_else(|| Self::beside(load, dir, document, from, most)) }
+    // One that the document has not with it: a text that was saved elsewhere leads to it otherwise.
+    fn beside(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { beside(load, dir, document.source.put(from, Format::Markdown), most) }
     fn head(load: Load, dir: &str, document: &Document, from: &str) -> Option<Head> {
-        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (beside(load, dir, from, HEAD)?, false) };
+        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (Self::beside(load, dir, document, from, HEAD)?, false) };
         let head = Head::of(&bytes).ok()?;
         Some(if within { head.lying() } else { head })
     }
@@ -49,18 +87,22 @@ impl Shelf {
         }
     }
 
-    /// Draws a picture in a box; false: it cannot be drawn. `paper`: what is seen through it.
-    pub fn draw(&mut self, to: &mut Dots, document: &Document, from: &str, (x, y, wide, high): (i32, i32, i32, i32), paper: u32) -> bool {
-        let (w, h) = (wide.max(1) as usize, high.max(1) as usize);
+    /// Draws a picture in a box; false: it cannot be drawn. `pose`: how it is shown, and how wide and how high it is before it is turned.
+    /// `paper`: what is seen through it.
+    pub fn draw(&mut self, to: &mut Dots, document: &Document, from: &str, (x, y, wide, high): (i32, i32, i32, i32), (pose, own): (&Pose, [i32; 2]), paper: u32) -> bool {
+        let full = self.heads.borrow().get(from).copied().flatten().map_or((0, 0), |head| head.size());
+        let own = match pose.turn { 0 | 1800 => [wide, high], 900 | 2700 => [high, wide], _ => own }.map(|side| side.max(1));
+        let (w, h) = if *pose == Pose::default() { (wide.max(1) as usize, high.max(1) as usize) } else { needed(pose, own, full) };
         if !self.held.contains_key(from) { let made = self.made(document, from, (w, h), paper); self.puts(from, made); }
         // One that was made for a smaller place is made again, unless it has no more dots.
-        let full = self.heads.borrow().get(from).copied().flatten().map_or((0, 0), |head| head.size());
         if let Some(Some(held)) = self.held.get(from) {
             let most = (w.min(full.0 as usize), h.min(full.1 as usize));
             if held.wide + 1 < most.0 && held.high + 1 < most.1 || held.wide > 2 * w && held.high > 2 * h { let made = self.made(document, from, (w, h), paper); self.puts(from, made); }
         }
         let Some(Some(held)) = self.held.get(from) else { return false };
         let (left, right) = (x.clamp(0, to.width as i32), (x + wide).clamp(0, to.width as i32));
+        if !pose.plain() { posed(to, held, (x, y, wide, high), (left, right), pose, own.map(|side| side as f32)); return true; }
+        let (w, h) = (wide.max(1) as usize, high.max(1) as usize);
         for row in y.max(0)..(y + high).min(to.height as i32) {
             let line = &mut to.dots[row as usize * to.width + left as usize..row as usize * to.width + right as usize];
             let from_x = (left - x) as usize;

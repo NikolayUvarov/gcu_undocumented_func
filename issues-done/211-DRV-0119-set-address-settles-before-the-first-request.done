@@ -69,7 +69,7 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
 
 ## Related
 
-[211-DRV-0004](../issues/211-DRV-0004-ehci.md) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).
+[211-DRV-0004](211-DRV-0004-ehci.done) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).
 
 ## Resolution
 
