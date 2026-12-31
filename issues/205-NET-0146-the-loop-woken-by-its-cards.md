@@ -17,11 +17,11 @@ A frame that comes while the machine is idle waits for a look, twice for a FullM
 | The services as in `main`; wired: BT6, wireless: RI1 | about 8 | 13.8 to 16.3 | 16.7 and 17.4 |
 | Both look every 1 ms for 50 ms after a frame (RI2) | 3.0 to 3.1 | 7.6 to 8.4 | 11.6 to 13.4 |
 | A thread holds each `wait` (RI4, this change's prototype) | 2.0 | 6.5 to 6.6 | 10.2 |
-| Its first form, the radio's bus at 25 MHz (RI8) | 2.05 | 9.2, 11.3, 9.6 | 11.4, 10.7 |
+| Its first form, the radio's bus at 25 MHz (RI8) | 2.05 | not joined there | 9.2, 11.3, 9.6; 11.4, 10.7 |
 | Its first form, the radio's bus at 50 MHz (RI10 and RI11, 205-DRV-0193) | 2.0 | 5.6, 5.3, 7.7; 5.8, 5.9, 5.5 | 12.2, 9.8; 12.5 |
-| This change, `netstack` keeping the thread while busy (RI13) | 2.0 | 7.5, 4.9, 4.8 | 12.9 |
+| The same, `netstack` keeping the thread while busy (RI13) | 2.0 | 7.5, 4.9, 4.8 | 12.9 |
 
-These means say less than they seem to: the air over 5 GHz differs from run to run. RI14 is RI13's image with an hour of traffic, and in its first ten minutes a ping took 10.5 to 14.4 ms. From RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 and the later ones have 000-KRN-0484 as well.
+These means say less than they seem to: the air differs from round to round. RI8 joined the network's 2.4 GHz access point (channel 8) in all its rounds; this table had three of them under 5 GHz until the channels were read from the logs. From RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 and the later ones have 000-KRN-0484 as well.
 
 **The quickest of 50 pings** depends far less on the air. The median over the rounds whose times the logs show, in ms:
 
@@ -30,7 +30,7 @@ These means say less than they seem to: the air over 5 GHz differs from run to r
 | No wake, as in `main` (RI7: the form of this change that never woke anything) | 5.5 | 11.4 |
 | Both look every 1 ms (RI2) | 2.0 | 3.7 |
 | The prototype, the radio's bus at 6 MHz (RI4) | 1.6 | 4.0 |
-| This change at 25 MHz (RI8) | 1.4 | 3.2 |
+| This change at 25 MHz (RI8) | 1.4 | not joined there; 3.2 and 3.4 at 2.4 GHz |
 | This change at 50 MHz (RI10, RI11, RI12, RI13) | 1.3 to 1.4 | 2.8 to 2.9 |
 
 Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
@@ -54,7 +54,7 @@ NET's conditions are in the message named above.
 - [x] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1 (below).
 - [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
 - [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
-- [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 34300 at 5 GHz, one of 9500 at 2.4 GHz.
+- [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 28700 at 5 GHz, one of 15100 at 2.4 GHz. RI13's image then ran an hour at 2.4 GHz (RI14): 3 of 261400 lost, no visit passed over.
 - [x] What an idle machine spends, before and after (below).
 
 ## What it costs a busy loop
