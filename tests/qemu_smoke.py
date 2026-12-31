@@ -185,20 +185,23 @@ class VM:
                        *([] if "virtio-tablet-pci" in extra or usb_input or not virtio_input else ["-device", "virtio-tablet-pci"])]
         else:
             machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
-        command = (
+        self.process = subprocess.Popen(
             [args.qemu, *machine, *storage,
              *(["-snapshot"] if snapshot else []), "-m", getattr(args, "memory", None) or "512", "-smp", f"{args.cpus},sockets=1,cores={args.cpus},threads=1",
              "-serial", serial, "-display", "none", "-rtc", f"base={rtc}", *([] if reboot else ["-no-reboot"]), *extra,
              *(["-cpu", model] if (model := getattr(args, "cpu_model", None)) and "-cpu" not in extra else []),
              *(["-audiodev", "none,id=snd0" if audio == "none" else f"wav,id=snd0,path={audio}",
-                *(["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"] if audio_card == "HDA" else ["-device", "AC97,audiodev=snd0"])] if audio else [])])
-        self.start(command)
+                *(["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"] if audio_card == "HDA" else ["-device", "AC97,audiodev=snd0"])] if audio else [])],
+            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        self.listen()
         if again and not self.firmware_done():
             self.stuck("the firmware to name what it boots", self.output)
             print("NOTE: the firmware stopped before it loaded anything; the machine is started once more (000-KRN-0479)", flush=True)
             self.end()
             shutil.copyfile(args.aavmf_vars, variables)
-            self.start(command)
+            self.process = subprocess.Popen(self.process.args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.listen()
         if not prompt:
             return
         try:
@@ -218,8 +221,7 @@ class VM:
             self.close()
             raise
 
-    def start(self, command):
-        self.process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def listen(self):
         self.queue = queue.Queue()
         self.output = ""
         self.log = ""
