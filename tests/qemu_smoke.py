@@ -14413,14 +14413,15 @@ def write_figures_check(args):
     """000-APP-0406: what a `.docx` file has drawn is on the pages of `write`: a group of shapes at its place, one of which lets half
     of what is behind it through, a turned triangle in the line of words, and a line across half of the text. A press takes one where
     something of it is, and asks nothing; a key takes it out. The file has it as it was after the words were changed, and a PDF file
-    draws it."""
+    draws it. 000-APP-0407: the words in a shape are on its ground, those of a turned one go down, and a picture of the group is turned."""
     if not raw_tools():
         print("SKIP: write's check of drawn shapes needs mkfs.fat and mtools", flush=True)
         return
     names = " ".join(f'xmlns:{name}="{of}"' for name, of in (
         ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"), ("wp", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"),
         ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"), ("wps", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"),
-        ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"), ("v", "urn:schemas-microsoft-com:vml"), ("o", "urn:schemas-microsoft-com:office:office")))
+        ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"), ("v", "urn:schemas-microsoft-com:vml"), ("o", "urn:schemas-microsoft-com:office:office"),
+        ("pic", "http://schemas.openxmlformats.org/drawingml/2006/picture"), ("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")))
     # In points: the group is 120 by 60, 60 to the right of the text and 45 under its paragraph.
     emu = lambda points: points * 12700
     fill = lambda ink, more="": f'<a:solidFill><a:srgbClr val="{ink}">{more}</a:srgbClr></a:solidFill>'
@@ -14432,16 +14433,29 @@ def write_figures_check(args):
         f'<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{emu(120)}" cy="{emu(60)}"/><a:chOff x="0" y="0"/><a:chExt cx="{emu(120)}" cy="{emu(60)}"/></a:xfrm></wpg:grpSpPr>'
         + shape(0, 0, 60, 60, "rect", fill("E01010") + bare) + shape(30, 15, 60, 30, "rect", fill("1010E0", '<a:alpha val="50000"/>') + bare)
         + shape(90, 30, 30, 0, "line", f'<a:ln w="38100">{fill("10B010")}<a:tailEnd type="triangle"/></a:ln>') + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    # 180 by 60, as far to the right as the first: two boxes of 60 by 60 and 60 by 30, the second one turned, and a picture of two colours.
+    def said(x, y, wide, high, ink, turn):
+        words = '<w:p><w:r><w:rPr><w:b/><w:color w:val="101010"/><w:sz w:val="28"/></w:rPr><w:t>Said</w:t></w:r></w:p>'
+        return shape(x, y, wide, high, "rect", fill(ink) + bare).replace("<a:xfrm>", f'<a:xfrm rot="{turn * 60000}">').replace("<wps:bodyPr/>", f'<wps:txbx><w:txbxContent>{words}</w:txbxContent></wps:txbx><wps:bodyPr/>')
+    second = group[:group.index("</wpg:grpSpPr>") + 14].replace(f'cx="{emu(120)}"', f'cx="{emu(180)}"').replace('id="1" name="Group"', 'id="2" name="Words"').replace(f"<wp:posOffset>{emu(45)}<", f"<wp:posOffset>{emu(30)}<")
+    second += (said(0, 0, 60, 60, "30D0D0", 0) + said(60, 15, 60, 30, "D0D030", 90)
+        + f'<pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="two"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdTwo"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="5400000"><a:off x="{emu(130)}" y="{emu(20)}"/><a:ext cx="{emu(40)}" cy="{emu(20)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
+        + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    # Its left half and its right one: turned by a quarter, the upper one and the lower one.
+    part = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    two = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 40, 20, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes((0xF0, 0x80, 0x10)) * 20 + bytes((0x80, 0x10, 0xF0)) * 20) * 20)) + part(b"IEND", b"")
     turned = '<w:pict><v:shapetype id="_x0000_t5" coordsize="21600,21600" o:spt="5" adj="10800" path="m@0,l,21600r21600,xe"><v:formulas><v:f eqn="val #0"/></v:formulas></v:shapetype><v:shape id="s" type="#_x0000_t5" style="width:60pt;height:30pt;rotation:90" fillcolor="#e0d010" stroked="f"/></w:pict>'
     across = '<w:pict><v:rect id="_x0000_i1025" style="width:0;height:3pt" o:hrpct="500" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="#804020" stroked="f"/></w:pict>'
     words = " ".join(["Some words of a paragraph with what is drawn over it."] * 14)
     text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
-    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}</w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p>{text("The end.")}</w:p>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}</w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p><w:r>{second}</w:r>{text("The end.")}</w:p>'
         '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
     package = io.BytesIO()
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
-        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
         out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/_rels/document.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTwo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/two.png"/></Relationships>')
+        out.writestr("word/media/two.png", two)
         out.writestr("word/document.xml", document)
     with tempfile.TemporaryDirectory(prefix="smoke-write-figures-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
@@ -14466,6 +14480,11 @@ def write_figures_check(args):
             return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
         near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
         red, green, yellow, brown = (0xE0, 0x10, 0x10), (0x10, 0xB0, 0x10), (0xE0, 0xD0, 0x10), (0x80, 0x40, 0x20)
+        level, upended, upper, lower = (0x30, 0xD0, 0xD0), (0xD0, 0xD0, 0x30), (0xF0, 0x80, 0x10), (0x80, 0x10, 0xF0)
+        # Where the dark dots are in a part of what is shown.
+        def dark(x, y, wide, high):
+            dots = [(a, b) for b, row in enumerate(seen.rows(250 + x, 60 + y, wide, high)) for a in range(wide) if max(row[a * 3:a * 3 + 3]) < 0x50]
+            return (min(a for a, _ in dots), min(b for _, b in dots), max(a for a, _ in dots) + 1, max(b for _, b in dots) + 1) if dots else None
         def of(found, colour):
             return next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, colour))), None)
         try:
@@ -14488,6 +14507,14 @@ def write_figures_check(args):
             line = of(first, brown)
             wide = (11906 - 1134 - 1417) / 1440 * 96
             assert near(line, (x - 80 + wide / 4, line[1], wide / 2, 4), 2), f"the line across: {line}; the text begins at {x - 80}"
+            # The second group: its first box, the turned one that is as high as it was wide, and the picture's halves.
+            box = of(first, level)
+            assert near(box, (x, box[1], 80, 80)) and near(of(first, upended), (x + 100, box[1], 40, 80), 2), f"the boxes: {box}, {of(first, upended)}; the text begins at {x - 80}"
+            assert near(of(first, upper), (x + 187, box[1] + 13, 27, 27), 2) and near(of(first, lower), (x + 187, box[1] + 40, 27, 27), 2), f"the picture: {of(first, upper)}, {of(first, lower)}; the box is at {box}"
+            plain, down = dark(x, box[1], 80, 80), dark(x + 100, box[1], 40, 80)
+            assert plain and plain[0] in range(8, 14) and plain[1] in range(4, 14) and plain[3] < 26 and plain[2] in range(35, 56), f"its words: {plain}"
+            # The same words from the upper edge down, their feet to the left.
+            assert down and near((down[1], 40 - down[2], down[3], 40 - down[0]), plain, 3), f"the turned words: {down}; the others are {plain}"
             # A press between them is on the words, one on the square takes the group; a second one asks nothing, and no handle is there.
             press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
             between = press(x + 100, y + 8, "PARAGRAPH=1/4 ")
@@ -14505,7 +14532,7 @@ def write_figures_check(args):
             back = of(shown(), red)
             assert near(back, square[:4]), f"it is back where it was: {back}, {square}"
             # Typed at the end of the document; the file and a PDF of it.
-            keys(b"\x1b[1;5F More.", "PARAGRAPH=4/4 AT=14/14 ")
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=4/4 AT=15/15 ")
             keys(copy, "DIALOG=SAVEAS")
             keys(over + b"b.pdf\r", "SAID=A copy in b.pdf: ")
             keys(copy, "DIALOG=SAVEAS")
@@ -14513,7 +14540,7 @@ def write_figures_check(args):
             done()
             keys(b"write data/b.docx\n", "PARAGRAPH=1/4 ", timeout=40)
             again = shown()
-            assert all(near(of(again, colour), of(first, colour)) for colour in (red, green, yellow, brown)), f"in the file that was saved: {again}; it was {first}"
+            assert all(near(of(again, colour), of(first, colour)) for colour in (red, green, yellow, brown, level, upended, upper, lower)) and dark(x, box[1], 80, 80) == plain, f"in the file that was saved: {again}; it was {first}"
             done()
         finally:
             vm.close()
@@ -14521,11 +14548,15 @@ def write_figures_check(args):
         fsck_volume(image, start, sectors)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         saved = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
-        assert group in saved and turned in saved and across in saved and "The end. More." in saved, saved
+        assert group in saved and second in saved and turned in saved and across in saved and "The end. More." in saved, saved
         pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        # A quarter of a turn of the words and of the picture; both boxes say the same letters.
+        assert len(re.findall(rb"q 0 -1 1 0 [\d.]+ [\d.]+ cm", pages)) == 2 and pages.count(b" Do") == 1, pages[:3000]
+        letters = re.findall(rb"/F\d+ 14 Tf.*?\[(.*?)\]TJ", pages, re.S)
+        assert len(letters) == 2 and letters[0] == letters[1], letters
         for wanted in (b".878 .063 .063 rg", b"/T128 gs", b".063 .69 .063 RG"):
             assert wanted in pages, (wanted, pages[:3000])
-    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them", flush=True)
+    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned", flush=True)
 
 
 def write_elsewhere_check(args):
@@ -16843,7 +16874,8 @@ def read_page_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, line=True)
                 time.sleep(.5)
                 return since
             before = dots(vm)
@@ -16988,7 +17020,8 @@ def read_sheets_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since, timeout=40)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, timeout=40, line=True)
                 time.sleep(.5)
                 return since
             # The third line of the page's own contents leads to page 5; its last leads out of the file.

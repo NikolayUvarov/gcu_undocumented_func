@@ -1,21 +1,21 @@
 //! What is drawn of things that a document has no place for, as a PDF page says it (000-APP-0406).
 use super::drawing::{fill, stroke};
 use super::file::decimal;
-use crate::figure::{Figure, Step, Tint};
+use crate::figure::{Part, Step, Tint};
 use crate::pages::POINT;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 
-/// Its parts with their upper left corner at the beginning, `scale` times as large; `clear`: how much of what is behind them those cover
+/// Parts of one with its upper left corner at the beginning, `scale` times as large; `clear`: how much of what is behind them those cover
 /// that do not cover all, which the page has as `/T` and that number.
-pub fn drawn(figure: &Figure, scale: f64, clear: &mut BTreeSet<u8>) -> String {
+pub fn drawn(parts: &[Part], scale: f64, clear: &mut BTreeSet<u8>) -> String {
     // In points, whatever they are scaled by.
     let length = |n: i32| decimal((f64::from(n) * scale * 100.0 / f64::from(POINT) + if n < 0 { -0.5 } else { 0.5 }) as i64, 2);
     let rgb = |tint: &Tint| u32::from_be_bytes([0, tint.ink[0], tint.ink[1], tint.ink[2]]);
     let mut out = String::new();
     let mut there = 255;
-    for part in &figure.parts {
+    for part in parts {
         let mut path = String::new();
         for step in &part.steps {
             let (all, sign): (&[i32], &str) = match step { Step::Move(p) => (p, "m"), Step::Line(p) => (p, "l"), Step::Curve(p) => (p, "c"), Step::Close => (&[], "h") };

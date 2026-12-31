@@ -1,14 +1,19 @@
 //! What a `.docx` file has drawn, one shape or many together, as something to draw (000-APP-0406): the newer way (`wps:wsp`, `wpg:wgp`,
 //! `wpc:wpc`, `lc:lockedCanvas`; ISO/IEC 29500-1, 20.1) and the older one (`v:shape` and its kin; ISO/IEC 29500-4, 19.1).
 use super::boxes::{ink, named, names, no, tint, yes, Theme};
+use super::boxes::{tenths, ROOM};
+use super::inner::{self, Raw, Ways};
 use super::outline::Kind;
+use super::package::PARTS;
 use super::reading::{length, plain, site, stands, told, EMUS};
-use crate::figure::{headed, held, Figure, Head, Line, Part, Tint, DASHES, POINT};
+use super::Relations;
+use crate::figure::{headed, held, Figure, Head, Inner, Inside, Line, Part, Tint, Words, DASHES, POINT};
 use crate::doc::{Document, Id, Stands, Thing};
 use crate::office::forms::{self, Form};
 use crate::office::xml::{children, find, first, inside};
 use crate::paper::Paper;
 use crate::pose::{turned, Pose};
+use crate::walls::{Ground, High, Stand, Walls, NONE, WIDEST};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -17,7 +22,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use mind::outline::Matrix;
 use mind::package::{owned, said};
-use mind::voice::math::{cos, sin};
+use mind::voice::math::{cos, sin, sqrt};
 use mind::xml::Tag;
 
 /// How deep groups stand in each other, and how many parts one figure has, at most.
@@ -57,19 +62,33 @@ impl Place {
     fn pose(&self) -> Pose { Pose { turn: turned(self.turn as f32), ..Pose::default() } }
 }
 
-/// What is drawn of something that a file has; none: nothing of it can be.
-pub fn figure(raw: &str, paper: &Paper, theme: &Theme, kinds: &Kinds) -> Option<Figure> {
+/// How words stand in their shape: the room around them, above, right, below and left, in units of drawings; how far they are turned in
+/// it, in degrees; whether they are upright whatever it is; and whether a line is as long as its words are.
+#[derive(Clone, Copy)]
+struct Body { room: [f64; 4], stand: Stand, turn: f64, upright: bool, long: bool }
+impl Default for Body { fn default() -> Self { Self { room: ROOM.map(f64::from), stand: Stand::Top, turn: 0.0, upright: false, long: false } } }
+
+/// Where something in a shape is that `to` puts on the page: its middle, how wide and how high it is, whether it is mirrored and how far
+/// it is turned, in degrees.
+fn placed(to: &Matrix, [left, top, right, bottom]: [f64; 4]) -> ((f64, f64), [f64; 2], bool, f64) {
+    let [a, b, c, d, ..] = to.0;
+    (to.at((left + right) / 2.0, (top + bottom) / 2.0), [(right - left).max(0.0) * sqrt(a * a + b * b), (bottom - top).max(0.0) * sqrt(c * c + d * d)], a * d - b * c < 0.0, forms::angle(d, -c) * 180.0 / core::f64::consts::PI)
+}
+
+/// What is drawn of something that a file has, and the words in it, each with which of what stands in it they are; none: nothing of it
+/// can be drawn. `leads`: where the addresses in its part lead.
+fn figure(raw: &str, paper: &Paper, theme: &Theme, kinds: &Kinds, leads: &Relations) -> Option<(Figure, Vec<(usize, Raw)>)> {
     // What is said for programs that know less stands beside it: it does where the newer way has a shape that is not known here.
     let raw = if names(raw) == "mc:AlternateContent" {
         let inner = &raw[find(raw, "mc:Choice")?.inside];
-        if let Some(figure) = figure(inner, paper, theme, kinds) { return Some(figure); }
+        if let Some(figure) = figure(inner, paper, theme, kinds, leads) { return Some(figure); }
         &raw[find(raw, "mc:Fallback")?.inside]
     } else { raw };
-    let mut all = Easel { theme, kinds, parts: Vec::new(), whole: true };
+    let mut all = Easel { theme, kinds, leads, parts: Vec::new(), inner: Vec::new(), words: Vec::new(), part: 1.0, whole: true };
     let mut own = match find(raw, "a:graphicData") { Some(found) => all.newer(raw, &raw[found.inside], paper)?, None => all.older(raw, paper)? };
-    if all.parts.is_empty() && !all.whole { return None; }
-    (own.parts, own.whole) = (all.parts, all.whole);
-    Some(own)
+    if all.parts.is_empty() && all.inner.is_empty() && !all.whole { return None; }
+    (own.parts, own.inner, own.whole) = (all.parts, all.inner, all.whole);
+    Some((own, all.words))
 }
 
 /// Whether a line across the text is as long as that is wide.
@@ -78,7 +97,7 @@ pub fn whole(raw: &str) -> bool {
     match number(&tag, "hrpct").filter(|part| *part > 0.0) { Some(part) => part >= 1000.0, None => told(&style, "width").is_none_or(|wide| length(wide) <= 0.0) }
 }
 
-struct Easel<'a> { theme: &'a Theme, kinds: &'a Kinds<'a>, parts: Vec<Part>, whole: bool }
+struct Easel<'a> { theme: &'a Theme, kinds: &'a Kinds<'a>, leads: &'a Relations, parts: Vec<Part>, inner: Vec<Inner>, words: Vec<(usize, Raw)>, /** How large words are that the drawing language says itself. */ part: f64, whole: bool }
 
 /// The colours of a shape: its ground and its line, with what that begins and ends with.
 #[derive(Clone, Copy, Default)]
@@ -108,8 +127,35 @@ impl Easel<'_> {
             self.parts.extend(ends);
         }
     }
-    // Words in a shape are none of what is drawn yet.
-    fn worded(&mut self, raw: &str) { if !plain(raw, 200).trim().is_empty() || raw.contains("<w:drawing") || raw.contains("<w:pict") { self.whole = false; } }
+    // Words in a shape that `to` puts on the page, in this part of it.
+    fn worded(&mut self, words: String, within: [f64; 4], to: &Matrix, body: &Body, ink: Option<[u8; 3]>) {
+        if plain(&words, 200).trim().is_empty() && !["<w:drawing", "<w:pict", "<w:object"].iter().any(|sign| words.contains(sign)) { return; }
+        if self.inner.len() >= MOST { self.whole = false; return; }
+        let ((x, y), [mut wide, mut high], _, mut turn) = placed(to, within);
+        let quarters = |turn: f64| mind::outline::floor(turn / 90.0 + 0.5) as i64;
+        // Of a shape that lies on its side words that do not are as wide as that is high.
+        if body.upright { if quarters(turn) % 2 != 0 { core::mem::swap(&mut wide, &mut high); } turn = 0.0; }
+        let mut room = body.room;
+        // The room is that of the shape's sides, whichever way the words go.
+        for _ in 0..quarters(body.turn).rem_euclid(4) { room.rotate_left(1); }
+        if quarters(body.turn) % 2 != 0 { core::mem::swap(&mut wide, &mut high); }
+        let (wide, high) = (held(wide).max(1), held(high).max(1));
+        // What is behind their middle is behind them.
+        let ground = self.parts.iter().rev().find(|part| part.ground.is_some_and(|ground| ground.there > 127) && part.behind(x, y)).and_then(|part| part.ground).map(|ground| ground.ink);
+        let walls = Walls { lines: [NONE; 4], ground: Ground::Bare, stand: body.stand, high: High::Own, room: room.map(|room| tenths(room as f32).min(WIDEST)) };
+        self.words.push((self.inner.len(), Raw { words, walls, ink }));
+        self.inner.push(Inner { after: self.parts.len(), what: Inside::Words(Words { of: Rc::default(), id: 0, place: [held(x) - wide / 2, held(y) - high / 2, wide, high], turn: turned((turn + body.turn) as f32), long: body.long, ground }) });
+    }
+    // A picture of the file by the name of its relation, in this part of what `to` puts on the page.
+    fn pictured(&mut self, id: Option<&str>, within: [f64; 4], to: &Matrix, cut: [i16; 4]) {
+        let from = id.and_then(|id| self.leads.get(id)).filter(|lead| !lead.outside).map(|lead| lead.to.as_str()).unwrap_or("");
+        // What is no picture of dots is not drawn yet.
+        let known = from.rsplit('.').next().is_some_and(|kind| ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp"].iter().any(|one| kind.eq_ignore_ascii_case(one)));
+        if !known || self.inner.len() >= MOST { self.whole = false; return; }
+        let ((x, y), [wide, high], mirrored, turn) = placed(to, within);
+        let (wide, high) = (held(wide).max(1), held(high).max(1));
+        self.inner.push(Inner { after: self.parts.len(), what: Inside::Picture { from: from.into(), place: [held(x) - wide / 2, held(y) - high / 2, wide, high], pose: Pose { cut, mirrored, turn: turned(turn as f32), ..Pose::default() } } });
+    }
 
     // --- The newer way ---
 
@@ -147,6 +193,8 @@ impl Easel<'_> {
                 let (wide, high) = side("a:chExt", ["cx", "cy"]).unwrap_or((place.wide, place.high));
                 let part = |of: f64, by: f64| if by.abs() > 0.0 { of / by } else { 1.0 };
                 let within = Matrix::moved(-x, -y).then(&Matrix::scaled(part(place.wide, wide), part(place.high, high))).then(&place.matrix()).then(to);
+                // What another program drew is there as a whole: its words are made smaller with it.
+                if bare(name) == "lockedCanvas" { let [a, b, ..] = within.0; self.part = (sqrt(a * a + b * b) * POINTS / f64::from(POINT)).clamp(0.01, 100.0); }
                 for (name, whole) in parts { if !matches!(bare(name), "grpSpPr" | "nvGrpSpPr" | "cNvPr" | "cNvGrpSpPr" | "extLst") { self.one(name, whole, None, &within, group, deep + 1); } }
             }
             "wpc" => {
@@ -164,7 +212,19 @@ impl Easel<'_> {
                 }
             }
             "AlternateContent" => match find(raw, "mc:Choice") { Some(found) => for (name, whole) in children(&raw[found.inside]) { self.one(name, whole, None, to, group, deep + 1); }, None => self.whole = false },
-            // A picture, a chart, what was written by hand.
+            "pic" => {
+                let own = children(inside(raw)).into_iter().find(|(name, _)| bare(name) == "spPr").map_or("", |(_, whole)| whole);
+                let (says, to) = (children(inside(own)), place.matrix().then(to));
+                let ground = says.iter().find_map(|(name, whole)| self.fill(name, whole, None, group)).flatten();
+                let (line, _) = self.line(says.iter().find(|(name, _)| *name == "a:ln").map_or("", |(_, whole)| *whole), "", None);
+                let form = says.iter().find(|(name, _)| *name == "a:prstGeom").and_then(|(_, form)| preset(form, place.wide, place.high)).or_else(|| forms::named("rect", &[], place.wide, place.high)).map_or(Vec::new(), |(forms, _)| forms);
+                // It is drawn with all of its corners.
+                if says.iter().any(|(name, form)| *name == "a:custGeom" || *name == "a:prstGeom" && first(form).is_some_and(|tag| said(&tag, "prst") != Some("rect"))) { self.whole = false; }
+                self.draw(&form, &to, &Dress { ground, ..Dress::default() });
+                self.pictured(find(raw, "a:blip").and_then(|found| first(&raw[found.tag])).as_ref().and_then(|tag| said(tag, "embed")), [0.0, 0.0, place.wide, place.high], &to, super::reading::posed(raw).cut);
+                self.draw(&form, &to, &Dress { line, ..Dress::default() });
+            }
+            // A chart, what was written by hand.
             _ => self.whole = false,
         }
     }
@@ -181,11 +241,30 @@ impl Easel<'_> {
         let under = line.map(|(nth, own)| (theme.lines.get(nth).map_or("", |line| line.as_str()), own));
         let (line, ends) = self.line(says.iter().find(|(name, _)| *name == "a:ln").map_or("", |(_, whole)| *whole), under.map_or("", |(whole, _)| whole), under.and_then(|(_, own)| own));
         let dress = Dress { ground, line, ends };
+        let (to, mut within) = (place.matrix().then(to), [0.0, 0.0, place.wide, place.high]);
         if let Some((name, form)) = says.iter().find(|(name, _)| matches!(*name, "a:prstGeom" | "a:custGeom")) {
             let known = if *name == "a:custGeom" { Some(forms::own(form, place.wide, place.high)) } else { preset(form, place.wide, place.high) };
-            match known { Some((forms, _)) => self.draw(&forms, &place.matrix().then(to), &dress), None => self.whole = false }
+            // A picture for a ground is one that fills straight sides.
+            let filled = says.iter().find(|(name, _)| *name == "a:blipFill").map(|(_, whole)| *whole);
+            let straight = filled.is_some_and(|whole| find(whole, "a:stretch").is_some()) && first(form).is_some_and(|tag| said(&tag, "prst") == Some("rect"));
+            if filled.is_some() && !straight { self.whole = false; }
+            if let Some(whole) = filled.filter(|_| straight) { self.pictured(find(whole, "a:blip").and_then(|found| first(&whole[found.tag])).as_ref().and_then(|tag| said(tag, "embed")), within, &to, [0; 4]); }
+            match known { Some((forms, words)) => { within = words; self.draw(&forms, &to, &dress); } None => self.whole = false }
         }
-        for words in ["txbx", "txSp"] { self.worded(part(words)); }
+        let ink = style.iter().find(|(name, _)| *name == "a:fontRef").and_then(|(_, whole)| ink(inside(whole), self.theme, None)).filter(|ink| *ink != [0; 3]);
+        let body = |raw: &str| {
+            let tag = first(raw);
+            let says = |name: &str| tag.as_ref().and_then(|tag| said(tag, name));
+            let room = |name: &str, usual: f32| says(name).and_then(|room| room.parse().ok()).unwrap_or(f64::from(usual));
+            let turn = match says("vert") { Some("vert" | "eaVert") => 90.0, Some("vert270") => 270.0, _ => 0.0 };
+            Body {
+                room: [room("tIns", ROOM[0]), room("rIns", ROOM[1]), room("bIns", ROOM[2]), room("lIns", ROOM[3])],
+                stand: match says("anchor") { Some("ctr" | "just" | "dist") => Stand::Middle, Some("b") => Stand::Bottom, _ => Stand::Top },
+                turn: turn + says("rot").and_then(|turn| turn.parse::<f64>().ok()).unwrap_or(0.0) / 60_000.0, upright: yes(says("upright")), long: says("wrap") == Some("none"),
+            }
+        };
+        if let Some(found) = find(part("txbx"), "w:txbxContent") { self.worded(part("txbx")[found.inside].into(), within, &to, &body(part("bodyPr")), ink); }
+        if let Some(found) = find(part("txSp"), "a:txBody") { let raw = &part("txSp")[found.whole]; let own = body(find(raw, "a:bodyPr").map_or("", |found| &raw[found.whole])); self.worded(inner::told(raw, self.theme, self.part as f32), within, &to, &Body { room: own.room.map(|room| room * self.part), ..own }, ink); }
         if !part("linkedTxbx").is_empty() { self.whole = false; }
     }
     // Outer none: it says nothing of a ground; inner: there is none.
@@ -197,7 +276,7 @@ impl Easel<'_> {
             "a:pattFill" => mean(&children(inside(whole)).into_iter().filter_map(|(_, part)| one(inside(part))).collect::<Vec<_>>()),
             "a:grpFill" => group,
             "a:noFill" => None,
-            "a:blipFill" => { self.whole = false; None }
+            "a:blipFill" => None,
             _ => return None,
         })
     }
@@ -292,7 +371,7 @@ impl Easel<'_> {
         let says = |name: &str| said(&tag, name).or_else(|| said(of_tag.as_ref()?, name));
         let (inner, outer) = (children(inside(raw)), children(inside(of)));
         let part = |name: &str| [&inner, &outer].into_iter().find_map(|parts| parts.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| first(whole)));
-        for (name, whole) in &inner { match *name { "v:textbox" => self.worded(whole), "v:imagedata" | "v:textpath" => self.whole = false, _ => {} } }
+        if inner.iter().any(|(name, _)| *name == "v:textpath") { self.whole = false; }
         // Letters along a line are none of this yet.
         if inner.iter().any(|(name, whole)| *name == "v:textpath" && !no(first(whole).as_ref().and_then(|tag| said(tag, "on")))) { return; }
         let (behind, around, way) = (part("v:fill"), part("v:stroke"), part("v:path"));
@@ -322,7 +401,8 @@ impl Easel<'_> {
         });
         let dress = Dress { ground: ground.filter(|_| !no(of(&way, "fillok").as_deref())), line: line.filter(|_| !no(of(&way, "strokeok").as_deref())), ends };
         let one = |path| alloc::vec![Form { path, ground: Some(0), line: true }];
-        let usual = |name: &str, own: &[(String, f64)]| forms::named(name, own, place.wide, place.high).map(|(forms, _)| forms);
+        let mut within = [0.0, 0.0, place.wide, place.high];
+        let mut usual = |name: &str, own: &[(String, f64)]| forms::named(name, own, place.wide, place.high).map(|(forms, words)| { within = words; forms });
         let forms = match name {
             "v:rect" | "v:image" => usual("rect", &[]),
             "v:oval" => usual("ellipse", &[]),
@@ -355,7 +435,34 @@ impl Easel<'_> {
             },
             _ => None,
         };
-        match forms { Some(forms) => self.draw(&forms, &to, &dress), None => self.whole = false }
+        let picture = inner.iter().find(|(name, _)| *name == "v:imagedata").and_then(|(_, whole)| first(whole));
+        let drawn = |ground, line| Dress { ground, line, ends };
+        let forms = forms.or_else(|| picture.as_ref().and_then(|_| usual("rect", &[])));
+        match forms {
+            // A picture is between its ground and its line, of which it has none if nothing is said.
+            Some(forms) if picture.is_some() => {
+                self.draw(&forms, &to, &drawn(dress.ground.filter(|_| yes(says("filled"))), None));
+                self.pictured(picture.as_ref().and_then(|tag| said(tag, "id")), [0.0, 0.0, place.wide, place.high], &to, super::reading::posed(&format!("<w:pict>{raw}</w:pict>")).cut);
+                self.draw(&forms, &to, &drawn(None, dress.line.filter(|_| yes(says("stroked")))));
+            }
+            Some(forms) => self.draw(&forms, &to, &dress),
+            None => self.whole = false,
+        }
+        let Some((_, whole)) = inner.iter().find(|(name, _)| *name == "v:textbox") else { return };
+        let Some(found) = find(whole, "w:txbxContent") else { if !plain(whole, 200).trim().is_empty() { self.whole = false; } return };
+        let own = first(whole);
+        let its = own.as_ref().map_or(String::new(), |tag| owned(tag, "style"));
+        let mut room = own.as_ref().and_then(|tag| said(tag, "inset")).unwrap_or("").split(',').map(|one| Some(one.trim()).filter(|one| !one.is_empty()).map(|one| f64::from(length(one) * EMUS)));
+        let [left, above, right, below] = [3, 0, 1, 2].map(|side| room.next().flatten().unwrap_or(f64::from(ROOM[side])));
+        let style = says("style").unwrap_or("");
+        let body = Body {
+            room: [above, right, below, left],
+            stand: match told(style, "v-text-anchor") { Some(at) if at.starts_with("middle") => Stand::Middle, Some(at) if at.starts_with("bottom") => Stand::Bottom, _ => Stand::Top },
+            turn: if told(&its, "layout-flow").is_some_and(|flow| flow.starts_with("vertical")) { if told(&its, "mso-layout-flow-alt") == Some("bottom-to-top") { 270.0 } else { 90.0 } } else { 0.0 },
+            // Before the newer way was there words did not turn with their shape, and what Word makes of such a shape says so.
+            upright: true, long: told(style, "mso-wrap-style") == Some("none"),
+        };
+        self.worded(whole[found.inside].into(), within, &to, &body, None);
     }
 }
 
@@ -421,13 +528,32 @@ fn numbered(kind: &str) -> Option<&'static str> {
     })
 }
 
-/// How the figures of a document that was read are drawn; `says`: what is drawn of one.
-pub fn drawn(document: &mut Document, theme: &Theme) {
-    let kinds = Kinds::of(&document.source.text);
-    for (index, thing) in document.things.iter_mut().enumerate() {
+/// How the figures of a document that was read are drawn; `deep`: in how many others it is.
+pub fn drawn(document: &mut Document, ways: &mut Ways, deep: usize) {
+    let mut all: BTreeMap<usize, Vec<(Id, Figure, Vec<(usize, Raw)>)>> = BTreeMap::new();
+    for (index, thing) in document.things.iter().enumerate() {
         let Thing::Kept(kept) = thing else { continue };
         if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
         let id = (index + 1) as Id;
-        kept.drawn = figure(&kept.file, &document.source.paper_of(id, &kept.file), theme, &kinds).map(Rc::new);
+        let part = document.originals.get(&id).and_then(|part| part.parse().ok()).filter(|part| *part < PARTS).unwrap_or(0);
+        let Some((figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
+        // The words of a part are one document for all of its shapes.
+        all.entry(part).or_default().push((id, figure, words));
+    }
+    for (part, mut all) in all {
+        let words: Vec<&Raw> = all.iter().flat_map(|(.., words)| words).map(|(_, raw)| raw).collect();
+        let read = if words.is_empty() { None } else { ways.read(&words, part, deep + 1) };
+        let mut nth = 0;
+        for (_, figure, words) in &mut all {
+            for (at, _) in words.iter() {
+                if let Inside::Words(words) = &mut figure.inner[*at].what { if let Some((of, Some(id))) = read.as_ref().map(|(of, ids)| (of, ids[nth])) { (words.of, words.id) = (of.clone(), id); } }
+                nth += 1;
+            }
+            // Those that could not be read are not there.
+            let count = figure.inner.len();
+            figure.inner.retain(|one| !matches!(&one.what, Inside::Words(words) if words.id == 0));
+            figure.whole &= figure.inner.len() == count;
+        }
+        for (id, figure, _) in all { if let Some(Thing::Kept(kept)) = document.things.get_mut(id as usize - 1) { kept.drawn = Some(Rc::new(figure)); } }
     }
 }

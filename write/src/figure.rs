@@ -1,6 +1,11 @@
 //! What is drawn of something a file has and a document here has not (000-APP-0406): outlines with a ground and a line, as large as they
-//! are on the page. What the file says of it stays with it. No system calls: tested on the host by tests/write_figures.rs.
+//! are on the page, and the words and the pictures between them (000-APP-0407). What the file says of it stays with it. No system calls:
+//! tested on the host by tests/write_figures.rs.
+use crate::doc::{Document, Id};
+use crate::pose::Pose;
 use crate::site::Site;
+use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use mind::outline::{self, Matrix, Path};
 
@@ -34,9 +39,29 @@ pub enum Step { Move([i32; 2]), Line([i32; 2]), Curve([i32; 6]), Close }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part { pub steps: Vec<Step>, pub ground: Option<Tint>, pub line: Option<Line> }
 
+/// Words in a shape: a box of a document that figures have of their own. `place`: how far from the left and from above, how wide and how
+/// high, before they are turned around its middle by so many tenths of a degree; `long`: a line is as long as its words are; `ground`: the
+/// colour behind them.
+#[derive(Clone, Debug)]
+pub struct Words { pub of: Rc<Document>, pub id: Id, pub place: [i32; 4], pub turn: u16, pub long: bool, pub ground: Option<Ink> }
+impl PartialEq for Words {
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.place, self.turn, self.long, self.ground) == (other.id, other.place, other.turn, other.long, other.ground)
+            && (Rc::ptr_eq(&self.of, &other.of) || (&self.of.paragraphs, &self.of.things) == (&other.of.paragraphs, &other.of.things))
+    }
+}
+impl Eq for Words {}
+
+/// What stands in a figure beside its outlines: words, or a picture by its address in the file and the place it has before it is turned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inside { Words(Words), Picture { from: String, place: [i32; 4], pose: Pose } }
+/// `after`: it is drawn behind so many parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inner { pub after: usize, pub what: Inside }
+
 /// `site`: where it stands, if it is none of the words; `whole`: all is drawn that the file has of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Figure { pub wide: i32, pub high: i32, pub site: Option<Site>, pub parts: Vec<Part>, pub whole: bool }
+pub struct Figure { pub wide: i32, pub high: i32, pub site: Option<Site>, pub parts: Vec<Part>, pub inner: Vec<Inner>, pub whole: bool }
 
 /// No length of a figure is longer: some two metres.
 pub const FAR: i32 = 6_000 * POINT;
@@ -55,6 +80,14 @@ impl Part {
         }).collect();
         Self { steps, ground, line }
     }
+    /// Whether a point is on its ground.
+    pub fn behind(&self, x: f64, y: f64) -> bool {
+        let mut odd = false;
+        for (points, _) in self.path().lines(f64::from(POINT)) {
+            for (nth, b) in points.iter().enumerate() { let a = points[nth.checked_sub(1).unwrap_or(points.len() - 1)]; if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) { odd = !odd; } }
+        }
+        self.ground.is_some() && odd
+    }
     /// The outline for who draws it.
     pub fn path(&self) -> Path {
         let mut path = Path::default();
@@ -68,16 +101,23 @@ impl Part {
 impl Figure {
     /// How many times as large it is where it is so wide and so high.
     pub fn scale(&self, (wide, high): (i32, i32)) -> f64 { let (now, own) = if self.wide >= self.high { (wide, self.wide) } else { (high, self.high) }; if own > 0 { f64::from(now) / f64::from(own) } else { 1.0 } }
+    /// The documents of its words.
+    pub fn documents(&self) -> impl Iterator<Item = &Rc<Document>> { self.inner.iter().filter_map(|one| if let Inside::Words(words) = &one.what { Some(&words.of) } else { None }) }
     /// Whether a point is on what is drawn, or so near to it.
     pub fn touched(&self, x: i32, y: i32, near: i32) -> bool {
         let (x, y) = (f64::from(x), f64::from(y));
-        self.parts.iter().any(|part| {
+        self.inner.iter().any(|one| {
+            let (Inside::Words(Words { place, turn, .. }) | Inside::Picture { place, pose: Pose { turn, .. }, .. }) = &one.what;
+            let [left, top, wide, high] = place.map(f64::from);
+            let ((sin, cos), (x, y)) = (Pose { turn: *turn, ..Pose::default() }.sines(), (x - left - wide / 2.0, y - top - high / 2.0));
+            let (sin, cos) = (f64::from(sin), f64::from(cos));
+            (x * cos + y * sin).abs() <= wide / 2.0 && (y * cos - x * sin).abs() <= high / 2.0
+        }) || self.parts.iter().any(|part| {
             let far = part.line.map_or(0.0, |line| f64::from(line.thick) / 2.0) + f64::from(near);
-            let mut odd = false;
+            if part.behind(x, y) { return true; }
             for (points, closed) in part.path().lines(f64::from(POINT)) {
                 let ends = if points.len() > 1 { [(points[points.len() - 1], points[0])] } else { [((0.0, 0.0), (0.0, 0.0))] };
                 for (nth, (a, b)) in points.windows(2).map(|two| (two[0], two[1])).chain(ends).enumerate() {
-                    if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) { odd = !odd; }
                     if part.line.is_none() || !closed && nth + 1 == points.len() { continue; }
                     let (along, down) = (b.0 - a.0, b.1 - a.1);
                     let long = along * along + down * down;
@@ -86,7 +126,7 @@ impl Figure {
                     if dx * dx + dy * dy <= far * far { return true; }
                 }
             }
-            part.ground.is_some() && odd
+            false
         })
     }
 }

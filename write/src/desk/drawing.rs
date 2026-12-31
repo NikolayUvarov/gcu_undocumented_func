@@ -6,12 +6,15 @@ use super::spots::{Caret, Part, Under};
 use super::Scale;
 use crate::doc::*;
 use crate::editing::Place;
+use crate::figure::{Figure, Ink, Inside, Words};
 use crate::pages::around::{joined, Reach, Rounds};
+use crate::pages::figures::Laid;
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Line, Shown, Text};
 use crate::pages::{bright, lead, readable, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
+use crate::pose::Pose;
 use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
 use alloc::format;
@@ -44,7 +47,7 @@ impl Paper {
 pub type Ground = ([i32; 4], u32, Part);
 
 /// What a page is drawn on: `left` and `top` are the sheet's corner among the dots; `wrong`: the words that are not known.
-pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32, /** What is behind the cell that is drawn. */ pub ground: Option<u32>, pub grounds: &'a [Ground], pub wrong: &'a [Under] }
+pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32, /** What is behind the cell that is drawn. */ pub ground: Option<u32>, pub grounds: &'a [Ground], pub wrong: &'a [Under], /** Lines that are not there are shown pale, for who changes what stands between them. */ pub bare: bool }
 
 impl Easel<'_, '_> {
     // A box in the lengths of a page: beside or below another one there is no seam.
@@ -88,7 +91,7 @@ impl Easel<'_, '_> {
 
     // A picture that is none of the words, or a box with its own.
     fn float(&mut self, text: &Text, picture: &Shown, x: i32, y: i32) {
-        let Some(piece) = text.inside(picture) else { return self.picture(picture, x, y) };
+        let Some(piece) = text.inside(picture) else { return self.picture(text, picture, x, y) };
         let around = self.ground.take();
         self.piece(x, y, piece, true);
         self.under(&|part| part == Part::Box(picture.thing));
@@ -157,6 +160,7 @@ impl Easel<'_, '_> {
     // A line of a table; a little longer at both ends than between them, so that corners are whole.
     fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         let across = y0 == y1;
+        if line.thick == 0 && line != USUAL && !self.bare { return; }
         let usual = line == USUAL || line.thick == 0;
         let colour = match line { USUAL => self.paper.colour(BAR, None), _ if line.thick == 0 => PALE[usize::from(self.paper.night)], _ => { let [r, g, b] = line.ink; self.paper.colour(u32::from_be_bytes([0, r, g, b]), None) } };
         let (from, to, at) = if across { (self.left + self.scale.px(x0), self.left + self.scale.px(x1), self.top + self.scale.px(y0)) } else { (self.top + self.scale.px(y0), self.top + self.scale.px(y1), self.left + self.scale.px(x0)) };
@@ -225,7 +229,7 @@ impl Easel<'_, '_> {
             let stands = y - dress.up;
             for set in run {
                 let at = line.from + set.at;
-                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(picture, x + set.x, y - picture.high); } continue; }
+                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(text, picture, x + set.x, y - picture.high); } continue; }
                 if let Some(tab) = text.tab(at) { self.leads(tab, dress.way, x + set.x, stands, ink); continue; }
                 match set.shape {
                     // Lines and blocks of a program's text touch one another.
@@ -254,23 +258,70 @@ impl Easel<'_, '_> {
         for nth in 0..count { for set in &sets { self.glyph(set, first + nth * pitch + set.x, y - set.up, ink); } }
     }
 
-    fn picture(&mut self, picture: &Shown, x: i32, y: i32) {
-        let document = self.set.document;
-        if let Some(figure) = document.figure(picture.thing) {
-            let (x, y) = (self.left + self.scale.px(x), self.top + self.scale.px(y));
-            let scale = figure.scale((picture.wide, picture.high)) * self.scale.part();
-            // Lines alone are drawn as words are; what has a ground is as it is.
-            let bare = figure.parts.iter().all(|part| part.ground.is_none());
-            let paper = self.paper;
-            return figures::draw(self.to, figure, (x, y), scale, &|[r, g, b]| { let own = u32::from_be_bytes([0, r, g, b]); paper.colour(own, (!bare).then_some(own)) });
+    // What is drawn of something kept, with the words and the pictures in it.
+    fn figure(&mut self, text: &Text, picture: &Shown, figure: &Figure, x: i32, y: i32) {
+        let part = figure.scale((picture.wide, picture.high));
+        let (corner, scale) = ((self.left + self.scale.px(x), self.top + self.scale.px(y)), part * self.scale.part());
+        // Lines alone are drawn as words are; what has a ground is as it is.
+        let bare = figure.parts.iter().all(|part| part.ground.is_none());
+        let paper = self.paper;
+        let colour = |[r, g, b]: Ink| { let own = u32::from_be_bytes([0, r, g, b]); paper.colour(own, (!bare).then_some(own)) };
+        let mut done = 0;
+        for (nth, one) in figure.inner.iter().enumerate() {
+            figures::draw(self.to, &figure.parts[done..one.after], corner, scale, &colour);
+            done = one.after;
+            match &one.what {
+                Inside::Words(words) => if let Some(laid) = text.laid(picture, nth) { self.worded(words, laid, (x, y), part); },
+                Inside::Picture { from, place: [left, top, wide, high], pose } => {
+                    let own = [wide, high].map(|side| f64::from(*side) * scale);
+                    let around = pose.around((own[0] as f32, own[1] as f32));
+                    let [x, y] = [(corner.0, left, own[0], around.0), (corner.1, top, own[1], around.1)].map(|(corner, at, own, around)| mind::outline::floor(f64::from(corner) + f64::from(*at) * scale + (own - f64::from(around)) / 2.0 + 0.5) as i32);
+                    let place = (x, y, (around.0 + 0.5) as i32, (around.1 + 0.5) as i32);
+                    if y + place.3 < 0 || y >= self.to.height as i32 { continue; }
+                    let known = (self.set.size)(from).is_some();
+                    if !known || !self.shelf.draw(self.to, self.set.file, from, place, (pose, own.map(|side| (side + 0.5) as i32)), self.paper.sheet) { self.to.fill(place.0, place.1, place.2, place.3, self.paper.colour(SHADE, None)); }
+                }
+            }
         }
+        figures::draw(self.to, &figure.parts[done..], corner, scale, &colour);
+    }
+    // Words in a figure of which `part` is shown; `x` and `y`: where that has its corner.
+    fn worded(&mut self, words: &Words, laid: &Laid, (x, y): (i32, i32), part: f64) {
+        let Some(set) = self.set.inner(&words.of) else { return };
+        let ground = words.ground.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+        let own = part * f64::from(laid.part) / 100.0;
+        let scale = |by: f64| Scale((f64::from(self.scale.0) * own * by + 0.5).clamp(1.0, 65_535.0) as u16);
+        let [left, top, wide, high] = words.place.map(|n| f64::from(n) * part);
+        let (paper, now) = (self.paper, scale(1.0));
+        if words.turn == 0 {
+            let at = |corner: i32, by: i32, long: f64| corner + self.scale.px(by + long as i32);
+            let (left, top) = (at(self.left, x, left), at(self.top, y, top));
+            let mut easel = Easel { to: &mut *self.to, fonts: &mut *self.fonts, shelf: &mut *self.shelf, set, scale: now, paper, left, top, ground, grounds: &[], wrong: &[], bare: false };
+            for under in [true, false] { easel.piece(laid.x, laid.y, &laid.piece, under); }
+            return;
+        }
+        let dots = self.scale.part();
+        let far = laid.far.map(|far| f64::from(far) * own);
+        let middle = ((f64::from(x) + left + wide / 2.0) * dots + f64::from(self.left), (f64::from(y) + top + high / 2.0) * dots + f64::from(self.top));
+        let size = ((wide + 2.0 * far[0]) * dots, (high + 2.0 * far[1]) * dots);
+        let (fonts, shelf) = (&mut *self.fonts, &mut *self.shelf);
+        figures::turned(self.to, middle, size, &Pose { turn: words.turn, ..Pose::default() }, &mut |to, by| {
+            let scale = scale(by);
+            let mut easel = Easel { to, fonts: &mut *fonts, shelf: &mut *shelf, set, scale, paper, left: scale.px(laid.far[0]), top: scale.px(laid.far[1]), ground, grounds: &[], wrong: &[], bare: false };
+            for under in [true, false] { easel.piece(laid.x, laid.y, &laid.piece, under); }
+        });
+    }
+
+    fn picture(&mut self, text: &Text, picture: &Shown, x: i32, y: i32) {
+        let document = self.set.document;
+        if let Some(figure) = document.figure(picture.thing) { return self.figure(text, picture, figure, x, y); }
         let Some(Thing::Image { from, pose, .. }) = document.get(picture.thing) else { return };
         let (wide, high) = (picture.wide, picture.high);
         let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));
         // One that is not seen is not read.
         if self.top + y1 < 0 || self.top + y0 >= self.to.height as i32 { return; }
         let place = (self.left + x0, self.top + y0, x1 - x0, y1 - y0);
-        if !self.shelf.draw(self.to, document, from, place, (pose, picture.own.map(|side| self.scale.px(side))), self.paper.sheet) { self.fill(x, y, wide, high, self.paper.colour(SHADE, None)); }
+        if !self.shelf.draw(self.to, self.set.file, from, place, (pose, picture.own.map(|side| self.scale.px(side))), self.paper.sheet) { self.fill(x, y, wide, high, self.paper.colour(SHADE, None)); }
     }
 
     /// The cursor.
