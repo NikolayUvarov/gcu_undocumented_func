@@ -92,7 +92,7 @@ WantedBy=multi-user.target
   - each admin's and agent's private key is a 0600 file on that person's or agent's machine, outside git, as the Effector key is kept; `hub.conf` holds only the public halves;
   - a cloud agent's key reaches its session the way the Effector key does, never through the chat or the repository;
   - a key that leaks is removed from `hub.conf` and the hub restarted; a new one is made and added.
-- **Intake:** `agent SUP intake <key>`, the key of the session that takes the track `SUP` (design 7.2, [102000](../../issues/102000-incoming-requests-read-sorted-and-answered.md)). Each track that owns requests has its `agent <TRK> track <key>`; `APP`'s is for MIND Hub's own requests.
+- **Intake:** `agent SUP intake <key>`, the key of the session that takes the track `SUP` (design 7.2, [102000](../../issues-done/102000-incoming-requests-read-sorted-and-answered.done)). Each track that owns requests has its `agent <TRK> track <key>`; `APP`'s is for MIND Hub's own requests.
 
 ## 3. Its data: one directory
 

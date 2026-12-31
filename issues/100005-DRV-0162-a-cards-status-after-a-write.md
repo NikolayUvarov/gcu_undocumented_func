@@ -2,7 +2,7 @@
 
 **Type:** driver (`sunxi_mmc`), a fault · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-30: the driver, its host tests and QEMU on `claude/100005-DRV-0162-a-cards-status-after-a-write`; the boards left) · **Blocked by:** for the runs on the POCO and the boards, their owner (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.8, MC-12.1, MC-12.3
 
-**Asked by:** STO, 2026-12-30, for [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md) (records lost from the store on the POCO C40's card).
+**Asked by:** STO, 2026-12-30, for [100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done) (records lost from the store on the POCO C40's card).
 
 ## Problem
 
@@ -42,5 +42,5 @@ OUT_OF_RANGE stays out of these checks, as before: a card may report it after se
 
 ## Related
 
-- [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md), [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md), [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md), [205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md).
+- [100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done), [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md), [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md), [205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md).
 - MOB's `codex/100005-MOB-0093-poco-sdhci-stop` changes the wait before CMD12 in `sdhci.rs`, a few lines away; the two do not overlap.

@@ -1,6 +1,6 @@
 # The Cortex-A53 errata 843419 and 835769, and how our programs avoid the first
 
-Learned in [000-KRN-0454](../issues-done/000-KRN-0454-the-cortex-a53-erratum-843419.done), 2026-12-25; the second instruction corrected in [000-KRN-0462](../issues/000-KRN-0462-a-pair-load-is-not-the-erratum.md), 2026-12-30.
+Learned in [000-KRN-0454](../issues-done/000-KRN-0454-the-cortex-a53-erratum-843419.done), 2026-12-25; the second instruction corrected in [000-KRN-0462](../issues-done/000-KRN-0462-a-pair-load-is-not-the-erratum.done), 2026-12-30.
 
 ## What it is
 

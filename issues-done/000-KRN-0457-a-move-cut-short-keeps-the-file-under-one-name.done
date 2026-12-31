@@ -1,8 +1,7 @@
-# 000-KRN-0457 — A move or rename cut short by a power loss keeps the file, under one name
+# 000-KRN-0457 — A move or rename cut short by a power loss keeps the file, under one name — done
+**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6
 
-**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30: made; x86 passed, aarch64 to run) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6
-
-**Found by:** KRN, measuring [000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.md)
+**Found by:** KRN, measuring [000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done)
 
 ## Problem
 
@@ -39,3 +38,10 @@ Programs that write a file under a second name and then rename it, such as the l
 - **Host tests:** seven kinds of rename, on FAT16 with a cache of 1, 3 and 64 sectors and on FAT32, cut after every sector, and cut again after every sector the mount check writes. Each part of the change taken out alone fails them.
 - **QEMU, x86:** the `vfs` suite's `cut_rename_check` passes. With the `vfs_server` before this change the same volume is held read-only.
 - **An empty file** renamed has no clusters, so a cut leaves both names as two empty files. Nothing is held or lost.
+
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), `cut_rename_check` in the `vfs` suites among the checks.
+
+The cuts were made on the host at every sector, and in QEMU on a volume prepared with one. No real disk was turned off.
+

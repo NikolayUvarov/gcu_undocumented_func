@@ -45,6 +45,8 @@ Step 2, with 550-NET-0126 on `claude/550-NET-0126-tries-after-a-loss`:
 - **Not tested:** that the next automatic try then takes the network's other access point. `wlansim` has one. The choice itself is `dot11::scan::best_avoiding`'s, which 550-NET-0097 tested on the host.
 - **Step 1** has no machine any more: the Ryzen was retired on 2026-12-20. It is answered only if DRV still has that boot's lines.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). Step 2 with it. Step 1 and the board's run are left.
+
 ## Related
 
 - [550-NET-0097](../issues-done/550-NET-0097-another-access-point-after-a-refusal.done) (the setting aside), [550-NET-0098](550-NET-0098-a-clients-join-waits-for-the-scan-under-way.md) (the held join).

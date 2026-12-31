@@ -41,7 +41,7 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
 ## Progress
 
 **2026-11-28:**
-- Landed in round 186 (`main` b8a2e6b7b2). The gate was green: 64 groups. "x86: USB image" failed once on i9 ([000-KRN-0293](000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.md)) and passed run again alone.
+- Landed in round 186 (`main` b8a2e6b7b2). The gate was green: 64 groups. "x86: USB image" failed once on i9 ([000-KRN-0293](../issues-done/000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.done)) and passed run again alone.
 - The workflow's first runs, on the branch and on `main`, wait for GitHub's runners: that day's queue held runs from 05:25 UTC still going at 22:00.
 - Publishing waits for the maintainer's settings.
 - **After landing, the workflow was mended.** Every text-only push to `main` started it again and cancelled the build in progress, and such pushes come several an hour. So a build might never finish.

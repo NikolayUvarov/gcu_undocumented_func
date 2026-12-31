@@ -1,10 +1,9 @@
-# 205-KRN-0345 — aarch64: the MMU's MAIR and TCR switched while the firmware's tables are live
-
-**Type:** `kernel/src/arch/aarch64/mmu.rs` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
+# 205-KRN-0345 — aarch64: the MMU's MAIR and TCR switched while the firmware's tables are live — done
+**Type:** `kernel/src/arch/aarch64/mmu.rs` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
-A review point from MOB (`requests-PRT.md` on its branch, 2026-12-10), for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+A review point from MOB (`requests-PRT.md` on its branch, 2026-12-10), for [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md).
 
 - `mmu::init` writes MIND's MAIR and TCR before it replaces the firmware's TTBR0. The A733's firmware leaves MAIR `0xffbb4400`; MIND's is `0x44ff00`.
 - For the instructions between the two writes, the firmware's own table entries are read through MIND's attribute indices. Their memory type and the TCR's fields change under the running code.
@@ -18,7 +17,7 @@ A review point from MOB (`requests-PRT.md` on its branch, 2026-12-10), for [205-
 
 ## Acceptance criteria
 
-- [ ] The aarch64 QEMU suites pass (AAVMF, U-Boot, EL1 and EL2 entry).
+- [x] The aarch64 QEMU suites pass (AAVMF, U-Boot, EL1 and EL2 entry): round 263's groups.
 - [x] A host or QEMU check that fails when the order regresses, if one can be made without hardware. If not, the review's reasoning is recorded here. None can: see below.
 - [x] On the A733 (with MOB and DRV), the board starts again with the change, recorded below.
 
@@ -51,6 +50,12 @@ On `claude/205-KRN-0345-the-mmu-off-while-its-attributes-change`, in `mmu::enabl
   - the bench kernel also armed the board's watchdog before the switch, as nobody was beside it. `enable` itself was this branch's.
   - It is one start of one board, and no start is known where the old order failed.
 
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), every aarch64 group among them: entry at EL1 and at EL2, AAVMF and U-Boot.
+
+On the A733 it is one start of one board, and no start is known where the old order failed. QEMU has no caches, so no check here fails when the order regresses.
+
 ## Related
 
-- [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md) (the loader's side of the handoff), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md).
+- [205-PRT-0022](../issues/205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md) (the loader's side of the handoff), [205-KRN-0340](../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md).

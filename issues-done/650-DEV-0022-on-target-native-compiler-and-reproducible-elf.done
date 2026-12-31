@@ -48,4 +48,4 @@ Today MIND Core caps ordinary application private memory at `APP_MEMORY_MAX = 10
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0001](../issues/650-DEV-0001-mini-git.md), [650-DEV-0014](650-DEV-0014-remote-target-build-and-trial-update.done), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0020](650-DEV-0020-dwarf-cxx-exceptions-rtti-and-vcpkg-triplets.done), [350](../issues/350-signed-boot-images.md), [000-KRN-0454](000-KRN-0454-the-cortex-a53-erratum-843419.done).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [650-DEV-0014](650-DEV-0014-remote-target-build-and-trial-update.done), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0020](650-DEV-0020-dwarf-cxx-exceptions-rtti-and-vcpkg-triplets.done), [350](../issues/350-signed-boot-images.md), [000-KRN-0454](000-KRN-0454-the-cortex-a53-erratum-843419.done).

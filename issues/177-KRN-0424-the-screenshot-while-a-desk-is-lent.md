@@ -36,6 +36,8 @@ On `claude/177-KRN-0424-a-screenshot-of-a-lent-desk`:
   - after: 16 000 of 16 000 are the display's, and 15 999 once the desk is given back.
 - **Host test:** `capture_follows_the_first_screen_of_the_desk_then_the_task_again` in `tests/compositor_desk_host.rs`, with the first screen at (2, 1) of a 4×3 desk.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). It stays open for a machine with two screens: QEMU runs no second one.
+
 ## Related
 
 [177-KRN-0274](177-KRN-0274-an-extended-desktop-on-two-screens.md), [177-APP-0094](177-APP-0094-wm-over-several-monitors.md).

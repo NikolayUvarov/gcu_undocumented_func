@@ -429,7 +429,7 @@ When a track has status `"open"` (no owner in `TRACKS.md`), `SUP` numbers the ta
 
 ## Related
 
-[102000](102000-incoming-requests-read-sorted-and-answered.md), <related issues and docs>.
+[102000](../../issues-done/102000-incoming-requests-read-sorted-and-answered.done), <related issues and docs>.
 ```
 
 ---

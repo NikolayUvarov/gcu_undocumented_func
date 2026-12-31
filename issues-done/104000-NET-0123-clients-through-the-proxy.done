@@ -1,12 +1,11 @@
-# 104000-NET-0123 — The clients through the proxy in the proxy-only mode: `tls`'s client role, `libmind` `http`, `download`
-
-**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+# 104000-NET-0123 — The clients through the proxy in the proxy-only mode: `tls`'s client role, `libmind` `http`, `download` — done
+**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** [104000](../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 3 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
 ## Problem
 
-- In the mode, a program's grant reaches only the proxy's loopback port ([104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done)).
+- In the mode, a program's grant reaches only the proxy's loopback port ([104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.done)).
 - A client that connects to its server's address is refused.
 - A program in the mode has no `dns` line, so it cannot resolve the server's name itself either.
 - `tls` holds no network of its own. It runs over the flow its client lends it (`idl/tls.wit`), so it can learn the proxy from that flow.
@@ -37,12 +36,12 @@
   - answers 2xx, 403 and 407;
   - an answer cut short, one with a body, and a header line too long;
   - the timeout. It is one bound over the tunnel and the handshake, kept in `tls`'s loop, so it is tested in QEMU: a server behind the proxy that never speaks. A proxy that itself never answers `CONNECT` is not tested.
-- [ ] **The `tls` and `net` suites with the mode on**, x86_64 and aarch64, through a fixture proxy until [104000-PRX-0001](104000-PRX-0001-the-forward-proxy.md) is in `main`:
+- [x] **The `tls` and `net` suites with the mode on**, x86_64 and aarch64 (round 263's groups), through a fixture proxy until [104000-PRX-0001](../issues/104000-PRX-0001-the-forward-proxy.md) is in `main`:
   - `get https://…` and `download` reach their server;
   - a wrong pin is still refused;
   - the proxy refusing the host gives the client `denied`;
-  - `effector` connects directly: the `effector` suite with the mode on is [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)'s criterion, checked there.
-- [ ] **With the mode off,** the suites pass as on `main` before this task. (Seen on x86_64.)
+  - `effector` connects directly: the `effector` suite with the mode on is [104000-EFF-0041](../issues/104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)'s criterion, checked there.
+- [x] **With the mode off,** the suites pass as on `main` before this task: round 263's groups.
 - [x] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
 
 ## Progress — 2026-12-30
@@ -56,12 +55,18 @@ Made on `claude/104000-NET-0123-proxied-clients` (the same changes as on `claude
 - **`netpolicy`:** `program dns` grants the server a `resolver` line names too. The stack asks that one for plain names since `socket.wit` 2.16, so with such a line in the policy a program with `dns` alone, the proxy among them, was refused every name.
 - **`libmind`:** `mind::proxy::way` says where a client connects for a URL, and `mind::http` writes the absolute form for a `Url` marked `proxied`.
 - **`download`** uses both; its resume is unchanged. SFTP does not go through the proxy.
-- **Asked of the clients' tracks,** for plain HTTP alone, since their HTTPS needs nothing: `get` and `webcheck` ([requests-APP.md](requests-APP.md)), `www` ([requests-COM.md](requests-COM.md)), `mgit` ([requests-DEV.md](requests-DEV.md)).
+- **Asked of the clients' tracks,** for plain HTTP alone, since their HTTPS needs nothing: `get` and `webcheck` ([requests-APP.md](../issues/requests-APP.md)), `www` ([requests-COM.md](../issues/requests-COM.md)), `mgit` ([requests-DEV.md](../issues/requests-DEV.md)).
 - **Tests:** `tests/tls_tunnel_host.rs`, `the_request_to_a_proxy` in `tests/http_host.rs`, `a_grant_says_where_its_proxy_is_on_a_lent_flow_too` in `tests/netstack_policy_host.rs`; `proxied_clients_check` in the `tls` suite, with `unred` itself as the proxy (104000-PRX-0001 is in `main`).
 - **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** `--suites net,tls` passes, 73 checks: the mode off as before, the mode on in `proxied_clients_check` and the proxy-only checks of 104000-NET-0121. aarch64 to run.
 
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), the `net` and `tls` suites on both architectures among them.
+
+**Left to others,** for plain HTTP alone: `get` and `webcheck` (APP), `www` (COM), `mgit` (DEV), each asked in its requests file. A proxy that never answers `CONNECT` is not tested.
+
 ## Related
 
-- [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
-- [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md), the updater, which uses `tls`.
-- [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md), the exception.
+- [104000](../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
+- [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.done), the updater, which uses `tls`.
+- [104000-EFF-0041](../issues/104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md), the exception.

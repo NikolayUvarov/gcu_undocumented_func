@@ -31,3 +31,5 @@ DRV asked on 2026-12-30 (`KRN/2026-12-30T1606Z-DRV-npu-wit-1-1-tensors-in-lent-m
 ## Progress
 
 2026-12-30: made on `claude/178-KRN-0470-nnd-is-the-npus-client`, for DRV to merge into 178-DRV-0172's branch. `mind::nodes::SLOT_NPU` (4) and `mind::nodes::BADGE_NPU` (1) are the two names a program in `nnd`'s place needs; `a733_npu` is told `client=1` in its arguments; `init` says `nnd: THE ONE CLIENT OF a733_npu (npu-job)`. `init` builds for both processors. Nothing ran on the board.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). It came inside DRV's request (178-DRV-0172). The board's run with `nnd` in the client's place is left.

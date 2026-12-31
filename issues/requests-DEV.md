@@ -10,7 +10,7 @@ Taken (2026-12-30): STO's request of 2026-12-30 (`tools/mbuildd/tests/mbuildd_se
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-**For:** [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md) · **Priority:** P2
+**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
 
 In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
 

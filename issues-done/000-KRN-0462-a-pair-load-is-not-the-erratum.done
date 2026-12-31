@@ -1,6 +1,5 @@
-# 000-KRN-0462 — The check for the Cortex-A53 erratum 843419 stops a build at a pair load, which is not the erratum
-
-**Type:** build check · **Owner:** `KRN` · **Priority:** P1 · **Status:** ready, waits for the round of 2026-12-31 · **Blocked by:** — · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+# 000-KRN-0462 — The check for the Cortex-A53 erratum 843419 stops a build at a pair load, which is not the erratum — done
+**Type:** build check · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,8 +17,12 @@
 
 - [x] `tests/check_a53_test.py`: 32 forms, the script and `rust-lld` of nightly-2026-10-02 agree on all but one. `LDR Q8` before a load through `X8` is left by the linker and named by the script, as it is the sequence.
 - [x] The `agent.elf` that stopped the build is passed. The two aarch64 images at hand (334 programs) have no place, as before.
-- [ ] The aarch64 build of my branches together passes on the machines.
+- [x] The aarch64 build of my branches together passes on the machines: the trials of 2026-12-30 and round 263's groups.
+
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), the aarch64 build with this check among them.
 
 ## Related
 
-[000-KRN-0454](../issues-done/000-KRN-0454-the-cortex-a53-erratum-843419.done).
+[000-KRN-0454](000-KRN-0454-the-cortex-a53-erratum-843419.done).

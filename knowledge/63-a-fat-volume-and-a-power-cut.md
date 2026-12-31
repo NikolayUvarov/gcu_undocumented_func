@@ -1,6 +1,6 @@
 # 63. A FAT volume and a power cut
 
-What a FAT16 or FAT32 volume looks like when the power goes in the middle of a change, which order of writes keeps it usable, and how that is tested without cutting any power. Found on 2026-12-30 for [000-KRN-0456](../issues/000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.md), [000-KRN-0457](../issues/000-KRN-0457-a-move-cut-short-keeps-the-file-under-one-name.md) and [100005-KRN-0459](../issues/100005-KRN-0459-a-phone-turned-off-on-low-charge.md).
+What a FAT16 or FAT32 volume looks like when the power goes in the middle of a change, which order of writes keeps it usable, and how that is tested without cutting any power. Found on 2026-12-30 for [000-KRN-0456](../issues-done/000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done), [000-KRN-0457](../issues-done/000-KRN-0457-a-move-cut-short-keeps-the-file-under-one-name.done) and [100005-KRN-0459](../issues/100005-KRN-0459-a-phone-turned-off-on-low-charge.md).
 
 **Scope:** `vfs_server/src/fat.rs` at 782d19f08b (before) and on `claude/000-KRN-0457-a-move-cut-short-keeps-one-name` (after); the host tests in `tests/fat_host.rs`; QEMU 8.2.2 under TCG, x86_64, 4 CPUs. No real drive had its power cut.
 

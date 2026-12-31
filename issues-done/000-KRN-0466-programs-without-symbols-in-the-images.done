@@ -1,6 +1,5 @@
-# 000-KRN-0466 — Programs without symbols in the images
-
-**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
+# 000-KRN-0466 — Programs without symbols in the images — done
+**Type:** build · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -12,9 +11,9 @@ APP's request of 2026-12-30, for 000-APP-0368 and round 262's answer on the size
 
 ## Acceptance criteria
 
-- [ ] No program in either image has a `.symtab`; the loaded parts are the same byte for byte; `.mind_request` and `.mind_about` are read as before.
-- [ ] The two builds of the reproducible-build group still agree.
-- [ ] The size of each release before and after is recorded here.
+- [x] No program in either image has a `.symtab`; the loaded parts are the same byte for byte; `.mind_request` and `.mind_about` are read as before.
+- [x] The two builds of the reproducible-build group still agree: round 263's groups.
+- [x] The size of each release before and after is recorded here.
 
 ## Progress
 
@@ -28,6 +27,19 @@ APP's request of 2026-12-30, for 000-APP-0368 and round 262's answer on the size
 | aarch64, with the test fixtures | 162 | 61,446,488 with the kernels | 47,664,640 |
 
 In each program the entry, every program header and every loaded byte are the same, and so is every section but `.symtab`, `.strtab` and `.comment`, which are gone. `scripts/check_a53.py` finds nothing in the aarch64 ones. An image built by the scripts themselves is still to be tested.
+
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), "x86: reproducible build" among them.
+
+**Checked on whole images built by the scripts** (this session's container, 2026-12-31), each program against the file with symbols it came from; the kernel, which keeps its symbols, is counted in both columns:
+
+| Image | Programs | With symbols | In the image |
+|---|---|---|---|
+| x86-64, 636fc07fde (the round's tree and 352-KRN-0473) | 159 | 66,460,640 bytes | 60,766,304 |
+| aarch64, fdba2b5afe (the round's tree and KRN's and UPD's next branches), without the test fixtures | 153 | 62,335,128 | 53,720,792 |
+
+In all 312 the entry, the program headers and the loaded bytes are the same, and so are `.mind_request` and `.mind_about`. A program built by itself, outside the two scripts, keeps its symbols.
 
 ## Related
 

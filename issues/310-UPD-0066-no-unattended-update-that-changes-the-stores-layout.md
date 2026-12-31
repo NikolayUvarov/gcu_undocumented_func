@@ -19,6 +19,10 @@
 ## Acceptance criteria
 
 - [x] A host test of the comparison, a manifest without the line among the cases (`tests/updater_host.rs`, `tests/manifest_test.py`).
-- [ ] The `updatestore` suite: a release whose manifest names another layout is staged and not applied by itself; a person's `update apply` counts the second time.
-- [ ] The suites that apply a release of the same layout pass as before (the updater, the modes, an update through the link and through the Effector).
+- [x] The `updatestore` suite: a release whose manifest names another layout is staged and not applied by itself; a person's `update apply` counts the second time.
+- [x] The suites that apply a release of the same layout pass as before (the updater, the modes, an update through the link and through the Effector).
 - [ ] STO told when it is in `main` and in a published release.
+
+## Progress
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). The `updatestore` part of the `updater` suites passed there on x86-64 and aarch64, and so did the suites that apply a release of the same layout.

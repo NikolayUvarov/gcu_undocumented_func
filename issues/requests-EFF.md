@@ -317,6 +317,6 @@ step failed when recovery returns Io. Do not disclose journal contents.
 
 ## The agent moves to the default card while it is idle (NET, 2026-12-30)
 
-For [550-NET-0127](550-NET-0127-a-flow-whose-card-is-no-longer-the-default.md), MC-12.3, asked by MOB from the A733 (205-DRV-0141): Wi-Fi came back and became the default again, and the agent's connection stayed on the wired card for hours. That is how the stack works, and it stays so. The owner can ask now: `mind::flow::moved(flow)`, with the client the agent already holds, its TLS connection included.
+For [550-NET-0127](../issues-done/550-NET-0127-a-flow-whose-card-is-no-longer-the-default.done), MC-12.3, asked by MOB from the A733 (205-DRV-0141): Wi-Fi came back and became the default again, and the agent's connection stayed on the wired card for hours. That is how the stack works, and it stays so. The owner can ask now: `mind::flow::moved(flow)`, with the client the agent already holds, its TLS connection included.
 
 Please ask it between sessions, no more often than the agent wakes anyway. When it says yes, close the idle connection and connect anew. Never during a session, a transfer or an operation. The case matters when the wired card is the next to go away.
