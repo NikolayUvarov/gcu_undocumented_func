@@ -1,6 +1,6 @@
-# 268-APP-0388 — The sound goes on while `play` reads a cover longer than its file plays
+# 268-APP-0388 — The sound goes on while `play` reads a cover longer than its file plays — done
 
-**Type:** defect · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress · **Blocked by:** — · **Roadmap:** G / [268](268-an-audio-player.md) · **Constitution:** MC-12.1
+**Type:** defect · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -13,7 +13,7 @@ Two more causes were found on the way, both on a busy machine and without any co
 - **The filter** that changes a file's rate was made at the join: 67 to 202 ms on PCU, with at most 400 ms queued.
 - **The disk:** the place in the list was written in one go at each change of files (361 to 1736 ms in this container beside four busy loops), and the next file was read between two writes of the sound. Read in long steps it held the sound up; read in short ones, a file of 1.4 MB was not there when the 1.5 s before it were over.
 
-Of an interlaced PNG or GIF ([000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done)) all passes are read before the first row is given, and no call came until then.
+Of an interlaced PNG or GIF ([000-APP-0387](000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done)) all passes are read before the first row is given, and no call came until then.
 
 ## Plan
 
@@ -29,9 +29,27 @@ Of an interlaced PNG or GIF ([000-APP-0387](../issues-done/000-APP-0387-gif-and-
 
 - [x] A host test counts the calls for plain and interlaced PNG and GIF pictures.
 - [x] Host tests: a filter made ahead changes no sound; what is kept is written a call at a time.
-- [ ] `play_check` passes on PCU, where it failed.
+- [x] `play_check` passes on PCU, where it failed.
+
+## Resolution
+
+**For the user:** the sound does not stop at the change of a file while a large cover is read, and less often on a machine that is busy with other work.
+
+**In the program:** `play/src/ahead.rs` reads the next file by a thread, opens it and makes its filter; `make` joins it as soon as it is ready. `play/src/keep.rs` writes the list and the place a call at a time. The queue holds 600 ms instead of 400 ms. `mind::png` and `mind::gif` call back while the passes of an interlaced picture are read.
+
+**Tested on PCU** (4 CPUs, QEMU TCG, x86-64, 2026-12-31, the image built there from 3e892bc9b6): the whole suite `audio` twice, exit 0 both times, one frame of silence at most between the files. The machine's load was 1 to 2. At c02fe2f2d5, before the reading thread and the check's new files, `play_check` had failed there twice at a load of 2 to 6.
+
+**Tested here** (this container, 4 CPUs, QEMU TCG, x86-64, 2026-12-31): the whole sound group of the gate, `audio, tts, listen, hda, usbaudio, usbload, link, modes`, and `services` and `ahci`; `play_host`, 35 tests; `play` builds for both processors.
+
+**Not run:** `play_check` on aarch64 and on a real machine; on PCU at the higher load.
+
+**Known limits:**
+
+- Beside 8 busy loops on 4 CPUs there are still underruns: the processor itself is what is missing ([knowledge 33](../knowledge/33-playing-music.md)).
+- A file that cannot be read in the time the one before it plays has a gap before it.
+- Only one following file is joined while a cover is read. A file that ends meanwhile takes its cover from the screen.
 
 ## Related
 
-- [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done), the cover on `play`'s screen.
-- [268-APP-0261](../issues-done/268-APP-0261-play-without-gaps.done), one file after another without a gap.
+- [268-APP-0264](268-APP-0264-the-cover-on-plays-screen.done), the cover on `play`'s screen.
+- [268-APP-0261](268-APP-0261-play-without-gaps.done), one file after another without a gap.

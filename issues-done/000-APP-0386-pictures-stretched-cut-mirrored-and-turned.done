@@ -44,7 +44,9 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **QEMU** (TCG): all 36 checks of `write` and `read` pass, the new `write_pose_check` among them. It found that a picture of its own size whose cut was changed in a `.docx` file kept the width it had when it was cut; that is mended, and a host test has it.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 

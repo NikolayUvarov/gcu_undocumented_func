@@ -43,7 +43,9 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **QEMU:** the new `write_close_check` passes, and so do the 34 other checks of `write` and `read`.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 

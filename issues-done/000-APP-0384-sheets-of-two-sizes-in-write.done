@@ -49,7 +49,9 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 
 **Mended after the check in QEMU showed it:** a `.docx` file whose sections say nothing but their paper was told to lose "sections" when it was saved as another kind of file. That is told now only of what is lost: columns, numbers of pages that begin anew, pages that begin on an odd or an even one.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 
