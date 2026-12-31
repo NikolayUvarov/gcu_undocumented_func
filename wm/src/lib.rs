@@ -9,6 +9,7 @@ pub mod aquarium;
 pub mod background;
 pub mod bands;
 pub mod cellpaint;
+pub mod charge;
 pub mod closing;
 pub mod damage;
 pub mod desk;

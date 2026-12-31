@@ -22,7 +22,8 @@ use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
-use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
+use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR, NO_MINUTES};
+use wm::charge::Battery;
 use wm::closing::{Closing, Turn};
 use wm::damage::{Damage, Px};
 use wm::desk::{is_unset, Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
@@ -91,20 +92,20 @@ fn list_dir(dir: &str) -> Result<Vec<(String, bool)>, String> {
     Ok(found)
 }
 
-// The battery as its service reads it (211-APP-0070): None without one (no service, or no battery fitted); a reading
-// the controller missed keeps the last.
-fn battery(last: Option<Power>) -> Option<Power> {
-    match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
-        Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
-        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
-            let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
-            Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
-                         charging: s.filling == mind::idl::battery::Filling::Yes,
-                         percent: s.percent.min(100), to_empty: u16::MAX, to_full: u16::MAX })
-        }
-        Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
-        _ => None,
-    }
+// The battery as its service reads it (211-APP-0070): the charge, its supply and whether it fills from `sample` alone
+// (100005-APP-0369), so that a reading the service has no more is not shown on. The minutes, which only a Smart Battery
+// gives, from `status`, asked as long as it does not answer that it has samples only (`minutes`).
+fn battery(minutes: &mut bool) -> Battery {
+    use mind::idl::battery::{sample, status, Error, Filling, Supply};
+    let s = match sample(Endpoint(SLOT_BATTERY)) {
+        Ok(Ok(sample)) => sample,
+        Ok(Err(Error::NoBattery)) => return Battery::Missing,
+        _ => return Battery::Unread,
+    };
+    let left = if *minutes { status(Endpoint(SLOT_BATTERY)).ok() } else { None };
+    if let Some(Err(Error::SampleOnly)) = left { *minutes = false; }
+    let (to_empty, to_full) = left.and_then(Result::ok).map_or((NO_MINUTES, NO_MINUTES), |s| (s.to_empty, s.to_full));
+    Battery::Read(Power { on_ac: s.supply == Supply::External, charging: s.filling == Filling::Yes, percent: s.percent.min(100), to_empty, to_full })
 }
 
 // MIND Hub's requests that wait for the user, from data/improve/waiting: none when it is missing or not of its format.
@@ -610,13 +611,17 @@ impl Manager {
 }
 
 // Copies a pixel window at 1:1 over all of its whole screen's raster `r` (100005-APP-0213), the cells' rounding left
-// out: the content's top left at the raster's, black where the content is smaller.
-fn blit_whole(screen: &Screen, r: Px, surface: &Surface) {
+// out: the content's top left at the raster's, black where the content is smaller. `over` is wm's own there, drawn already
+// (the warning of a low battery, 100005-APP-0369).
+fn blit_whole(screen: &Screen, r: Px, surface: &Surface, over: Option<Px>) {
     let Some((Kind::Pixels, width, height)) = surface.check() else { return };
     let pixels = surface.content() as *const u32;
     let (x0, y0, w, h) = r;
+    let (ox, oy, ow, oh) = over.unwrap_or((0, 0, 0, 0));
     for y in 0..h {
-        for x in 0..w {
+        // The columns of `over` in this row, from the raster's left.
+        let (from, to) = if (oy..oy + oh).contains(&(y0 + y)) { (ox.saturating_sub(x0), (ox + ow).saturating_sub(x0)) } else { (0, 0) };
+        for x in (0..from.min(w)).chain(to..w) {
             // Inside the size the header had when it was checked: within the surface's memory.
             let color = if x < width && y < height { unsafe { core::ptr::read_volatile(pixels.add(y * width + x)) } } else { 0 };
             screen.pixel(x0 + x, y0 + y, color);
@@ -1278,7 +1283,7 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new(), leaving: None };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
-    // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
+    // The safe area from data/wm.conf (100005-APP-0198); display.wit has none of the board's yet (100005-KRN-0385).
     manager.wm.safe = backdrop.config.safe_edges(None);
     if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
@@ -1391,7 +1396,7 @@ fn main(info: &'static BootInfo) {
     let mut net_why: Option<&'static str> = None; // the last reason without a rate the log named
     let mut shell_quiet_until = 0usize;
     let has_battery = holds(SLOT_BATTERY);
-    let mut next_battery = 0;
+    let (mut next_battery, mut battery_minutes) = (0, true);
     let mut next_hub = 0;
     let mut buttons = 0u8;
     let mut last_sync = 0usize;
@@ -1829,8 +1834,13 @@ fn main(info: &'static BootInfo) {
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery {
             next_battery = now + BATTERY_MS;
-            let read = battery(manager.wm.battery);
-            if read != manager.wm.battery { manager.wm.battery = read; relayout = true; }
+            let (read, warned) = (battery(&mut battery_minutes), manager.wm.low.shown());
+            if manager.wm.battery_read(read) { relayout = true; }
+            match (warned, manager.wm.low.shown()) {
+                (was, Some((charge, step))) if was.map(|w| w.1) != Some(step) => mind::println!("[WM] LOW BATTERY: {}%, THE WARNING OF {}% SHOWN", charge, step),
+                (Some(_), None) => mind::println!("[WM] LOW BATTERY: THE WARNING TAKEN AWAY"),
+                _ => {}
+            }
         }
         // MIND Hub's requests that wait for the user, as improve keeps them (100003-APP-0153).
         if now >= next_hub {
@@ -2055,7 +2065,8 @@ fn main(info: &'static BootInfo) {
             for id in pixels {
                 let (Some(index), Some(live)) = (manager.wm.desk.index(id), manager.live(id)) else { continue };
                 if let Some(r) = whole.filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s)) {
-                    blit_whole(&screen, r, &live.surface);
+                    let over = manager.wm.low_area().map(|r| (x0 + r.x * cell.0, y0 + r.y * cell.1, r.w * cell.0, r.h * cell.1));
+                    blit_whole(&screen, r, &live.surface, over);
                     damage.add(r);
                     // Counted only for a frame not handed on yet: a redraw of the same frame (the pointer moved) is not one.
                     if manager.raster(id).is_some() && live.changes != live.handed { handed = Some((id, live.changes)); }

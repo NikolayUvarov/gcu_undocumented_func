@@ -39363,6 +39363,154 @@ def phone_check(args, disk):
           "row read 200 % at 16 × 32 cells with the keys shown; Settings closed and opened again there", flush=True)
 
 
+def low_battery_check(args):
+    """100005-APP-0369: wm's warning that the battery is nearly empty, with tests/charge_stub in the battery service's place:
+    QEMU has no embedded controller, so tables of the test's name one (an ECDT, and an SSDT with an SMBus host in it), whose
+    two ports are a third serial port's, on which the test writes what `sample` answers. On 1280 × 800 at 100 % and on
+    720 × 1650 at 200 % in touch mode with a safe area: said at 10, 5 and 3 %, put away by a press on it or by Alt+B, not
+    said again at the same step, gone with a supply from outside and with a lost reading, which leaves the top bar no item
+    either. On the first over a program that has the whole screen too, whose picture is whole again after it."""
+    if args.arch != "x86_64" or not args.charge_elf or not raw_tools():
+        print("SKIP: wm: a low battery (100005-APP-0369): x86 with tests/charge_stub built (scripts/x86_fixtures.sh), mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    status, data = 0x3ED, 0x3E8  # the line status and the data of a serial port at 0x3E8
+    gas = lambda port: struct.pack("<BBBBQ", 1, 8, 0, 1, port)  # a byte in system I/O space (ACPI 6.5, 5.2.3.2)
+    package = lambda op, body: op + bytes([len(body) + 1]) + body  # AML of a length under 64 (20.2.4)
+    host = package(b"\x5B\x82", b"SMB0" + b"\x08_HID\x0DACPI0001\0" + b"\x08_EC_\x0B\x10\x20")
+    tables = {"ecdt": gas(status) + gas(data) + struct.pack("<IB", 1, 0x17) + b"\\_SB.EC0\0", "ssdt": package(b"\x10", b"\\_SB_" + host)}
+    screens = (((1280, 800), (8, 16), "background = none; scale = 100; whole-screen = panelgrid\n"),
+               ((720, 1650), (16, 32), "background = none; scale = 200; touch = on; safe-insets = 80 0 48 0 40\n"))
+    for (width, height), (cw, ch), conf in screens:
+        phone = width == 720
+        with tempfile.TemporaryDirectory(prefix="smoke-charge-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-") as short:
+            for name, body in tables.items():
+                (Path(temp) / name).write_bytes(body)
+            image, _, _ = raw_fat_image(Path(temp), {"battery.elf": args.charge_elf},
+                                        extra={"data/displays.txt": f"mode first {width}x{height}\n".encode(), "data/wm.conf": conf.encode()})
+            port = f"{short}/charge"
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, tablet=True,
+                    extra=["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64",
+                           "-acpitable", f"sig=ECDT,rev=1,data={temp}/ecdt", "-acpitable", f"sig=SSDT,rev=1,data={temp}/ssdt",
+                           "-chardev", f"socket,id=charge,path={port},server=on,wait=off", "-device", f"isa-serial,chardev=charge,iobase={data:#x},irq=5"])
+            try:
+                require(vm.service_logs("battery", "STAND-IN READY"), "[BATTERY] STAND-IN READY")
+                line = socket.socket(socket.AF_UNIX)
+                line.connect(port)
+                mark = len(vm.log)
+                vm.send("wm\n")
+                out = vm.expect("[WM] READY", timeout=180)
+                require(out, "[WM] BATTERY CLIENT FROM THE SHELL: LENT")
+                said = "% of the battery is left."
+
+                def reads(sample, text=None):
+                    # What the service answers from now on; wm asks every 5 s. Its log from then on, with `text`.
+                    start = len(vm.log)
+                    line.sendall(sample.encode() + b"\n")
+                    return logged(vm, start, text, timeout=30) if text else start
+
+                def shown(settled):
+                    # The screen's lines once `settled` holds of them.
+                    for _ in range(40):
+                        time.sleep(.3)
+                        lines = screen_text(vm, (cw, ch))
+                        vm.serial(enter=False)
+                        if settled(lines):
+                            return lines
+                    raise AssertionError(lines)
+
+                def warned(charge, step):
+                    # The warning on the screen: under the top bar, clear of the safe area and of the marks' 24 rows.
+                    lines = shown(lambda lines: any(f"{charge}{said}" in l for l in lines) and any("[ OK ]" in l for l in lines))
+                    row = next(r for r, l in enumerate(lines) if f"{charge}{said}" in l)
+                    foot = next(r for r, l in enumerate(lines) if "[ OK ]" in l)
+                    top = (row - 1) * ch + height % ch // 2
+                    assert top >= (80 + ch if phone else 24), (top, lines)
+                    assert any("machine may turn itself off." in l for l in lines[row:foot]) == (step == 3), lines[row:foot]
+                    assert ("Alt+B" in lines[foot]) != phone, lines[foot]
+                    vm.keep(f"low-{width}x{height}-{charge}", vm.screenshot())
+                    vm.serial(enter=False)
+                    return (lines[foot].index("[ OK ]") + 3) * cw + width % cw // 2, foot * ch + ch // 2 + height % ch // 2
+
+                def press(at):
+                    # The mouse, or a finger on the phone's size: QEMU's tablet.
+                    start = len(vm.log)
+                    vm.tablet_at(*at, width, height)
+                    time.sleep(.2)
+                    vm.tablet_click()
+                    state = logged(vm, start, "[WM] MODE=NORMAL", timeout=30)
+                    assert " LOW=" not in state.rstrip().rsplit("[WM] MODE=", 1)[1], state[-1000:]
+
+                gone = lambda lines: not any(said in l or "[ OK ]" in l for l in lines)
+                item = lambda text: lambda lines: any(text in l for l in lines[:4])  # the top bar, under the safe area
+                reads("87 battery")
+                shown(lambda lines: item("▮ 87%")(lines) and gone(lines))
+                reads("10 battery", "[WM] LOW BATTERY: 10%, THE WARNING OF 10% SHOWN")
+                press(warned(10, 10))
+                shown(gone)
+                # A lower charge of the same step is not said, a jump over the next step is, a supply not known to be outside.
+                start = reads("9 battery")
+                shown(lambda lines: item("▮ 9%")(lines) and gone(lines))
+                assert "LOW BATTERY" not in vm.log[start:], vm.log[start:]
+                reads("4 unknown", "[WM] LOW BATTERY: 4%, THE WARNING OF 5% SHOWN")
+                at = warned(4, 5)
+                if phone:
+                    press(at)
+                else:
+                    vm.hmp("sendkey alt-b")
+                    vm.serial(enter=False)
+                shown(gone)
+                reads("3 battery", "[WM] LOW BATTERY: 3%, THE WARNING OF 3% SHOWN")
+                warned(3, 3)
+                # The charger: gone without a press. Off it again, the battery is as low as it was. A lost reading, and no battery.
+                reads("3 external", "[WM] LOW BATTERY: THE WARNING TAKEN AWAY")
+                shown(lambda lines: item("⚡ 3%")(lines) and gone(lines))
+                reads("2 battery", "[WM] LOW BATTERY: 2%, THE WARNING OF 3% SHOWN")
+                warned(2, 3)
+                reads("lost", "[WM] LOW BATTERY: THE WARNING TAKEN AWAY")
+                shown(lambda lines: gone(lines) and not item("%")(lines))
+                reads("none")
+                time.sleep(6)
+                shown(lambda lines: gone(lines) and not item("%")(lines))
+                if not phone:
+                    # A program that has the whole screen, by the owner's list: the warning is over its picture, which is whole again after.
+                    def typed(text, until):
+                        start = len(vm.log)
+                        for key in (*({" ": "spc"}.get(c, c) for c in text), "ret"):
+                            vm.hmp(f"sendkey {key}")
+                        vm.serial(enter=False)
+                        return logged(vm, start, until, timeout=60)
+                    reads("50 battery")
+                    shown(item("▮ 50%"))
+                    vm.hmp("sendkey alt-r")
+                    typed("panelgrid", "[WM] THROUGH THE SHELL: panelgrid")
+                    shown(lambda lines: any("PANELGRID" in l and "SCREENS" in l for l in lines))
+                    typed("start", " GRANTED, SCREEN 0, ON THE OWNER'S LIST")
+                    time.sleep(2)
+                    picture = vm.screenshot()
+                    vm.serial(enter=False)
+                    reads("10 battery", "[WM] LOW BATTERY: 10%, THE WARNING OF 10% SHOWN")
+                    warned(10, 10)
+                    start = len(vm.log)
+                    vm.hmp("sendkey alt-b")
+                    vm.serial(enter=False)
+                    for _ in range(20):
+                        time.sleep(.3)
+                        after = vm.screenshot()
+                        vm.serial(enter=False)
+                        if after == picture:
+                            break
+                    assert after == picture and " ENDED" not in vm.log[start:], vm.log[start:]
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                line.close()
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-low-battery-{width}x{height}.log").write_text(vm.log)
+    print("PASS: wm: a battery nearly empty (100005-APP-0369, a stand-in for its service): said at 10, 5 and 3 %, on 1280 × 800 and on "
+          "720 × 1650 at 200 % in touch mode clear of a safe area; put away by a press and by Alt+B; not said twice at a step; gone "
+          "with a supply from outside and with a lost reading, the top bar's item with the reading; over a whole screen's program, "
+          "whose picture came back whole", flush=True)
+
+
 def latency_check(args, disk):
     """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
     as the A733's monitor) on x86. Three cases, each wm on its own: a static desktop (no background), Showcase at 20
@@ -41708,6 +41856,7 @@ def main():
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
     parser.add_argument("--latewin-elf", help="test-only ELF built from tests/latewin_stub (a window whose program says its size late in the wm suite, 000-APP-0302); found where the fixture scripts put it")
+    parser.add_argument("--charge-elf", help="test-only ELF built from tests/charge_stub (the battery service's stand-in in the tablet suite, 100005-APP-0369); found where the fixture scripts put it")
     parser.add_argument("--updread-elf", help="test-only ELF built from tests/updread_stub (the updater's reading client lent to a program in the hubupdate suite, 100003-APP-0151); found where the fixture scripts put it")
     parser.add_argument("--secret-elf", help="test-only ELF built from tests/secret_stub (a console program's secret line in the shell suite, 000-APP-0126); found where the fixture scripts put it")
     parser.add_argument("--gateway-elf", help="test-only ELF built from tests/gateway_stub (stands in for effector_gw in the modes suite, 750-KRN-0120, 0121); found where the fixture scripts put it")
@@ -41754,7 +41903,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes", "charge"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -42187,8 +42336,9 @@ def main():
             if suite == "latency":  # wm's input to present at --latency-mode (205-APP-0193)
                 latency_check(args, disk)
                 continue
-            if suite == "phone":  # the tablet suite's check of wm at a phone's sizes alone (100005-APP-0204)
+            if suite == "phone":  # the tablet suite's checks of wm at a phone's sizes alone (100005-APP-0204, 100005-APP-0369)
                 phone_check(args, disk)
+                low_battery_check(args)
                 continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
@@ -42341,6 +42491,7 @@ def main():
                     tablet_suite(vm, wav)
                     vm.close()
                     phone_check(args, disk)  # wm at a phone's sizes, two machines of their own (100005-APP-0204)
+                    low_battery_check(args)  # two more, with a stand-in for the battery service (100005-APP-0369)
                 elif suite == "serialload":  # 000-KRN-0188, named only, in no gate group
                     serial_load_suite(vm)
                 else:

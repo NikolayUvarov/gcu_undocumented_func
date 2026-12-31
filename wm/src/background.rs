@@ -6,6 +6,7 @@
 //! desktop's cells nothing covers. Host-tested in tests/wm_host.rs. `aquarium` (000-APP-0171) is a reef of fish drawn
 //! in glyphs, one a cell, under the windows; the information is drawn over its glyphs, outlined, with no box.
 use crate::aquarium::{self, Aquarium};
+use crate::charge::Battery;
 use crate::{bmp, gif, jpegdec, png};
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -695,7 +696,7 @@ pub fn cover(data: &[u8], frame: &mut [u32], width: usize, height: usize) -> Res
 /// gauge), the battery (211-APP-0070), a line about the network and its last rates (frames received and sent a second,
 /// in thousandths, oldest first: 000-APP-0049's graph).
 #[derive(Clone, Copy, Default)]
-pub struct Info<'a> { pub seconds: Option<usize>, pub date: Option<(u32, u32, u32)>, pub cpu: &'a [u8], pub free: Option<u64>, pub total: Option<u64>, pub battery: Option<Power>, pub net: Option<&'a str>, pub traffic: &'a [(u64, u64)] }
+pub struct Info<'a> { pub seconds: Option<usize>, pub date: Option<(u32, u32, u32)>, pub cpu: &'a [u8], pub free: Option<u64>, pub total: Option<u64>, pub battery: Battery, pub net: Option<&'a str>, pub traffic: &'a [(u64, u64)] }
 
 /// The battery as its service last read it (idl/battery.wit, 211-APP-0070): on the mains, charging, the charge in
 /// percent, and the minutes to empty and to full (`NO_MINUTES`: not discharging, or not charging).
@@ -719,11 +720,13 @@ impl Power {
 pub fn hours(minutes: Option<u16>) -> String { minutes.map_or(String::from("-:--"), |m| format!("{}:{:02}", m / 60, m % 60)) }
 
 /// The battery's line on the background: `BAT 87% 2:41 LEFT`, `BAT 87% ⚡ 0:45 TO FULL`, `BAT 100% ⚡`, or
-/// `NO BATTERY` (no service, or none fitted); at most `BATTERY` glyphs.
-pub fn battery_line(power: Option<&Power>) -> String {
-    match power {
-        None => String::from("NO BATTERY"),
-        Some(p) => match (p.on_ac, p.minutes()) {
+/// `NO BATTERY` when the service says that none is fitted, and nothing without a reading (100005-APP-0369); at most
+/// `BATTERY` glyphs.
+pub fn battery_line(battery: &Battery) -> String {
+    match battery {
+        Battery::Unread => String::new(),
+        Battery::Missing => String::from("NO BATTERY"),
+        Battery::Read(p) => match (p.on_ac, p.minutes()) {
             (false, Some(m)) => format!("BAT {}% {} LEFT", p.percent, hours(Some(m))),
             (false, None) => format!("BAT {}%", p.percent),
             (true, Some(m)) => format!("BAT {}% ⚡ {} TO FULL", p.percent, hours(Some(m))),
@@ -903,9 +906,9 @@ fn analog(frame: &mut [u32], width: usize, height: usize, (x, mut y): (usize, us
     }
     let cell = gauge_cell(gauge, small);
     // The battery's label: ⚡ on the mains.
-    let bat = if info.battery.is_some_and(|p| p.on_ac) { "⚡" } else { "BAT" };
+    let bat = if info.battery.power().is_some_and(|p| p.on_ac) { "⚡" } else { "BAT" };
     let gauges: Vec<(&str, Option<u8>)> = [(config.cpu, "CPU", info.cpu.last().copied()), (config.memory, "MEM", used_percent(info.free, info.total)),
-        (config.battery, bat, info.battery.map(|p| p.percent))].iter().filter(|g| g.0).map(|g| (g.1, g.2)).collect();
+        (config.battery, bat, info.battery.power().map(|p| p.percent))].iter().filter(|g| g.0).map(|g| (g.1, g.2)).collect();
     for (i, (name, value)) in gauges.iter().enumerate() {
         let gx = x + i * (cell + 2 * gap);
         let centre = ((gx + cell / 2) as isize, (y + gauge) as isize);
@@ -1053,7 +1056,7 @@ fn digital(frame: &mut [u32], width: usize, height: usize, (x, mut y): (usize, u
         y += 16 * small + gap;
     }
     if config.battery {
-        text(frame, width, height, x, y, &battery_line(info.battery.as_ref()), small, ink, glyph);
+        text(frame, width, height, x, y, &battery_line(&info.battery), small, ink, glyph);
         y += 16 * small + gap;
     }
     if config.net {
