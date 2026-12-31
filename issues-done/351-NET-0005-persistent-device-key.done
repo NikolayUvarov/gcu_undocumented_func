@@ -24,7 +24,7 @@ The device key is the same after a reboot, its public key is shown, and it signs
 
 ## Resolution
 
-Done on 2026-10-09 by the storage session working the network track. This is the interim the maintainer chose: the key on the disk, a TPM next ([351-NET-0006](../issues/351-NET-0006-device-key-sealed-by-a-tpm.md)).
+Done on 2026-10-09 by the storage session working the network track. This is the interim the maintainer chose: the key on the disk, a TPM next ([351-NET-0006](351-NET-0006-device-key-sealed-by-a-tpm.done)).
 
 - **`vfs_server`:** private directories in the boot disk's `system/`. Only the client with a directory's badge may open, read or write it; nobody else may open it, though its name shows in a listing of `system/`.
   - `system/keystore` belongs to `BADGE_KEYSTORE` and `system/netpolicy` to `BADGE_NETPOLICY`.

@@ -2,7 +2,7 @@
 
 **Type:** main task · **Owner:** the track `LBD` / Antigravity (activated 2026-12-19 at the maintainer's instruction; opened 2026-11-27 by `APP`) · **Priority:** P1 (maintainer, 2026-12-19) · **Status:** in progress (2026-12-19): all four QEMU milestones 5.1 ([264-LBD-0001](../issues-done/264-LBD-0001-ladybird-foundation-and-js-shell.done)), 5.2 ([264-LBD-0002](../issues-done/264-LBD-0002-ladybird-libweb-and-headless-webview.done)), 5.3 and 5.4 ([264-LBD-0003](../issues-done/264-LBD-0003-ladybird-in-wm-and-requestserver.done): graphical browser in `wm`, attenuated `MIND-APP-MANIFEST 2` package helpers, `RequestServer` over `browse` + TLS 1.3, and signed `.zip` install/uninstall via `effector_gw`) done and verified in QEMU on both `x86_64` and `aarch64`; physical Ryzen hardware run (Plan step 5, `MC-12.1`) and `KRN` CI gate group registration remain open · **Blocked by:** `KRN` CI gate group registration; physical Ryzen hardware run (`MC-12.1`) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-3.3, MC-11.1, MC-11.8, MC-12.1, MC-12.3
 
-**Recorded by:** the tools track, 2026-11-27, at the maintainer's question «можно ли портировать https://github.com/ladybirdbrowser/ladybird в нашу ОС», and his words on how: «создай план портирования в наиболее коротком и простом виде так, чтобы не загрязнять основную ОС другими языками». Our own browser stays a development of its own ([256](256-graphical-web-browser-current-standards-only.md), [255](255-text-web-browser.md)). The maintainer then: «хорошо создай план. Порт ladybird выделим в отдельный трек и начнем, когда вся подготовительная работа в других треках это позволит начать».
+**Recorded by:** the tools track, 2026-11-27, at the maintainer's question «можно ли портировать https://github.com/ladybirdbrowser/ladybird в нашу ОС», and his words on how: «создай план портирования в наиболее коротком и простом виде так, чтобы не загрязнять основную ОС другими языками». Our own browser stays a development of its own ([256](256-graphical-web-browser-current-standards-only.md), [255](../issues-done/255-text-web-browser.done)). The maintainer then: «хорошо создай план. Порт ladybird выделим в отдельный трек и начнем, когда вся подготовительная работа в других треках это позволит начать».
 
 ## What was measured (2026-11-27)
 
@@ -57,7 +57,7 @@ It starts when every row below is done in `main` and the maintainer says so. Unt
 | `KRN` | `PT_TLS`; threads in one address space and a wait on a memory word; an application starting the helpers its package names; a `vfs` file mapped with private copy-on-write pages; a larger address space and memory quota | 262-KRN-0292's step 2, waiting in `requests-KRN.md`, and 650 stage 3's list | to be asked when DEV's stage 3 starts |
 | `DEV` | a C/C++ cross toolchain for `x86_64-unknown-mind` and `aarch64-unknown-mind`: clang, libc++, libunwind, compiler-rt, static | [650](650-building-on-the-target.md), stage 2 | not started (the track is open; it starts after the Ryzen's network) |
 | `DEV` | the POSIX layer in Rust over `libmind`, and Rust's `std` for MIND on it | 650, stage 3, whose acceptance is a set of C and Rust `std` programs passing in QEMU | not started |
-| `NET` | a grant broad enough for browsing, and names resolved, for the package's network process | [255](255-text-web-browser.md)'s and 256's ask | to be asked when 255 or this starts |
+| `NET` | a grant broad enough for browsing, and names resolved, for the package's network process | [255](../issues-done/255-text-web-browser.done)'s and 256's ask | to be asked when 255 or this starts |
 | `UPD` | a package of about 330 MB, with files up to about 100 MB and possibly more than `apppkg`'s 256 files | [750-UPD-0019](750-UPD-0019-signed-application-packages.md) | to be checked |
 
 Nothing is asked of `APP`: `wm` already shows a window of a program's pixels at any size.
@@ -118,4 +118,4 @@ Nothing is asked of `APP`: `wm` already shows a window of a program's pixels at 
 
 ## Related
 
-[255](255-text-web-browser.md), [256](256-graphical-web-browser-current-standards-only.md), [650](650-building-on-the-target.md), [262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done), [750-UPD-0019](750-UPD-0019-signed-application-packages.md).
+[255](../issues-done/255-text-web-browser.done), [256](256-graphical-web-browser-current-standards-only.md), [650](650-building-on-the-target.md), [262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done), [750-UPD-0019](750-UPD-0019-signed-application-packages.md).

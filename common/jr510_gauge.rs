@@ -31,6 +31,7 @@ pub fn discover(tree: &fdt::Tree, table: &[u8]) -> Result<Option<usize>, &'stati
     let bus = tree.at_path(b"/i2c@30706000").ok_or("MISSING I2C6 NODE")?;
     if unique(&bus, "status", b"disabled\0") && index.is_none() { return Ok(None); }
     if !unique(&bus, "compatible", b"jlq,jr510-i2c6\0") || !unique(&bus, "status", b"okay\0")
+        || !unique(&bus, "mind,clock-ready", &[])
         || !unique(&bus, "clock-frequency", &100_000u32.to_be_bytes())
         || !unique(&bus, "reg", &[0,0,0,0, 0x30,0x70,0x60,0, 0,0,0,0, 0,0,0x10,0])
         || !bus.reg().is_some_and(|r| r.eq([(PAGE, 4096)])) { return Err("I2C6 TUPLE"); }

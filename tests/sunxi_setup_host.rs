@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 #[path = "../common/sunxi_codec_setup.rs"]
 mod setup;
+#[path = "../audio_gw/src/kept.rs"]
+mod kept;
 #[path = "../audio_gw/src/levels.rs"]
 mod levels;
 #[path = "../audio_gw/src/sunxi_dma.rs"]

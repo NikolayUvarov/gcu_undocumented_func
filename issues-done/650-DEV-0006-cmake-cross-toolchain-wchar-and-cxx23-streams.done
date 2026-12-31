@@ -48,4 +48,4 @@
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

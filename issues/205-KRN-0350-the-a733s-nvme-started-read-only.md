@@ -11,7 +11,7 @@ MOB's message of 2026-12-11 08:13 UTC to DRV and KRN, for [205-PRT-0023](205-PRT
 - **Before 205-DRV-0137.** `nvme`'s first instance (no argument) writes. Only another instance (`nvme#1`, told "1") is read-only (213-KRN-0282, 213-DRV-0060).
 - **No pretending.** Calling the A733's disk instance 1, or giving it an invalid argument, would make it read-only by accident. MOB asks for neither, and KRN agrees.
 
-DRV added an explicit read-only mode for the first instance in [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). Which mode a board starts with is init's, which is this task.
+DRV added an explicit read-only mode for the first instance in [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). Which mode a board starts with is init's, which is this task.
 
 ## Plan
 

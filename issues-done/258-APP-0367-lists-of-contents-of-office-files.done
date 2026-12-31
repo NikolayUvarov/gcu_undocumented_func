@@ -1,0 +1,70 @@
+# 258-APP-0367 — The lists of contents of `.docx` and `.odt` files in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](258-wysiwyg-document-editor.done). Follows [258-APP-0366](258-APP-0366-a-list-of-contents.done), which made such lists in `write` itself.
+
+## Problem
+
+A list of contents made in `write` did not go into a `.docx` or an `.odt` file: only its title did. One that such a file had was a grey word in the text, and nothing of it was on the pages. After a heading was changed its lines were old, and nothing said so.
+
+## Plan
+
+- **A list of a file is one of ours,** if it has the headings of the text by their levels and nothing else: its title is edited, its depth is changed by the menu, and its lines on the pages are made of the headings.
+- **What else a list can be stays as it is,** a thing in the text shown as grey words.
+- **Its lines in the file** are the file's own as long as the headings are as they were read. Else all are made anew: in the looks they had, with the headings' numbers, with links to them, and with the pages that `write` lays the text out on.
+- **A list made here** goes into both kinds of files in the way Word and LibreOffice write theirs, so that these can make it anew.
+
+## Acceptance criteria
+
+- A file in which nothing was changed is the same byte for byte, but for its date and the program's name. One in which something else than headings was changed keeps the bytes of its lists.
+- After a heading was changed, each line of a list in the file has the words, the number and the page of its heading, and leads to it.
+- LibreOffice opens the files with the lists in them, and what it makes of them anew is the same but for the pages.
+- Random documents with lists are read from both kinds of files as they were written, and changed without a loss.
+- QEMU: a list saved in both kinds of files, opened from there, changed by its headings, and saved again.
+
+## Resolution
+
+**For the user:** lists of contents are on the pages of `.docx` and `.odt` files and are changed there as in any document; a list made in `write` goes into these files. How far the numbers in a file can be trusted is in [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/office/contents.rs` (new): which lists of a document need new lines, what is in these, and the headings' places in the file.
+- `write/src/docx/contents.rs` (new): a field `TOC` with its control taken apart, what it says of itself, the looks of its lines and their stops, and the numbers of the headings.
+- `write/src/odt/contents.rs` (new): a `text:table-of-content` taken apart, its lines made by its own templates, and the numbers of the headings.
+- `write/src/{docx,odt}/{reading,writing}.rs`: a list is a paragraph with its bytes beside it; what was written is read again and compared as everything else is.
+- `write/src/pdf/mod.rs`: `pages()`, the page of each heading. A save asks for it only if lines have to be made anew.
+- `write/src/odt/`: what a heading says of its number (`text:is-list-header`, `text:restart-numbering`, `text:start-value`) stays with it when it is changed. It was lost before, which `write` had said when the file was opened.
+
+What is a list and what is not, and how its lines are made, is in [docs/write/docx.md](../docs/write/docx.md) and [docs/write/odt.md](../docs/write/odt.md), section 2. What real files have is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_docx_contents.rs` and `tests/write_odt_contents.rs`** (new, in `write_docx_host` and `write_odt_host`), 7 tests each, and one more in `tests/write_contents.rs`. All nine host tests of `write` pass, 305 in all, without warnings.
+- **Random documents,** most of which have such lists: 15 000 through `.docx`. 15 000 through `.odt`, one of which is the known seed 2273 of [258-APP-0364](258-APP-0364-heads-and-feet-of-odt-files.done); two more (1505 and 1814) were found this way, mended, and are in the test now. 4000 with comments through each kind. 12 000 edits recorded, accepted and rejected; 3000 PDF files, 8000 web pages, 8000 Markdown files, 1500 lists on the pages.
+- **1986 real `.docx` and 362 real `.odt` files:** left as they were, written anew as a whole, and changed at random, with the same results as the program before. The files that are not kept are those of before: two damaged ones, `0147`, `0474`, `1608` and `lpod-python_003_text.ott`.
+- **Lists of real files made anew:** 26 in `.docx`, 20 others in the same 50 files stay things; 8 of 8 in `.odt`. The words and numbers of 233 of 273 and 46 of 49 lines are those the files had; the others were old there.
+- **By the schemas** (ECMA-376 transitional, OpenDocument 1.3): these 33 files have no error that they did not have before. Of 200 random documents of each kind the `.docx` files are valid, and the `.odt` files have the same 4 with an error as before.
+- **LibreOffice 24.2.7** has each of these lists as its own index with the title and the levels, and makes the same words out of them but in two `.docx` files, whose headings it reads otherwise. A new list of `write`'s it makes anew line by line in the `.odt` file; in the `.docx` file a tab within a heading is a blank then.
+- **PDF files of 5063 real files:** 30 differ from those of 0364, 22 `.docx` and 8 `.odt` files whose lists are on the pages now. The others are the same byte for byte.
+- **QEMU** (TCG, 4 CPUs): `write_contents_files_check` (new, in the `edit` suite), and `write_contents_check`.
+- **Built** for x86-64 and AArch64, 0 warnings.
+- **The commit before** ([258-APP-0366](258-APP-0366-a-list-of-contents.done), d55d5fbc9): the whole suites `edit,wm,tablet` pass, 100 checks.
+
+**All 23 checks of `write` in QEMU** pass at this commit as well, one of them (`write_recording_check`) in its second run, alone on the machine; the first ran out of time beside another.
+
+**Not run** with this commit: the whole suites; the group "host tests"; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+
+- **The pages are `write`'s.** Where another program sets the text on other pages, the numbers are wrong there until the list is made anew.
+- The numbers are 1, 2, 3 from the first page on, in a file whose pages begin with another number or count in Roman ones too.
+- A list of other styles, of captions or of a chapter, one with changes or comments in its lines, and one that is a `w:fldSimple` stay as they are and are not on the pages.
+- A heading in a cell that has no bookmark gets no link in the file.
+- Headings below the sixth level are of the sixth here, and are in a list that goes down to it.
+- The numbers that such a file gives its headings are in the lines of the file, and not on the pages of `write`.
+- Not opened in Word.
+
+## Related
+
+- [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md)

@@ -20,10 +20,22 @@ A change of a FAT entry is always a sector read, changed in two or four bytes an
 
 ## Acceptance criteria
 
-- [ ] In host tests, on FAT12, 16 and 32, with garbage, `0xFF` and zeros read for the first sector of the first or the second FAT: no FAT sector is written, the volume is held, and it is whole once read right again. The same for a later sector of FAT16 and 32.
-- [ ] Fewer free clusters found than counted hold the volume; a full one does not.
-- [ ] In QEMU, a boot volume whose FATs begin wrong: the first change refused and named in the log, files read, no sector changed.
+- [x] In host tests, on FAT12, 16 and 32, with garbage, `0xFF` and zeros read for the first sector of the first or the second FAT: no FAT sector is written, the volume is held, and it is whole once read right again. The same for a later sector of FAT16 and 32.
+- [x] Fewer free clusters found than counted hold the volume; a full one does not.
+- [x] In QEMU, on x86-64, a boot volume whose FATs begin wrong: the first change refused and named in the log, files read, no sector changed.
 - [ ] MOB's run on the POCO, with the card's status (100005-DRV-0162).
+
+## Progress
+
+**Made on `claude/100005-KRN-0465-a-fat-sector-looked-at-before-it-is-written`, 2026-12-30,** over 000-KRN-0457's branch, whose power-cut tests cover the same code. Tested (MC-12.1), in the session's container:
+
+- **Host,** `tests/fat_host.rs`: 30 passed. The three new cases fail with the looks taken out and pass with them. The power-cut and random-operation cases are as before.
+- **QEMU x86-64** (TCG, 4 CPUs, an image of 2026-12-30 06:06 UTC with this `vfs_server`): `wrong_fat_check`, `dirty_volume_check` and `cut_rename_check` passed. The medium itself began wrong there, since QEMU has no way to give other bytes for a read; only the host tests have a device that does.
+- **What it costs:** 0.3 microseconds a cluster written, on a host: 37.5 MiB in clusters of 1 KiB took 24.8 ms with the looks and 12.6 without, in memory.
+
+aarch64 has not run it yet. The POCO has not either.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). It stays open for MOB's run on the POCO.
 
 ## Related
 

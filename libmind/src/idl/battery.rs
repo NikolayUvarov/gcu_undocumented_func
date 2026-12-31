@@ -3,6 +3,7 @@
 //! gives it when the ACPI tables name an embedded controller (ECDT) with an SMBus host controller in it (ACPI0001's
 //! `_EC`). Through that host it reads the Smart Battery System (Smart Battery Data 1.1): the battery at SMBus address
 //! 0x0B, the manager at 0x0A and the charger at 0x09. It only reads, and any client may ask.
+//! On frost the service owns only I2C6 and a read-only cable-present client.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -12,16 +13,16 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:battery";
-pub const VERSION: (u8, u8, u8) = (1, 0, 0);
+pub const VERSION: (u8, u8, u8) = (1, 1, 0);
 const MAJOR: usize = 1;
 
 /// `no-battery`: no Smart Battery answers; `unavailable`: the controller did not answer the last reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Error { #[default] NoBattery = 0, Unavailable = 1 }
+pub enum Error { #[default] NoBattery = 0, Unavailable = 1, SampleOnly = 2 }
 impl Error {
     /// The case with wire code `code`; None for a code the interface does not define.
-    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NoBattery), 1 => Some(Self::Unavailable), _ => None } }
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NoBattery), 1 => Some(Self::Unavailable), 2 => Some(Self::SampleOnly), _ => None } }
 }
 impl Wire for Error {
     const MAX: usize = 1;
@@ -47,6 +48,42 @@ impl Wire for Status {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { on_ac: Wire::decode(r)?, ac_from_charger: Wire::decode(r)?, charging: Wire::decode(r)?, discharging: Wire::decode(r)?, full: Wire::decode(r)?, percent: Wire::decode(r)?, to_empty: Wire::decode(r)?, to_full: Wire::decode(r)?, millivolts: Wire::decode(r)?, milliamps: Wire::decode(r)?, remaining: Wire::decode(r)?, full_capacity: Wire::decode(r)?, design: Wire::decode(r)?, tens_of_mwh: Wire::decode(r)?, cycles: Wire::decode(r)?, age_ms: Wire::decode(r)? }) }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Supply { #[default] Unknown = 0, Battery = 1, External = 2 }
+impl Supply {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Unknown), 1 => Some(Self::Battery), 2 => Some(Self::External), _ => None } }
+}
+impl Wire for Supply {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Filling { #[default] Unknown = 0, No = 1, Yes = 2 }
+impl Filling {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Unknown), 1 => Some(Self::No), 2 => Some(Self::Yes), _ => None } }
+}
+impl Wire for Filling {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// Uptime identifies the measurement. Reading it again does not advance its timestamp.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SampleData { pub sampled_ms: u64, pub percent: u8, pub millivolts: u16, pub supply: Supply, pub filling: Filling }
+impl Wire for SampleData {
+    const MAX: usize = <u64 as Wire>::MAX + <u8 as Wire>::MAX + <u16 as Wire>::MAX + <Supply as Wire>::MAX + <Filling as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.sampled_ms.encode(w)?; self.percent.encode(w)?; self.millivolts.encode(w)?; self.supply.encode(w)?; self.filling.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { sampled_ms: Wire::decode(r)?, percent: Wire::decode(r)?, millivolts: Wire::decode(r)?, supply: Wire::decode(r)?, filling: Wire::decode(r)? }) }
+}
+
+/// Smart Batteries only.
 pub fn status(endpoint: Endpoint) -> Result<core::result::Result<Status, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
@@ -60,10 +97,25 @@ pub fn status(endpoint: Endpoint) -> Result<core::result::Result<Status, Error>>
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Status as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// No cached success after a failed poll or expiry.
+pub fn sample(endpoint: Endpoint) -> Result<core::result::Result<SampleData, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 2 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 13, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <SampleData as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// A request to the `battery` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Status,
+    Sample,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -80,11 +132,22 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Status, call))
         }
+        2 => {
+            let mut copy = [0u8; 1];
+            let (call, length) = wire::take_buffer(request, cap, 13, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Sample, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
 
 pub fn reply_status(call: Call, value: core::result::Result<&Status, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_sample(call: Call, value: core::result::Result<&SampleData, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }

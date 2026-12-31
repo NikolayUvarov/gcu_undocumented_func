@@ -33,7 +33,8 @@ mod jpegdec;
 #[allow(dead_code)]
 #[path = "../libmind/src/voice"]
 mod voice { pub mod math; }
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
 #[path = "../read/src/pdf/mod.rs"]
@@ -156,14 +157,15 @@ fn any_letters_are_taken() {
             assert!(para.looks.iter().all(|&(from, to, _)| from < to && to <= para.boxes.len()));
         }
     }
-    // As many letters as are ever gathered, on one line, on one place, and all over the page.
+    // As many letters as are ever gathered, on one line, on one place, and all over the page: some ten seconds on a machine with
+    // nothing else to do, and hours if each letter were compared with each.
     for way in 0..4 {
         let all: Vec<Letter> = (0..1 << 18).map(|nth| { let (x, y) = match way { 0 => (nth as f32 * 40.0, 100.0), 1 => (100.0, 100.0), 2 => (next(600) as f32, next(800) as f32), _ => ((nth % 512) as f32 * 30.0, (nth / 512) as f32 * 12.0) }; Letter { c: if nth % 3 == 0 { '1' } else { 'ש' }, at: (x, y), along: (6.0, 0.0), up: (0.0, -10.0), looks: 0 } }).collect();
         let started = std::time::Instant::now();
         let paras = paragraphs(&all);
         let took = started.elapsed();
         println!("{way}: {} paragraphs in {took:?}", paras.len());
-        assert!(took.as_secs() < 20, "{way}: {took:?}");
+        assert!(took.as_secs() < 120, "{way}: {took:?}");
     }
 }
 

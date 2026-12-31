@@ -1,7 +1,7 @@
 // The A733 NPU's board check (178-DRV-0154, 178-DRV-0155): identity, reset, init, the affine job against the CPU, the
 // probes, the shapes (k x k, stride 2, padding, relu, two jobs in one submit) against the CPU, a forced timeout and its
 // reset, the job again. Generic over the device: a host model runs it too.
-use crate::{fe, job};
+use crate::{fe, job, mmu};
 
 pub trait Device: fe::Registers {
     fn now_ns(&mut self) -> u64;
@@ -28,6 +28,10 @@ pub const LAYOUT: job::Layout = job::Layout { descriptor: 0x1000, coefficients: 
 pub const INPUT_BYTES: usize = 0x2000;
 pub const OUTPUT_BYTES: usize = 0x2000;
 pub const POOL_NEEDED: usize = 0x10000;
+/// What init grants: the job's part, then the core's page tables, which the core cannot reach (178-DRV-0154).
+pub const POOL_BYTES: usize = POOL_NEEDED + mmu::BYTES;
+/// The core reads the commands, descriptors and coefficients and writes past them: both layouts below agree on these.
+pub const REACH: [mmu::Reach; 2] = [mmu::Reach { from: 0, to: 0x4000, writable: false }, mmu::Reach { from: 0x4000, to: POOL_NEEDED, writable: true }];
 /// What the output regions and the guard hold before each job.
 pub const SENTINEL: u8 = 0xff;
 const SIDE: usize = job::SIDE as usize;
@@ -46,6 +50,8 @@ pub struct Report {
     pub w16: Option<usize>,
     /// The int16 affine jobs' largest distance from float64: with 8-bit weights, and with 16-bit ones.
     pub int16_affine8: Option<f64>, pub int16_affine16: Option<f64>,
+    /// Of the REACH_JOBS jobs aimed past what the core may reach, those its page tables stopped with nothing written past their own output.
+    pub confined: u32,
 }
 
 fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.add(at)) } }
@@ -53,7 +59,7 @@ fn wr(pool: *mut u8, at: usize, v: u8) { unsafe { core::ptr::write_volatile(pool
 fn fill(pool: *mut u8, from: usize, to: usize, v: u8) { for at in from..to { wr(pool, at, v); } }
 
 // One job from submit to its outcome: the deadline counts from the submit.
-fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, bytes: u32, timeout_ms: u64) -> (fe::Outcome, u64) {
+pub fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, bytes: u32, timeout_ms: u64) -> (fe::Outcome, u64) {
     let start = dev.now_ns();
     if e.submit(dev, address, bytes, 0, timeout_ms).is_err() { return (fe::Outcome::Pending, 0); }
     loop {
@@ -63,6 +69,11 @@ fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, byte
         if outcome != fe::Outcome::Pending { return (outcome, dev.now_ns() - start); }
         dev.wait_event((timeout_ms.saturating_sub(elapsed)).max(1) as u32);
     }
+}
+
+// Says the access the core's page tables refused, if one was since the last call.
+pub fn refusal(e: &mut fe::Engine, say: &mut Say) {
+    if let Some((status, address)) = e.refused.take() { say(format_args!("ACCESS REFUSED BY THE PAGE TABLES: STATUS {:#x} AT {:#x}", status, address)); }
 }
 
 /// The descriptor's layout fields the experiments change, one at a time (Mesa's etna_nn_params names).
@@ -84,10 +95,10 @@ pub struct Place { pub out: usize, pub out_step: usize, pub input: usize, pub in
 /// A per-channel shape's weights are requantized to one scale (Mesa's way); the simulation uses what the core gets.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape { pub name: &'static str, pub side: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub stride: u32, pub pad: bool, pub relu: bool, pub depthwise: bool, pub per_channel: bool }
-const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
+pub const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
     Shape { name, side, in_ch, out_ch, kernel, stride, pad, relu, depthwise: false, per_channel: false }
 }
-const fn depthwise(name: &'static str, side: u32, ch: u32, kernel: u32, pad: bool) -> Shape { Shape { depthwise: true, ..shape(name, side, ch, ch, kernel, 1, pad, false) } }
+pub const fn depthwise(name: &'static str, side: u32, ch: u32, kernel: u32, pad: bool) -> Shape { Shape { depthwise: true, ..shape(name, side, ch, ch, kernel, 1, pad, false) } }
 const fn per_channel(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, pad: bool) -> Shape { Shape { per_channel: true, ..shape(name, side, in_ch, out_ch, kernel, 1, pad, false) } }
 pub const SHAPES: [Shape; 9] = [shape("3X3 VALID 3>16", 16, 3, 16, 3, 1, false, false), shape("3X3 SAME 16>16 RELU", 16, 16, 16, 3, 1, true, true),
     shape("3X3 SAME 16>16", 16, 16, 16, 3, 1, true, false), shape("1X1 3>16", 16, 3, 16, 1, 1, false, false),
@@ -137,7 +148,7 @@ pub fn round_with(v: f64, m: Rounding) -> f64 {
 // The integer simulation of convolution `c` with stride `stride` at output (o, y, x): "same" pads by k/2 around for
 // stride 1, after the image for stride 2 (as TFLite); outside the image reads the input zero point. `transposed` swaps
 // the kernel's x and y.
-fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
+pub fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
     let (k, w, h) = (c.kernel as usize, c.width as usize, c.height as usize);
     let ic = if c.depthwise { 1 } else { c.in_ch as usize };
     let before = if c.pad && stride == 1 { k / 2 } else { 0 };
@@ -154,7 +165,7 @@ fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) ->
     if c.relu { out = out.max(c.output.zero as f64); }
     out.clamp(0.0, 255.0) as u8
 }
-fn shape_out_side(s: &Shape) -> usize {
+pub fn shape_out_side(s: &Shape) -> usize {
     let (side, k) = (s.side as usize, s.kernel as usize);
     if s.stride == 2 { if s.pad { side.div_ceil(2) } else { (side - k) / 2 + 1 } } else if s.pad { side } else { side + 1 - k }
 }
@@ -245,8 +256,8 @@ fn shape_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64
     patch(pool, SHAPE_DESCRIPTORS[0], patches);
     if count { r.shapes += 1; }
     let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
-    if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
-    if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{}{}: {:?} AFTER {} US", first.name, tag, outcome, ns / 1000)); return; }
+    if matches!(outcome, fe::Outcome::Reset { .. }) { let _ = e.init(dev); }
+    if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{}{}: {:?} AFTER {} US", first.name, tag, outcome, ns / 1000)); refusal(e, say); return; }
     // The CPU's simulation, layer by layer: the first layer's simulated outputs feed the second's.
     let start = dev.now_ns();
     let mut mid = [0u8; MAX_TENSOR];
@@ -306,7 +317,7 @@ fn probe_job_with(pool: *mut u8, base: u64, c: &job::Conv, patches: &[Patch]) ->
 }
 fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32) -> (fe::Outcome, u64) {
     let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
-    if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
+    if matches!(outcome, fe::Outcome::Reset { .. }) { let _ = e.init(dev); }
     (outcome, ns)
 }
 
@@ -581,7 +592,7 @@ fn simulated(c: &job::Conv, x: [u8; 4], channel: usize) -> u8 {
     (job::round_half_even(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
 }
 
-type Say<'a> = dyn FnMut(core::fmt::Arguments) + 'a;
+pub type Say<'a> = dyn FnMut(core::fmt::Arguments) + 'a;
 
 // Each channel's outputs (planar, at the layout's output) against the simulation: first bytes, errors, counts at 0 and 255.
 fn channels(pool: *mut u8, c: &job::Conv, input: &dyn Fn(usize) -> [u8; 4], name: &str, say: &mut Say) -> u32 {
@@ -618,7 +629,7 @@ fn job_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, 
     let Ok(bytes) = job::build(&job::A733, c, base, &LAYOUT, POOL_NEEDED, slice) else { return (fe::Outcome::Pending, 0) };
     let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
     // A job the deadline reset leaves the core as its reset does: init again before the next.
-    if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
+    if matches!(outcome, fe::Outcome::Reset { .. }) { let _ = e.init(dev); }
     (outcome, ns)
 }
 
@@ -651,12 +662,40 @@ fn place_inputs(pool: *mut u8, conv: &job::Conv, places: &[Place; 3]) {
     }
 }
 
+/// Jobs aimed past what the core may reach: the output in the page tables (whose first starts within five pages of theirs), the output over the page the coefficients end
+/// in, and the input in the page tables.
+pub const REACH_JOBS: [(&str, usize, usize, u32); 3] = [("OUTPUT IN THE TABLES", 7, POOL_NEEDED + 5 * mmu::PAGE, 2), ("OUTPUT OVER A PAGE ONLY READ", 7, 0x3000, 3),
+    ("INPUT IN THE TABLES", 6, POOL_NEEDED + 5 * mmu::PAGE, 2)];
+// Each is the first job with one address of its descriptor moved: a refused access must end it, with nothing written past its own output.
+fn reach_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, c: &job::Conv, r: &mut Report, say: &mut Say) {
+    // The pool but the job's own output region, which it may have begun to write.
+    let sum = || (0..LAYOUT.output).chain(LAYOUT.output + OUTPUT_BYTES..POOL_BYTES).fold(0u64, |h, at| (h ^ rd(pool, at) as u64).wrapping_mul(0x100_0000_01b3));
+    for (name, word, to, why) in REACH_JOBS {
+        fill(pool, LAYOUT.output, POOL_NEEDED, SENTINEL);
+        fill(pool, 0, LAYOUT.input, 0);
+        let slice = unsafe { core::slice::from_raw_parts_mut(pool, LAYOUT.input) };
+        let Ok(bytes) = job::build(&job::A733, c, base, &LAYOUT, POOL_NEEDED, slice) else { say(format_args!("{}: NOT BUILT", name)); return };
+        patch(pool, LAYOUT.descriptor, &[(word, 0, 32, (base + to as u64) as u32)]);
+        e.refused = None;
+        let before = sum();
+        let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
+        if matches!(outcome, fe::Outcome::Reset { .. }) { let _ = e.init(dev); }
+        let untouched = sum() == before;
+        let (status, address) = e.refused.unwrap_or_default();
+        let stopped = matches!(outcome, fe::Outcome::Reset { faults, .. } if faults & fe::MMU_FAULT != 0);
+        let ok = stopped && untouched;
+        r.confined += ok as u32;
+        say(format_args!("{} (+{:#x}): {:?} AFTER {} US; STATUS {:#x} (EXPECTED {}) AT {:#x}; THE REST {}: {}", name, to, outcome, ns / 1000, status, why, address,
+            if untouched { "UNTOUCHED" } else { "WRITTEN" }, if ok { "STOPPED" } else { "NOT STOPPED" }));
+    }
+}
+
 /// The builder's first job `n` times (n at most 64), its inputs as left: submit to event, the least, the median and the
-/// most in ns; None if one did not end. The core is reset before and after.
+/// most in ns; None if one did not end. The core is reset before and after. The pool has POOL_BYTES.
 pub fn time_jobs(dev: &mut impl Device, pool: *mut u8, base: u64, n: usize) -> Option<[u64; 3]> {
-    let mut e = fe::Engine::new();
+    let mut e = fe::Engine::new(mmu::build(pool, base, POOL_NEEDED, &REACH).ok()?);
     e.reset(dev).ok()?;
-    fe::init(dev);
+    e.init(dev).ok()?;
     let affine = job::affine();
     let conv = affine.conv();
     let mut t = [0u64; 64];
@@ -671,22 +710,22 @@ pub fn time_jobs(dev: &mut impl Device, pool: *mut u8, base: u64, n: usize) -> O
     Some([t[0], t[n / 2], t[n - 1]])
 }
 
-/// The whole board check, logged through `say`; the pool (device address `base`, at least POOL_NEEDED) is the job's.
+/// The whole board check, logged through `say`; the pool (device address `base`, at least POOL_BYTES) is the job's.
 pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_fn: impl FnMut(core::fmt::Arguments)) -> Report {
     let say: &mut Say = &mut say_fn;
     let mut r = Report::default();
     for (slot, (offset, _)) in r.identity.iter_mut().zip(IDENTITY) { *slot = dev.read(offset); }
     say(format_args!("IDENTITY MODEL {:#x} REVISION {:#x} CUSTOMER {:#x}", r.identity[0], r.identity[1], r.identity[2]));
     if r.identity.iter().zip(IDENTITY).any(|(&v, (_, want))| v != want) { say(format_args!("NOT THIS BOARD'S NPU: NO JOB")); return r; }
-    if len < POOL_NEEDED { say(format_args!("POOL OF {} BYTES IS TOO SMALL ({} NEEDED)", len, POOL_NEEDED)); return r; }
+    if len < POOL_BYTES { say(format_args!("POOL OF {} BYTES IS TOO SMALL ({} NEEDED)", len, POOL_BYTES)); return r; }
     let (clock, idle) = (dev.read(fe::CLOCK), dev.read(fe::IDLE));
     say(format_args!("AT START: CLOCK {:#010x}{}, IDLE {:#010x}{}", clock, if clock == START_CLOCK { "" } else { " (NOT INIT'S 0x00070100)" },
         idle, if idle == START_IDLE { "" } else { " (BUSY: THE RESET DECIDES)" }));
-    let mut e = fe::Engine::new();
+    let tables = match mmu::build(pool, base, POOL_NEEDED, &REACH) { Ok(t) => t, Err(why) => { say(format_args!("PAGE TABLES: {}", why)); return r } };
+    let mut e = fe::Engine::new(tables);
     if let Err(why) = e.reset(dev) { say(format_args!("RESET: {}", why)); return r; }
-    r.init_idle = fe::init(dev);
-    say(format_args!("RESET AND INIT (MMU OFF): IDLE {:#010x}", r.init_idle));
-    if r.init_idle != START_IDLE { say(format_args!("NOT IDLE AFTER INIT: NO JOB")); return r; }
+    match e.init(dev) { Ok(idle) => r.init_idle = idle, Err(why) => { say(format_args!("INIT: {}: IDLE {:#010x}, NO JOB", why, dev.read(fe::IDLE))); return r } }
+    say(format_args!("RESET AND INIT, PAGE TABLES ON (DESCRIPTOR {:#x}, CONTROL {:#x}): IDLE {:#010x}", tables.descriptor, dev.read(fe::MMU_CONTROL), r.init_idle));
 
     // The first job as Mesa's code lays it out: planes 1024 bytes apart in the input and output regions.
     let affine = job::affine();
@@ -717,6 +756,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     for (slot, offset) in r.fe_debug.iter_mut().zip([0x660, 0x664, 0x668, 0x66c]) { *slot = dev.read(offset); }
     if !r.done {
         say(format_args!("FIRST JOB: {:?} AFTER {} US; FE STATE {:#x} ADDRESS {:#x} DATA {:#x} {:#x}", outcome, ns / 1000, r.fe_debug[0], r.fe_debug[1], r.fe_debug[2], r.fe_debug[3]));
+        refusal(&mut e, say);
         return r;
     }
     let (to_sim, to_f64, finite, _) = affine_errors(pool, &conv, &planar);
@@ -777,6 +817,8 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
         }
     }
 
+    reach_run(dev, &mut e, pool, base, &conv, &mut r, say);
+
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);
     for (i, w) in h.iter().enumerate() { for (b, v) in w.to_le_bytes().into_iter().enumerate() { wr(pool, job::COMMANDS_AT + HANG_AT + 4 * i + b, v); } }
@@ -784,7 +826,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     r.hang_reset = matches!(outcome, fe::Outcome::Reset { .. });
     say(format_args!("FORCED TIMEOUT: {:?} AFTER {} US", outcome, ns / 1000));
     if !r.hang_reset { return r; }
-    let idle = fe::init(dev);
+    let idle = e.init(dev).unwrap_or(0);
     for (a, &v) in input_copy.iter().enumerate() { wr(pool, LAYOUT.input + a, v); }
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv);
     r.rerun_done = matches!(outcome, fe::Outcome::Done(_));

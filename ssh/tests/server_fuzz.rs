@@ -6,6 +6,7 @@
 //! MIND_FUZZ_SEED and MIND_FUZZ_ITERATIONS override the fixed seed and the counts.
 #![cfg(feature = "server")]
 use sha2::Digest;
+mod common;
 use ssh::server::{self, Attrs, Event, Files, Owner, Rights, FAILURE, NO_SUCH_FILE};
 use ssh::transport::{Kexed, Transport};
 use ssh::{Error, Io, Keys};
@@ -32,7 +33,7 @@ fn random(out: &mut [u8]) -> bool {
 
 const PIECES: &[&[u8]] = &[b"\0\0\0\0", b"\xff\xff\xff\xff", b"\0\0\0\x01", b"\0\0\x80\0", b"ssh-ed25519", b"publickey", b"none", b"password",
     b"session", b"pty-req", b"shell", b"exec", b"subsystem", b"sftp", b"ssh-connection", b"ssh-userauth", b"/", b"..", b"/../..", b"\r", b"\n",
-    b"\x03", b"\x04", b"\x7f", b"curve25519-sha256", b"kex-strict-c-v00@openssh.com", b"chacha20-poly1305@openssh.com"];
+    b"\x03", b"\x04", b"\x7f", b"\x1b", b"\x1b[A", b"\x1b[1;5D", b"\x1b[3~", b"\x0c", b"\x15", "жё漢".as_bytes(), b"window-change", b"scp -t d", b"scp -f b", b"C0644 3 b\nyes\0", b"T1 0 1 0\n", b"curve25519-sha256", b"kex-strict-c-v00@openssh.com", b"chacha20-poly1305@openssh.com"];
 
 fn mutate(rng: &mut Rng, input: &mut Vec<u8>, max: usize) {
     for _ in 0..1 + rng.below(4) {
@@ -159,7 +160,7 @@ impl Owner for FuzzOwner {
     }
     fn command(&mut self, line: &str, out: &mut dyn FnMut(&[u8])) -> bool {
         assert!(self.rights.is_some_and(|r| r.console), "a console line without the console's right: {line:?}");
-        assert!(line.len() <= server::LINE_MAX);
+        assert!(line.chars().count() <= server::LINE_MAX && !line.chars().any(char::is_control), "{line:?}");
         self.counts.lock().unwrap().commands += 1;
         out(line.as_bytes());
         out(b"\n");
@@ -222,7 +223,7 @@ fn listed() -> (Vec<ed25519_dalek::SigningKey>, Vec<([u8; 32], Rights)>) {
 fn spawn(io: Pipe, keys: Vec<([u8; 32], Rights)>, counts: Arc<Mutex<Counts>>, signed: Arc<AtomicU64>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut owner = FuzzOwner::new(keys, counts);
-        let _ = server::serve(io, &mut HostKey(host(), signed), &mut owner, random);
+        let _ = common::serve(io, &mut HostKey(host(), signed), &mut owner, random, None);
     })
 }
 
@@ -287,9 +288,11 @@ fn script(session: &[u8; 32], key: &ed25519_dalek::SigningKey, what: usize) -> V
     let data = |bytes: &[u8]| { let mut d = vec![94u8, 0, 0, 0, 0]; string(&mut d, bytes); d };
     match what {
         0 | 2 => {
-            out.push(request(b"pty-req", &[]));
+            out.push(request(b"pty-req", if what == 0 { &[] } else { b"\0\0\0\x05xterm\0\0\0\x09\0\0\0\x18\0\0\0\0\0\0\0\0\0\0\0\0" }));
             out.push(request(b"shell", &[]));
             out.push(data(b"echo hello\r\nps\n\x7f\x7fx\x03ls\r"));
+            out.push(request(b"window-change", &[0, 0, 0, 7, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0]));
+            out.push(data("echo привет\x1b[D\x1b[1;5D\x1b[3~\r\x1b[A\x1b[A\x1b[Bx\r".as_bytes()));
         }
         1 => {
             let mut sub = Vec::new();
@@ -327,6 +330,13 @@ fn script(session: &[u8; 32], key: &ed25519_dalek::SigningKey, what: usize) -> V
             string(&mut rename, b"c/./d");
             out.push(data(&sftp(18, &rename)));
         }
+        // The old SCP protocol, taking files and giving one (265-NET-0115).
+        3 | 4 => {
+            let mut command = Vec::new();
+            string(&mut command, if what == 3 { b"scp -p -t /d/../b" } else { b"scp -f b" });
+            out.push(request(b"exec", &command));
+            if what == 3 { out.push(data(b"T1 0 1 0\nC0644 5 b\nhel")); out.push(data(b"lo\0C0644 0 c\n\0")); } else { out.push(data(b"\0")); out.push(data(b"\0")); out.push(data(b"\0")); }
+        }
         _ => {
             let mut command = Vec::new();
             string(&mut command, b"echo one");
@@ -358,7 +368,7 @@ fn the_payloads_after_the_key_exchange() {
         let mut kex = t.start(&mut client_random).expect("KEXINIT");
         assert_eq!(t.exchange(&mut kex, Some(&pin), &mut client_random).expect("the key exchange with this crate's client"), Kexed::Done);
         let key = &keys[rng.below(keys.len())];
-        let mut payloads = script(&t.session_id, key, rng.below(4));
+        let mut payloads = script(&t.session_id, key, rng.below(6));
         // Each payload kept, mutated, dropped or followed by a random one; some runs keep the whole script.
         if i % 8 != 0 {
             let mut fuzzed = Vec::new();

@@ -115,6 +115,11 @@ impl Console {
     /// Drops everything after `at` on the screen (the input line is redrawn from there).
     pub fn truncate(&mut self, at: Position) { self.text.truncate(at); self.dirty = true; }
 
+    /// An input line begins here: `unmark` drops what is after it, and `marked` tells where it is, at any width.
+    pub fn mark(&mut self) { self.text.mark = self.text.position(); }
+    pub fn unmark(&mut self) { self.truncate(self.text.mark); }
+    pub fn marked(&self) -> Position { self.text.mark }
+
     /// Where the character `index` of text written from `start` lands.
     pub fn offset(&self, start: Position, index: usize) -> Position { self.text.offset(start, index) }
 
@@ -127,12 +132,16 @@ impl Console {
     /// Whether this console holds a screen to draw on.
     pub fn has_screen(&self) -> bool { self.term.is_some() }
 
+    /// Takes the window's size, if it is another one: before the cursor's place is asked for.
+    pub fn fit(&mut self) {
+        if !self.follows { return; }
+        let size = self.term.as_mut().map(|term| { let grid = term.grid(); (grid.cols, grid.rows) });
+        if let Some((cols, rows)) = size.filter(|&size| size != self.seen) { self.seen = (cols, rows); self.text.resize(cols, rows); self.dirty = true; }
+    }
+
     /// Draws the visible lines; `cursor` is where the input cursor is. True when a frame went to the screen.
     pub fn render(&mut self, cursor: Option<Position>) -> bool {
-        if self.follows {
-            let size = self.term.as_mut().map(|term| { let grid = term.grid(); (grid.cols, grid.rows) });
-            if let Some((cols, rows)) = size.filter(|&size| size != self.seen) { self.seen = (cols, rows); self.text.resize(cols, rows); self.dirty = true; }
-        }
+        self.fit();
         if !self.dirty { return false; }
         self.dirty = false;
         let (cols, back) = (self.text.cols, self.text.back());

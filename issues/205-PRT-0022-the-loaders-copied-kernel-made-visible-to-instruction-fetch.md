@@ -55,4 +55,4 @@ QEMU can show that the change breaks nothing. It does not model the caches, so t
 
 ## Related
 
-- [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md) (the kernel's side), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md).
+- [205-KRN-0345](../issues-done/205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.done) (the kernel's side), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md).

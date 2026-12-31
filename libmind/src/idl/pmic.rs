@@ -14,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:pmic";
-pub const VERSION: (u8, u8, u8) = (1, 1, 0);
+pub const VERSION: (u8, u8, u8) = (1, 2, 0);
 const MAJOR: usize = 1;
 
 /// Why a request failed: `denied` (the badge does not allow it), `no-channel` (the arbiter maps no channel to the
@@ -41,7 +41,7 @@ impl Wire for Range {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { slave: Wire::decode(r)?, base: Wire::decode(r)?, length: Wire::decode(r)?, write: Wire::decode(r)? }) }
 }
 
-/// The ranges the caller's badge allows (none: it may do nothing).
+/// Raw register ranges the caller's badge allows. A prepare-only badge has none.
 pub fn ranges(endpoint: Endpoint) -> Result<List<Range, 4>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
@@ -73,12 +73,23 @@ pub fn write(endpoint: Endpoint, slave: u8, address: u16, value: u8) -> Result<c
     Ok(Ok(()))
 }
 
+/// Init alone on frost, with a dedicated badge. Wait for Power release and verify PM6125 shutdown.
+/// Grants no register access. Other power controllers deny the request (1.2, 100005-MOB-0072).
+pub fn prepare_off(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [4 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `pmic` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Ranges,
     Read { slave: u8, address: u16 },
     Write { slave: u8, address: u16, value: u8 },
+    PrepareOff,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -103,6 +114,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Write { slave: wire::field(&words, 0, 16, 8) as u8, address: wire::field(&words, 0, 24, 16) as u16, value: wire::field(&words, 0, 40, 8) as u8 }, Call::words(request, cap)))
         }
+        4 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::PrepareOff, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -115,6 +130,10 @@ pub fn reply_read(call: Call, value: core::result::Result<u8, Error>) -> Result<
     wire::finish(call, [((value) as usize) << 16, 0])
 }
 pub fn reply_write(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_prepare_off(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
 }

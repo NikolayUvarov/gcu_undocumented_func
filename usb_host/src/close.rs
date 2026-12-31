@@ -20,6 +20,12 @@ pub fn order(streaming: bool, to_stream: bool) -> Order {
     if to_stream { Order::EndpointsFirst } else if streaming { Order::RequestFirst } else { Order::Request }
 }
 
+/// Whether a close of the streams on endpoints `dcis` (a bit each by DCI, an OUT one's even) tells the device before it
+/// drops them: only where one plays. A camera told beside its own wide packets took 30 to 100 ms to answer, or none and
+/// answered nothing after (the A733's 26E0:6203, 205-DRV-0168); an IN stream's end costs its device nothing, and Linux
+/// drops the endpoints first.
+pub fn device_first(dcis: u32) -> bool { dcis & 0x5555_5554 != 0 }
+
 /// Whether a select reads the configuration descriptor for the setting's endpoints. Setting 0's are the interface's
 /// own, kept from its set-up, unless one of them is isochronous: those are kept without a packet's extra transactions.
 pub fn reads_descriptor(alternate: u8, known_isochronous: bool) -> bool { alternate != 0 || known_isochronous }

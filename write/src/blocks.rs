@@ -2,14 +2,19 @@
 //! footnotes of GitHub's Markdown and, in a file of `write`'s own, what docs/write/format.md adds (258-APP-0338).
 use crate::attributes::{self, Attributes};
 use crate::doc::*;
+use crate::walls::{self, Known, Told, Walls};
 use crate::inline::{self, blank, folded, Context};
+use crate::ends::End;
+use crate::paper::Paper;
+use crate::stops;
+use crate::styles::{allowed, Says, Styles};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// The format's version, which a file of `write`'s own names in its first lines.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// Containers within one another; what is deeper is text.
 pub const DEEPEST: usize = 32;
 /// The most columns of a table, and the most cells of all the tables.
@@ -392,15 +397,15 @@ impl<'a> Reader<'a> {
         let mut grid = container;
         while grid != 0 && self.nodes[grid].is != Is::Grid { grid = self.nodes[grid].parent; }
         let close = |reader: &mut Self, to: &dyn Fn(&Is) -> bool| while !to(&reader.nodes[reader.tip].is) { let tip = reader.tip; reader.finish(tip, reader.number - 1); };
+        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).map_or(Attributes::default(), |(found, _)| found) };
         match name {
-            "table" if !deep => { self.close_unmatched(); self.add(Is::Grid); }
+            "table" if !deep => { self.close_unmatched(); let at = self.add(Is::Grid); self.nodes[at].attributes = said(more); }
             "row" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); self.add(Is::Row(more.trim() == "head")); }
             "cell" if grid != 0 => {
                 self.close_unmatched();
                 close(self, &|is| matches!(is, Is::Grid | Is::Row(_)));
                 if self.nodes[self.tip].is == Is::Grid { self.add(Is::Row(false)); }
-                let found = if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{}}}", more)).map_or(Attributes::default(), |(found, _)| found) };
-                self.add(Is::Cell(found));
+                self.add(Is::Cell(said(more)));
             }
             "" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); let tip = self.tip; self.finish(tip, self.number); }
             _ => return false,
@@ -470,21 +475,46 @@ fn columns(line: &str) -> Option<Vec<Align>> {
     }).collect()
 }
 
-/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format.
-fn matter(text: &str) -> Option<(usize, Option<u32>)> {
+/// What the name of a line begins with that says how a kind of paragraphs looks.
+pub const LOOKS: &str = "write-";
+
+/// What a file of our own format says of itself: its version, whether changes are recorded, its paper, and how its
+/// paragraphs look.
+#[derive(Clone, Copy, Default)]
+struct Own { version: u32, recording: bool, paper: Paper, styles: Styles }
+fn own(line: &str) -> Option<Own> {
+    let mut words = line.split_ascii_whitespace();
+    let mut own = Own { version: words.next()?.parse().ok()?, ..Own::default() };
+    for word in words {
+        match word.split_once('=') {
+            None if word == "recording" => own.recording = true,
+            Some(("paper", size)) => (own.paper.wide, own.paper.high) = Paper::sized(size)?,
+            Some(("margins", sides)) => own.paper.margins = Paper::margined(sides)?,
+            Some(("ends", ends)) => own.paper.ends = crate::paper::ended(ends)?,
+            _ => return None,
+        }
+    }
+    own.paper = own.paper.sound()?;
+    Some(own)
+}
+
+/// The lines a file begins with that say what it is, and what follows them; and what is said there if they are of our own
+/// format.
+fn matter(text: &str) -> Option<(usize, Option<Own>)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" { return None; }
-    let (mut at, mut own, mut said) = (first.len(), None, false);
+    let (mut at, mut ours, mut said, mut styles) = (first.len(), None, false, Some(Styles::default()));
     for line in lines {
         at += line.len();
         let words = line.trim_end();
-        if words == "---" || words == "..." { return said.then_some((at, own)); }
+        if words == "---" || words == "..." { return said.then_some((at, ours.and_then(|own| Some(Own { styles: styles?, ..own })))); }
         if words.starts_with([' ', '\t', '#', '-']) || words.is_empty() { if words.is_empty() && !said { return None; } continue; }
         let (name, value) = words.split_once(':')?;
         if name.is_empty() || name.contains([' ', '\t', '*', '[', '`']) || !(value.is_empty() || value.starts_with(' ')) { return None; }
         said = true;
-        if name == "write" { own = value.trim().parse().ok(); }
+        if name == "write" { ours = own(value); }
+        if let Some(kind) = name.strip_prefix(LOOKS) { styles = styles.and_then(|mut styles| styles.takes(kind, value).map(|()| styles)); }
     }
     None
 }
@@ -494,7 +524,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let text = if text.contains('\0') { text.replace('\0', "\u{FFFD}") } else { text.to_string() };
     let head = matter(&text);
     let own = head.and_then(|(_, own)| own);
-    if let Some(version) = own.filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
+    if let Some(version) = own.map(|own| own.version).filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
     let begins = head.map_or(0, |(end, _)| end);
     let mut reader = Reader::new(own.is_some());
     // Where each line begins; a line ends with LF, CR LF or CR.
@@ -510,10 +540,17 @@ pub fn read(text: &str) -> Result<Document, String> {
     reader.number += 1;
     while reader.tip != 0 { let tip = reader.tip; reader.finish(tip, reader.number - 1); }
     starts.push(text.len());
-    let mut document = Document { own: own.is_some(), ..Document::default() };
+    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|own| own.recording), paper: own.map_or(Paper::default(), |own| own.paper), styles: own.map_or(Styles::default(), |own| own.styles), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
+    crate::comments::from_markdown(&mut document);
+    crate::changes::from_markdown(&mut document);
+    crate::tables::narrowed(&mut document, &BTreeMap::new());
+    crate::refers::followed(&mut document);
+    // Only now it is known which have no words.
+    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
-    document.source.own = document.own;
+    for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
+    (document.source.own, document.source.recording, document.source.paper, document.source.styles) = (document.own, document.recording, document.paper, document.styles);
     document.source.text = text;
     Ok(document)
 }
@@ -525,24 +562,24 @@ fn ticked(text: &str) -> Option<bool> {
 }
 
 /// The tree of blocks laid out as paragraphs.
-struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id> }
+struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id>, ends: Vec<End>, walls: Known }
 
 impl<'a, 'b> Flat<'a, 'b> {
     fn new(reader: &'a Reader, document: &'b mut Document) -> Self {
         let mut notes = BTreeMap::new();
-        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
-        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new() }
+        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
+        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
     }
 
     fn all(mut self, matter: &str, starts: &[usize]) {
         let blocks = &self.nodes[0].children;
         let ends;
         // What says that the file is of our own format is not shown: the document knows.
-        let lines: Vec<&str> = matter.lines().filter(|line| !(self.document.own && line.starts_with("write:"))).collect();
+        let lines: Vec<&str> = matter.lines().filter(|line| !(self.document.own && (line.starts_with("write:") || line.starts_with(LOOKS)))).collect();
         if lines.len() <= 2 { ends = matter.len(); } else {
-            self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin { block: 0, nth: 0 }), ..Paragraph::default() });
+            self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin::of(0, 0)), ..Paragraph::default() });
             ends = matter.len();
-            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0 });
+            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0, along: false, joined: false });
         }
         for (nth, &at) in blocks.iter().enumerate() {
             let first = self.document.paragraphs.len();
@@ -553,16 +590,19 @@ impl<'a, 'b> Flat<'a, 'b> {
             let end = starts[self.nodes[at].last.min(starts.len() - 1)];
             let next = blocks.get(nth + 1).map_or(starts[starts.len() - 1], |&next| starts[self.nodes[next].first - 1]);
             let paragraphs = self.document.paragraphs.len() - first;
-            for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth }); }
+            for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin::of(block, nth)); }
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
-            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet });
+            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
-        if self.document.paragraphs.is_empty() || (self.document.paragraphs.len() == 1 && self.document.paragraphs[0].kind == Kind::Matter) { self.document.paragraphs.push(Paragraph::default()); }
+        crate::ends::bodied(&mut self.document.paragraphs);
     }
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
-        let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None });
+        let kind = if kind != Kind::Body { kind } else if attributes.contents > 0 && crate::contents::allowed(&self.within) { Kind::Contents(attributes.contents) } else if attributes.title { Kind::Title } else if attributes.caption { Kind::Caption } else { kind };
+        // The size of an empty one is said as that of words is.
+        let own = Says { size: attributes.size, ..attributes.own };
+        let walls = self.walls.boxed(self.document, attributes.walls.on(&walls::PLAIN));
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -598,9 +638,15 @@ impl<'a, 'b> Flat<'a, 'b> {
                 self.add(Kind::Code, Rich::plain(text.strip_suffix('\n').unwrap_or(text)), inline::unescaped(info.trim_matches([' ', '\t'])), &node.attributes);
             }
             Is::Quote => { let id = self.document.number(); self.inside(Frame::Quote(id), children); }
+            // Of two heads of the same pages the first one stands.
+            Is::Note(name) if self.context.own && self.within.is_empty() && End::named(name).is_some_and(|end| !self.ends.contains(&end)) => {
+                let end = End::named(name).unwrap_or_default();
+                self.ends.push(end);
+                self.inside(Frame::End(end), children);
+            }
             Is::Note(name) => {
                 let known = self.context.notes.get(&folded(name)).copied().unwrap_or(0);
-                let id = if !self.said.insert(known) { self.document.thing(Thing::Note(name.clone())) } else { known };
+                let id = if known == 0 || !self.said.insert(known) { self.document.thing(Thing::Note(name.clone())) } else { known };
                 self.inside(Frame::Note(id), children);
             }
             Is::List(marker) => {
@@ -609,13 +655,15 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let list = self.document.number();
                 for &child in children {
                     let item = self.document.number();
-                    let ticked = self.nodes[child].children.first().map(|&first| &self.nodes[first]).filter(|first| first.is == Is::Paragraph && first.attributes == Attributes::default()).and_then(|first| ticked(&first.text));
+                    let ticked = self.nodes[child].children.first().map(|&first| &self.nodes[first]).filter(|first| first.is == Is::Paragraph).and_then(|first| ticked(&first.text));
                     if ticked.is_some() { self.skip = 4; }
                     self.inside(Frame::Item(Item { list, item, from: marker.from, loose, ticked }), &self.nodes[child].children);
                 }
             }
             Is::Table(columns) => {
                 let table = self.document.number();
+                let spread = self.document.spreads(node.attributes.spread());
+                let walls = self.walls.id(self.document, node.attributes.walls.on(&Walls::default()));
                 let mut lines = 0u32;
                 for (nth, line) in node.text.lines().enumerate() {
                     let cells = row(line);
@@ -626,8 +674,8 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = cells.get(column).copied().unwrap_or("");
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
-                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align }));
-                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { node.attributes.clone() } else { Attributes::default() });
+                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0, spread, walls }));
+                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { Attributes { align: Align::Own, walls: Told::default(), ..node.attributes.clone() } } else { Attributes::default() });
                         self.within.pop();
                     }
                 }
@@ -635,16 +683,19 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let left: Vec<&str> = node.text.lines().skip(lines as usize).collect();
                 if !left.is_empty() { self.add(Kind::Code, Rich::plain(&left.join("\n")), String::new(), &Attributes::default()); }
             }
-            Is::Grid => self.grid(children),
+            Is::Grid => { let spread = self.document.spreads(node.attributes.spread()); self.grid(children, spread, node.attributes.walls.on(&Walls::default())); }
             Is::Document | Is::Item(_) | Is::Row(_) | Is::Cell(_) => {}
         }
     }
 
-    fn grid(&mut self, rows: &[usize]) {
+    // `usual`: how its cells look that do not say it themselves.
+    fn grid(&mut self, rows: &[usize], spread: Id, usual: Walls) {
         let table = self.document.number();
         // The columns still taken by cells of the rows above.
         let mut taken: Vec<u16> = Vec::new();
-        let mut any = false;
+        // The cells by their places, each with its node; those that rows lack, up to the longest of them, are empty.
+        let mut all: BTreeMap<(u32, u16), (Cell, Option<usize>)> = BTreeMap::new();
+        let mut holes: Vec<(u32, u16, u16)> = Vec::new();
         for (nth, &row) in rows.iter().enumerate() {
             let head = self.nodes[row].is == Is::Row(true);
             let mut column = 0;
@@ -657,12 +708,26 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let down = attributes.down.max(1).min((rows.len() - nth).min(u16::MAX as usize) as u16);
                 if taken.len() < column + across { taken.resize(column + across, 0); }
                 taken[column..column + across].fill(down);
-                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align }), &self.nodes[cell].children);
-                any = true;
+                let walls = self.walls.id(self.document, attributes.walls.on(&usual));
+                all.insert((nth as u32, column as u16), (Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0, spread, walls }, Some(cell)));
                 column += across;
             }
+            // From where on nothing stands in the row, and what is free before that.
+            let mut from = 0;
+            for column in 0..=COLUMNS.min(taken.len()) { if taken.get(column).is_none_or(|&left| left > 0) { if column > from { holes.push((nth as u32, from as u16, column as u16)); } from = column + 1; } }
+            holes.push((nth as u32, taken.len() as u16, u16::MAX));
             for left in &mut taken { *left = left.saturating_sub(1); }
         }
-        if !any { self.add(Kind::Body, Rich::default(), String::new(), &Attributes::default()); }
+        let columns = taken.len() as u16;
+        let empty = self.walls.id(self.document, usual);
+        // Not where a few cells would make a table of very many.
+        let most = CELLS.saturating_sub(all.len());
+        if holes.iter().map(|&(_, from, to)| usize::from(to.min(columns).saturating_sub(from))).sum::<usize>() > most { holes.clear(); }
+        for (row, from, to) in holes {
+            let head = self.nodes[rows[row as usize]].is == Is::Row(true);
+            for column in from..to.min(columns) { all.insert((row, column), (Cell { table, row, column, down: 1, across: 1, head, align: Align::Own, face: 0, spread, walls: empty }, None)); }
+        }
+        if all.is_empty() { self.add(Kind::Body, Rich::default(), String::new(), &Attributes::default()); }
+        for (cell, node) in all.into_values() { self.inside(Frame::Cell(cell), node.map_or(&[], |node| &self.nodes[node].children)); }
     }
 }

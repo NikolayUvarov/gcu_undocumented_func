@@ -74,4 +74,4 @@ The capture dot (issue 165) is already a red filled circle in the top right corn
 
 ## Related
 
-[800-LNK-0017](800-LNK-0017-effector485-page.md), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), 750-EFF-0012, [165](../issues-done/165-display-client-for-programs.done), [158](158-video-capture.md).
+[800-LNK-0017](../issues-done/800-LNK-0017-effector485-page.done), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), 750-EFF-0012, [165](../issues-done/165-display-client-for-programs.done), [158](158-video-capture.md).

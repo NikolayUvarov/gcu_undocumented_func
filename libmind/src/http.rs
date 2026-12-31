@@ -142,9 +142,18 @@ pub trait Sink {
     fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), Error>;
 }
 
-/// An `http://` or `https://` URL: the authority as the `Host` header names it, the host, port and path.
+/// An `http://` or `https://` URL: the authority as the `Host` header names it, the host, port and path. `proxied`: its
+/// requests go to a proxy, which takes the whole URL (RFC 9112, 3.2.2); plain HTTP alone, as `mind::proxy::way` sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Url<'a> { pub https: bool, pub authority: &'a str, pub host: &'a str, pub port: u16, pub path: &'a str }
+pub struct Url<'a> { pub https: bool, pub authority: &'a str, pub host: &'a str, pub port: u16, pub path: &'a str, pub proxied: bool }
+
+// What a request line names: the path, or the whole URL to a proxy.
+struct Target<'a>(&'a Url<'a>);
+impl core::fmt::Display for Target<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if self.0.proxied { write!(f, "http://{}{}", self.0.authority, self.0.path) } else { f.write_str(self.0.path) }
+    }
+}
 
 impl<'a> Url<'a> {
     pub fn parse(url: &'a str) -> Result<Self, Error> {
@@ -156,7 +165,7 @@ impl<'a> Url<'a> {
         };
         let printable = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
         if host.is_empty() || host.len() > 253 || !printable(authority) || !printable(path) || path.len() > 1024 { return Err(Error::Url); }
-        Ok(Url { https, authority, host, port, path })
+        Ok(Url { https, authority, host, port, path, proxied: false })
     }
 }
 
@@ -338,10 +347,10 @@ pub fn redirect(from: &Url, method: Method, head: &Head, followed: u32, out: &mu
 /// GET `url`'s path from byte `offset` on (`Range: bytes=offset-` when not 0), the head parsed by `parser`, the body into
 /// `sink`.
 pub fn get(transport: &mut impl Transport, url: &Url, offset: u64, sink: &mut impl Sink, parser: &mut impl Parser) -> Result<Got, Error> {
-    let mut request = [0u8; 1536];
+    let mut request = [0u8; 2048]; // the authority twice to a proxy
     let mut text = Text { buffer: &mut request, len: 0 };
     use core::fmt::Write;
-    write!(text, "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: MIND-Core\r\nAccept-Encoding: identity\r\nConnection: close\r\n", url.path, url.authority).map_err(|_| Error::Url)?;
+    write!(text, "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: MIND-Core\r\nAccept-Encoding: identity\r\nConnection: close\r\n", Target(url), url.authority).map_err(|_| Error::Url)?;
     if offset > 0 { write!(text, "Range: bytes={}-\r\n", offset).map_err(|_| Error::Url)?; }
     text.write_str("\r\n").map_err(|_| Error::Url)?;
     let len = text.len;
@@ -508,7 +517,7 @@ impl<T: Transport> Connection<T> {
         let mut head = [0u8; REQUEST_HEAD_MAX];
         let mut text = Text { buffer: &mut head, len: 0 };
         use core::fmt::Write;
-        let mut written = write!(text, "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: MIND-Core\r\n", method.name(), url.path, url.authority).is_ok();
+        let mut written = write!(text, "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: MIND-Core\r\n", method.name(), Target(url), url.authority).is_ok();
         for (name, value) in headers { written &= write!(text, "{}: {}\r\n", name, value).is_ok(); }
         match body.as_ref() {
             Some((Some(length), _)) => written &= write!(text, "Content-Length: {}\r\n", length).is_ok(),

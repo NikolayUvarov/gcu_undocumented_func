@@ -20,12 +20,14 @@ use mind::dag::{self, Blocks};
 use mind::idl::blockstore;
 use mind::idl::codec::{List, Text};
 use fm::panel::{self, Entry};
+use fm::scope;
 use mind::abi::*;
 use mind::fs::{self, Error, File};
 use mind::idl::loader;
 use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
 use mind::keys::Key;
+use mind::own::{self, Directory};
 use fm::watch::Stamp;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
@@ -52,6 +54,9 @@ fn failure(error: Error) -> Failure {
         Error::NoSpace => Failure::NoSpace, Error::NotFound => Failure::NotFound, other => Failure::Other(alloc::format!("{:?}", other)),
     }
 }
+
+// Where a client confined to one directory is received, for a program that asks for one file.
+const SCOPE: usize = 13;
 
 // The screen is lent to it for how far long work is.
 struct Vfs { term: Rc<RefCell<Terminal>>, progress: Progress }
@@ -135,8 +140,28 @@ impl Store for Remote {
     }
 }
 
+// `word FILE after` in the shell's window, from the boot disk's root whatever the window's current directory is; `what`,
+// what the shell may refuse.
+fn in_the_shell(word: &str, path: &str, after: &str, what: &str) -> Result<String, String> {
+    let full = if fs::split(path).0.is_empty() { alloc::format!("/{}", path) } else { String::from(path) };
+    if mind::dev::cap_info(SLOT_SHELL).0 != CAP_KIND_ENDPOINT {
+        return Err(alloc::format!("Type {} {}{} in the shell: fm here holds no shell's commands (in wm it does)", word, full, after));
+    }
+    if full.contains(char::is_whitespace) { return Err(if word == "msh" { alloc::format!("A name with spaces: type msh \"{}\" in the shell", full) } else { alloc::format!("{}: a name with spaces cannot be started so", full) }); }
+    let mut out = alloc::vec![0u8; 7000];
+    use mind::idl::shell::{self as commands, Error as Why};
+    match commands::run(Endpoint(SLOT_SHELL), &alloc::format!("{} {}{}", word, full, after), &mut out) {
+        Ok(Ok(len)) => Ok(String::from(String::from_utf8_lossy(&out[..len]))),
+        Ok(Err(Why::Declined)) => Err(alloc::format!("{}: not run: the answer in the shell's window was no, or none came", full)),
+        Ok(Err(Why::Busy)) => Err(alloc::format!("{}: the shell's window is running a program; try again when it ends", full)),
+        Ok(Err(Why::Refused)) => Err(alloc::format!("{}: the shell does not {} from fm; type {} {}{} in it", full, what, word, full, after)),
+        Ok(Err(_)) => Err(alloc::format!("{}: the shell could not open its window to ask", full)),
+        Err(_) => Err(alloc::format!("{}: the shell does not answer", full)),
+    }
+}
+
 impl Disk for Vfs {
-    fn stamp(&mut self, path: &str) -> Option<Stamp> { disk::stamp(path) }
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { own::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         fs::list(path, |e| entries.push(Entry { name: String::from_utf8_lossy(e.name).into(), size: e.size as u64, dir: e.is_dir, flags: e.flags, modified: e.modified }))
@@ -148,24 +173,9 @@ impl Disk for Vfs {
     fn tell(&mut self, text: &str) { self.progress.show(&mut self.term.borrow_mut(), text); }
     // A script runs in the shell's window, on its authority, once the user agrees there (shell.wit `run`); without
     // the shell's commands (fm on the shell's screen) Enter says how to run it.
-    fn script(&mut self, path: &str) -> Result<String, String> {
-        // From the boot disk's root whatever the window's current directory is.
-        let full = if fs::split(path).0.is_empty() { alloc::format!("/{}", path) } else { String::from(path) };
-        if mind::dev::cap_info(SLOT_SHELL).0 != CAP_KIND_ENDPOINT {
-            return Err(alloc::format!("Type msh {} in the shell: fm here holds no shell's commands (in wm it does)", full));
-        }
-        if full.contains(char::is_whitespace) { return Err(alloc::format!("A name with spaces: type msh \"{}\" in the shell", full)); }
-        let mut out = alloc::vec![0u8; 7000];
-        use mind::idl::shell::{self as commands, Error as Why};
-        match commands::run(Endpoint(SLOT_SHELL), &alloc::format!("msh {}", full), &mut out) {
-            Ok(Ok(len)) => Ok(String::from(String::from_utf8_lossy(&out[..len]))),
-            Ok(Err(Why::Declined)) => Err(alloc::format!("{}: not run: the answer in the shell's window was no, or none came", full)),
-            Ok(Err(Why::Busy)) => Err(alloc::format!("{}: the shell's window is running a program; try again when it ends", full)),
-            Ok(Err(Why::Refused)) => Err(alloc::format!("{}: the shell does not take scripts from fm; type msh {} in it", full, full)),
-            Ok(Err(_)) => Err(alloc::format!("{}: the shell could not open its window to ask", full)),
-            Err(_) => Err(alloc::format!("{}: the shell does not answer", full)),
-        }
-    }
+    fn script(&mut self, path: &str) -> Result<String, String> { in_the_shell("msh", path, "", "take scripts") }
+    // A portable package, which draws as text there (105000-APP-0370); what it is lent the shell says.
+    fn package(&mut self, path: &str) -> Result<(), String> { in_the_shell("run", path, " --tui", "start packages").map(drop) }
     // As the shell and wm do: of what the program asks for, what fm holds. In a window of wm fm lends its broker client,
     // so the program opens a window of its own next to fm's instead of a screen in the background (issue 099).
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String> {
@@ -179,11 +189,29 @@ impl Disk for Vfs {
             let line = alloc::format!("{} {}", path, args);
             return self.run("console", line.trim()).map(|started| Started { place: Place::InConsole, ..started });
         }
-        let session = loader::begin(Endpoint::LOADER, path, args).map_err(lost)?.map_err(failed)?;
         let holds = |slot: usize| mind::dev::cap_info(slot).0 == CAP_KIND_ENDPOINT;
+        // One file: a client confined to its directory, or to the directory named, made of fm's own (260-APP-0185). A
+        // file's whole name counts, with the spaces in it, for a program started on a file gets nothing else.
+        let mut marked = None;
+        let lent_dir = (needs.file && !needs.files && holds(SLOT_FILE)).then(|| {
+            let whole = fs::metadata(args.trim()).is_ok_and(|found| !found.is_dir);
+            let named = if whole { args.trim() } else { args.split_whitespace().next().unwrap_or("") };
+            let (volume, rest) = if named.is_empty() { ("ram", "") } else { fs::split(named) };
+            fs::Dir::root(volume).and_then(|root| {
+                let mut itself = None;
+                let dir = scope::lent_dir(rest, |name| { itself = root.dir(name, false).ok(); itself.is_some() });
+                if !whole { marked = scope::passed(args, rest, dir); }
+                match itself { Some(itself) => Ok(itself), None => root.dir(dir, false) }
+            }).ok()
+        }).flatten();
+        let session = loader::begin(Endpoint::LOADER, path, marked.as_deref().unwrap_or(args)).map_err(lost)?.map_err(failed)?;
         let lend = |slot: usize| matches!(loader::grant(Endpoint::LOADER, session, slot as u8, slot), Ok(Ok(())));
         let window = !console && mind::windowed::active() && requests & mind::process::REQUEST_WINDOW_MANAGER == 0 && lend(SLOT_WINDOW);
         if needs.files && holds(SLOT_FILE) { lend(SLOT_FILE); }
+        if lent_dir.is_some_and(|dir| dir.scope(true, SCOPE).is_ok()) {
+            let _ = loader::grant(Endpoint::LOADER, session, SLOT_FILE as u8, SCOPE);
+            let _ = mind::ipc::drop_cap(SCOPE); // the loader holds its copy
+        }
         if needs.sysinfo && requests & mind::process::REQUEST_AUTHORITY == 0 && holds(SLOT_SYSINFO) { lend(SLOT_SYSINFO); }
         if console || window {
             let pid = loader::commit(Endpoint::LOADER, session).map_err(lost)?.map_err(failed)?;
@@ -228,7 +256,7 @@ impl Disk for Vfs {
 }
 
 // What other programs did with the editor's files, and a little of what is to be kept for a crash.
-fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>, disk: &mut dyn Disk) -> Kept {
+fn keep(fm: &mut Fm, own: &mut Option<Directory>, disk: &mut dyn Disk) -> Kept {
     let now = mind::time::uptime_ms();
     let mut kept = fm.watch(now, disk);
     if let Some(own) = own { kept = kept.and(fm.keep(now, own)); }
@@ -250,8 +278,8 @@ fn main(info: &'static mind::BootInfo) {
     let mut fm = Fm::new(window, &mut disk);
     fm.stop = edit::escaped;
     // What is typed in the editor and not saved is kept (257-APP-0311).
-    let mut own = disk::Kept::open();
-    if own.is_some() { fm.writer = disk::Kept::writer(); }
+    let mut own = Directory::open();
+    if own.is_some() { fm.writer = Directory::writer(); }
     // `fm <directory>` opens the left panel there (`fm /` at the boot disk's root), `fm <file>` its directory with the
     // cursor on it (000-APP-0067); `fm` alone in data/, where the user may write, when it exists (000-APP-0062).
     let args = mind::process::args_str().trim();

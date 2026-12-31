@@ -14,7 +14,7 @@ pub const EXIT_NET: i32 = 6; // DNS, TCP, TLS transport or parse failure
 pub const EXIT_TIMEOUT: i32 = 7; // wait or request timed out
 pub const EXIT_SERVER: i32 = 8; // server protocol refusal (auth, invite, limit, not found, version MC-12.4)
 
-pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, 950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016)
+pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, 950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0019)
 NOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext
 messages and E2EE file blobs <= 256 KiB / 262144 bytes; filenames, MIME types and file keys travel inside E2EE message
 ciphertexts; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3).
@@ -22,6 +22,7 @@ Superseded mmp/1 is refused explicitly by name (MC-12.4).
 
 usage: msg [--account NAME] [COMMAND]
   (no command)  open full-screen interactive TUI in wm (`/send <path>` attaches, `d` saves into own downloads/)
+  --gui [--size WxH]  open graphical pixel-window UI in wm (pointer clicks, bubbles, E2EE badges, attachment cards)
   register <server> <name> --invite-file <path> [--pin <spki-sha256>]
   send <to|#room> (<text|-> | --text-file <path>) [--client-id <id>]
   send-file <to|#room> <path> [--caption <text>] [--client-id <id>]
@@ -62,6 +63,9 @@ pub struct AccountConfig {
 pub enum Command {
     Help,
     Tui,
+    Gui {
+        size: Option<(usize, usize)>,
+    },
     Register {
         server: ServerEndpoint,
         account: String,
@@ -313,11 +317,40 @@ pub fn parse_server(raw: &str) -> Result<ServerEndpoint, String> {
     })
 }
 
+pub const GUI_DEFAULT_SIZE: (usize, usize) = (704, 432);
+pub const GUI_MIN_SIZE: (usize, usize) = (200, 200);
+pub const GUI_MAX_SIZE: (usize, usize) = (1920, 1200);
+
+pub fn parse_gui_size(raw: &str) -> Result<(usize, usize), String> {
+    let Some((w_raw, h_raw)) = raw.split_once('x').or_else(|| raw.split_once('X')) else {
+        return Err(format!("invalid window size '{raw}': expected WxH (e.g. 704x432)"));
+    };
+    let w: usize = w_raw
+        .parse()
+        .map_err(|_| format!("invalid window width '{w_raw}' in '{raw}'"))?;
+    let h: usize = h_raw
+        .parse()
+        .map_err(|_| format!("invalid window height '{h_raw}' in '{raw}'"))?;
+    if !(GUI_MIN_SIZE.0..=GUI_MAX_SIZE.0).contains(&w)
+        || !(GUI_MIN_SIZE.1..=GUI_MAX_SIZE.1).contains(&h)
+        || w * h > GUI_MAX_SIZE.0 * GUI_MAX_SIZE.1
+    {
+        return Err(format!(
+            "window size {w}x{h} out of bounds ({}..={} x {}..={})",
+            GUI_MIN_SIZE.0, GUI_MAX_SIZE.0, GUI_MIN_SIZE.1, GUI_MAX_SIZE.1
+        ));
+    }
+    Ok((w, h))
+}
+
 pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String> {
     if words.iter().any(|w| w == "--help" || w == "-h") {
         return Ok((None, Command::Help));
     }
     let mut account_override: Option<String> = None;
+    let mut gui_flag = false;
+    let mut gui_size: Option<(usize, usize)> = None;
+    let mut tui_flag = false;
     let mut rest: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     while i < words.len() {
@@ -327,16 +360,49 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
             };
             account_override = Some(val.clone());
             i += 2;
+        } else if words[i] == "--gui" || words[i] == "--pixels" {
+            gui_flag = true;
+            i += 1;
+        } else if words[i] == "--tui" {
+            tui_flag = true;
+            i += 1;
+        } else if words[i] == "--size" || words[i] == "-z" {
+            let Some(val) = words.get(i + 1) else {
+                return Err(String::from("--size requires WxH (e.g. 704x432)"));
+            };
+            gui_size = Some(parse_gui_size(val)?);
+            i += 2;
         } else {
             rest.push(words[i].clone());
             i += 1;
         }
     }
+    if gui_flag && tui_flag {
+        return Err(String::from("--gui and --tui cannot be combined"));
+    }
+    if gui_size.is_some() && !gui_flag && rest.first().map(String::as_str) != Some("gui") {
+        return Err(String::from("--size / -z is valid only with --gui"));
+    }
+    if gui_flag {
+        if !rest.is_empty() {
+            return Err(String::from("usage: msg [--account NAME] --gui [--size WxH]"));
+        }
+        return Ok((account_override, Command::Gui { size: gui_size }));
+    }
     let Some(cmd) = rest.first().map(String::as_str) else {
         return Ok((account_override, Command::Tui));
     };
+    if tui_flag {
+        return Err(String::from("--tui cannot be combined with a subcommand"));
+    }
     match cmd {
         "help" => Ok((account_override, Command::Help)),
+        "gui" => {
+            if rest.len() != 1 {
+                return Err(String::from("usage: msg [--account NAME] --gui [--size WxH]"));
+            }
+            Ok((account_override, Command::Gui { size: gui_size }))
+        }
         "register" => {
             let mut pos = Vec::new();
             let mut invite_file = None;
