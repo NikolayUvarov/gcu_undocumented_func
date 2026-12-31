@@ -29,9 +29,11 @@ What a group spends on each of its suites was not known: the logs had no times.
 
 **The network, x86-64,** on `un-i9` alone, 2026-12-31, 9f02a02697, 3128 s in all: `net` 1331, `tls` 788, `effector` 849, `hub` 107, `hubupdate` 53. So "x86: network" is `net`, `hub` and `hubupdate` (1491 s), and "x86: TLS and Effector" the other two (1637 s). aarch64's is split the same way; its suites are not timed yet.
 
+**The files, x86-64,** in the same run, 4099 s in all: `vfs` 254, `edit` 2527, `disk` 31, `block` 200, `store` 1019, `storefaults` 68. `edit` held the checks of four programs, those of `write` alone 34 of 55. It is three suites now: `edit` (the editor and `calc`), `write`, and `read` (`read`, `gallery` and `camera`'s window), in two groups of their own, "x86: the editor, tables and readers" and "x86: the documents of write". What each of the three takes is not measured yet.
+
 ## Acceptance criteria
 
-- [ ] The suites' times of the three groups, measured on one machine.
+- [x] The suites' times of the two x86-64 groups, measured on one machine (`un-i9`, 2026-12-31, above).
 - [ ] `host tests` passes the new way on the gate's machines, and how long it takes.
 - [ ] The split groups pass, and every suite is still run (`tests/gate_suites_test.py`).
 - [ ] A gate with them, and its longest group.

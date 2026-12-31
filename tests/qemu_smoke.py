@@ -44010,11 +44010,15 @@ def main():
         if suite == "vfs":
             vfs_suite(args)
             continue
-        if suite == "edit":
+        if suite == "edit":  # the editor and calc, and write's first letter in edit_suite
             edit_suite(args)
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            calc_large_check(args)
+            calc_kept_check(args)
+            continue
+        if suite == "write":  # apart from `edit` for the gate's groups (000-KRN-0487)
             write_kept_check(args)
             write_odt_check(args)
             write_docx_check(args)
@@ -44049,8 +44053,8 @@ def main():
             write_comments_check(args)
             write_changes_check(args)
             write_recording_check(args)
-            calc_large_check(args)
-            calc_kept_check(args)
+            continue
+        if suite == "read":  # read, gallery and camera's window
             read_check(args)
             read_worker_check(args)
             read_book_check(args)
