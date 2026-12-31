@@ -17,6 +17,7 @@ mod poll;
 mod questions;
 mod repeats;
 mod sends;
+mod stream;
 mod turn;
 
 use alloc::boxed::Box;
@@ -46,7 +47,8 @@ const RECEIVED: usize = 9;
 const FRAME_MAX: usize = 1514;
 const SOCKETS: usize = SOCKETS_TOTAL; // all clients together, with SOCKETS_BOOT_RESERVE kept for boot services (264-NET-0118)
 const CLOSING_MAX: usize = 16; // closing TCP sockets kept before the oldest is aborted, staying inside the 16 MiB quota
-const TCP_BUFFER: usize = 8192;
+// A listening socket receives into 8 KiB: up to 32 of them wait for a peer, and it keeps its buffers once connected.
+const TCP_LISTEN: usize = 8192;
 // A connection a client opens receives into 128 KiB, a window scaled past 64 KiB: 8 KiB a round trip held the DEXP's downloads
 // to about 54 KB/s (801-NET-0088), and the Ryzen's sender waited on a 19 to 65 KB window a third of the time (801-NET-0092).
 const TCP_RECEIVE: usize = 128 * 1024;
@@ -890,7 +892,7 @@ impl Stack {
             listen::Refusal::Limit => Error::Limit,
         })?;
         self.check_room(owner)?;
-        let listener = Listener::new(self.sockets(link), port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
+        let listener = Listener::new(self.sockets(link), port, backlog, TCP_LISTEN).ok_or(Error::Invalid)?;
         // take() drops the first handle if it fails; the others go with it.
         let index = match self.take(owner, Kind::Listen, link, listener.listening[0]) {
             Ok(index) => index,
@@ -920,7 +922,7 @@ impl Stack {
             let (Some(slot), Some(listener)) = (self.slots[index], self.listeners[index].as_mut()) else { continue };
             let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { continue };
             let (owner, port, closing) = (slot.owner, listener.port, &mut self.closing);
-            listener.turn(sockets, TCP_BUFFER, |address| admits(owner, port, address), |handle, address, peer| {
+            listener.turn(sockets, TCP_LISTEN, |address| admits(owner, port, address), |handle, address, peer| {
                 closing.push((slot.link, handle, now));
                 let [a, b, c, d] = address.to_be_bytes();
                 mind::println!("[NETSTACK] PORT {} REFUSED {}.{}.{}.{}:{} (BADGE {}): NOT A NETWORK ITS GRANT NAMES", port, a, b, c, d, peer, owner.1);
@@ -1293,7 +1295,7 @@ impl Stack {
     // A TCP connection to `address`:`port` begun for `owner`: its slot, set up once its state is established.
     fn begin(&mut self, address: u32, port: u16, owner: (u64, u16)) -> Result<usize, Error> {
         let link = if loopback(address) { LOOP } else { self.route(address).ok_or(Error::NoNetwork)? };
-        let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RECEIVE]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        let socket = stream::socket(TCP_RECEIVE).ok_or(Error::Limit)?;
         let local = self.port();
         let (iface, sockets) = if link == LOOP { (&mut self.lo.iface, &mut self.lo.sockets) } else { let l = self.link(link); (&mut l.iface, &mut l.sockets) };
         let handle = sockets.add(socket);
