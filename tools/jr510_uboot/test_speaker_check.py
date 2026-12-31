@@ -2,7 +2,7 @@
 import struct
 import unittest
 
-from speaker_check import inspect_segments
+from speaker_check import inspect_map, inspect_segments
 
 
 def image(second=0x34000040):
@@ -16,6 +16,23 @@ def image(second=0x34000040):
 
 
 class SpeakerCheck(unittest.TestCase):
+    def test_section_map(self):
+        data = bytearray(256)
+        struct.pack_into("<I", data, 32, 64)
+        struct.pack_into("<HHH", data, 46, 40, 3, 0)
+        struct.pack_into("<10I", data, 64, 0, 3, 0, 0, 200, 5, 0, 0, 0, 0)
+        data[200:205] = b"\0A\0B\0"
+        struct.pack_into("<10I", data, 104, 1, 1, 2, 12, 216, 4, 0, 0, 0, 0)
+        struct.pack_into("<10I", data, 144, 3, 8, 2, 12, 256, 32, 0, 0, 0, 0)
+        a = struct.pack("<64s5I", b"A", 4, 12, 0x95400000, 216, 0)
+        def b(addr):
+            return struct.pack("<64s5I", b"B", 32, 12, addr, 256, 5)
+        valid = a + b(0x95400004)
+        self.assertEqual(inspect_map(data, valid + bytes(84)), (2, 4, 32))
+        for invalid in (a, a+a, a+b(0x95400002), a+b(0x1000), valid[:-1], valid+a):
+            with self.assertRaises(ValueError):
+                inspect_map(data, invalid)
+
     def test_adjacent_extents(self):
         self.assertEqual(inspect_segments(image()), (2, []))
 
