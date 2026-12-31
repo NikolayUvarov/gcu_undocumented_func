@@ -1,0 +1,35 @@
+# 000-KRN-0485 — Three more machines for the landing gate: `un-i9`, `un-i7-930` and `un-MS-7808`
+
+**Type:** the landing queue · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
+
+**Asked by:** the maintainer, 2026-12-31: the machines are in Effector, prepared by [effector-new-machine.md](../docs/effector-new-machine.md), and the kernel session does the final setup.
+
+## The machines
+
+Read on them through Effector on 2026-12-31. The user is `gater`, without root.
+
+| Agent | Processor | Memory | System disk | System | Queues |
+|---|---|---|---|---|---|
+| `un-i9_5c30140bf806` | Core i9-9900K, 8 cores, 16 threads | 45 GB | SSD, 297 GB free | Ubuntu 26.04.1, QEMU 10.2.1, OVMF 2025.11 | 3 |
+| `un-i7-930_3bc8f5365081` | Core i7-930 (2008's design, no AVX, no AES), 4 cores, 8 threads | 17 GB | hard disk, 408 GB free | Ubuntu 26.04.1, QEMU 10.2.1, OVMF 2025.11 | 3 |
+| `un-MS-7808_791569e096e0` | Core i7-3770 (AVX, no AVX2), 4 cores, 8 threads | 15 GB | SSD, 296 GB free | Ubuntu 24.04.1 | 1 |
+
+`/tmp` is in memory on Ubuntu 26.04, and its AppArmor profile lets `swtpm` write in the home. So the gate's `TMPDIR` lies in `~/tmp` there (000-KRN-0439).
+
+## Plan
+
+1. **Packages** are the administrator's, by a file that can be run again at any time (the maintainer's rule, 2026-12-31). `check-gater.sh`, another project's script, checks the user, the agent, KVM, Rust and eight packages. `scripts/gater_addon.sh` is our addon to it: it installs what our builds and suites need beside them and is missing, holds QEMU and the firmware, and checks. `--check` is for `gater` and changes nothing.
+2. **Measure** on each: the builds, and a group of each part.
+3. **Lanes** in `scripts/land.py` for those whose groups pass, with their pace from the measurement until the gates' records tell it (000-KRN-0483), and the machines in `docs/effector.md` in both languages.
+4. The tracks are told.
+
+## Acceptance criteria
+
+- [ ] The addon: its check passes on each machine. Passed on `un-i9` and `un-i7-930`, 2026-12-31, where nothing was missing.
+- [x] The addon's installing part: tested against stand-ins for `apt-get`, `dpkg-query` and `apt-mark` (a second run finds nothing to do), and with the real `apt-get --dry-run` on Ubuntu 24.04.5 in this session's container. It has not installed anything on a machine yet.
+- [ ] The builds and a group of each part measured on each machine.
+- [ ] A gate with the new lanes, green.
+
+## Related
+
+[000-KRN-0483](000-KRN-0483-the-gate-by-each-machines-pace.md), [000-KRN-0439](000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md).
