@@ -189,7 +189,7 @@ want host && selected "models (TLC)" && { command -v java >/dev/null || missing+
 SSHD_PATH=${MIND_SSHD:-/usr/sbin/sshd}
 want host && { selected "host tests" || selected "host tests, crates"; } && { [[ $SSHD_PATH == /* && -f $SSHD_PATH && -x $SSHD_PATH ]] || missing+=("sshd (openssh-server or MIND_SSHD: $SSHD_PATH)"); } # the SSH client's host tests (351-NET-0026)
 { want x86 || want host; } && { command -v qemu-system-x86_64 >/dev/null || missing+=(qemu-system-x86_64); [[ -f $OVMF ]] || missing+=("$OVMF"); }
-want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); [[ -f /usr/share/AAVMF/AAVMF_CODE.fd ]] || missing+=(AAVMF); }
+want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); { MIND_AAVMF=$(scripts/fetch_aavmf.sh) && export MIND_AAVMF; } || missing+=(AAVMF); } # Ubuntu 26.04's own does not start (000-KRN-0485)
 want host && selected "host tests" && { PATH=$HOST_TESTS_PATH python3 -c 'import tomllib' 2>/dev/null || missing+=("Python 3.11 or later (tomllib): sudo scripts/setup_build_env.sh --only python $(id -un)"); } # scripts/models.py and tests/models_host.rs; "build (x86)" of the host part does not need it
 if [[ $LADYBIRD == 1 ]]; then
     want x86 && { command -v clang++ >/dev/null || command -v g++ >/dev/null || missing+=("g++ >= 13 or clang++ >= 19"); }
