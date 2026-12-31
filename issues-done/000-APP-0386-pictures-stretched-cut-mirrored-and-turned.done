@@ -41,7 +41,7 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **Beside LibreOffice 24.2.7.2:** nine turned pictures of real files are as large as there within 2.2 pt and stand at the same place within 2.3 pt, but for two in the line of words that begin farther to the left. Its pages of a `.docx` and an `.odt` file of `write` with eight such pictures were looked at, and Chromium's of the web page: the pictures are the same.
 - **The PDF files of 2335 real office files:** 2267 are the same byte for byte as before, 68 have pictures of other sides, cut or turned ones, or what stands below these.
 - **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, for the reasons known before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
-- **QEMU:** the new `write_pose_check` passes. It found that a picture of its own size whose cut was changed in a `.docx` file kept the width it had when it was cut; that is mended, and a host test has it.
+- **QEMU** (TCG): all 36 checks of `write` and `read` pass, the new `write_pose_check` among them. It found that a picture of its own size whose cut was changed in a `.docx` file kept the width it had when it was cut; that is mended, and a host test has it.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
 **Not run:** the whole suites; the group "host tests"; a real machine; Word.

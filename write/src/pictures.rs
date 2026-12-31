@@ -78,7 +78,6 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
     if let Some((_, (w, h))) = picture::size(head) { return known(w as u32, h as u32); }
     let short = |at: usize| Some(u32::from(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?)));
     match kind(head)?.end {
-        "gif" => known(short(6)?, short(8)?),
         "webp" => {
             let bits = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
             match head.get(12..16)? {
@@ -260,12 +259,14 @@ impl Source {
 fn held(album: &Album) -> usize { album.values().filter_map(|taken| taken.bytes.as_ref()).map(|bytes| bytes.len()).sum() }
 
 // The directory a file is in.
-fn parent(path: &str) -> &str { path.rfind(['/', ':']).map_or("", |at| path[..at + 1].trim_end_matches('/')) }
+pub fn parent(path: &str) -> &str { path.rfind(['/', ':']).map_or("", |at| path[..at + 1].trim_end_matches('/')) }
 
-/// An address in a document as it leads from another directory; `was`: that of the document, `dir`: the other one.
+/// The path of a picture as it leads from another directory; `was`: that of the document, `dir`: the other one.
 pub fn led(address: &str, was: &str, dir: &str) -> String {
     if was == dir || away(address) || !path::relative(address) { return address.into(); }
     let whole = path::resolve(was, address);
+    // It climbs above the root, and leads nowhere.
+    if whole.starts_with("..") && whole == address.trim() { return address.into(); }
     let parts = |path: &str| -> (String, Vec<String>) { let (volume, rest) = path.split_once(':').unwrap_or(("", path)); (volume.to_ascii_lowercase(), rest.split('/').filter(|part| !part.is_empty()).map(String::from).collect()) };
     let ((here, from), (there, to)) = (parts(dir), parts(&whole));
     // The boot disk has no name: its paths begin with `/`.
@@ -291,7 +292,7 @@ pub fn carried(mut clip: Document, source: &Source, was: (&str, Format), to: &st
                 Some(_) => from.clear(),
                 None => *from = led(source.put(from, was.1), old, dir),
             },
-            Thing::Link { to, .. } => *to = led(to, old, dir),
+            Thing::Link { to, .. } => *to = crate::elsewhere::led(to, old, dir),
             _ => {}
         }
     }
@@ -351,8 +352,10 @@ impl Pictures {
             if put || !only {
                 if away(link) { continue; }
                 let there = |bytes: Option<&Rc<Vec<u8>>>| bytes.map_or_else(|| load(&path::resolve(old, link), 1).is_some(), |bytes| load(&path::resolve(old, link), bytes.len() + 1).as_ref() == Some(&**bytes));
-                // A file of that name that is another picture is not the one that the document shows.
-                if known.is_none_or(|taken| there(taken.bytes.as_ref().filter(|_| !put))) {
+                // A file of that name that is another picture is not the one that the document shows; one that is no more is led to all the
+                // same if nothing else has it. In a new document it is meant for where that is saved.
+                if was.0.is_empty() && !only && known.is_none_or(|taken| taken.bytes.is_none()) && !there(None) { continue; }
+                if !only && known.is_none_or(|taken| taken.bytes.is_none()) || known.is_none_or(|taken| there(taken.bytes.as_ref().filter(|_| !put))) {
                     let name = led(link, old, dir);
                     if name != from { out.names.insert(id, name.clone()); out.album.insert(from.into(), Taken { name, bytes: known.and_then(|taken| taken.bytes.clone()), brought: only }); }
                     continue;

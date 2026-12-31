@@ -25,6 +25,8 @@ mod keyboard;
 mod shortcuts;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -1507,7 +1509,8 @@ fn an_image_covers_the_desktop() {
     cover(&stripes, &mut small, 2, 1).unwrap();
     assert_eq!(small, [0x305070, 0x305070]);
     // Not a picture it reads, or one cut short: refused, and why.
-    assert_eq!(cover(b"GIF89a", &mut frame, 4, 4), Err("not a BMP, PNG or JPEG"));
+    assert_eq!(cover(b"RIFF", &mut frame, 4, 4), Err("not a BMP, PNG, GIF or JPEG"));
+    assert_eq!(cover(b"GIF89a", &mut frame, 4, 4), Err("a picture cut short"));
     let short = image(false);
     assert!(cover(&short[..short.len() - 4], &mut frame, 4, 4).is_err());
     assert!(cover(&[0x89, b'P', b'N', b'G'], &mut frame, 4, 4).is_err());
@@ -1525,11 +1528,15 @@ fn png_and_jpeg_pictures_cover_the_desktop() {
         let sum: u32 = frame.iter().enumerate().map(|(i, &p)| { let q = small(i % 80 / 2, i / 80 / 2); [16, 8, 0].iter().map(|&s| (p >> s & 255).abs_diff(q >> s & 255)).sum::<u32>() }).sum();
         sum as f64 / (frame.len() * 3) as f64
     };
-    for (name, bound) in [("rgb.png", 0.0), ("rgba.png", 0.0), ("444.jpg", 3.0), ("plain.jpg", 4.0)] {
+    for (name, bound) in [("rgb.png", 0.0), ("rgba.png", 0.0), ("woven8.png", 0.0), ("444.jpg", 3.0), ("plain.jpg", 4.0)] {
         let mut frame = vec![0u32; 80 * 48];
         assert_eq!(cover(&picture(name), &mut frame, 80, 48), Ok(()), "{}", name);
         assert!(error(&frame) <= bound, "{}: {:.2}", name, error(&frame));
     }
+    // A GIF picture as large as the desktop (000-APP-0387), as Pillow decodes it.
+    let mut frame = vec![0u32; 160 * 96];
+    assert_eq!(cover(&picture("noise.gif"), &mut frame, 160, 96), Ok(()));
+    assert_eq!(frame.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>(), picture("noise.gif.rgb"));
     // A larger picture shrunk: 160 × 96 into 40 × 24, each frame pixel the average of 4 × 4 (the JPEG's: as libjpeg
     // decodes it, tests/data/images/big444.jpg.rgb).
     let (mut png_frame, mut jpeg_frame) = (vec![0u32; 40 * 24], vec![0u32; 40 * 24]);
@@ -2709,7 +2716,7 @@ fn the_picture_is_chosen_by_browsing() {
     // Into pics and back: the cursor on the directory left.
     s.key(key(KEY_DOWN), &config);
     s.key(key(KEY_ENTER), &config);
-    assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), names(&s)), ("data/pics", vec!["..".into(), "a.jpg".into(), "b.JPEG".into()]));
+    assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), names(&s)), ("data/pics", vec!["..".into(), "a.jpg".into(), "b.JPEG".into(), "c.gif".into()]));
     s.key(key(KEY_ENTER), &config);
     assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), s.browser.as_ref().unwrap().selected), ("data", 1));
     // Backspace up to the boot disk's root, which lists the RAM disk too; one that cannot be read says so.
@@ -2722,7 +2729,7 @@ fn the_picture_is_chosen_by_browsing() {
     let mut grid = Grid::new(&mut cells, 160, 50);
     s.draw(&mut grid, &DARK, &config);
     let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
-    assert!(text.contains("Choose the picture (BMP, PNG, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
+    assert!(text.contains("Choose the picture (BMP, PNG, GIF, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
     // Back to data/ and a picture taken: it is the background, the row names it, the list closes.
     s.key(key(KEY_BACKSPACE), &config);
     s.key(key(KEY_HOME), &config);

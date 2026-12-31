@@ -4,6 +4,8 @@
 extern crate alloc;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/jpeg.rs"]
@@ -47,7 +49,7 @@ fn listed(path: &str, modified: u32) -> File { File { path: path.into(), size: 1
 #[test]
 fn names_tell_pictures_and_videos() {
     for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))), ("v.1.AVI", Some(("v.1", ".AVI"))),
-        (".jpg", None), ("a.gif", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
+        ("few.GIF", Some(("few", ".GIF"))), (".jpg", None), ("a.webp", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
     for (path, is) in [("data/videos/a.avi", true), ("A.Avi", true), ("a.avi.jpg", false), ("data.avi/a", false), ("avi", false), ("", false)] { assert_eq!(names::is_video(path), is, "{path}"); }
     for (path, dir, name) in [("data/photos/a.jpg", "data/photos", "a.jpg"), ("ram:a.jpg", "ram:", "a.jpg"), ("ram:b/a.jpg", "ram:b", "a.jpg"), ("a.jpg", "", "a.jpg")] {
         assert_eq!(names::part(path), (dir, name));

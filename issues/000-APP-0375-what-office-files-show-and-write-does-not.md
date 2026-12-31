@@ -17,7 +17,7 @@ Each gets a number of its own when it is taken.
 5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`). **Done** (2026-12-31): [000-APP-0385](../issues-done/000-APP-0385-paragraphs-of-one-kind-without-room-between-them.done).
 6. **Sheets of two sizes** in one document. **Done** (2026-12-31): [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done).
 7. **Pictures in the middle of a line** with words at both sides, and at a height of their own. **Done** (2026-12-31): [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done).
-8. **GIF pictures and interlaced PNG ones,** and links that lead right when a document is saved in another directory in an office file.
+8. **GIF pictures and interlaced PNG ones,** and links that lead right when a document is saved in another directory in an office file. **Done** (2026-12-31): [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done).
 9. **Text boxes:** their words are kept in the file and not shown. Added on 2026-12-30, when they were counted. **Done** (2026-12-31): [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done). Those in the line of words (31 of the 1973 `.docx` files) and in groups (75) stay kept.
 10. **Pictures with other sides than their dots have,** cut ones and turned ones. Added on 2026-12-31. **Done** (2026-12-31): [000-APP-0386](../issues-done/000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done).
 

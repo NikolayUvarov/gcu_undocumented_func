@@ -13,6 +13,8 @@ mod path;
 mod mime;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -97,6 +99,8 @@ mod doc;
 mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/files.rs"]
 mod files;
 #[path = "../write/src/web/mod.rs"]
@@ -581,32 +585,38 @@ fn what_is_left_out_is_named() {
 }
 
 /// A PNG of samples told by their place and colour, whose rows are filtered in each way there is.
-fn png_of(colour: u8, depth: u8, (w, h): (usize, usize), more: &[(&[u8; 4], Vec<u8>)], sample: &dyn Fn(usize, usize, usize) -> usize) -> Vec<u8> {
+fn png_of(colour: u8, depth: u8, size: (usize, usize), more: &[(&[u8; 4], Vec<u8>)], sample: &dyn Fn(usize, usize, usize) -> usize) -> Vec<u8> { png_in(&[(0, 0, 1, 1)], colour, depth, size, more, sample) }
+/// The seven passes of an interlaced one.
+const WOVEN: [(usize, usize, usize, usize); 7] = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+fn png_in(passes: &[(usize, usize, usize, usize)], colour: u8, depth: u8, (w, h): (usize, usize), more: &[(&[u8; 4], Vec<u8>)], sample: &dyn Fn(usize, usize, usize) -> usize) -> Vec<u8> {
     let count = match colour { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
-    let long = (w * count * depth as usize).div_ceil(8);
     let step = (count * depth as usize).div_ceil(8);
-    let (mut packer, mut packed, mut above) = (deflate::Deflate::new(), vec![0x78, 0x9C], vec![0u8; long]);
-    for y in 0..h {
-        let mut row = vec![0u8; long];
-        for x in 0..w { for c in 0..count {
-            let (value, at) = (sample(x, y, c) & ((1 << depth) - 1), (x * count + c) * depth as usize);
-            if depth == 16 { row[at / 8] = (value >> 8) as u8; row[at / 8 + 1] = value as u8; } else { row[at / 8] |= (value << (8 - depth as usize - at % 8)) as u8; }
-        } }
-        let kind = (y % 5) as u8;
-        let filtered: Vec<u8> = (0..long).map(|i| {
-            let (left, up, corner) = (if i >= step { row[i - step] } else { 0 }, above[i], if i >= step { above[i - step] } else { 0 });
-            row[i].wrapping_sub(match kind { 0 => 0, 1 => left, 2 => up, 3 => ((left as u16 + up as u16) / 2) as u8, _ => png::paeth(left, up, corner) })
-        }).collect();
-        packer.write(&[kind], &mut packed);
-        packer.write(&filtered, &mut packed);
-        above = row;
+    let (mut packer, mut packed) = (deflate::Deflate::new(), vec![0x78, 0x9C]);
+    for &(first, top, across, down) in passes {
+        let long = ((w - first).div_ceil(across) * count * depth as usize).div_ceil(8);
+        let mut above = vec![0u8; long];
+        for (y, own) in (top..h).step_by(down).enumerate() {
+            let mut row = vec![0u8; long];
+            for (x, from) in (first..w).step_by(across).enumerate() { for c in 0..count {
+                let (value, at) = (sample(from, own, c) & ((1 << depth) - 1), (x * count + c) * depth as usize);
+                if depth == 16 { row[at / 8] = (value >> 8) as u8; row[at / 8 + 1] = value as u8; } else { row[at / 8] |= (value << (8 - depth as usize - at % 8)) as u8; }
+            } }
+            let kind = (y % 5) as u8;
+            let filtered: Vec<u8> = (0..long).map(|i| {
+                let (left, up, corner) = (if i >= step { row[i - step] } else { 0 }, above[i], if i >= step { above[i - step] } else { 0 });
+                row[i].wrapping_sub(match kind { 0 => 0, 1 => left, 2 => up, 3 => ((left as u16 + up as u16) / 2) as u8, _ => png::paeth(left, up, corner) })
+            }).collect();
+            packer.write(&[kind], &mut packed);
+            packer.write(&filtered, &mut packed);
+            above = row;
+        }
     }
     packer.finish(&mut packed);
     // Neither these sums nor those of the parts are read by the decoder.
     packed.extend([0; 4]);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut part = |name: &[u8; 4], data: &[u8]| { out.extend((data.len() as u32).to_be_bytes()); out.extend(name); out.extend(data); out.extend([0; 4]); };
-    part(b"IHDR", &[&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[depth, colour, 0, 0, 0]].concat());
+    part(b"IHDR", &[&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[depth, colour, 0, 0, u8::from(passes.len() > 1)]].concat());
     for (name, data) in more { part(name, data); }
     // In two parts, as large ones are.
     let (one, other) = packed.split_at(packed.len() / 3);
@@ -620,7 +630,7 @@ fn png_of(colour: u8, depth: u8, (w, h): (usize, usize), more: &[(&[u8; 4], Vec<
 #[test]
 fn pictures_are_as_they_were() {
     let mut all: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
+    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "woven1.png", "woven4.png", "woven8.png", "woven16.png", "few.gif", "clear.gif", "noise.gif", "moving.gif", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
         all.push((name.into(), std::fs::read(format!("tests/data/images/{name}")).unwrap()));
     }
     // Every way a JPEG can be turned: its EXIF says 6, a quarter to the right.
@@ -633,22 +643,22 @@ fn pictures_are_as_they_were() {
     }
     let palette: Vec<u8> = (0..16).flat_map(|n| [n * 17, 255 - n * 9, n * 5]).collect();
     let size = (37, 23);
-    for depth in [1u8, 2, 4, 8, 16] {
+    for (passes, way) in [(&[(0, 0, 1, 1)][..], ""), (&WOVEN[..], "woven")] { for depth in [1u8, 2, 4, 8, 16] {
         let sample = move |x: usize, y: usize, c: usize| if depth == 16 { x * 1700 + y * 300 + c * 20_000 } else { x + 3 * y + c * 5 };
-        all.push((format!("gray{depth}.png"), png_of(0, depth, size, &[], &sample)));
-        all.push((format!("gray{depth}key.png"), png_of(0, depth, size, &[(b"tRNS", vec![0, 1])], &sample)));
+        all.push((format!("gray{depth}{way}.png"), png_in(passes, 0, depth, size, &[], &sample)));
+        all.push((format!("gray{depth}key{way}.png"), png_in(passes, 0, depth, size, &[(b"tRNS", vec![0, 1])], &sample)));
         if depth <= 4 {
             let few = palette[..3 << depth].to_vec();
-            all.push((format!("list{depth}.png"), png_of(3, depth, size, &[(b"PLTE", few.clone())], &sample)));
-            all.push((format!("list{depth}clear.png"), png_of(3, depth, size, &[(b"PLTE", few), (b"tRNS", vec![0, 128])], &sample)));
+            all.push((format!("list{depth}{way}.png"), png_in(passes, 3, depth, size, &[(b"PLTE", few.clone())], &sample)));
+            all.push((format!("list{depth}clear{way}.png"), png_in(passes, 3, depth, size, &[(b"PLTE", few), (b"tRNS", vec![0, 128])], &sample)));
         }
         if depth >= 8 {
-            all.push((format!("rgb{depth}.png"), png_of(2, depth, size, &[], &sample)));
-            all.push((format!("rgb{depth}key.png"), png_of(2, depth, size, &[(b"tRNS", vec![0, 8, 0, 13, 0, 18])], &sample)));
-            all.push((format!("through{depth}.png"), png_of(4, depth, size, &[], &sample)));
-            all.push((format!("rgba{depth}.png"), png_of(6, depth, size, &[], &|x, y, c| if c == 3 { (x * 7) << (depth - 8) } else { sample(x, y, c) })));
+            all.push((format!("rgb{depth}{way}.png"), png_in(passes, 2, depth, size, &[], &sample)));
+            all.push((format!("rgb{depth}key{way}.png"), png_in(passes, 2, depth, size, &[(b"tRNS", vec![0, 8, 0, 13, 0, 18])], &sample)));
+            all.push((format!("through{depth}{way}.png"), png_in(passes, 4, depth, size, &[], &sample)));
+            all.push((format!("rgba{depth}{way}.png"), png_in(passes, 6, depth, size, &[], &|x, y, c| if c == 3 { (x * 7) << (depth - 8) } else { sample(x, y, c) })));
         }
-    }
+    } }
     let text: String = all.iter().map(|(name, _)| format!("![]({name})\n\n")).collect();
     let (document, _) = files::read(text.as_bytes()).unwrap();
     let load = |from: &str, most: usize| all.iter().find(|one| one.0 == from).map(|one| one.1[..most.min(one.1.len())].to_vec());

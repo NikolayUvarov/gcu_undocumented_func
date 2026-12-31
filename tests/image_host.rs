@@ -1,12 +1,14 @@
 //! Host tests of the picture decoders for `wm`'s background (000-APP-0050): DEFLATE and zlib (libmind/src/inflate.rs),
-//! PNG (png.rs), BMP (bmp.rs, 267-APP-0281), baseline JPEG and the eighth of a progressive one (jpegdec.rs,
-//! 268-APP-0265), on files Pillow wrote
+//! PNG (png.rs), BMP (bmp.rs, 267-APP-0281), GIF (gif.rs, 000-APP-0387), baseline JPEG and the eighth of a progressive one
+//! (jpegdec.rs, 268-APP-0265), on files Pillow wrote
 //! (tests/data/images/make.py) of known procedural pictures: lossless ones exactly, JPEG within an error bound, and
 //! damaged or cut files refused without a panic.
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -227,6 +229,110 @@ fn a_progressive_jpeg_gives_an_eighth_of_its_size() {
             let _ = preview(&changed);
             let _ = jpegdec::decode(&changed, 4096, &mut |_, _| {});
         } }
+    }
+}
+
+// The ground that make.py lays under what is clear.
+const GROUND: u32 = 0x33_6699;
+fn gif(data: &[u8]) -> Result<(usize, usize, Vec<u32>), &'static str> {
+    let mut pixels = Vec::new();
+    let (w, h) = gif::decode(data, GROUND, 4096, &mut |y, row| { assert_eq!(y * row.len(), pixels.len(), "rows in order"); pixels.extend_from_slice(row); })?;
+    Ok((w, h, pixels))
+}
+fn as_pillow(name: &str) -> Vec<u32> { file(&format!("{name}.rgb")).chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).collect() }
+
+/// GIF pictures (000-APP-0387) are those that Pillow reads: few colours, rows interlaced with a clear colour, codes that fill
+/// their table, and the first of two.
+#[test]
+fn gif_pictures_decode_exactly() {
+    for (name, size) in [("few.gif", (13, 7)), ("clear.gif", (W, H)), ("noise.gif", (160, 96)), ("moving.gif", (13, 7))] {
+        let data = file(name);
+        let (w, h, pixels) = gif(&data).unwrap();
+        assert_eq!(((w, h), gif::size(&data)), (size, Some(size)), "{name}");
+        assert!(pixels == as_pillow(name), "{name}");
+        // What comes after its last row is not asked for; before that, a file cut anywhere is refused.
+        let whole = (0..=data.len()).find(|&cut| gif(&data[..cut]).is_ok()).unwrap();
+        for cut in 0..data.len() { assert_eq!(gif(&data[..cut]).is_ok(), cut >= whole, "{name}: {cut}"); }
+        // Every byte changed in turn: refused or not, never a panic.
+        for at in 0..data.len().min(1500) { for value in [0, 0xFF, data[at] ^ 0x11] {
+            let mut changed = data.clone();
+            changed[at] = value;
+            let _ = gif(&changed);
+        } }
+    }
+    assert!(as_pillow("clear.gif").contains(&GROUND));
+    assert!(gif::decode(&file("noise.gif"), 0, 100, &mut |_, _| {}).is_err());
+    assert_eq!((gif(b"GIF89a\x01\0\x01\0\0\0\0;").err(), gif(b"GIF87b").err()), (Some("a GIF without a picture"), Some("not a GIF")));
+}
+
+/// A picture smaller than its file's screen stands at its place there, and the rest is clear; what goes beyond is cut.
+#[test]
+fn a_gif_picture_has_a_place_on_its_screen() {
+    let (data, own) = (file("few.gif"), as_pillow("few.gif"));
+    let at = data.iter().rposition(|&byte| byte == b',').unwrap();
+    assert_eq!(data[at + 5..at + 9], [13, 0, 7, 0]);
+    for interlaced in [false, true] { for (left, top, w, h) in [(4, 2, 20, 10), (0, 0, 13, 9), (3, 1, 8, 5), (20, 1, 15, 8), (2, 9, 30, 9), (0, 0, 1, 1)] {
+        let mut placed = data.clone();
+        (placed[6], placed[8], placed[at + 1], placed[at + 3]) = (w as u8, h as u8, left as u8, top as u8);
+        // The same rows in another order.
+        let order: Vec<usize> = if interlaced { placed[at + 9] |= 0x40; vec![0, 4, 2, 6, 1, 3, 5] } else { (0..7).collect() };
+        let want: Vec<u32> = (0..w * h).map(|n| (n % w, n / w)).map(|(x, y)| if (left..left + 13).contains(&x) && (top..top + 7).contains(&y) { own[order.iter().position(|&row| row == y - top).unwrap() * 13 + x - left] } else { GROUND }).collect();
+        assert_eq!(gif(&placed), Ok((w, h, want)), "{left} {top} of {w} by {h}");
+    } }
+}
+
+// The rows of a picture as an interlaced PNG stores them, in one block that is not packed.
+fn woven(depth: u8, colour: u8, w: usize, h: usize, sample: &dyn Fn(usize, usize, usize) -> u32) -> Vec<u8> {
+    let channels = [1, 0, 3, 1, 2, 0, 4][colour as usize];
+    let mut data = Vec::new();
+    for (left, top, across, down) in [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] {
+        for y in (top..h).step_by(down) {
+            let bits: Vec<u8> = (left..w).step_by(across).flat_map(|x| (0..channels).flat_map(move |k| (0..depth).rev().map(move |bit| (sample(x, y, k) >> bit & 1) as u8))).collect();
+            if bits.is_empty() { continue; }
+            data.push(0);
+            data.extend(bits.chunks(8).map(|eight| eight.iter().enumerate().fold(0, |byte, (nth, bit)| byte | bit << (7 - nth))));
+        }
+    }
+    let length = data.len() as u16;
+    let packed = [&[0x78, 1, 1][..], &length.to_le_bytes(), &(!length).to_le_bytes(), &data].concat();
+    let chunk = |kind: &[u8], body: &[u8]| [&(body.len() as u32).to_be_bytes()[..], kind, body, &[0; 4]].concat();
+    let head = [&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[depth, colour, 0, 0, 1]].concat();
+    let palette: Vec<u8> = (0..=255u8).flat_map(|n| [n, 255 - n, n.wrapping_mul(7)]).collect();
+    [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &head), chunk(b"PLTE", &palette), chunk(b"IDAT", &packed), chunk(b"IEND", &[])].concat()
+}
+
+/// Interlaced PNG pictures (000-APP-0387): those that Pillow reads the same, and every small size of every kind of sample,
+/// where some of the seven passes are empty.
+#[test]
+fn interlaced_png_pictures_decode_exactly() {
+    for (name, most) in [("woven1.png", 0), ("woven4.png", 0), ("woven8.png", 0), ("woven16.png", 1)] {
+        let (_, _, pixels) = png(name, GROUND).unwrap();
+        let want = as_pillow(name);
+        assert!(pixels.len() == want.len() && error(&pixels, |i| want[i]).1 <= most, "{name}");
+        let data = file(name);
+        for cut in 0..data.len() - 16 { assert!(png::decode(&data[..cut], 0, 4096, &mut |_, _| {}).is_err(), "{name}: {cut}"); }
+        for at in 0..data.len() { for value in [0, 0xFF, data[at] ^ 0x11] {
+            let mut changed = data.clone();
+            changed[at] = value;
+            let _ = png::decode(&changed, 0, 4096, &mut |_, _| {});
+        } }
+    }
+    for (depth, colour) in [(1, 0), (2, 0), (4, 0), (8, 0), (16, 0), (1, 3), (2, 3), (4, 3), (8, 3), (8, 2), (16, 2), (8, 4), (16, 4), (8, 6), (16, 6)] {
+        for (w, h) in (1..=10).flat_map(|w| (1..=10).map(move |h| (w, h))) {
+            let sample = |x: usize, y: usize, k: usize| ((x * 40_503 + y * 7919 + k * 104_729 + x * y * 977) % 65_521) as u32 & ((1 << depth) - 1);
+            let data = woven(depth, colour, w, h, &sample);
+            let picture = png::Png::open(&data, 100).unwrap();
+            let (mut next, channels) = (0, picture.channels());
+            picture.rows(&mut |y, line| {
+                assert_eq!((y, line.len()), (next, picture.stride()));
+                next += 1;
+                for x in 0..w { for k in 0..channels {
+                    let got = (0..depth as usize).fold(0, |got, bit| { let at = (x * channels + k) * depth as usize + bit; got << 1 | u32::from(line[at / 8] >> (7 - at % 8) & 1) });
+                    assert_eq!(got, sample(x, y, k), "{depth} {colour}, {w} by {h}: {x} {y} {k}");
+                } }
+            }).unwrap();
+            assert_eq!(next, h);
+        }
     }
 }
 

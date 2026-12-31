@@ -35,7 +35,7 @@ const PICTURE: u32 = 0x5049_4354;
 const INDEX: u32 = 0x494E_4458;
 const REFUSED: u32 = 0x5245_4655;
 /// What a picture is.
-const KINDS: [&str; 4] = ["JPEG", "PROGRESSIVE JPEG", "PNG", "BMP"];
+const KINDS: [&str; 5] = ["JPEG", "PROGRESSIVE JPEG", "PNG", "GIF", "BMP"];
 /// The largest side of one, and the most bytes and characters of a text in the head.
 const LIMIT: usize = 16_384;
 const TEXT: usize = 160;

@@ -1,7 +1,7 @@
 //! PNG pictures (000-APP-0050's backgrounds) decoded a row at a time: greyscale, RGB, palette, with or without
-//! alpha, 1 to 16 bits a sample, not interlaced. Alpha is laid over a colour the caller gives. Rows are handed to a
-//! sink as `0x00RRGGBB` pixels as they come out of the zlib stream (`inflate`), read from the file's chunks where
-//! they lie. No system calls: host-tested in tests/image_host.rs.
+//! alpha, 1 to 16 bits a sample. Alpha is laid over a colour the caller gives. Rows are handed to a sink as `0x00RRGGBB`
+//! pixels as they come out of the zlib stream (`inflate`), read from the file's chunks where they lie; an interlaced picture
+//! is held whole first (000-APP-0387). No system calls: host-tested in tests/image_host.rs.
 use crate::inflate;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -21,6 +21,10 @@ pub fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
     if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
 }
+
+/// The passes of an interlaced picture (Adam7): where the first pixel of each is across and down, and how far it is from one to
+/// the next.
+const PASSES: [[usize; 4]; 7] = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
 
 /// A picture's parts: how its rows are made, the palette and what is transparent of it, and its compressed data where it
 /// lies in the file.
@@ -52,17 +56,43 @@ impl<'a> Png<'a> {
     /// The samples of a pixel.
     pub fn channels(&self) -> usize { match self.colour { 2 => 3, 4 => 2, 6 => 4, _ => 1 } }
 
-    /// The rows as they are stored, without their filters.
+    /// The bytes of a row.
+    pub fn stride(&self) -> usize { self.bytes(self.width) }
+    fn bits(&self) -> usize { self.channels() * self.depth as usize }
+    fn bytes(&self, width: usize) -> usize { (width * self.bits()).div_ceil(8) }
+
+    /// The rows of samples, without their filters.
     pub fn rows(&self, row: &mut dyn FnMut(usize, &[u8])) -> Result<(), Error> {
-        if self.interlaced { return Err("an interlaced PNG"); }
-        let bits = self.channels() * self.depth as usize;
-        let stride = (self.width * bits).div_ceil(8);
-        let step = bits.div_ceil(8); // bytes to the same byte of the pixel to the left
-        let (mut previous, mut current, mut y) = (vec![0u8; stride], Vec::with_capacity(stride + 1), 0);
-        let mut bad = None;
+        if !self.interlaced { return self.stored(&[(self.width, self.height)], &mut |_, y, line| row(y, line)); }
+        let (stride, bits) = (self.stride(), self.bits());
+        let mut whole = Vec::new();
+        whole.try_reserve_exact(stride * self.height).map_err(|_| "not enough memory for the picture")?;
+        whole.resize(stride * self.height, 0u8);
+        // How many of its pixels are across and down in each pass.
+        let sizes = PASSES.map(|[x, y, across, down]| (self.width.saturating_sub(x).div_ceil(across), self.height.saturating_sub(y).div_ceil(down)));
+        self.stored(&sizes, &mut |pass, y, line| {
+            let [first, top, across, down] = PASSES[pass];
+            let to = &mut whole[(top + y * down) * stride..][..stride];
+            for x in 0..sizes[pass].0 {
+                let at = first + x * across;
+                if bits >= 8 { to[at * bits / 8..][..bits / 8].copy_from_slice(&line[x * bits / 8..][..bits / 8]); }
+                else { to[at * bits / 8] |= (line[x * bits / 8] << (x * bits % 8) & 0xFFu8 << (8 - bits)) >> (at * bits % 8); }
+            }
+        })?;
+        for (y, line) in whole.chunks_exact(stride).enumerate() { row(y, line); }
+        Ok(())
+    }
+
+    /// The rows as they are stored, in parts of so many pixels across and down, each with the number of its part.
+    fn stored(&self, parts: &[(usize, usize)], row: &mut dyn FnMut(usize, usize, &[u8])) -> Result<(), Error> {
+        let step = self.bits().div_ceil(8); // bytes to the same byte of the pixel to the left
+        let mut parts = parts.iter().enumerate().filter(|(_, (w, h))| *w > 0 && *h > 0).map(|(part, &(w, h))| (part, self.bytes(w), h));
+        let (mut part, mut stride, mut height) = parts.next().ok_or("an empty PNG")?;
+        let (mut previous, mut current, mut y) = (vec![0u8; stride], Vec::with_capacity(self.stride() + 1), 0);
+        let (mut bad, mut done) = (None, false);
         inflate::zlib_parts(&self.packed, &mut |piece| {
             for &byte in piece {
-                if y >= self.height { return false; }
+                if done { return false; }
                 current.push(byte);
                 if current.len() < stride + 1 { continue; }
                 let filter = current[0];
@@ -75,15 +105,20 @@ impl<'a> Png<'a> {
                         _ => { bad = Some("a row of an unknown filter"); return false; }
                     };
                 }
-                row(y, line);
+                row(part, y, line);
                 previous.copy_from_slice(line);
                 current.clear();
                 y += 1;
+                if y < height { continue; }
+                match parts.next() {
+                    Some(next) => { (part, stride, height) = next; y = 0; previous.clear(); previous.resize(stride, 0); }
+                    None => done = true,
+                }
             }
-            y < self.height
+            !done
         })?;
         if let Some(error) = bad { return Err(error); }
-        if y < self.height { return Err("the picture's data ends early"); }
+        if !done { return Err("the picture's data ends early"); }
         Ok(())
     }
 

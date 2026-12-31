@@ -1,18 +1,19 @@
-//! Pictures within a PDF file: a JPEG as it is, a PNG without its transparency as it is too, and all others packed anew. No
-//! system calls: tested on the host by tests/write_pdf_host.rs.
+//! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, and all
+//! others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
 use super::file::{File, Packer};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::exif::{self, Turn};
+use mind::gif::{Gif, CLEAR};
 use mind::png::Png;
-use mind::{bmp, jpegdec, png};
+use mind::{bmp, gif, jpegdec, png};
 
 /// The widest and the highest one, in dots.
 const LIMIT: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Jpeg(Jpeg), Png, Bmp }
+enum Kind { Jpeg(Jpeg), Png, Gif, Bmp }
 
 /// What a JPEG says of its colours: how many there are, and whether Adobe's programs wrote it, which turn four of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +41,9 @@ fn jpeg(data: &[u8]) -> Result<Jpeg, &'static str> {
 impl Picture {
     /// What the first bytes of a file say; no other kinds are put in PDF files here.
     pub fn of(head: &[u8]) -> Result<Self, &'static str> {
-        let (kind, stored, turn) = if let Some(size) = png::size(head) {
-            if head.get(28).is_some_and(|&interlaced| interlaced != 0) { return Err("an interlaced PNG"); }
-            (Kind::Png, size, Turn::default())
-        } else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
+        let (kind, stored, turn) = if let Some(size) = png::size(head) { (Kind::Png, size, Turn::default()) }
+        else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
+        else if let Some(size) = gif::size(head) { (Kind::Gif, size, Turn::default()) }
         else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) } else { return Err("of a kind that is not known here") };
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })
@@ -63,12 +63,10 @@ impl Picture {
                 let decode = if colours == 4 && adobe { "/Decode[1 0 1 0 1 0 1 0]" } else { "" };
                 file.packed(number, &about(format!("/ColorSpace/Device{space}/BitsPerComponent 8{decode}/Filter/DCTDecode")), &[data])
             }
-            Kind::Png => match Png::open(data, LIMIT) {
-                Ok(png) => as_png(&png, &about, number, file),
-                Err(_) => file.stream(number, &about(String::from("/ColorSpace/DeviceGray/BitsPerComponent 1")), &[&alloc::vec![0xFF; w.div_ceil(8) * h]]),
-            },
+            Kind::Png => match Png::open(data, LIMIT) { Ok(png) => as_png(&png, &about, number, file), Err(_) => white((w, h), &about, number, file) },
+            Kind::Gif => match Gif::open(data, LIMIT) { Ok(gif) => as_gif(&gif, &about, number, file), Err(_) => white((w, h), &about, number, file) },
             Kind::Bmp => {
-                let mut rows = Rows::new(w, 3);
+                let mut rows = Rows::new(3 * w, 3, false);
                 let mut line = Vec::with_capacity(3 * w);
                 let _ = bmp::decode(data, LIMIT, &mut |_, pixels| { line.clear(); line.extend(pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])); rows.push(&line); });
                 rows.write(h, &about(String::from("/ColorSpace/DeviceRGB")), number, file)
@@ -77,12 +75,49 @@ impl Picture {
     }
 }
 
+/// What stands for a picture that cannot be read.
+fn white((w, h): (usize, usize), about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
+    file.stream(number, &about(String::from("/ColorSpace/DeviceGray/BitsPerComponent 1")), &[&alloc::vec![0xFF; w.div_ceil(8) * h]])
+}
+
+/// The colours of a palette, of which there are at most so many.
+fn indexed(palette: &[u8], most: usize) -> String {
+    let count = (palette.len() / 3).clamp(1, most);
+    format!("[/Indexed/DeviceRGB {} {}]", count - 1, super::file::bytes(&palette[..(3 * count).min(palette.len())]))
+}
+
+/// What is clear in it, or missing because it is damaged, is not drawn.
+fn as_gif(gif: &Gif, about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
+    let (w, h) = (gif.width, gif.height);
+    let (mut rows, mut mask) = (Rows::new(w, 1, true), Rows::new(w, 1, false));
+    let (mut line, mut clear) = (Vec::with_capacity(w), false);
+    let _ = gif.rows(&mut |_, row| {
+        line.clear();
+        line.extend(row.iter().map(|&dot| if dot == CLEAR { 0 } else { 0xFF }));
+        clear |= line.contains(&0);
+        mask.push(&line);
+        line.clear();
+        line.extend(row.iter().map(|&dot| dot as u8));
+        rows.push(&line);
+    });
+    clear |= rows.count < h;
+    let none = alloc::vec![0; w];
+    while rows.count < h { rows.push(&none); mask.push(&none); }
+    let mut more = String::new();
+    if clear {
+        let mask_number = file.number();
+        mask.write(h, &about(String::from("/ColorSpace/DeviceGray")), mask_number, file)?;
+        more = format!("/SMask {mask_number} 0 R");
+    }
+    rows.write(h, &about(format!("/ColorSpace{}{more}", indexed(gif.palette, 256))), number, file)
+}
+
 fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
     let (w, h) = (png.width, png.height);
     let clear = match png.colour { 3 => png.alpha.iter().any(|&alpha| alpha < 255), 4 | 6 => true, _ => false };
     let mut more = String::new();
     if clear {
-        let mut rows = Rows::new(w, 1);
+        let mut rows = Rows::new(w, 1, false);
         let mut line = Vec::with_capacity(w);
         let _ = png.rows(&mut |_, row| { line.clear(); line.extend(png.pixels(row).map(|pixel| pixel[3])); rows.push(&line); });
         let mask = file.number();
@@ -95,27 +130,32 @@ fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut F
     }
     if png.colour >= 4 {
         let colours = if png.colour == 4 { 1 } else { 3 };
-        let mut rows = Rows::new(w, colours);
+        let mut rows = Rows::new(w * colours, colours, false);
         let mut line = Vec::with_capacity(w * colours);
         let _ = png.rows(&mut |_, row| { line.clear(); for pixel in png.pixels(row) { line.extend_from_slice(&pixel[..colours]); } rows.push(&line); });
         return rows.write(h, &about(format!("/ColorSpace/Device{}{more}", if colours == 1 { "Gray" } else { "RGB" })), number, file);
     }
     let space = match png.colour {
         0 => String::from("/DeviceGray"), 2 => String::from("/DeviceRGB"),
-        _ => { let count = (png.palette.len() / 3).clamp(1, 1 << png.depth); format!("[/Indexed/DeviceRGB {} {}]", count - 1, super::file::bytes(&png.palette[..(3 * count).min(png.palette.len())])) }
+        _ => indexed(png.palette, 1 << png.depth),
     };
     let (depth, colours) = (png.depth, png.channels());
-    file.packed(number, &about(format!("/ColorSpace{space}/BitsPerComponent {depth}{more}/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {colours}/BitsPerComponent {depth}/Columns {w}>>")), &png.packed)
+    let about = about(format!("/ColorSpace{space}/BitsPerComponent {depth}{more}/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {colours}/BitsPerComponent {depth}/Columns {w}>>"));
+    if !png.interlaced { return file.packed(number, &about, &png.packed); }
+    let mut rows = Rows::new(png.stride(), (colours * depth as usize).div_ceil(8), png.colour == 3 || depth < 8);
+    let _ = png.rows(&mut |_, row| rows.push(row));
+    file.packed(number, &about, &[&rows.packed(h)])
 }
 
-/// Rows of a picture packed, each less what is beside it or above it, whichever leaves the least.
-struct Rows { wide: usize, step: usize, before: Vec<u8>, made: Vec<u8>, best: Vec<u8>, count: usize, packer: Packer }
+/// Rows of a picture packed, each less what is beside it or above it, whichever leaves the least; `step` bytes are a dot. Those of
+/// `numbers`, of a palette or several dots a byte, are packed as they are, which is less.
+struct Rows { step: usize, numbers: bool, before: Vec<u8>, made: Vec<u8>, best: Vec<u8>, count: usize, packer: Packer }
 
 impl Rows {
-    fn new(w: usize, step: usize) -> Self { Self { wide: w, step, before: alloc::vec![0; w * step], made: Vec::new(), best: Vec::new(), count: 0, packer: Packer::new() } }
+    fn new(stride: usize, step: usize, numbers: bool) -> Self { Self { step, numbers, before: alloc::vec![0; stride], made: Vec::new(), best: Vec::new(), count: 0, packer: Packer::new() } }
     fn push(&mut self, row: &[u8]) {
         let mut least = u64::MAX;
-        for kind in [0u8, 1, 2, 4] {
+        for kind in if self.numbers { &[0u8][..] } else { &[0, 1, 2, 4] }.iter().copied() {
             self.made.clear();
             self.made.push(kind);
             let mut sum = 0;
@@ -131,10 +171,15 @@ impl Rows {
         self.before.copy_from_slice(row);
         self.count += 1;
     }
-    fn write(mut self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
-        let white = alloc::vec![0xFF; self.wide * self.step];
+    /// All of them; those that are missing are white.
+    fn packed(mut self, h: usize) -> Vec<u8> {
+        let white = alloc::vec![0xFF; self.before.len()];
         while self.count < h { self.push(&white); }
-        let (wide, step) = (self.wide, self.step);
-        file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {step}/Columns {wide}>>"), &[&self.packer.finish()])
+        self.packer.finish()
+    }
+    /// Writes them as a picture of 8 bits a colour.
+    fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
+        let (step, wide) = (self.step, self.before.len() / self.step);
+        file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {step}/Columns {wide}>>"), &[&self.packed(h)])
     }
 }

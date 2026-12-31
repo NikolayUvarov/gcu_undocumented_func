@@ -461,6 +461,21 @@ written our way: `#` for headings, `-` for lists (or `*`, where a list stands be
 - The definitions of links (`[name]: address`) stay, wherever they stand. A changed paragraph's own links are written with their
   addresses.
 
+**Saved in another directory, a document leads where it led** (000-APP-0387, `write/src/elsewhere.rs`). `[plan](b.md)` in `docs/a.md` is
+`[plan](../b.md)` once that is saved as `docs/out/a.md`, and an `.odt`, `.docx`, web page or PDF made there has that address too:
+
+- **Which:** addresses without a scheme that do not begin with `/`, `#`, `?`, `\\` or `www.`: of links, of definitions, and of pictures that
+  stay beside the document. What is behind a `#` or a `?` stays. An address that climbs above the volume stays as well.
+- **From where:** from the directory the document's file is in. A new document has none: what is typed there is meant for the directory
+  it is first saved in, but for a picture that is there already from the root. What was copied leads from the directory of the document it is taken from.
+- A block with such a link is written anew, any other stays. In an `.odt` or `.docx` file the address alone is changed, wherever it is:
+  `xlink:href` in the first, relations to files outside in the second (links, linked pictures, frames, parts of a master document).
+- **A copy** (a web page, a PDF, or a file that lacks something) has the addresses of its place, and the document keeps its own.
+- **Not led:** addresses in tags of HTML within Markdown, in fields that `write` keeps as they are, and of what a chart or a template
+  of a `.docx` file is linked to.
+- **A program that is lent one directory** (MC-3.4) does not open what is beyond it: a text opened as `write docs/out/a.md` shows no
+  picture of `docs/`, although its address is right.
+
 **What was written is read again before it is kept**, and compared with the document. Signs of emphasis may hide one another
 (`**a**b` is strong, `**"a"**b` is not), so there are several ways to write a look, tried in turn; the last ones write the letter
 beside a sign by its number (`&#98;`). If the document cannot be said as it is even when it is written anew as a whole, the writer

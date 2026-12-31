@@ -14275,6 +14275,80 @@ def write_pose_check(args):
     print("PASS: a picture in write is stretched by the middle of its side with the mouse, and made higher, cut, mirrored and turned by the menu; .docx and .odt files keep it at the same dots, a web page and a PDF file show it so", flush=True)
 
 
+def write_elsewhere_check(args):
+    """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
+    saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant."""
+    if not raw_tools():
+        print("SKIP: write's check of documents saved elsewhere needs mkfs.fat and mtools", flush=True)
+        return
+    images = ROOT / "tests/data/images"
+    pictures = {name: (size, (images / f"{name}.rgb").read_bytes()) for name, size in (("noise.gif", (160, 96)), ("woven8.png", (40, 24)))}
+    with tempfile.TemporaryDirectory(prefix="smoke-write-elsewhere-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={
+            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
+            **{f"data/docs/pics/{name}": (images / name).read_bytes() for name in pictures}})
+        right, copy, over, follow = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40, b"\x1b[23~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done(key=b"\x1b[21~", program="WRITE"):
+            vm.send_bytes(key)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+        # Each picture is somewhere on the page as it is stored.
+        def shown(when):
+            time.sleep(.5)
+            rows = seen.rows(0, 32, 1272, 720)
+            for name, ((wide, high), dots) in pictures.items():
+                line = lambda y: dots[y * wide * 3:][:wide * 3]
+                places = [(y, at) for y, row in enumerate(rows[:-high]) for at in [row.find(line(0))] if at >= 0 and at % 3 == 0]
+                assert any(all(rows[y + n][at:at + wide * 3] == line(n) for n in range(high)) for y, at in places), f"{when}: {name} is not on the page as its file has it"
+        try:
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            shown("opened")
+            vm.keep("write-elsewhere", vm.screenshot())
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"data/docs/out/a.docx\r", "FILE=data/docs/out/a.docx SAID=Saved ")
+            shown("saved elsewhere")
+            # Its link leads from there to the text beside the first one.
+            keys(right, "AT=1/")
+            keys(follow, "PARAGRAPH=1/1 ")
+            require(keys(b"\x1b[F", "AT=9/9 "), "FILE=data/docs/b.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/3 ")
+            shown("opened again")
+            for name in ("c.odt", "out/deep.md"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"data/docs/{name}\r".encode(), f"FILE=data/docs/{name} SAID=Saved ")
+            done()
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            keys(copy, "DIALOG=SAVEAS")
+            # The program shows pages as it did when it was left.
+            keys(over + b"data/docs/out/a.md\r", "VIEW=PAGES ZOOM=100 PAGE=1/1 FILE=data/docs/out/a.md SAID=Saved ")
+            shown("a text saved elsewhere")
+            done()
+            # In gallery, not enlarged.
+            for name, ((wide, high), dots) in pictures.items():
+                text = seen.asked(f"gallery data/docs/pics/{name}\n".encode(), f"[GALLERY] SHOWN data/docs/pics/{name}: ")
+                x, y = map(int, re.search(rf" OF 2, {wide}x{high} AT (\d+),(\d+)", text).groups())
+                assert b"".join(seen.rows(x, y, wide, high)) == dots, f"gallery: {name} is not as its file has it"
+                done(b"q", "GALLERY")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-elsewhere.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/docs/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        assert 'Target="../b.md"' in part("out/a.docx", "word/_rels/document.xml.rels"), part("out/a.docx", "word/_rels/document.xml.rels")
+        # An address in an .odt file leads from within it.
+        assert 'xlink:href="../b.md"' in part("c.odt", "content.xml"), part("c.odt", "content.xml")
+        for name, wanted in (("a.md", b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)"), ("out/a.md", b"[The plan](../b.md) is beside it.\n\n![noise](../pics/noise.gif)"), ("out/deep.md", b"[The plan](../b.md) is beside it.\n\n![noise](deep-pictures/")):
+            assert wanted in raw(name), (name, raw(name))
+    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant", flush=True)
+
+
 def write_box_check(args):
     """000-APP-0383: a box with words of its own in `write`: put in by the menu, as its dialog says, and typed in; on the page it
     stands so far from the left and so far down, with its ground, its line and the paragraph's words at both its sides. A press in it
@@ -34905,7 +34979,7 @@ def wm_suite(vm):
               f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
-    # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
+    # (BMP, PNG, GIF or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
     # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
     def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
@@ -35864,7 +35938,7 @@ def wm_suite(vm):
                     # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
                     # picture sets it; the picture row puts none back, through combined.
                     keys("ret", text="BROWSE=data:..")
-                    screen_has("Choose the picture (BMP, PNG, JPEG): data")
+                    screen_has("Choose the picture (BMP, PNG, GIF, JPEG): data")
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
                     # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
@@ -40328,6 +40402,7 @@ def main():
             write_aside_check(args)
             write_site_check(args)
             write_pose_check(args)
+            write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)
             write_ruler_check(args)
