@@ -17336,7 +17336,8 @@ def read_page_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, line=True)
                 time.sleep(.5)
                 return since
             before = dots(vm)
@@ -17481,7 +17482,8 @@ def read_sheets_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since, timeout=40)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, timeout=40, line=True)
                 time.sleep(.5)
                 return since
             # The third line of the page's own contents leads to page 5; its last leads out of the file.
