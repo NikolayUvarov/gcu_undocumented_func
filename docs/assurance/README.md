@@ -1,6 +1,6 @@
 # Assurance: models and fuzzing
 
-**Version:** 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues-done/000-KRN-0104-revocation-bounded-by-the-profile.done): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues/500-ASR-0001-idl-decoder-fuzzing.md): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
+**Version:** 1.6 (2026-12-31, [500-ASR-0002](../../issues/500-ASR-0002-system-calls-fuzzed-from-ring-3.md): random system calls); 1.5 (2026-12-31, [351-ASR-0005](../../issues-done/351-ASR-0005-power-loss-during-update.done): power lost during an update); 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues-done/000-KRN-0104-revocation-bounded-by-the-profile.done): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues-done/500-ASR-0001-idl-decoder-fuzzing.done): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
 
 Models of kernel mechanisms in TLA+, checked exhaustively by TLC within stated bounds. They are **models, not proofs of the implementation** (MC-12.2): each abstracts the code it names, and a result holds for the model within its bounds. What they add is a search of every interleaving the bounds allow, which tests do not give. Run them with `scripts/model_check.sh` (it fetches TLC 1.8.0 once and checks its SHA-256; Java 11+); CI runs them in the job "models".
 
@@ -70,7 +70,7 @@ This is evidence of the inputs that were run, not a proof that no input breaks a
 
 - the clients' side, the decoding of replies, beyond the `Wire` types it shares;
 - whether a decoder accepts exactly what its `.wit` schema allows, because the test has no independent reading of the schema. Canonical round trips and the bounds of `Text` and `List` stand in for it;
-- the system calls (500-ASR-0002).
+- the system calls: they have a suite of their own, below.
 
 `MIND_FUZZ_SEED` and `MIND_FUZZ_ITERATIONS` change the seed and the count for a longer search.
 
@@ -96,12 +96,23 @@ This is evidence of the inputs that were run, not a proof (MC-12.2). `MIND_FUZZ_
 
 **Not covered:** progressive and 12-bit pictures (refused before decoding), and frames from a real camera: the Ryzen's are to be recorded (158-DRV-0084, criterion 1).
 
+## Random system calls from ring 3 (500-ASR-0002)
+
+The suite `syscalls` of [`tests/qemu_smoke.py`](../../tests/qemu_smoke.py) runs [`tests/syscall_fuzz_app.rs`](../../tests/syscall_fuzz_app.rs), a test-only program, in QEMU. Each round is one system call: mostly a number of the ABI with arguments of the kinds it expects, sometimes with one of another kind, and in one round of 32 any number at all.
+
+- **Who calls:** one thread without a capability to a service; four threads that share memory and capabilities; one thread with the capabilities the shell gives; as many programs of four threads at once as there are CPUs.
+- **What is checked after each:** the calls returned and the program ended by itself; the memory it never named is as it was; a program beside it went on; the kernel's arena and the free frames are back to the byte; the shell answers.
+- **In the gate:** seed 5002, 20 000 calls a thread and 5000 a thread for the several programs, with four CPUs and with one on x86, with four on aarch64.
+
+**Not covered:** the calls that end the program or its thread, waits without a limit, devices (the program has none), and a call that succeeds where it should be refused and leaves none of the traces above. The order of calls from several threads differs from run to run, so a seed does not repeat such a run exactly. A pass is evidence of these runs, not a proof (MC-12.2).
+
+## Power lost during an update (351-ASR-0005)
+
+[update-power-loss.md](update-power-loss.md): QEMU logs every write and flush of the boot disk during an update. From the log the disk is rebuilt as a cut at any moment leaves it, held against what the slot that boots needs, and at the moments listed booted.
+
 ## Threat models
 
-- **[The remote update's threats](remote-update-threats.md)** (751-ASR-0013, 0.1, 2026-10-29): a developer's release installed through Effector under the owner's `remote-update`.
-  - Each attack is listed with the check asked of its track and the test asked for it.
-  - The test keys' risk: on the development disks the path installs anyone's code.
-  - It is a design until 751's parts exist.
+- **[The remote update's threats](remote-update-threats.md)** (751-ASR-0013): a developer's release installed through Effector under the owner's `remote-update`. It lists each attack with what stops it and the test that shows it, and what nothing stops.
 
 ## Not modelled yet
 

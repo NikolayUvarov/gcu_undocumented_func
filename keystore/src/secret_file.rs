@@ -21,13 +21,16 @@ pub const PLAIN_MAX: usize = 1 + SECRETS * 3 + BYTES_MAX;
 pub enum Refused { Name, Value, Full, Damaged }
 
 /// Whose secrets a file holds: a program's, by the name the loader gave its client, or a boot service's, by the badge
-/// init lent it (1.5, 308-KRN-0183). The two never meet: each has its directory and its key's label.
+/// init lent it (1.5, 308-KRN-0183); or a program's own keys (1.10, 261-NET-0143), which no call for its secrets reaches.
+/// They never meet: each has its directory and its key's label.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Kind { Program, Service }
+pub enum Kind { Program, Service, OwnKeys }
 
 impl Kind {
-    pub fn dir(self) -> &'static str { match self { Self::Program => "system/keystore/secrets", Self::Service => "system/keystore/services" } }
-    pub fn label(self) -> &'static [u8] { match self { Self::Program => b"MIND keystore: a program's secrets\0", Self::Service => b"MIND keystore: a service's secrets\0" } }
+    pub fn dir(self) -> &'static str { match self { Self::Program => "system/keystore/secrets", Self::Service => "system/keystore/services", Self::OwnKeys => "system/keystore/ownkeys" } }
+    pub fn label(self) -> &'static [u8] {
+        match self { Self::Program => b"MIND keystore: a program's secrets\0", Self::Service => b"MIND keystore: a service's secrets\0", Self::OwnKeys => b"MIND keystore: a program's own keys\0" }
+    }
     /// What the file's key is the SHA-256 of: the label, the device key's seed and the name; the caller wipes it.
     pub fn key_material(self, seed: &[u8; 32], name: &str) -> Vec<u8> { [self.label(), seed, name.as_bytes()].concat() }
 }

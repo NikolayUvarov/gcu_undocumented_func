@@ -78,6 +78,18 @@ Made and looked at with LibreOffice 24.2.7, turned into PDF (2026-12-26, [258-AP
 - **`style:rel-width` is of the text's width only in a frame that is in the line.** One of `35%` in a text 6.496 inches wide is 2.27 inches wide for LibreOffice 24.2.7 with `text:anchor-type="as-char"`, and 2.97 with `char` or `paragraph`; `20%` are 1.30 and 1.68 (2026-12-30, `pdfimages -list` of the PDF it makes; the sheet is 8.27 inches wide). The words of OpenDocument (19.514.2) are "relative to the width of the page or window". With `svg:width` alone both are as wide as it says.
 - **Two frames at the same edge of one paragraph** lie over one another in LibreOffice 24.2.7. With its own `loext:allow-overlap="false"` in both styles they stand one below the other, but then two at opposite edges do too, so `write` does not say it. `allowOverlap="0"` of a `.docx` file it does not follow.
 - **Frames with pictures that are not in the line:** 9 of 362 real files have 19 of them: 13 without words beside them (`style:wrap="none"`), 4 with words at both sides (`parallel`), 2 that say nothing of it.
+- **A frame at a place of its own** (2026-12-30, [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done)) says `style:horizontal-pos="from-left"` and `style:vertical-pos="from-top"` in its style, and how far in its own `svg:x` and `svg:y`. Without the first two LibreOffice 24.2.7.2 does not look at the lengths. Behind the words is `style:wrap="run-through"` with `style:run-through="background"`.
+- **Stretched, cut, mirrored and turned pictures** (2026-12-31, [000-APP-0386](../issues-done/000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done)). None of 47 pictures in 362 files is so. What LibreOffice 24.2.7.2 writes for those of 17 `.docx` files that have some:
+  - `svg:width` and `svg:height` are the sides before it is turned. `draw:transform="rotate (a) translate (x y)"` turns it around its upper left corner, by `a` radians against the hand of a clock, and then moves that corner. There is no `svg:x` and `svg:y` then. A tiny `skewX` may stand before it.
+  - With `text:anchor-type="as-char"` the room of its corners stands on the line, with its left edge where the words before it end.
+  - `fo:clip="rect(top, right, bottom, left)"` in the style has lengths of the picture's own size. That is its dots by the dots an inch its file says (`pHYs` of a PNG, the JFIF part of a JPEG), else 96 an inch. So it was for the cut pictures of 8 files.
+  - `style:mirror="horizontal"` is `flipH`.
+  - **A turned frame in the line that has no `draw:style-name` loses its corners:** LibreOffice cuts it off at the sides it had before. With an automatic style, even one that says no more than `style:mirror="none"`, it is whole.
+- **Text boxes** (2026-12-31, [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done)), with LibreOffice 24.2.7.2:
+  - **A `draw:frame` whose automatic style has no `style:parent-style-name`** is a drawing there and not a frame: its lists lose their look, a table in it is lost, and its line is `draw:stroke` and `svg:stroke-*`, not `fo:border`. Made from the style `Frame` it is a frame.
+  - **`svg:width` may be a size that was never laid out,** as 0.0161 in beside `style:rel-width="61%"` in `unoconv_001_document-example.odt`. LibreOffice shows it with 61 % of the text's width.
+  - **How high:** `fo:min-height` in the `draw:text-box` is the least, and 0.5 mm there is what it writes for one that is as high as its words. Without it `svg:height` is the height.
+  - Of 362 files 7 have text boxes, 14 in all.
 
 ## The sheet and its margins
 
@@ -90,6 +102,13 @@ Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files we
 - **`fo:min-height` includes the space beside the text:** with 3 cm and 0.499 cm it begins at 50.2 mm, 30 mm below the margin. `svg:height` does the same for a line, but is a fixed height (next section).
 - **`fo:margin` beside `fo:margin-left`:** of `fo:margin="30mm" fo:margin-left="10mm"` LibreOffice takes 30 mm at the left, and nothing of it above.
 - **Checked:** the size that `write` reads is that of LibreOffice's pages for all 31 papers that the files have (one file gave no PDF). 181 files whose paper `write` changed to 200 × 260 mm have such pages in 178 of LibreOffice's PDF files; two have a page of another kind besides, and one gives none.
+
+Parts on papers of their own (2026-12-31, [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done)), with LibreOffice 24.2.7.2:
+
+- **A paragraph or a table whose style names a kind of pages begins a page of that kind,** and what follows goes on on it. The name may be on the paragraph's own automatic style or on a named one above it.
+- **None of the 362 files has kinds of pages with other sizes or margins** in its text; 16 use two kinds. So the reading was tried on 50 files that LibreOffice made of `.docx` ones: it calls the parts' kinds `Converted1`, `Converted2` and so on. Of these 49 have pages of LibreOffice's sizes in its order in `write`; the other is `1063`, whose sheet has no room for text.
+- **The first paragraph's style says which head and foot the first pages have.** With that paragraph taken out and nothing else done LibreOffice shows neither (tried with `docutils_007_odt_header_footer.odt`). `write` gives the name to the paragraph that is the first now.
+- **Checked:** LibreOffice opens the 6 of 300 random documents that have made kinds of pages, `Wmp1` with the layout `Wpl1`, with the same sizes in the same order. The text with a table on a sheet on its side has the same three pages, with the same words on each, from the `.odt` and from the `.docx` file.
 
 ## Heads and feet of pages
 
@@ -137,6 +156,8 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 - **A line of 200 %** is 27.6 points high where one of 100 % has 13.8. The first line of such a paragraph stands as if it were of 100 %.
 - **Exactly 30 points** are 30.0. **At least 30 points** are 30.0 too for letters that need less, and what is more than they need is above them.
 - **Room, lines and indents of a paragraph alone** (2026-12-27, [258-APP-0358](../issues-done/258-APP-0358-looks-of-single-paragraphs.done)) are in its automatic style. Of 1086 changes of them in 362 files none was lost when the files were read again.
+- **No room between paragraphs of one style** (2026-12-31, [000-APP-0385](../issues-done/000-APP-0385-paragraphs-of-one-kind-without-room-between-them.done)) is `style:contextual-spacing="true"`. 175 of 362 files have the attribute, and in all of them it is `false`. The files LibreOffice makes of
+  `.docx` files have it where those do. It works as in `.docx` files ([59](59-docx-files-changed-in-place.md)): each of two of one named style leaves out its own room, and automatic styles between them do not matter.
 - **Where recorded changes took paragraphs out,** what was taken out stands beside the text with styles of its own, and its last words in one paragraph with what follows. How that paragraph stands is said by the style of only one of the parts. In 6 of 12 000 random documents with such changes a paragraph's look was lost, which `write` tells before a save.
 - **Widths of tables** (2026-12-27, [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done)), from 362 files, 173 of them with 425 tables: 373 say the width of each column (`style:column-width`), and their sum is the table's `style:width` in all. 262 say it in
   parts too (`style:rel-column-width`), which are the same shares in all of them. 271 are as wide as the text (`table:align="margins"`), 143 stand at the left, 3 in the middle; 71 say a part of the text's width (`style:rel-width`).

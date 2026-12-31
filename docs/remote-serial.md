@@ -202,7 +202,7 @@ This is the part `EFF` hands over to the Effector project. The server's agents a
 - **Asked already (2026-11-08, [requests-LNK.md](../issues/requests-LNK.md)):** `link` on a board's console UART, with:
   - the shell's console as channel 1 ([800-LNK-0019](../issues/800-LNK-0019-the-link-as-the-owners-console.md));
   - the boot's first lines readable before the link answers.
-- **effector485 as the agent's engine** (asked with this page; in `main` through [800-LNK-0039](../issues/800-LNK-0039-effector485-as-the-effector-agents-engine.md), API 1.1: `GET /api/v1/version`, `GET /api/v1/console?agent_id=&from=`, `POST /api/v1/console/input` with `seq`, `daemon --supervised`):
+- **effector485 as the agent's engine** (asked with this page; in `main` through [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), API 1.1: `GET /api/v1/version`, `GET /api/v1/console?agent_id=&from=`, `POST /api/v1/console/input` with `seq`, `daemon --supervised`):
   - **A console stream for each machine** in its API: channel 1's output with byte offsets from a cursor, and input with sequence numbers. The agent and effector485's own page can both show it.
   - **Bytes outside frames**, the boot's lines, delivered as console text with offsets.
   - **A supervised mode:**

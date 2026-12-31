@@ -21,7 +21,7 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
    - it reads keys (arrows, Enter, Escape) and the pointer;
    - it draws a picture from a source, the camera through `video.wit` or a synthetic source when there is none;
    - it refreshes at most at a rate it is given, and not at all while nothing changes.
-2. **Closing the view is not stopping the source.** The view and the source are separate parts, so a closed window gives back its surface while the source keeps running, and reopening attaches a new view to it. Whether a second client can read the same camera without opening it again is [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s check.
+2. **Closing the view is not stopping the source.** The view and the source are separate parts, so a closed window gives back its surface while the source keeps running, and reopening attaches a new view to it. Whether a second client can read the same camera without opening it again is [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done)'s check.
 3. **Back to the console** when the window is closed or the program ends, with nothing left on the screen.
 4. **A guide page** (`docs/api`) that walks through the example and names what is measured and what is not.
 
@@ -75,6 +75,6 @@ Done 2026-12-21. The example, its check, its guide and the pointer's pixel are i
 ## Related
 
 - [205-APP-0193](../issues/205-APP-0193-the-pointer-ahead-of-the-background.md): the first half of the same request.
-- [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).
+- [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done).
 - [158-APP-0043](../issues/158-APP-0043-the-camera-from-wm-and-console.md).
 - MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](../issues/requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).

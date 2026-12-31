@@ -29,7 +29,7 @@ impl Head {
 /// Down to which level the list of a paragraph has the headings; where none can stand it has no list.
 pub fn levels(paragraph: &Paragraph) -> Option<u8> { match paragraph.kind { Kind::Contents(levels) if allowed(&paragraph.within) => Some(levels.clamp(1, 6)), _ => None } }
 /// Where one can stand: in the text, a quote or an item.
-pub fn allowed(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) }
+pub fn allowed(within: &[Frame]) -> bool { !within.iter().any(|frame| frame.cages()) }
 
 // The words of a heading that its line has.
 fn words(document: &Document, paragraph: &Paragraph) -> String {
@@ -41,7 +41,7 @@ pub fn heads(document: &Document) -> Vec<Head> {
     let mut numbers = crate::headings::numbers(document);
     document.paragraphs.iter().enumerate().filter_map(|(nth, p)| {
         let Kind::Heading(level) = p.kind else { return None };
-        if p.within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) { return None; }
+        if p.within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::Box(_) | Frame::End(_))) { return None; }
         Some(Head { paragraph: nth, level: level.clamp(1, 6), number: numbers.remove(&nth).unwrap_or_default(), words: words(document, p) }).filter(|head| !head.words.is_empty())
     }).collect()
 }

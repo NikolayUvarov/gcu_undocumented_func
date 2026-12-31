@@ -40,6 +40,6 @@ This is evidence of those inputs, not a proof (MC-12.2).
 
 ## Related
 
-- [500-ASR-0001](../issues/500-ASR-0001-idl-decoder-fuzzing.md): the IDL fuzzer.
+- [500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.done): the IDL fuzzer.
 - [158-DRV-0083](../issues/158-DRV-0083-a-cameras-modes-listed-and-chosen.md): `video.wit` 1.1.
 - [158-DRV-0084](../issues/158-DRV-0084-mjpeg-frames-decoded.md): the decoder.

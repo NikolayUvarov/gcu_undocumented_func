@@ -22,6 +22,8 @@ use crate::rules::{Dress, Dresser, Known, Paint, Rule, AREAS};
 use crate::ruling::{self, Which};
 use crate::sieve::{self, Sieve};
 use crate::text_form::TextForm;
+use crate::kept::Keeping;
+use crate::unsaved::{when, Answer, Offer, Stamp};
 use crate::work::{area_name, is_general, By, Clip, Done, Find, Place, What, Whole, Work, PLACES};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -44,10 +46,10 @@ pub enum Outcome { Redraw, Ignored, Quit, /** This chart is shown in a window; i
 
 /// What follows once a changed book was saved or given up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Then { Stay, Quit, New, /** The text the book is from is read another way. */ Read, Open(String) }
+pub enum Then { Stay, Quit, New, /** The text the book is from is read another way. */ Read, Open(String), /** What was not saved last time is offered in its file. */ Kept(Box<Offer>) }
 
 const TITLES: [&str; 7] = ["File", "Edit", "Insert", "Sheet", "Format", "Data", "View"];
-const FILE: [&str; 7] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "What of the file is not shown", "How the text is read", "Quit  F10"];
+const FILE: [&str; 8] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "What of the file is not shown", "How the text is read", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
 const INSERT: [&str; 10] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells", "Charts  F11"];
 const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
@@ -82,9 +84,10 @@ const HELP: [&str; 20] = [
 /// The formats offered.
 const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
 
-enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), Lines, /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which), /** The chart it was, and whether it is new. */ Chart(Rc<Chart>, bool) }
-enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), /** The sheet's charts after a line for a new one. */ Charts(ListState), /** One as text. */ Chart(Box<Shown>), Names(ListState), Remove(usize), Choose(Chooser),
+pub(crate) enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), Lines, /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which), /** The chart it was, and whether it is new. */ Chart(Rc<Chart>, bool) }
+pub(crate) enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), /** The sheet's charts after a line for a new one. */ Charts(ListState), /** One as text. */ Chart(Box<Shown>), Names(ListState), Remove(usize), Choose(Chooser),
     /** Which rows are shown by a column. */ Sieve(Box<Sieve>), /** How a text is read. */ Text(Box<TextForm>),
+    /** What was not saved, and the button chosen; all there is of it (000-APP-0390). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,12 +108,12 @@ pub struct Screen {
     top: (u32, u32),
     // Whether the screen goes where the cursor is; the wheel leaves it.
     follow: bool,
-    entry: Option<Entry>,
+    pub(crate) entry: Option<Entry>,
     // The sheet shown while a formula is typed in a cell of another one.
     over: Option<u32>,
     // The column Enter goes back to after Tab.
     began: Option<u32>,
-    dialog: Option<Dialog>,
+    pub(crate) dialog: Option<Dialog>,
     pub menu: MenuBar<'static>,
     notice: Option<(bool, String)>,
     clip: Option<Clip>,
@@ -143,6 +146,7 @@ pub struct Screen {
     totals: Option<(Area, u64, Totals)>,
     // What the sheet's rules make of the cells.
     dresses: RefCell<Known>,
+    pub(crate) keeping: Keeping,
     /// The program is asked for the time, for [`Screen::time`].
     pub ask_time: bool,
 }
@@ -156,7 +160,7 @@ const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
 impl Screen {
     pub fn new(work: Work) -> Self {
         let file = File::new("", work.book.locale);
-        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), lined: [0; 3], formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), foot: Buttons::default(), totals: None, dresses: RefCell::default(), ask_time: true }
+        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), lined: [0; 3], formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), foot: Buttons::default(), totals: None, dresses: RefCell::default(), keeping: Keeping::default(), ask_time: true }
     }
 
     // --- What is shown and selected ---
@@ -167,12 +171,16 @@ impl Screen {
         match self.entry.as_ref().and_then(|entry| entry.pointed) { Some(pointed) if pointed.to.sheet == self.sheet() => pointed.to, _ if self.over.is_some() => At { sheet: self.sheet(), column: self.top.0, row: self.top.1 }, _ => self.work.place.cursor }
     }
     fn look(&self) -> Look { self.work.book.sheet(self.sheet()).map(|sheet| sheet.look.clone()).unwrap_or_default() }
-    fn say(&mut self, good: bool, text: impl Into<String>) { self.notice = Some((good, text.into())); }
+    pub(crate) fn say(&mut self, good: bool, text: impl Into<String>) { self.notice = Some((good, text.into())); }
     fn told(&mut self, done: Done) { if let Err(why) = done { self.say(false, why); } }
     /// The time it is, in days: TODAY and NOW are computed again, and RAND.
     pub fn time(&mut self, now: f64) { self.ask_time = false; self.work.book.refresh(now); self.work.version += 1; }
     /// The program could not do what was asked.
-    pub fn refused(&mut self, why: String) { if let Some(Dialog::Text(form)) = &mut self.dialog { form.refuse(why); } else { self.say(false, why); } }
+    pub fn refused(&mut self, why: String) {
+        if let Some(Dialog::Text(form)) = &mut self.dialog { return form.refuse(why); }
+        if self.takes_without_file() { self.new_book(); }
+        self.say(false, why);
+    }
 
     fn show_sheet(&mut self, sheet: u32) {
         if sheet == self.sheet() { return; }
@@ -274,7 +282,7 @@ impl Screen {
         if let Some((shown, rows)) = self.work.filtered() { text += &format!(" ROWS={}/{}", shown, rows); }
         if !self.file.path.is_empty() { text += &format!(" FILE={}", self.file.path); }
         if let Some(entry) = &self.entry { text += &format!(" ENTRY={}", entry.text()); }
-        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Rules(_) => " DIALOG=RULES", Dialog::Conditions(_) => " DIALOG=CONDITIONS", Dialog::Charts(_) => " DIALOG=CHARTS", Dialog::Chart(_) => " DIALOG=CHART", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Text(_) => " DIALOG=TEXT", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
+        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Rules(_) => " DIALOG=RULES", Dialog::Conditions(_) => " DIALOG=CONDITIONS", Dialog::Charts(_) => " DIALOG=CHARTS", Dialog::Chart(_) => " DIALOG=CHART", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Text(_) => " DIALOG=TEXT", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
         if let Some((good, notice)) = &self.notice { text += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         text
     }
@@ -561,6 +569,7 @@ impl Screen {
             (0, 3) => { self.then = Then::Stay; self.ask(Asked::SaveAs); Ok(()) }
             (0, 4) => { if self.file.left.is_empty() && self.kept().is_empty() { self.say(true, "The book has all of its file"); } else { self.dialog = Some(Dialog::Left); } Ok(()) }
             (0, 5) => { if !matches!(self.file.kind, Kind::Text(_)) || self.file.path.is_empty() { Err("only a text, such as a .csv file, can be read another way") } else { return self.then(Then::Read); } }
+            (0, 6) => { self.lists_kept(); Ok(()) }
             (0, _) => return self.then(Then::Quit),
             (1, 0) => { match self.work.undo() { Some(what) => self.say(true, format!("Undone: {}", what)), None => self.say(false, "nothing to undo") } self.follow = true; Ok(()) }
             (1, 1) => { match self.work.redo() { Some(what) => self.say(true, format!("Done again: {}", what)), None => self.say(false, "nothing to do again") } self.follow = true; Ok(()) }
@@ -757,14 +766,21 @@ impl Screen {
             Then::Open(path) => return Outcome::Open(path),
             // It may have been saved as a file of another kind on the way.
             Then::Read => if let Kind::Text(_) = self.file.kind { return Outcome::Read(self.file.path.clone()); },
-            Then::New => {
-                let locale = self.work.book.locale;
-                let book = Book::new("Sheet1", locale);
-                let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
-                self.opened(Opened { book, at, file: File::new("", locale), said: String::new() });
-            }
+            Then::New => self.new_book(),
+            Then::Kept(offer) => match self.takes(*offer) { Some(outcome) => return outcome, None => self.new_book() },
         }
         Outcome::Redraw
+    }
+    fn new_book(&mut self) {
+        let locale = self.work.book.locale;
+        let book = Book::new("Sheet1", locale);
+        let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
+        self.opened(Opened { book, at, file: File::new("", locale), said: String::new() });
+    }
+    // One chosen among all that was not saved; it may be of the book that is here.
+    fn take_up(&mut self, offer: Offer) -> Outcome {
+        if same(&offer.head.path, &self.file.path) && !self.work.modified() { self.dialog = Some(Dialog::Kept(offer, 0)); return Outcome::Redraw; }
+        self.then(Then::Kept(Box::new(offer)))
     }
 
     fn save(&mut self) -> Outcome {
@@ -802,6 +818,18 @@ impl Screen {
     }
     /// There is such a file already, and it was not said that it may go.
     pub fn exists(&mut self, path: String) { self.dialog = Some(Dialog::Over(path, 1)); }
+    /// Whether the file `path`, as it is `now` on the disk, is asked about before it is written over: it is another one, or
+    /// another program changed it since it was read here.
+    pub fn asks_first(&mut self, path: &str, sure: bool, now: Option<Stamp>) -> bool {
+        if !sure {
+            let there = now.flatten().is_some();
+            if there { self.exists(String::from(path)); }
+            return there;
+        }
+        let changed = same(path, &self.file.path) && matches!((self.file.stamp, now), (Some(known), Some(now)) if known != now);
+        if changed { (self.file.stamp, self.dialog) = (now, Some(Dialog::Changed(String::from(path), 1))); }
+        changed
+    }
     /// The file was written, of so many bytes, or not.
     pub fn saved(&mut self, result: Result<usize, String>) -> Outcome {
         let then = core::mem::replace(&mut self.then, Then::Stay);
@@ -814,7 +842,7 @@ impl Screen {
             self.work.mark_saved();
             // A text is in UTF-8 now.
             let reading = match kind { Kind::Text(manner) => Reading { separator: Some(manner.separator), comma: Some(manner.comma), charset: Some(Charset::Utf8), ..self.file.reading }, _ => Reading::default() };
-            self.file = File { path, kind, left: Vec::new(), read_only: false, agreed: files::lost(&self.work.book, self.sheet(), kind).len(), reading };
+            self.file = File { path, kind, left: Vec::new(), read_only: false, agreed: files::lost(&self.work.book, self.sheet(), kind).len(), stamp: None, reading };
             self.say(true, format!("Saved {} bytes", bytes));
         }
         self.go_on(then)
@@ -841,14 +869,20 @@ impl Screen {
         let Opened { book, at, file, said } = opened;
         self.work = Work::new(book);
         self.work.place = Place::at(at);
+        self.file = file;
+        self.shows_another();
+        if !said.is_empty() { self.say(true, said); }
+        self.begins_keeping();
+    }
+    // Nothing of how another book was shown holds any more.
+    pub(crate) fn shows_another(&mut self) {
         self.views.clear();
-        (self.top, self.follow, self.ask_time, self.file) = ((0, 0), true, true, file);
+        (self.top, self.follow, self.ask_time) = ((0, 0), true, true);
         (self.entry, self.over, self.began, self.dialog, self.notice) = (None, None, None, None, None);
         // The cells kept are of the other book; their text is the clipboard's.
         (self.clip, self.clip_text, self.widened, self.totals) = (None, None, None, None);
         self.dresses = RefCell::default();
         (self.drag, self.then, self.saving) = (Drag::No, Then::Stay, None);
-        if !said.is_empty() { self.say(true, said); }
     }
 
     // --- Keys ---
@@ -951,6 +985,21 @@ impl Screen {
                 }
             },
             Some(Dialog::Choose(mut chooser)) => match chooser.key(key) { Chosen::Nothing => self.dialog = Some(Dialog::Choose(chooser)), chosen => return self.chosen(chosen) },
+            Some(Dialog::Kept(offer, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(chosen) => self.answers_kept(offer, match chosen { Some(0) => Answer::Restore, Some(2) => Answer::Drop, _ => Answer::Later }),
+                None => self.dialog = Some(Dialog::Kept(offer, selected)),
+            },
+            Some(Dialog::NotSaved(mut offers, mut list)) => match key.code() {
+                Code::Enter => return self.take_up(offers.swap_remove(list.selected)),
+                Code::Esc | Code::F(10) => {}
+                _ => { list.key(key, offers.len(), height); self.dialog = Some(Dialog::NotSaved(offers, list)); }
+            },
+            Some(Dialog::Changed(path, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => return Outcome::Save { path, sure: true },
+                Some(Some(1)) => self.ask(Asked::SaveAs),
+                Some(_) => self.then = Then::Stay,
+                None => self.dialog = Some(Dialog::Changed(path, selected)),
+            },
             Some(Dialog::Unsaved(mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return self.save(),
                 Some(Some(1)) => { let then = core::mem::replace(&mut self.then, Then::Stay); return self.go_on(then); }
@@ -1078,7 +1127,7 @@ impl Screen {
     fn foot_key(&mut self, x: usize, y: usize) -> Option<Key> {
         let foot = self.foot;
         match self.dialog.as_mut()? {
-            Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Loses(.., selected) | Dialog::Remove(selected) => foot.choose(x, y, selected),
+            Dialog::Kept(_, selected) | Dialog::Changed(_, selected) | Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Loses(.., selected) | Dialog::Remove(selected) => foot.choose(x, y, selected),
             Dialog::Rules(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_UP, MOD_ALT), (KEY_DOWN, MOD_ALT)]),
             Dialog::Charts(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 1, 0), (KEY_DELETE, 0)]),
             Dialog::Chart(_) => foot.keyed(x, y, &[(KEY_F1 + 1, 0), (KEY_ESC, 0), (KEY_PAGE_DOWN, 0)]),
@@ -1107,6 +1156,7 @@ impl Screen {
             Some(Dialog::Chart(shown)) if wheel != 0 => { shown.scroll(wheel as i64, rows.h); return Outcome::Redraw; }
             Some(Dialog::Chart(_)) if pressed => { self.dialog = None; return Outcome::Redraw; }
             Some(Dialog::Conditions(list)) => (list, ruling::ALL.len()),
+            Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
             _ => return Outcome::Ignored,
         };
         if wheel != 0 { let to = (list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize; list.select(to, len, rows.h); return Outcome::Redraw; }
@@ -1528,6 +1578,21 @@ impl Screen {
             Dialog::Sieve(sieve) => { let (cursor, foot) = sieve.draw(grid, theme); self.foot = foot; cursor }
             Dialog::Text(form) => { let (cursor, foot) = form.draw(grid, theme); self.foot = foot; cursor }
             Dialog::Choose(chooser) => Some(chooser.draw(grid, room(16, 9), "No files here", theme)),
+            Dialog::NotSaved(offers, list) => {
+                let rows = room(offers.len(), 8);
+                let inner = dialog(grid, "Not saved last time", 72, rows + 4, theme);
+                self.foot = Buttons::foot(grid, inner, &["Open", "Cancel"], theme);
+                list.scroll(offers.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, offer) in offers.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, &format!(" {}  {}", when(offer.head.at), if offer.head.path.is_empty() { "(a new book)" } else { &offer.head.path }), inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
+                None
+            }
+            Dialog::Kept(offer, selected) => {
+                let what = format!("{} as it was at {}", if offer.head.path.is_empty() { "A new book" } else { &offer.head.path }, when(offer.head.at));
+                self.foot = message(grid, "It was not saved last time", &[&what, if offer.changed { "The file has been changed since." } else { "Put it back?" }], &["Restore", "Later", "Throw away"], *selected, theme);
+                None
+            }
+            Dialog::Changed(path, selected) => { self.foot = message(grid, "The file is another one now", &[&format!("Another program changed {} since it was read here.", files::name_of(path)), "Write over it?"], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Unsaved(selected) => { self.foot = message(grid, "calc", &[&format!("{} has changed.", title)], &["Save", "Do not save", "Cancel"], *selected, theme); None }
             Dialog::Over(path, selected) => { self.foot = message(grid, "calc", &[&format!("There is a file {} already.", files::name_of(path))], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Loses(path, lost, selected) => {

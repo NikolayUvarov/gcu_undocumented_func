@@ -85,8 +85,8 @@ MIND> update apply
 ```
 
 1. `mbuild submit data/src --wait` uploads `base_commit` and the local file diffs over pinned TLS 1.3 and polls `/mbuild/1/jobs/<id>` until `mbuildd` finishes compiling and signing the new release version.
-2. `update fetch` downloads and verifies the signed `KEYS`, `timestamps/stable`, `channels/stable`, `MANIFEST`, `MANIFEST.SIG`, and changed blobs into the inactive slot (`MIND/B/` or `MIND/A/`).
-3. `update apply` writes the unconfirmed trial boot record (with fallback to the running last-known-good slot) and asks `init` to restart.
+2. `update fetch` shows the release, asks, and after a yes downloads and verifies the signed `KEYS`, `timestamps/stable`, `channels/stable`, `MANIFEST`, `MANIFEST.SIG`, and changed blobs into the inactive slot (`MIND/B/` or `MIND/A/`).
+3. `update apply` asks and writes the unconfirmed trial boot record (with fallback to the running last-known-good slot) and asks `init` to restart.
 4. The bootloader verifies the trial slot's `KEYS` and `MANIFEST.SIG` before loading; `init` confirms the trial boot after health checks (`BOOT_CONFIRM`), and `updater` records the confirmation on disk (`MC-9.3`). If the trial fails or times out (`120 s`), the machine falls back automatically to the last-known-good slot.
 
 ---

@@ -42,14 +42,14 @@ pub fn most(sheet: &Sheet) -> i32 { ((sheet.height - sheet.ends[0] - sheet.ends[
 fn laid(set: &Setting, end: End, fonts: &mut Fonts) -> Vec<Piece> {
     let Some(range) = set.ends.get(end) else { return Vec::new() };
     let place = Place { range, depth: 1, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
-    Flow::filled(set, place, most(&set.sheet), fonts)
+    Flow::filled(set, place, most(&set.sheet), (!end.foot).then_some(set.sheet.ends[0]), fonts)
 }
 
 // The numbers put among the words of these pieces; `made`: the paragraphs that were met already, with what each has become.
-fn told<'p>(pieces: impl Iterator<Item = &'p mut Piece>, set: &Setting, made: &mut Vec<(Rc<Text>, Rc<Text>)>, fonts: &mut Fonts) {
+pub(super) fn told<'p>(pieces: impl Iterator<Item = &'p mut Piece>, set: &Setting, made: &mut Vec<(Rc<Text>, Rc<Text>)>, fonts: &mut Fonts) {
     for piece in pieces {
         match &mut piece.what {
-            What::Line { text, .. } if !text.counts.is_empty() => {
+            What::Line { text, .. } if text.counted() => {
                 if !made.iter().any(|one| Rc::ptr_eq(&one.0, text)) { made.push((text.clone(), Rc::new(text.numbered(set, fonts)))); }
                 if let Some(one) = made.iter().find(|one| Rc::ptr_eq(&one.0, text)) { *text = one.1.clone(); }
             }
@@ -64,12 +64,12 @@ impl Page {
     pub fn dressed(mut self, set: &Setting, pages: Option<usize>, fonts: &mut Fonts) -> Self {
         let within = set.ends.within || set.contents.paged();
         if !set.ends.any() && !within { return self; }
-        let own = Setting { shows: Shows { page: self.known(), pages }, ..set.clone() };
+        let own = Setting { shows: Shows { page: self.known(), pages }, ..set.part(self.part) };
         if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|(_, piece)| piece), &own, &mut Vec::new(), fonts); }
         for foot in [false, true] {
             let Some(end) = set.ends.on(self.known(), foot) else { continue };
             let pieces = laid(&own, end, fonts);
-            let mut y = if foot { set.sheet.height - set.sheet.ends[1] - high(&pieces) } else { set.sheet.ends[0] };
+            let mut y = if foot { self.sheet.height - self.sheet.ends[1] - high(&pieces) } else { self.sheet.ends[0] };
             // On the smallest paper there may be no room beside the text.
             for piece in pieces { let own = y; y += piece.high; if if foot { own >= self.top + self.high } else { y <= self.top } { self.ends.push((own, piece)); } }
         }

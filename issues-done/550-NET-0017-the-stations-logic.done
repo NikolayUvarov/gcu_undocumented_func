@@ -60,7 +60,7 @@ What this does not show: a real access point and radio. Those come with the stat
 
 ## Related
 
-[550-NET-0012](550-NET-0012-the-radio-interface.done) (`idl/wlanhw.wit`), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md), [550-APP-0033](../issues/550-APP-0033-wifi-setup-program.md) (`wifi`, which proposes `idl/wifi.wit`).
+[550-NET-0012](550-NET-0012-the-radio-interface.done) (`idl/wlanhw.wit`), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), [550-APP-0033](../issues/550-APP-0033-wifi-setup-program.md) (`wifi`, which proposes `idl/wifi.wit`).
 
 ## Resolution
 

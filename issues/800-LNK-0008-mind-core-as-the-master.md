@@ -1,6 +1,6 @@
 # 800-LNK-0008 — MIND Core as the master: a shell program drives the link to another machine
 
-**Type:** service and program · **Owner:** `LNK` · **Priority:** P2 · **Status:** open · **Blocked by:** [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md) (`init`'s part, KRN) · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1
+**Type:** service and program · **Owner:** `LNK` · **Priority:** P2 · **Status:** open · **Blocked by:** [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done) (`init`'s part, KRN) · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1
 
 ## Problem
 
@@ -23,4 +23,4 @@ Today MIND Core is only a slave: its `link` service answers another machine's `m
 
 ## Related
 
-[800](800-mind-link.md), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md), [800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0007](800-LNK-0007-the-windows-end.md).
+[800](800-mind-link.md), [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done), [800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0007](800-LNK-0007-the-windows-end.md).

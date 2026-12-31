@@ -312,7 +312,7 @@ fn every_kind_of_file_has_them() {
         let written = files::written(document, format, None, &|_, _| None, NOWHERE).unwrap();
         assert_eq!(all(&files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0), wanted, "{format:?}");
     }
-    let page = hypertext::page(document, "a", &|from| from.into()).text;
+    let page = hypertext::page(document, "a", &|from| from.into(), &|_| None).text;
     assert_eq!(all(&web::read(&page).unwrap()), wanted, "{page}");
 }
 

@@ -24,7 +24,7 @@ pub enum Kind { /** An OpenDocument spreadsheet: the whole book. */ Ods, /** An 
 
 /// What the program knows of the book's file; a new book has no path.
 #[derive(Clone, Debug, PartialEq)]
-pub struct File { pub path: String, pub kind: Kind, /** What it has and the book has not. */ pub left: Left, pub read_only: bool, /** How many lines of what is lost it was agreed to. */ pub agreed: usize, /** How a text was read. */ pub reading: Reading }
+pub struct File { pub path: String, pub kind: Kind, /** What it has and the book has not. */ pub left: Left, pub read_only: bool, /** How many lines of what is lost it was agreed to. */ pub agreed: usize, /** How it was on the disk when it was read or written, its size and time: none if that is not known, and none in that if there was no such file. */ pub stamp: Option<Option<(u32, u32)>>, /** How a text was read. */ pub reading: Reading }
 
 pub struct Opened { pub book: Book, pub at: At, pub file: File, /** What there is to say about it. */ pub said: String }
 
@@ -42,7 +42,7 @@ pub fn kind_of(path: &str, locale: Locale) -> Option<Kind> {
 
 impl File {
     /// A file that is not there yet; without a path the book is new.
-    pub fn new(path: &str, locale: Locale) -> Self { Self { path: String::from(path), kind: kind_of(path, locale).unwrap_or(Kind::Ods), left: Left::new(), read_only: false, agreed: 0, reading: Reading::default() } }
+    pub fn new(path: &str, locale: Locale) -> Self { Self { path: String::from(path), kind: kind_of(path, locale).unwrap_or(Kind::Ods), left: Left::new(), read_only: false, agreed: 0, stamp: None, reading: Reading::default() } }
 
     /// What the file has and the book has not, in words.
     pub fn left_in_words(&self) -> Vec<String> { self.left.iter().map(|(what, count)| if *count > 1 { format!("{} ({})", what, count) } else { String::from(&**what) }).collect() }
@@ -95,7 +95,7 @@ impl Parsed {
         let Self { book, at, kind, left, reading } = self;
         // Under a wrong name it is still what it is.
         let kind = if let Kind::Xlsx(_) = kind { kind_of(path, book.locale).filter(|kind| matches!(kind, Kind::Xlsx(_))).unwrap_or(kind) } else { kind };
-        let file = File { path: String::from(path), kind, left, read_only, agreed: 0, reading };
+        let file = File { path: String::from(path), kind, left, read_only, agreed: 0, stamp: None, reading };
         let said = match (kind, reading.charset) {
             (Kind::Text(manner), Some(charset)) => format!("Text parted by {}, in {}. Another way: File, How the text is read", csv::parted_by(manner.separator), charset.name()),
             _ if !file.left.is_empty() => format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")),

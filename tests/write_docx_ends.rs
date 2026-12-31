@@ -239,16 +239,16 @@ fn notes_and_comments_are_not_in_them() {
     assert_eq!(written.left, [("comments in the heads and feet of pages".to_string(), 1)]);
 }
 
-/// Pictures in them: one of the usual size is shown, one that is a ground for the page is kept and told.
+/// Pictures in them are shown, one that is a ground for the page as well (000-APP-0381).
 #[test]
-fn a_picture_behind_the_page_is_kept_unseen() {
+fn a_picture_behind_the_page_is_seen() {
     let drawn = |behind: u8| format!("<w:p><w:r><w:drawing><wp:anchor xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" behindDoc=\"{behind}\"><wp:extent cx=\"720000\" cy=\"360000\"/><wp:docPr id=\"1\" name=\"a\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"p\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:blipFill><a:blip r:embed=\"rId1\"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r><w:r><w:t>Words</w:t></w:r></w:p>");
-    for (behind, seen) in [(0, true), (1, false)] {
+    for behind in [0, 1] {
         let bytes = file(&(words("Text") + &section(&names("header", "default", "header1"), "")), &[("header1", &drawn(behind))], false);
         let bytes = with(&bytes, &[("word/_rels/header1.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.png\"/></Relationships>"), ("word/media/a.png", "none")]);
         let mut document = opened(&bytes).unwrap();
-        assert_eq!(document.things.iter().any(|thing| matches!(thing, Thing::Image { from, .. } if from == "word/media/a.png")), seen);
-        assert_eq!(document.source.beside.len(), usize::from(!seen), "{:?}", document.source.beside);
+        assert!(document.things.iter().any(|thing| matches!(thing, Thing::Image { from, site: Some(site), .. } if from == "word/media/a.png" && site.wrap == if behind > 0 { site::Wrap::Behind } else { site::Wrap::Over })));
+        assert_eq!(document.source.beside, []);
         // It stays through a change of the words beside it.
         let at = Ends::new(&document).get(HEAD).unwrap().start;
         document.paragraphs[at].rich.push("!", Look::default());

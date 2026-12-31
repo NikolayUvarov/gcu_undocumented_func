@@ -4,6 +4,7 @@ use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
 use crate::paper::Paper;
 use crate::random::{remark, Dice};
+use crate::sheets::For;
 use crate::tables::Cells;
 
 pub fn types(editor: &mut Editor, text: &str) -> Done { for c in text.chars() { if c == '\n' { editor.enter()?; } else { editor.typed(c)?; } } Ok(()) }
@@ -29,7 +30,12 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
         27 => { let _ = e.indent(true); return "outdent"; }
         28 => { let _ = e.quote(); return "quote"; }
         29 => { let _ = e.tick(); return "tick"; }
-        30 => { let _ = e.note(); return "note"; }
+        30 => match dice.roll(6) {
+            0 | 1 => { let _ = e.note(); return "note"; }
+            2 | 3 => { let one = crate::random::one_box(dice); let _ = e.put_box(one); return "box"; }
+            4 => { let one = crate::random::one_box(dice); let _ = e.set_box(one); return "other box"; }
+            _ => { let _ = e.drop_box(); return "box out"; }
+        },
         31 => { e.follow_note(); return "follow"; }
         32 => { let _ = e.insert_table(1 + dice.roll(3), 1 + dice.roll(3), dice.roll(2) == 0); return "table"; }
         33 | 34 => { let what = *dice.one(&[Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head]); let _ = e.change_table(what); return ["above", "below", "before", "after", "rows out", "columns out", "table out", "join", "part", "head"][what as usize]; }
@@ -47,7 +53,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
             }
         },
         43 if dice.roll(2) == 0 => { let styles = if dice.roll(4) == 0 { Default::default() } else { crate::random::looked(dice.roll(1 << 20) as u64) }; if e.document.styles != styles { let _ = e.restyled(styles); return "styles"; } }
-        43 => { let paper = Paper { wide: 900 + dice.roll(300) as u16, high: 500 + dice.roll(300) as u16, margins: [dice.roll(100) as u16; 4], ends: crate::paper::ENDS }; if e.document.paper != paper { let _ = e.turned(paper, &|_| None); return "paper"; } }
+        43 => { let paper = Paper { wide: 900 + dice.roll(300) as u16, high: 500 + dice.roll(300) as u16, margins: [dice.roll(100) as u16; 4], ends: crate::paper::ENDS }; if e.document.paper != paper { let _ = e.papered(paper, *dice.one(&[For::All, For::Part(0), For::Part(1), For::Rest, For::Rest, For::Selected])); return "paper"; } }
         44 if dice.roll(2) == 0 => { let _ = e.tab(dice.roll(4) == 0); return "tab"; }
         44 => {
             let stops = if dice.roll(3) == 0 { None } else { crate::random::stopped(dice) };
@@ -65,7 +71,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
             let _ = e.heads([dice.roll(2) == 0, dice.roll(2) == 0], paper);
             return "heads";
         }
-        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0, align: Align::Own }); } return "link"; }
+        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0, site: None, pose: Default::default() }); } return "link"; }
     };
     "nothing"
 }

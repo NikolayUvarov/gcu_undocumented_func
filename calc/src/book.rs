@@ -170,6 +170,10 @@ impl Book {
     pub(crate) fn sheet_mut(&mut self, sheet: u32) -> Option<&mut Sheet> { self.sheets.get_mut(sheet as usize)?.as_mut() }
     /// The sheets' numbers in their order.
     pub fn sheets(&self) -> &[u32] { &self.order }
+    /// How many numbers were given to sheets, those that are gone with them.
+    pub(crate) fn numbers(&self) -> usize { self.sheets.len() }
+    /// The next number is no sheet's.
+    pub(crate) fn leave_number(&mut self) { self.sheets.push(None); }
     /// A chart by its number, and the sheet it is on.
     pub fn chart(&self, id: u32) -> Option<(u32, &Rc<chart::Chart>)> { self.order.iter().find_map(|&sheet| Some((sheet, self.sheet(sheet)?.look.charts.iter().find(|chart| chart.id == id)?))) }
 

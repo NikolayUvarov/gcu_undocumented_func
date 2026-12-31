@@ -1,6 +1,7 @@
 //! usb_host's revival of a polled endpoint that failed (usb_host/src/revive.rs, 213-DRV-0131): what each completion
 //! code needs, and the Reset Endpoint command's control word, against the xHCI specification 1.2 (6.4.3.7, TRB type 14).
 #[path = "../usb_host/src/revive.rs"]
+#[allow(dead_code)] // `lost` is the usbpolls suite's
 mod revive;
 use revive::{reset_endpoint, revival, Revival, STALL, TRANSACTION_ERROR};
 

@@ -147,6 +147,7 @@ fn long_string(text: &[u8], index: u32, parent: i32, key: &str) {
 // A connection of its own for each API check, over a TLS session for https.
 fn open(url: &Url) -> Connection<Timed> {
     let Some(address) = ipv4(url.host) else { fail(format_args!("A.B.C.D HOSTS ONLY")) };
+    let (address, port) = mind::proxy::way(STACK, &mut url.clone(), address); // to the server, or to the grant's proxy (104000-APP-0183)
     let link = if url.https {
         let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(s)) => s, other => fail(format_args!("TLS: {:?}", other.map_err(|_| ()))) };
         match tls::connect(TLS, session, url.host, address, url.port, false, 10_000) {
@@ -154,7 +155,7 @@ fn open(url: &Url) -> Connection<Timed> {
             other => { let _ = tls::close(TLS, session); fail(format_args!("TLS CONNECT: {:?}", other.map_err(|_| ()))) }
         }
     } else {
-        match socket::tcp_connect(STACK, address, url.port, 10_000) { Ok(Ok(s)) => Link::Tcp(s), other => fail(format_args!("CONNECT: {:?}", other.map_err(|_| ()))) }
+        match socket::tcp_connect(STACK, address, port, 10_000) { Ok(Ok(s)) => Link::Tcp(s), other => fail(format_args!("CONNECT: {:?}", other.map_err(|_| ()))) }
     };
     Connection::new(Timed { link, idle_ms: 15_000 })
 }
@@ -179,7 +180,7 @@ fn follow(base: &Url, method: Method, path: &str, parser: &mut mind::parse::Serv
     let mut current = String::from(path);
     let (mut method, mut followed) = (method, 0u32);
     loop {
-        let url = if current.starts_with('/') { Url { path: &current, ..*base } } else { Url::parse(&current)? };
+        let url = if current.starts_with('/') { Url { path: &current, ..*base } } else { Url { proxied: base.proxied, ..Url::parse(&current)? } };
         let mut connection = open(&url);
         let mut empty: &[u8] = b"";
         let body = (method == Method::Post).then_some((0u64, &mut empty as &mut dyn http::Source));
@@ -358,6 +359,7 @@ fn api_retry(base: &Url, path: &'static str, parser: &mut mind::parse::Service) 
 #[inline(never)]
 fn pushed(mut link: Timed, url: &Url, bytes: usize) {
     let started = now();
+    if url.proxied { fail(format_args!("--push GOES THROUGH NO PROXY")); }
     let head = alloc::format!("POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", url.path, url.host, bytes);
     link.send(head.as_bytes()).unwrap_or_else(|e| fail(format_args!("PUSH HEAD: {:?}", e)));
     mind::time::sleep(2000); // a check takes the network away meanwhile
@@ -444,15 +446,18 @@ fn main(_info: &'static BootInfo) {
             _ => fail(format_args!("UNKNOWN OPTION {}", word)),
         }
     }
-    let Ok(url) = Url::parse(url) else { fail(format_args!("NOT AN http:// OR https:// URL")) };
+    let Ok(mut url) = Url::parse(url) else { fail(format_args!("NOT AN http:// OR https:// URL")) };
     if mind::dev::cap_info(SLOT_NETWORK).0 != CAP_KIND_ENDPOINT { fail(format_args!("NO NETWORK GRANT")); }
     if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT { fail(format_args!("NO PARSER SERVICE")); }
+    // The proxy, where the grant has one, is asked for the whole URL.
+    let _ = mind::proxy::way(STACK, &mut url, 0);
     if api_checks {
         api(&url, &mut mind::parse::Service(Endpoint(SLOT_PARSE)));
         mind::println!("WEBCHECK DONE");
         return;
     }
     let Some(address) = ipv4(url.host) else { fail(format_args!("A.B.C.D HOSTS ONLY")) };
+    let (address, port) = mind::proxy::way(STACK, &mut url, address);
     let link = if url.https {
         let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(s)) => s, other => fail(format_args!("TLS: {:?}", other.map_err(|_| ()))) };
         let name = name.unwrap_or(url.host);
@@ -463,7 +468,7 @@ fn main(_info: &'static BootInfo) {
             other => { let _ = tls::close(TLS, session); fail(format_args!("TLS CONNECT: {:?}", other.map_err(|_| ()))) }
         }
     } else {
-        match socket::tcp_connect(STACK, address, url.port, 10_000) { Ok(Ok(s)) => Link::Tcp(s), other => fail(format_args!("CONNECT: {:?}", other.map_err(|_| ()))) }
+        match socket::tcp_connect(STACK, address, port, 10_000) { Ok(Ok(s)) => Link::Tcp(s), other => fail(format_args!("CONNECT: {:?}", other.map_err(|_| ()))) }
     };
     if let Some(bytes) = push { return pushed(Timed { link, idle_ms: 15_000 }, &url, bytes & !3); }
     let mut connection = Connection::new(Timed { link, idle_ms: 15_000 });

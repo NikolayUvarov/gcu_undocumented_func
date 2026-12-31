@@ -58,7 +58,7 @@ In the maintainer's words, with an English rendering:
 |---|---|---|---|
 | `rtw89_wifi` (the Ryzen's RTL8852BE) | `set-country` `00`; or no `set-country` before the station's first send that is not a probe request, which then takes the world rules (`country::Limits::world`) | the MAC's power registers, half-dBm | each NTX limit held at the channel's maximum less 3 (`Policy::resolve` under `00`, `channel_power::unknown_country`) |
 | `rtw88_wifi` (the DEXP's RTL8821CE) | `set-country` `00`, or none yet | the TX AGC index, 0.5 dB (`txgi_factor` 1: the 0.5 dB limit table adds to the index one to one) | every index held at the channel's highest less 3 (`phy::capped`) |
-| `bcm_wifi` (the MacBook Pro's BCM4331) | `set-country` `00` | none: a fixed gain table entry (40), power control off, its power in dBm not known (550-DRV-0028) | not applied, and logged. No power path is made here |
+| `bcm_wifi` (the MacBook Pro's BCM4331) | `set-country` `00` | a gain table entry per core, 0.4 to 1.75 dB, moved by the power detectors (550-DRV-0028, since 2026-12-31; a fixed entry before) | the power asked of each core is the SPROM's less 1.25 dB, and no more than the world rules' EIRP |
 
 **`rtw89_wifi`'s numbers.**
 - **The maximum** per channel and NTX is the least of each rate's by-rate value and its section's 20 MHz non-beamformed limit, the highest over the rates. These are the values `channel_power::build` writes.
@@ -92,7 +92,7 @@ In the maintainer's words, with an English rendering:
   - at the start: `[RTW88] NO COUNTRY YET: POWER CAPPED AT 75 % OF THE MAXIMUM (-1.25 DB ROUNDED DOWN TO 3 INDEX STEPS OF 0.5 DB): INDEX n ON CHANNEL c, ITS MAXIMUM m (801-DRV-0071)`;
   - after `00`'s `COUNTRY` line: the same, led by `COUNTRY UNKNOWN (00)`;
   - a known country's line now ends `… WORLD-WIDE LIMITS, NOT CAPPED, EIRP NOT APPLIED`.
-- `bcm_wifi`: `[BCM] COUNTRY UNKNOWN (00): THE 75 % POWER CAP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY (40), ITS POWER IN DBM NOT KNOWN (550-DRV-0028)`.
+- `bcm_wifi`, since 2026-12-31: `[BCM] TRANSMIT POWER ON CHANNEL c: p DBM A CORE (NO COUNTRY KNOWN: 75 % OF THE SPROM'S)`. Where the SPROM or the detectors give nothing to hold a power by: `[BCM] THE COUNTRY'S EIRP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY (40), ITS POWER NOT KNOWN`.
 
 ### 3. The Ryzen's silent stall
 
@@ -176,4 +176,4 @@ The DEXP's `wlan` of d83c98c5 never sends `00`. There the radio is capped until 
 
 ## Related
 
-[801](801-the-bench-stays-manageable.md), [213-KRN-0122](213-KRN-0122-platform-power-policy-for-the-wlan-device.md) (801-KRN-0243), [213-DRV-0032](../issues-done/213-DRV-0032-rtl8852be-wifi.done), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), [550-DRV-0069](../issues-done/550-DRV-0069-rtw89-says-no-channel-until-its-client-sets-one.done), [the service notes](../hwdocs/rtl8852be-service.md#an-unknown-platform-word-an-unknown-country-and-a-stalled-receive-801-drv-0071-2026-11-14).
+[801](801-the-bench-stays-manageable.md), [213-KRN-0122](213-KRN-0122-platform-power-policy-for-the-wlan-device.md) (801-KRN-0243), [213-DRV-0032](../issues-done/213-DRV-0032-rtl8852be-wifi.done), [550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done), [550-DRV-0069](../issues-done/550-DRV-0069-rtw89-says-no-channel-until-its-client-sets-one.done), [the service notes](../hwdocs/rtl8852be-service.md#an-unknown-platform-word-an-unknown-country-and-a-stalled-receive-801-drv-0071-2026-11-14).

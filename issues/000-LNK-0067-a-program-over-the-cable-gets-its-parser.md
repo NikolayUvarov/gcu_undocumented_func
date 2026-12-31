@@ -39,6 +39,8 @@ The rules for shell lines over the cable do not change. Neither do the policy's:
 - `link` suite at a802b6b06, 2026-12-30: aarch64 passed; x86-64 on 4 CPUs passed on its third run. The two before it lost the first piece of a program's output while builds loaded the machine: a program waits half a second for `link` to take each piece, then drops the rest of it. A cut of the suite that starts the program 12 times kept every output on a quiet machine. The cause is likely, not shown.
 - The suite's `get` runs against its own HTTPS server, from the policy's line for it. The case without `init`'s clients is in the code and no test shows it: its criterion stays open.
 
+- The MacBook Pro over effector485, 2026-12-30, 21:38 UTC, a bench release of `main` with this change: `get` was started with the parser and the files lent. The machine's network policy does not name `get`, so it got no flow: `[NETPOLICY] REFUSED get: NO POLICY`, exit 6. That is the rule working, not a fetched file: the last criterion stays open until a policy on such a machine names `get`, which is its owner's to write.
+
 ## What it does not do
 
 - `-O` of `get` writes to `ram:`, which `link`'s programs do not reach on an installed boot: `-o FILE` it is.

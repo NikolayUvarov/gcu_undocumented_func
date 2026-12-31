@@ -2,7 +2,7 @@
 
 **Type:** network (interface) · **Owner:** `NET` track (worked by the storage session at the maintainer's request) · **Priority:** P1 (the drivers track waits for it) · **Status:** done (2026-10-12) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md) · **Roadmap:** track D · **Constitution:** MC-2.3, MC-12.4, Appendix B.6
 
-From the drivers track's request in requests-NET.md ("The raw-frame interface between `bcm_wifi` and the station", 2026-10-12), for [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md).
+From the drivers track's request in requests-NET.md ("The raw-frame interface between `bcm_wifi` and the station", 2026-10-12), for [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done).
 
 ## Problem
 
@@ -32,4 +32,4 @@ Compared with the proposal, `set-key` and `clear-key` are left out of 1.0. The s
 
 `tests/idl_fuzz_host.rs` fuzzes its decoder (500-ASR-0001), and `docs/idl/README.md` lists it.
 
-The station itself (`wlan`) is the network track's next part of the request "An 802.11 station and WPA2-PSK" (requests-NET.md). The driver's side is [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md), and `init`'s grant of the endpoint to `wlan` alone is a kernel task when the station exists.
+The station itself (`wlan`) is the network track's next part of the request "An 802.11 station and WPA2-PSK" (requests-NET.md). The driver's side is [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), and `init`'s grant of the endpoint to `wlan` alone is a kernel task when the station exists.

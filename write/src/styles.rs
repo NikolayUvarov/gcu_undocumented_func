@@ -41,11 +41,11 @@ pub enum Line { Part(u16), Least(u16), Exact(u16) }
 /// What is said of a kind; what is not is as the body has it. Sizes and the room above and below are in 20ths of a point, how
 /// far a paragraph is set in in tenths of a millimetre; `first`: how much farther its first line is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
+pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** There is no room between it and one of its kind beside it. */ pub close: Option<bool>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
 
 /// How a kind looks, all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub page: bool }
+pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub close: bool, pub page: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Styles { pub all: [Says; SORTS.len()], /** How the headings of each level are numbered. */ pub numbers: Rules, /** How far the stops of tabs are from one another that no paragraph has, in tenths of a millimetre. */ pub step: u16 }
@@ -58,12 +58,12 @@ pub(crate) const ROOM: u16 = 10_000;
 pub(crate) const ASIDE: core::ops::RangeInclusive<i16> = 0..=3000;
 pub(crate) const FIRST: core::ops::RangeInclusive<i16> = -1000..=1000;
 
-const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, page: false };
+const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, close: false, page: false };
 
 /// A new document's.
 impl Default for Styles {
     fn default() -> Self {
-        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), page: Some(false), number: None };
+        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None };
         // Headings are not set in with the text, nor spread as it may be.
         let head = |size: Option<u16>, bold: bool, italic: bool, above: u16, below: u16| Says { size, bold: Some(bold), italic: Some(italic), align: Some(Align::Left), above: Some(above * 20), below: Some(below * 20), left: Some(0), right: Some(0), first: Some(0), ..Says::default() };
         Self { step: stops::USUAL, numbers: [None; LEVELS], all: [
@@ -78,7 +78,7 @@ impl Default for Styles {
 }
 
 /// What a paragraph can say of itself: the room around it, how high its lines are and how far they are set in; how large it is
-/// if it is empty; that its words are neither bold nor slanted and that it begins no page though its kind is so. All else is said of
+/// if it is empty; whether there is room between it and its like; that its words are neither bold nor slanted and that it begins no page though its kind is so. All else is said of
 /// its words. And that a heading has no number.
 pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
     if says == Says::default() || matches!(paragraph.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) { return Says::default(); }
@@ -87,14 +87,17 @@ pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
     let (aside, empty) = (|n: Option<i16>| n.filter(|_| !placed), paragraph.text().is_empty());
     let not = |on: Option<bool>| on.filter(|on| !on && !empty);
     let number = says.number.filter(|on| !on && matches!(paragraph.kind, Kind::Heading(_)) && crate::series::counted(&paragraph.within));
-    let page = says.page.filter(|on| !on && !paragraph.page && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))));
-    Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), page, number, ..Says::default() }
+    let close = says.close.filter(|_| near(paragraph));
+    let page = says.page.filter(|on| !on && !paragraph.page.on() && !paragraph.within.iter().any(|frame| frame.cages()));
+    Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), close, page, number, ..Says::default() }
 }
+/// Whether a paragraph can stand beside one of its kind without room between them. Whether the items of a list do is the list's.
+pub fn near(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Body | Kind::Title | Kind::Heading(_) | Kind::Caption) && !crate::usual::listed(paragraph) }
 
 impl Says {
     /// The same, and what it does not say as another one does.
     pub fn over(self, base: Says) -> Says {
-        Says { font: self.font.or(base.font), size: self.size.or(base.size), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), page: self.page.or(base.page), number: self.number.or(base.number) }
+        Says { font: self.font.or(base.font), size: self.size.or(base.size), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), close: self.close.or(base.close), page: self.page.or(base.page), number: self.number.or(base.number) }
     }
     /// Whether a text can be set so.
     pub fn sound(&self) -> bool {
@@ -122,6 +125,7 @@ impl Says {
         put(&mut all, "left", self.left, other.left, mm);
         put(&mut all, "right", self.right, other.right, mm);
         put(&mut all, "first", self.first, other.first, mm);
+        put(&mut all, "room-between", self.close.map(|close| !close), other.close.map(|close| !close), yes);
         put(&mut all, "new-page", self.page, other.page, yes);
         put(&mut all, "number", self.number, other.number, yes);
         all
@@ -146,6 +150,7 @@ impl Says {
             "left" => put!(left, mm),
             "right" => put!(right, mm),
             "first" => put!(first, mm),
+            "room-between" => put!(close, |value: &str| yes(value).map(|room| !room)),
             "new-page" => put!(page, yes),
             "number" => put!(number, yes),
             _ => return None,
@@ -165,8 +170,8 @@ impl Styles {
     /// How a paragraph looks: as it says itself, or its kind.
     pub fn manner(&self, paragraph: &Paragraph) -> Manner { let says = self.all[sort(paragraph)]; self.whole(if paragraph.own == Says::default() { says } else { allowed(paragraph, paragraph.own).over(says) }) }
     fn whole(&self, says: Says) -> Manner {
-        let Says { font, size, bold, italic, colour, align, above, below, line, left, right, first, page, .. } = says.over(self.all[BODY]);
-        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), page: page == Some(true) }
+        let Says { font, size, bold, italic, colour, align, above, below, line, left, right, first, close, page, .. } = says.over(self.all[BODY]);
+        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), close: close == Some(true), page: page == Some(true) }
     }
     /// How a paragraph stands: as it says itself, or its kind.
     pub fn align(&self, paragraph: &Paragraph) -> Align { if paragraph.align == Align::Own { self.of(sort(paragraph)).align } else { paragraph.align } }
@@ -213,6 +218,7 @@ impl Manner {
         if let Some(colour) = self.colour { all.push(name(colour)); }
         match self.align { Align::Own | Align::Left => {} Align::Centre => all.push("middle".into()), Align::Right => all.push("right".into()), Align::Both => all.push("edge to edge".into()) }
         all.push(format!("room {} and {}", points(self.above), points(self.below)));
+        if self.close { all.push("none between them".into()); }
         all.push(format!("line {}", line(self.line)));
         if (self.left, self.right, self.first) != (0, 0, 0) { all.push(format!("in {}", self.aside())); }
         if self.page { all.push("begins a page".into()); }

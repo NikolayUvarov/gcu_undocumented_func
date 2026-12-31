@@ -28,4 +28,4 @@ Left: the MacBook Pro's run with `log:debug.txt`.
 
 ## Related
 
-[211-KRN-0019](../issues-done/211-KRN-0019-boot-logs-on-the-log-partition.done) (the journal), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md).
+[211-KRN-0019](../issues-done/211-KRN-0019-boot-logs-on-the-log-partition.done) (the journal), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done).

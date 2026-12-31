@@ -1,6 +1,6 @@
 # 800-LNK-0017 — `effector485`'s page in a browser: a live feed over a WebSocket, and buttons for the usual operations — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md), through [800-LNK-0011](../issues/800-LNK-0011-effector485.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
+**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md), through [800-LNK-0011](800-LNK-0011-effector485.done) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -44,7 +44,7 @@ Evidence for the configurations named only (MC-12.1). The page shows what the da
 
 ## Related
 
-[800-LNK-0011](../issues/800-LNK-0011-effector485.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
+[800-LNK-0011](800-LNK-0011-effector485.done), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
 
 ## Resolution
 

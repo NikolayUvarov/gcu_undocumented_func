@@ -22,9 +22,8 @@ use mind::idl::npu as idl;
 const RECEIVED_CAP: usize = 9;
 const LOG_PACE_MS: usize = 25;
 const TIMED_JOBS: usize = 20; // each way, for the line against polling
-// A job's parameters, and the weights of a stride-2 layer as the core runs it; the board check's layers use the second.
-static mut PARAMETERS: [u8; serve::MAX_PARAMETERS] = [0; serve::MAX_PARAMETERS];
-static mut LOWERED: [u8; serve::LOWERED] = [0; serve::LOWERED];
+// The weights of the layer being built; the board check's layers use it too.
+static mut WEIGHTS: [u8; serve::MAX_WEIGHTS] = [0; serve::MAX_WEIGHTS];
 
 // The line (SPI 65, 205-KRN-0398) is bound to an endpoint of the service's own, so a wait for it never takes a client's
 // request; without a line, or with `polled` (the board check's comparison), a wait is a 1 ms sleep.
@@ -75,7 +74,7 @@ fn main(_info: &'static BootInfo) {
                 times[0][0] / 1000, times[0][1] / 1000, times[0][2] / 1000, times[1][0] / 1000, times[1][1] / 1000, times[1][2] / 1000);
         }
         // The layers of real size, where the pool holds them.
-        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(LOWERED) }.first_chunk_mut::<{ large::SCRATCH }>().unwrap();
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(WEIGHTS) }.first_chunk_mut::<{ large::SCRATCH }>().unwrap();
         let sized = large::run(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, scratch, |a| { mind::println!("[A733_NPU] {}", a); let _ = mind::time::sleep(LOG_PACE_MS); });
         let complete = sized.exact == sized.jobs && report.passed && report.confined == first::REACH_JOBS.len() as u32 && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, CONFINED {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
@@ -96,8 +95,8 @@ fn error(e: serve::Error) -> idl::Error {
 }
 fn layer(l: &idl::Layer) -> serve::Layer {
     let q = |q: &idl::Quant| job::Quant { scale: f32::from_bits(q.scale), zero: q.zero };
-    serve::Layer { width: l.width, height: l.height, in_ch: l.in_channels, out_ch: l.out_channels, kernel: l.kernel, stride: l.stride, pad: l.pad, relu: l.relu, depthwise: l.depthwise,
-        quant: [q(&l.input), q(&l.weight), q(&l.output)] }
+    serve::Layer { width: l.width, height: l.height, in_ch: l.in_channels, out_ch: l.out_channels, kernel: l.kernel, stride: l.stride, pad: l.pad, relu: l.relu, depthwise: l.depthwise, wide: l.wide,
+        input_at: l.input_at, output_at: l.output_at, quant: [q(&l.input), q(&l.weight), q(&l.output)] }
 }
 
 // `bytes` of the memory a client lends in `slot`, mapped for this call: no larger than MAX_LENT, with the right to write
@@ -109,13 +108,12 @@ fn lent(slot: usize, bytes: u32, writable: bool) -> Result<Mapping, serve::Error
     Mapping::new(slot).map_err(|_| serve::Error::Malformed)
 }
 
-// Serves idl/npu.wit 2.0: requests are checked against it before they are served (MC-2.4), and only the served client's
+// Serves idl/npu.wit 3.0: requests are checked against it before they are served (MC-2.4), and only the served client's
 // lent memory is mapped. Without a pool of the size it needs it serves nothing.
 fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64>) -> ! {
     if len < large::POOL_BYTES { mind::println!("[A733_NPU] THE POOL HAS {} BYTES OF {}: NOTHING SERVED", len, large::POOL_BYTES); idle(npu.irq.take().map(|(i, _)| i)); }
-    let buffers = unsafe { serve::Buffers { parameters: &mut *core::ptr::addr_of_mut!(PARAMETERS), lowered: &mut *core::ptr::addr_of_mut!(LOWERED) } };
-    let mut service = serve::Service::new(npu, pool, base, client, buffers);
-    mind::println!("[A733_NPU] SERVING mind:npu 2.0 TO BADGE {:?}: {}", client, if service.ready() { "READY" } else { "UNAVAILABLE" });
+    let mut service = serve::Service::new(npu, pool, base, client, unsafe { &mut *core::ptr::addr_of_mut!(WEIGHTS) });
+    mind::println!("[A733_NPU] SERVING mind:npu 3.0 TO BADGE {:?}: {}", client, if service.ready() { "READY" } else { "UNAVAILABLE" });
     let (mut failures, mut served) = (0u32, 0u32);
     loop {
         // The eighth run's client got `Peer` before any request was decoded: each failed receive is logged (the first
@@ -139,7 +137,8 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
         let mut decoded = "REFUSED";
         let replied = match idl::decode(&request, RECEIVED_CAP) {
             Ok((idl::Request::Describe { layers }, call)) => { decoded = "DESCRIBE";
-                let all: [serve::Layer; serve::MAX_LAYERS] = core::array::from_fn(|i| layer(&layers.as_slice().get(i).copied().unwrap_or_default()));
+                let mut all = [serve::Layer::default(); serve::MAX_LAYERS];
+                for (slot, l) in all.iter_mut().zip(layers.as_slice()) { *slot = layer(l); }
                 let sizes = service.describe(badge, npu, &all[..layers.len().min(serve::MAX_LAYERS)]).map(|s| idl::Sizes { parameters: s.parameters, input: s.input, output: s.output }).map_err(error);
                 idl::reply_describe(call, sizes.as_ref().map_err(|e| *e))
             }
@@ -152,8 +151,7 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
                 idl::reply_submit(call, run.map_err(error))
             }
             Ok((idl::Request::Wait { run, timeout_ms }, call)) => { decoded = "WAIT";
-                let r = service.wait(badge, npu, run, timeout_ms).map(|r| idl::Run { micros: r.micros, bytes: r.bytes }).map_err(error);
-                idl::reply_wait(call, r.as_ref().map_err(|e| *e))
+                idl::reply_wait(call, service.wait(badge, npu, run, timeout_ms).map_err(error))
             }
             Ok((idl::Request::Read { run, offset, capacity, output }, call)) => { decoded = "READ";
                 let n = service.serves(badge).and_then(|()| lent(output, capacity, true)).and_then(|mut m| service.read(badge, pool, run, offset as usize, &mut m.as_mut_slice()[..capacity as usize]));

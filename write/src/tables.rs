@@ -15,9 +15,9 @@ pub enum Cells { Above, Below, Before, After, /** The rows selected go. */ RowsO
 pub const COLUMNS: usize = 64;
 pub const ROWS: usize = 1000;
 
-/// A table taken apart: the paragraphs it takes, which of their containers its cells are, and its cells with what stands in
-/// them.
-struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec<(Cell, Vec<Paragraph>)> }
+/// A table taken apart: the paragraphs it takes, which of their containers its cells are, its cells with what stands in them,
+/// and the page it begins.
+struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec<(Cell, Vec<Paragraph>)>, page: Opens }
 
 impl Table {
     fn size(&self) -> (u32, u16) { self.cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across))) }
@@ -44,6 +44,8 @@ impl Table {
             let cell = Frame::Cell(Cell { head: cell.row < heads, ..cell });
             all.extend(paragraphs.into_iter().map(|mut p| { p.within = self.around.iter().copied().chain([cell]).chain(p.within).collect(); p }));
         }
+        // Whatever its first paragraph is now begins the page.
+        if let Some(first) = all.first_mut() { first.page = self.page; }
         all
     }
 }
@@ -90,7 +92,7 @@ pub fn guessed(document: &Document, cells: &[(Cell, Range<usize>)], spread: &Spr
 }
 
 /// How wide a letter is, in thousandths of how high its line is.
-fn breadth(c: char) -> i64 {
+pub fn breadth(c: char) -> i64 {
     match c {
         'i' | 'j' | 'l' | 't' | 'f' | 'r' | 'I' | ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '(' | ')' | '[' | ']' | '-' => 330,
         'm' | 'w' | 'M' | 'W' | '@' | '%' | '\u{2014}' | 'ж' | 'м' | 'ш' | 'щ' | 'ы' | 'ю' | 'Ж' | 'М' | 'Ф' | 'Ш' | 'Щ' | 'Ы' | 'Ю' => 890,
@@ -299,7 +301,8 @@ impl Editor {
             other.within.drain(..=depth);
             match cells.last_mut() { Some((last, all)) if (last.row, last.column) == (cell.row, cell.column) => all.push(other), _ => cells.push((cell, alloc::vec![other])) }
         }
-        Some((Table { range, depth, around: self.document.paragraphs[nth].within[..depth].to_vec(), cells }, here))
+        let page = cells.first_mut().map(|(_, all)| core::mem::take(&mut all[0].page)).unwrap_or_default();
+        Some((Table { range, depth, around: self.document.paragraphs[nth].within[..depth].to_vec(), cells, page }, here))
     }
     // The rows and columns of the cells between the ends of what is selected; whole cells of the others too.
     fn chosen(&self, table: &Table, here: Cell) -> (Range<u32>, Range<u16>) {
@@ -334,7 +337,7 @@ impl Editor {
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
             // Where changes are recorded, what was here stays.
-            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page && !editor.document.recording;
+            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page.on() && !editor.document.recording;
             // Somewhere to go on after it.
             if editor.document.paragraphs.get(nth + 1).is_none_or(|next| shared(&next.within, &here.within) < here.within.len() || matches!(next.within.get(here.within.len()), Some(Frame::Cell(_)))) { by.push(Paragraph { within: here.within.clone(), ..Paragraph::default() }); }
             let mine = editor.mine();
@@ -358,7 +361,7 @@ impl Editor {
         let mut to = (here.row, here.column);
         let mut spread = self.document.spread(here.spread).cloned().unwrap_or_default();
         if spread.columns.len() != usize::from(width) { spread.columns.clear(); }
-        let most = if table.around.iter().any(|frame| matches!(frame, Frame::Cell(_))) { 0 } else { (self.document.paper.text() * 254.0) as u32 };
+        let most = if table.around.iter().any(|frame| matches!(frame, Frame::Cell(_))) { 0 } else { (crate::sheets::at(&self.document, table.range.start).text() * 254.0) as u32 };
         // Rows are recorded; columns and joined cells have no change that would say it.
         let mine = if matches!(what, Cells::Above | Cells::Below) { self.mine() } else { 0 };
         if self.document.recording && matches!(what, Cells::RowsOut | Cells::Out) {
@@ -418,8 +421,10 @@ impl Editor {
                 return self.step(|editor| {
                     // Its container, if it stood alone there, keeps an empty paragraph.
                     let alone = editor.document.paragraphs.len() == range.len() || (!around.is_empty() && span(&editor.document.paragraphs, range.start, around.len() - 1) == range);
+                    let page = editor.document.paragraphs[range.start].page.clone();
                     let by = if alone { alloc::vec![Paragraph { within: around, ..Paragraph::default() }] } else { Vec::new() };
                     editor.put(range.clone(), by);
+                    editor.begins(range.start, page);
                     let at = range.start.min(editor.document.paragraphs.len() - 1);
                     editor.put_cursor(at, 0);
                     Ok(())
