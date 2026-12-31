@@ -20,7 +20,7 @@
 
 - [ ] `svc start` of a service that runs still says so, and `run rtc &` too (`services`, x86-64 and aarch64).
 - [ ] A device that does not stop: seen on a board, or in a test that can make one. QEMU's devices all stop.
-- [ ] The script's new QEMU on a machine with Ubuntu 22.04 (acc-1, acc-2), which the maintainer runs as root.
+- [ ] The script's new QEMU on the machines with Ubuntu 22.04 (acc-1, acc-2, x32-128), which the maintainer runs as root.
 
 ## Related
 
