@@ -1,10 +1,10 @@
-# 205-DRV-0170 — A microphone streams beside a camera on an EHCI controller, and the MS2109's sound is read
+# 205-DRV-0170 — A microphone streams beside a camera on an EHCI controller, and the MS2109's sound is read — done
 
-**Type:** feature (`usb_host`, `audio_gw`, `libmind::uac`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — for the code; a board without a codec needs `init`'s part (KRN) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1
+**Type:** feature (`usb_host`, `audio_gw`, `libmind::uac`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — for the code; a board without a codec needs `init`'s part (KRN) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1
 
 ## Problem
 
-- `usb_host` runs one isochronous stream on an EHCI controller. A camera and a microphone on one controller, or in one device, cannot stream together: the second `select` is refused. MOB's request "UVC and UAC concurrency" ([requests-DRV](requests-DRV.md)) and the microphone criterion of [205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md) wait for it.
+- `usb_host` runs one isochronous stream on an EHCI controller. A camera and a microphone on one controller, or in one device, cannot stream together: the second `select` is refused. MOB's request "UVC and UAC concurrency" ([requests-DRV](../issues/requests-DRV.md)) and the microphone criterion of [205-DRV-0157](../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md) wait for it.
 - The A733's HDMI capture stick (534D:2109, an MS2109) describes its sound as one channel at 96000 Hz. `audio_gw` finds no setting of 48 kHz in it and leaves the device alone. The stick sends two channels at 48000 Hz.
 - A USB device that only records takes the whole of the codec's place in `audio_gw`: the machine's speakers fall silent as long as it is plugged in, and with no codec a program that plays waits for good. With the stick's sound read, plugging it into a laptop would do that.
 
@@ -18,9 +18,9 @@
 
 ## Acceptance criteria
 
-- [ ] Host tests: `tests/usb_ehci_host.rs`, where the controller's model runs iTDs, a microphone and a camera together, whichever starts first; `tests/uac_host.rs`, the stick's own descriptors and frames cut anywhere.
-- [ ] The x86 suites `usb`, `ehci`, `audio`, `usbaudio`, `usbload`, `cameras`.
-- [ ] The aarch64 build.
+- [x] Host tests: `tests/usb_ehci_host.rs`, where the controller's model runs iTDs, a microphone and a camera together, whichever starts first; `tests/uac_host.rs`, the stick's own descriptors and frames cut anywhere.
+- [x] The x86 suites `usb`, `ehci`, `audio`, `usbaudio`, `usbload`, `cameras`.
+- [x] The aarch64 build.
 - [x] The A733: the stick's sound alone and beside its own video, at 48000 frames a second within 1 in 100, the video's frames as good as without it.
 
 ## The board, image AB (2026-12-30)
@@ -58,4 +58,17 @@ In QEMU the stick loses a packet of 190 bytes on purpose in each run. The channe
 
 ## Related
 
-[205-DRV-0169](../issues-done/205-DRV-0169-a-bulk-camera-kept-polled-on-ehci.done) (the bulk cameras on the same controllers), 000-DRV-0073 (USB sound), [205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [hwdocs/ms2109-hdmi-capture.md](../hwdocs/ms2109-hdmi-capture.md)
+[205-DRV-0169](205-DRV-0169-a-bulk-camera-kept-polled-on-ehci.done) (the bulk cameras on the same controllers), 000-DRV-0073 (USB sound), [205-DRV-0157](../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [hwdocs/ms2109-hdmi-capture.md](../hwdocs/ms2109-hdmi-capture.md)
+
+## Resolution
+
+**2026-12-31.** `usb_host` keeps two isochronous streams on an EHCI controller, so a microphone runs beside a camera there. `audio_gw` reads the MS2109 capture stick's sound as what it sends. A lost packet no longer turns the channels round, and packets that ran during a look keep their order; both faults were on `main` and touched cameras too.
+
+**Evidence** (MC-12.1), LEG9, QEMU 8.2.2 under TCG, 4 CPUs, 2026-12-31, branch `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command`, which holds this change:
+- x86_64: `boot`, `normal`, `services`, `ahci`, `iso`; `usb`, `keys`, `ehci`, `ohci`, `usbload`, `usbpolls`, `cameras`, `link`; `usbaudio`, `audio`, `hda`, `listen`; `vfs`, `disk`, `block`, `storefaults`; the USB image's suite;
+- aarch64: the boot suite, `normal`, `usb`, `ehci`, `ohci`, `iso`; the USB image's suite;
+- every host test of `scripts/host_tests.sh`. One of `tests/fat_host.rs` failed in that run and in two of five repeats: its tests, run at once, shared a temporary file (mended on 000-ASR-0018's branch, twelve runs without a failure).
+
+On the A733 the stick's sound ran alone and beside its own video, with no packet lost (the table above).
+
+**Not shown:** what the stick's sound holds, for the board's HDMI carried none; and the two mends of 2026-12-31 on the board.

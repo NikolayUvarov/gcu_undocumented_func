@@ -81,4 +81,4 @@ Numbered from the tools track's request of 2026-10-10, widened on 2026-10-14, in
 
 ## Related
 
-[000-APP-0076](000-APP-0076-output-volume.md), [000-APP-0077](000-APP-0077-microphone-sensitivity.md), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md).
+[000-APP-0076](000-APP-0076-output-volume.md), [000-APP-0077](000-APP-0077-microphone-sensitivity.md), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done).

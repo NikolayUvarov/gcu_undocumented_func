@@ -23,7 +23,11 @@ mod partition;
 mod qualification;
 
 use host::*;
+use std::cell::Cell;
 use std::collections::VecDeque;
+
+// The test's clock, which the card's own times follow too (each test runs in a thread of its own).
+thread_local!(static NOW: Cell<u64> = const { Cell::new(0) });
 
 const BASE_HZ: u64 = 50_000_000; // the module clock U-Boot left for high speed
 const DEPTH: usize = 32; // the model's FIFO, in words
@@ -52,6 +56,8 @@ struct Faults {
     // Error bits the next CMD13 reports once, and how many CMD13s find the card still programming.
     after_status: u32,
     programming: u32,
+    // The card holds DAT0 low once in a write, after this many of its blocks, for this many ns (100005-DRV-0176).
+    stall: Option<(usize, u64)>,
     zero_rca_first: bool,
     locked: bool,
     // A soft reset keeps CLKCR, NTSR, THLDC, SAMP_DL and WIDTH (else it clears them, the worse case).
@@ -63,7 +69,7 @@ struct Seen { index: u8, arg: u32, flags: u32, hz: u64, width: u32 }
 
 enum Reply { Silent, Short(u32), Long(u128), Read(u32, Vec<u8>), Write(u32, usize, usize), Timeout, Crc, Range }
 
-struct SdCard { kind: Kind, state: State, app: bool, tries: u32, ready_after: u32, hs_supported: bool, hs: bool, four: bool, storage: Vec<u8>, csd: u128, cid: u128, asked_rca: u32 }
+struct SdCard { kind: Kind, state: State, app: bool, tries: u32, ready_after: u32, hs_supported: bool, hs: bool, four: bool, storage: Vec<u8>, csd: u128, cid: u128, asked_rca: u32, busy_until: u64, written: usize }
 
 struct Model {
     gctrl: u32, resetting: u32, reset_reads: u32,
@@ -105,7 +111,7 @@ impl Model {
         let csd = match kind { Kind::Sdhc => CSD_SDHC, _ => csd_v1(9, 3887, 5, kind == Kind::SdscV2) }; // the SDSC: 497664 sectors
         let sectors = card::sectors(csd).unwrap() as usize;
         // Only the first and last MiB are kept; the rest reads as zeros (see `at`).
-        let card = SdCard { kind, state: State::Tran, app: false, tries: 0, ready_after: 3, hs_supported: true, hs: true, four: true, storage: vec![0; 2 * 1024 * 1024], csd, cid: CID, asked_rca: 0 };
+        let card = SdCard { kind, state: State::Tran, app: false, tries: 0, ready_after: 3, hs_supported: true, hs: true, four: true, storage: vec![0; 2 * 1024 * 1024], csd, cid: CID, asked_rca: 0, busy_until: 0, written: 0 };
         let _ = sectors;
         Model {
             gctrl: BY_CPU, resetting: 0, reset_reads: 0, clkcr: CARD_CLOCK, latched: CARD_CLOCK, update_reads: 0,
@@ -133,7 +139,12 @@ impl Model {
             while self.fifo.len() < DEPTH { match self.outgoing.pop_front() { Some(w) => self.fifo.push_back(w), None => break } }
         }
         if self.expected > 0 {
-            for _ in 0..DRAIN { match self.fifo.pop_front() { Some(w) => self.incoming.push(w), None => break } }
+            for _ in 0..DRAIN {
+                if let Some((blocks, ns)) = self.faults.stall { if self.incoming.len() == blocks * 128 { self.faults.stall = None; self.card.busy_until = NOW.with(Cell::get) + ns; } }
+                if self.stalled() { return; }
+                match self.fifo.pop_front() { Some(w) => self.incoming.push(w), None => break }
+                self.store();
+            }
             if self.incoming.len() == self.expected { self.commit(); }
         }
     }
@@ -146,10 +157,17 @@ impl Model {
             if !self.faults.keeps_config { self.clkcr = 0; self.ntsr = 0; self.thldc = 0; self.samp_dl = 0; self.drive = 0; self.width = 0; self.latched = 0; }
         }
     }
+    fn stalled(&self) -> bool { NOW.with(Cell::get) < self.card.busy_until }
+    // Each whole block goes into the card as it comes.
+    fn store(&mut self) {
+        if self.incoming.len() % 128 != 0 { return; }
+        let from = self.incoming.len() - 128;
+        let bytes: Vec<u8> = self.incoming[from..].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let at = self.write_at + from * 4;
+        self.card.storage[at..at + 512].copy_from_slice(&bytes);
+        self.card.written += 1;
+    }
     fn commit(&mut self) {
-        let bytes: Vec<u8> = self.incoming.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let at = self.write_at;
-        self.card.storage[at..at + bytes.len()].copy_from_slice(&bytes);
         self.expected = 0; self.incoming.clear();
         self.rint |= DATA_OVER | if self.auto_stop { AUTO_DONE } else { 0 };
         self.card.state = State::Prg; self.busy = 5;
@@ -197,7 +215,7 @@ impl Model {
                 if !data_ok(self) { self.rint |= DATA_CRC; return; }
                 self.expected = bytes / 4; self.write_at = at; self.incoming.clear();
                 self.auto_stop = flags & AUTO_STOP != 0;
-                self.card.state = State::Rcv;
+                self.card.state = State::Rcv; self.card.written = 0;
             }
             Reply::Crc => { self.resp = [self.r1(), 0, 0, 0]; self.rint |= COMMAND_DONE | DATA_CRC; self.card.state = State::Data; }
             Reply::Range => { self.resp = [self.r1() | 1 << 31, 0, 0, 0]; self.rint |= COMMAND_DONE | DATA_TIMEOUT; }
@@ -268,11 +286,13 @@ impl Model {
             }
             (false, 12) => {
                 assert_ne!(flags & STOP_ABORT, 0, "CMD12 by hand is a stop");
-                self.card.state = State::Tran; self.busy = 2;
+                self.card.state = if self.stalled() { State::Prg } else { State::Tran }; self.busy = 2;
                 Reply::Short(self.r1())
             }
+            (true, 22) if state == State::Tran => { assert_eq!((self.blksz, self.bytcnt), (4, 4)); Reply::Read(self.r1(), (self.card.written as u32).to_be_bytes().to_vec()) }
             (false, 13) if addressed => {
-                let programming = self.faults.programming > 0;
+                if !self.stalled() && self.card.state == State::Prg { self.card.state = State::Tran; }
+                let programming = self.faults.programming > 0 || self.stalled();
                 self.faults.programming = self.faults.programming.saturating_sub(1);
                 Reply::Short(if programming { (State::Prg as u32) << 9 } else { self.r1() } | std::mem::take(&mut self.faults.after_status))
             }
@@ -304,6 +324,7 @@ impl Bus for Model {
             STATUS => {
                 let busy = match self.card.state {
                     State::Prg if self.faults.busy_forever => true,
+                    _ if self.stalled() => true,
                     _ if self.busy > 0 => { self.busy -= 1; if self.busy == 0 && self.card.state == State::Prg { self.card.state = State::Tran; } true }
                     _ => false,
                 };
@@ -361,8 +382,8 @@ impl Bus for Model {
 #[derive(Default)]
 struct TestClock { now: u64, sleeps: u32 }
 impl Clock for TestClock {
-    fn now_ns(&mut self) -> u64 { self.now += 1_000; self.now }
-    fn sleep(&mut self) { self.now += 10_000_000; self.sleeps += 1; }
+    fn now_ns(&mut self) -> u64 { self.now += 1_000; NOW.with(|now| now.set(self.now)); self.now }
+    fn sleep(&mut self) { self.now += 10_000_000; NOW.with(|now| now.set(self.now)); self.sleeps += 1; }
 }
 
 type TestHost = Host<Model, TestClock>;
@@ -584,7 +605,37 @@ fn a_write_that_stays_busy_fails_at_the_busy_deadline() {
         other => panic!("{other:?}"),
     }
     let took = host.clock.now - start;
-    assert!(took >= BUSY_NS && took < BUSY_NS + 20_000_000 + CLOCK_NS, "{took} ns");
+    assert!(took >= WRITE_NS && took < WRITE_NS + 20_000_000 + CLOCK_NS, "{took} ns");
+}
+
+// 100005-DRV-0176: DAT0 low for seconds between two blocks of a write.
+#[test]
+fn a_card_busy_for_seconds_inside_a_write_finishes_it() {
+    let data: Vec<u8> = (0..32 * 512).map(|k| (k * 7 + k / 512) as u8).collect();
+    for (seconds, after) in [(1, 16), (3, 1), (3, 16), (9, 31)] {
+        let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((after, seconds * 1_000_000_000)), ..Faults::default() });
+        let (from, start) = (host.bus.seen.len(), host.clock.now);
+        card::write(&mut host, &card, 64, 32, &data).unwrap_or_else(|e| panic!("{seconds} s after {after} blocks: {e:?}"));
+        assert!(host.clock.now - start >= seconds * 1_000_000_000);
+        assert!(host.bus.card.storage[64 * 512..96 * 512] == data);
+        assert_eq!(indices(&host.bus.seen[from..]), [25, 13]);
+    }
+}
+
+#[test]
+fn a_write_past_its_deadline_says_how_far_it_came_and_leaves_the_card_ready() {
+    let data: Vec<u8> = (0..32 * 512).map(|k| (k * 5 + k / 512 + 1) as u8).collect();
+    let limit = WRITE_NS + 32 * BLOCK_NS;
+    let (mut host, card) = ready(Kind::Sdhc, Faults { stall: Some((16, limit + 1_000_000_000)), ..Faults::default() });
+    let (from, start) = (host.bus.seen.len(), host.clock.now);
+    let Err(card::Error::Fault(fault)) = card::write(&mut host, &card, 64, 32, &data) else { panic!("the write ends late") };
+    assert_eq!((fault.what, fault.index, fault.limit_ns), (What::Deadline(Stage::Data), 25, limit));
+    assert_eq!(fault.moved, Moved { asked: 32, handed: 16, left: None, stop: Some(Ok(0x0E00 | 1 << 8)) }, "the FIFO holds a quarter of a block");
+    assert_eq!(card::after_failed_write(&mut host, &card), card::After::Ready(Some(16)));
+    assert!(host.clock.now - start < limit + 2 * BUSY_NS + CLOCK_NS);
+    assert_eq!(indices(&host.bus.seen[from..]), [25, 12, 13, 55, 22]);
+    card::write(&mut host, &card, 64, 32, &data).expect("the next write");
+    assert!(host.bus.card.storage[64 * 512..96 * 512] == data);
 }
 
 #[test]
@@ -655,7 +706,7 @@ fn a_read_the_card_refuses_fails() {
 
 #[test]
 fn each_kind_of_failure_is_said_once() {
-    let fault = |what, rint| Fault { what, index: 17, arg: 0, rint, status: 0, response: 0, raw: rint };
+    let fault = |what, rint| Fault { rint, raw: rint, ..Fault::told(what, 17, 0, 0) };
     let mut said = Said::default();
     assert!(said.first(&fault(What::Errors, DATA_CRC | COMMAND_DONE)));
     assert!(!said.first(&fault(What::Errors, DATA_CRC)));

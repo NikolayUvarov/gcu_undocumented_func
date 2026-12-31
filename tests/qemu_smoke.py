@@ -13,6 +13,7 @@ import cmath
 import codecs
 import collections
 import datetime
+import functools
 import hashlib
 import io
 import json
@@ -58,7 +59,8 @@ import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
 from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
-ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
+# What is not the guest's text: terminal sequences, and the line QEMU's own audio prints into it after a stall of the host.
+ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\)\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
@@ -122,6 +124,14 @@ def task_states_text(page):
         wait = waits.get(row[5], str(row[5]))
         lines.append(f"{pid} {row[12:28].split(bytes(1))[0].decode('ascii', 'replace')} CPU {row[4]} {wait}" + on.get(wait, "").format(int.from_bytes(row[8:12], "little")))
     return "\n".join(lines)
+
+
+@functools.lru_cache
+def has_i8042_switch(qemu):
+    """Whether this QEMU can leave the PS/2 controller out (7.0 on). Ubuntu 22.04's 6.2 cannot, and it is the one with
+    usb-redir on the gate's machines (000-DRV-0188): there the guest has a PS/2 keyboard too, but `sendkey` goes to the
+    keyboard made last, the USB one."""
+    return "i8042=" in subprocess.run([qemu, "-machine", "pc,help"], capture_output=True, text=True, timeout=30).stdout
 
 
 class VM:
@@ -191,7 +201,7 @@ class VM:
                        *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input or not virtio_input else ["-device", "virtio-keyboard-pci"]),
                        *([] if "virtio-tablet-pci" in extra or usb_input or not virtio_input else ["-device", "virtio-tablet-pci"])]
         else:
-            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
+            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input and has_i8042_switch(args.qemu) else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
         self.process = subprocess.Popen(
             [args.qemu, *machine, *storage,
              *(["-snapshot"] if snapshot else []), "-m", getattr(args, "memory", None) or "512", "-smp", f"{args.cpus},sockets=1,cores={args.cpus},threads=1",
@@ -25224,10 +25234,12 @@ def usbaudio_suite(args):
     """000-DRV-0073: a USB Audio Class 1 device in audio_gw. QEMU's usb-audio (UAC1, 48 kHz stereo playback) on an xHCI
     of its own: usb_host streams its isochronous OUT endpoint, the gateway takes it in the codec's place, and beep's
     packets go out on it while beep plays; unplugged, the codec comes back. 000-DRV-0080: a second one plugged in beside
-    it is the one that plays, and the first plays again once the second is gone."""
+    it is the one that plays, and the first plays again once the second is gone. 205-KRN-0468: on aarch64, whose virt has
+    no codec, the gateway runs for the USB host controller alone, and answers without an output once the device is gone."""
+    codec = args.arch == "x86_64"
     with tempfile.TemporaryDirectory(prefix="mind-uac-") as temp:
         wav, wav2 = Path(temp) / "usb.wav", Path(temp) / "usb2.wav"
-        vm = VM(args, IMAGE, audio="none", audio_card="HDA",
+        vm = VM(args, IMAGE, **({"audio": "none", "audio_card": "HDA"} if codec else {}),
                 extra=["-audiodev", f"wav,id=usnd,path={wav}", "-audiodev", f"wav,id=usnd2,path={wav2}",
                        "-device", "qemu-xhci,id=axhci", "-device", "usb-audio,bus=axhci.0,audiodev=usnd,id=uac"])
         try:
@@ -25253,7 +25265,8 @@ def usbaudio_suite(args):
             stopped = re.search(r"\[AUDIO\] USB PLAYBACK STOPPED: INTERFACE \d+; (\d+) PACKETS SENT, (\d+) OF THEM SILENCE", log)
             assert stopped and int(stopped[1]) > 500, log
             # Its close (000-DRV-0081): SET_INTERFACE 0 before the endpoint is dropped, and no error from it on the stream's last line.
-            usb = vm.service_logs("usb_host", "STREAMS CLOSED")
+            vm.service_logs("usb_host", "STREAMS CLOSED")
+            usb = vm.command("dmesg -s usb_host", raw=True)  # the whole log: a loaded host's lines on a dry ring push the first ones out of `logs`
             require(usb, f"ENDPOINT {attached[4]} STREAMS OUT")
             closed = re.search(rf"INTERFACE {attached[3]} SETTING 0: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE DONE IN ([\d.]+) MS, ENDPOINTS DROPPED IN ([\d.]+) MS", usb)
             assert closed, usb
@@ -25289,14 +25302,26 @@ def usbaudio_suite(args):
                 if again in log:
                     break
             require(log, again)
-            # Unplugged: the gateway goes back to the codec.
+            if not codec:
+                # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
+                vm.command("svc restart usb_host", timeout=60)
+                log = ""
+                for _ in range(40):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "ATTACHED: PLAYBACK YES" in log:
+                        break
+                require(log, f"[AUDIO] USB {attached[1]}:{attached[2]} ATTACHED: PLAYBACK YES")
+                require(vm.command("beep", timeout=30), "[BEEP] DEVICE=true RATE=48000")
+            # Unplugged: the gateway goes back to the codec, or to no output where there is none.
             vm.qmp("device_del", id="uac")
-            log = ""
+            back, log = "LEVELS THE CODEC AGAIN" if codec else f"USB {attached[1]}:{attached[2]} GONE", ""
             for _ in range(20):
-                log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
-                if "THE CODEC AGAIN" in log:
+                log += vm.service_logs("audio_gw", back)
+                if back in log:
                     break
-            require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            require(log, f"[AUDIO] {back}")
+            if not codec:
+                require(vm.command("beep"), "[BEEP] DEVICE=false")
         finally:
             vm.close()
         # What the device heard: usb-audio's wav holds beep's tone. With the Isoch TRB written as type 17, QEMU ended each
@@ -25313,9 +25338,10 @@ def usbaudio_suite(args):
           f"{stopped[1]} packets ({stopped[2]} of silence) of up to {attached[5]} bytes while beep played, and the device heard "
           f"{heard[0]:.2f} s of tone; its close told the device first (SET_INTERFACE {closed[1]} ms, the endpoint dropped {closed[2]} ms after) "
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
-          f"unplugged, the codec again", flush=True)
-    audiostub_check(args)
-    capture_stick_check(args)
+          f"unplugged, {'the codec again' if codec else 'no output: the machine has no codec; found again after a restart of usb_host too (205-KRN-0468)'}", flush=True)
+    if codec:
+        audiostub_check(args)
+        capture_stick_check(args)
 
 
 def audiostub_check(args):
@@ -25350,6 +25376,19 @@ def audiostub_check(args):
     print(f"PASS: audiostub duplex: no capture on QEMU's usb-audio, said; {ended[2]} frames of a 440 Hz tone played in {ended[1]} ms, and the marker line (000-DRV-0093)", flush=True)
 
 
+def with_usb_redir(args):
+    """`args` with a QEMU that has `usb-redir`, the device tests/usbredir_stub.py plugs in: the one given, else the system's.
+    One built from source without libusbredirparser has none (x32-128's in /usr/local/bin, 2026-12-31)."""
+    for qemu in (args.qemu, f"/usr/bin/qemu-system-{args.arch}"):
+        try:
+            known = subprocess.run([qemu, "-machine", "none", "-device", "help"], capture_output=True, text=True, timeout=30).stdout
+        except FileNotFoundError:
+            continue
+        if '"usb-redir"' in known:
+            return argparse.Namespace(**{**vars(args), "qemu": qemu})
+    raise AssertionError("no QEMU here has usb-redir: Ubuntu's package qemu-system-common holds it (hw-usb-redirect.so)")
+
+
 def capture_stick_check(args):
     """205-DRV-0170: an MS2109 capture stick (tests/usbredir_stub.py, over QEMU's usb-redir) beside the codec, on an xHCI
     and on an EHCI. It describes one channel at 96 kHz and sends two at 48: the capture has its left and right samples
@@ -25359,6 +25398,7 @@ def capture_stick_check(args):
         print("SKIP: the capture stick: tests/audio_stub is not built (scripts/x86_fixtures.sh), or no mkfs.fat, fsck.fat and mtools", flush=True)
         return
     import usbredir_stub
+    args = with_usb_redir(args)
     said = []
     for name, controller in (("xHCI", "qemu-xhci"), ("EHCI", "usb-ehci")):
         with tempfile.TemporaryDirectory(prefix="smoke-stick-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-stick-") as short:
@@ -38673,6 +38713,7 @@ def refused_interface_check(args, disk):
     hub's keyboard, on another controller there, comes within 4 s all the while: a request without an answer is given up
     after a second, and a try after two of them. The device's own keyboard types."""
     import usbredir_stub
+    args = with_usb_redir(args)
     said = []
     for name, silent, speed in (("xHCI", False, "LOW"), ("xHCI", True, "LOW"), ("EHCI", True, "HIGH"), ("OHCI", True, "LOW")):
         with tempfile.TemporaryDirectory(prefix="mind-half-") as short:
@@ -38738,6 +38779,7 @@ def silent_device_check(args, disk):
     the hub there, on an EHCI and on an OHCI. A root port is tried three times, a hub's twice: for a second each, the last time
     for USB's 5 s. Then it is left alone. The hub's keyboard types between the tries: one key at most waits for the last."""
     import usbredir_stub
+    args = with_usb_redir(args)
     said = []
     for name, speed, tried in (("xHCI", "LOW", 3), ("xHCI's hub", "LOW", 2), ("EHCI", "HIGH", 3), ("OHCI", "LOW", 3)):
         with tempfile.TemporaryDirectory(prefix="mind-mute-") as short:

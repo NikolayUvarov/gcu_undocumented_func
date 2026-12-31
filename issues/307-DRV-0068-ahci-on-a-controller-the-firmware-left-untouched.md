@@ -85,4 +85,4 @@ Numbered from the storage track's request of 2026-11-10 in `requests-DRV.md`.
 
 ## Related
 
-307-STO-0044 (STO's, on its branch), [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md), [211-DRV-0002](211-DRV-0002-ahci-every-port.md).
+307-STO-0044 (STO's, on its branch), [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done), [211-DRV-0002](211-DRV-0002-ahci-every-port.md).
