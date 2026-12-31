@@ -132,6 +132,7 @@ USER_CRATES=(
     "get:get:get.elf"
     "mgit:mgit:mgit.elf"
     "mbuild:mbuild:mbuild.elf"
+    "mrc:mrc:mrc.elf"
     "telnet:telnet:telnet.elf"
     "sshc:sshc:sshc.elf"
     "windows:windows:windows.elf"
