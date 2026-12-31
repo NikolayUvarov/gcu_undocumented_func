@@ -11567,7 +11567,8 @@ def wrong_fat_check(args, temp):
 
 def cut_rename_check(args, temp):
     """000-KRN-0457: a boot volume left dirty by a rename cut short, one file under two names, is not held: the mount drops
-    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat."""
+    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat.
+    000-KRN-0474: its second FAT, in which a cluster the first has free is still taken, is brought up to the first by that mount."""
     temp = temp / "renamed"
     temp.mkdir()
     image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
@@ -11576,14 +11577,20 @@ def cut_rename_check(args, temp):
         (temp / name).write_bytes(content)
         subprocess.run(["mcopy", "-i", part, str(temp / name), "::/" + name.upper()], check=True, env=MTOOLS_ENV, capture_output=True)
     with image.open("r+b") as f:
-        old, new = (fat16_root_file(f, start, name)[0] for name in ("OLD.BIN", "NEW.BIN"))
+        (old, chain), (new, _) = (fat16_root_file(f, start, name) for name in ("OLD.BIN", "NEW.BIN"))
         f.seek(old); entry = f.read(32)
         f.seek(new); f.write(b"NEW     BIN" + entry[11:])
-        for fat in fat16_layout(f, start)[0]:
+        fats = fat16_layout(f, start)[0]
+        for fat in fats:
             f.seek(fat * 512 + 2); f.write(struct.pack("<H", 0x7FFF))
+        # A remove cut between the copies, far past the last file: the firmware's driver writes each page of 32 KiB it changes to both.
+        behind = (fats[1] - fats[0]) * 256 * 7 // 8
+        f.seek(fats[0] * 512 + behind * 2); assert behind >> 14 > chain[-1] >> 14 and f.read(2) == b"\0\0", (behind, chain[-1])
+        f.seek(fats[1] * 512 + behind * 2); f.write(struct.pack("<H", 0xFFFF))
     vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
     try:
         mounted = vm.service_logs("vfs_server", "AS RAM:").lower()
+        require(mounted, f"[vfs] lba {start}: the second fat was behind the first in 1 sectors from sector {behind * 2 // 512}: brought up")
         named = re.search(r"\[vfs\] lba 2048: a rename cut short, one file under two names: (old|new)\.bin kept, (old|new)\.bin dropped", mounted)
         assert named and named[1] != named[2], mounted[-2000:]
         require(mounted, "[vfs] fat16 at lba 2048: no damage a write could spread, writable")
@@ -11595,8 +11602,11 @@ def cut_rename_check(args, temp):
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-vfs-renamed-{args.cpus}cpu.log").write_text(vm.log)
     fsck_volume(image, start, fs_sectors)
+    with image.open("rb") as f:
+        copies = [(f.seek(fat * 512), f.read((fats[1] - fats[0]) * 512))[1] for fat in fats]
+    assert copies[0] == copies[1], "the FAT copies differ after the mount"
     print(f"PASS: a boot volume left dirty by a rename cut short, one file under two names, is put right at the mount: {named[1]}.bin kept whole, "
-          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457)", flush=True)
+          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457), its second FAT brought up to the first (000-KRN-0474)", flush=True)
 
 
 def disks_check(args, boot, temp):
