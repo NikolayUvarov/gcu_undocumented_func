@@ -17,11 +17,13 @@ use mind::mem::{self, Mapping};
 mod btsink;
 mod codec;
 mod hda;
+mod kept;
 mod levels;
 mod sunxi_codec;
 mod sunxi_dma;
 mod usbaudio;
 
+use kept::{Kept, KEPT_BYTES};
 use levels::Amp;
 
 const RECEIVED_CAP: usize = 9;
@@ -30,10 +32,11 @@ const BUFFER_BYTES: usize = 4096;
 // Capture ring: 16 buffers of 4 KiB and a descriptor list, after the playback ring in the DMA region.
 const CAPTURE_BUFFERS: usize = 16;
 const CAPTURE_BASE: usize = (BUFFERS + 1) * BUFFER_BYTES;
-// AC'97's capture as the gateway keeps it for its reader (000-DRV-0066): 256 buffers, 5461 ms, beside the DMA ring's 341.
-// 64 still overflowed once in 10 runs on a host three times oversubscribed, where the guest ran behind QEMU's sound.
-const KEPT_BUFFERS: usize = 256;
-static mut KEPT: [u8; KEPT_BUFFERS * BUFFER_BYTES] = [0; KEPT_BUFFERS * BUFFER_BYTES];
+// The device's capture as the gateway keeps it for its reader, beside the DMA ring's 341 ms (kept.rs). One device records
+// at a time; a USB device keeps its own.
+static mut KEPT: [u8; KEPT_BYTES] = [0; KEPT_BYTES];
+// The copy for the device being opened; one that does not open gives it up.
+fn kept_copy() -> Kept { Kept::new(unsafe { &mut *core::ptr::addr_of_mut!(KEPT) }) }
 // Mixer registers (NAM) and the bus master PCM OUT channel (NABM).
 const RESET: u16 = 0x00; const MASTER: u16 = 0x02; const PCM_OUT: u16 = 0x18; const EXT_ID: u16 = 0x28; const EXT_CTRL: u16 = 0x2A; const FRONT_RATE: u16 = 0x2C;
 const MIC: u16 = 0x0E; const RECORD_SELECT: u16 = 0x1A; const RECORD_GAIN: u16 = 0x1C; const ADC_RATE: u16 = 0x32;
@@ -61,16 +64,15 @@ impl Regs {
     fn out32(&self, at: u16, value: u32) { self.ports.out32(self.base + at, value) }
 }
 
-// `kept_head`, `kept`: the next buffer written in KEPT and how many it holds; `lost`: an overflow not yet reported;
-// `looked_ms`, `asked_ms`: when the gateway last emptied the DMA ring and when its reader last asked, for the log.
+// `kept`: the capture as kept for its reader; `looked_ms`: when the gateway last emptied the DMA ring.
 struct Ac97 { mixer: Regs, bus: Regs, ring: Mapping, physical: u32, head: usize, started: bool, interrupts: usize, capture: bool, tail: usize, master: Amp,
-              kept_head: usize, kept: usize, lost: bool, looked_ms: u64, asked_ms: u64 }
+              kept: Kept, looked_ms: u64 }
 
 // AC'97's record gain: 16 settings of 1.5 dB from 0 dB (register 0x1C).
 const AC97_RECORD: Amp = Amp { steps: 16, step_qdb: 6, zero: 0 };
 
 impl Ac97 {
-    fn init() -> Option<Self> {
+    fn init(kept: Kept) -> Option<Self> {
         let ring = Mapping::new(SLOT_MEM).ok()?;
         let physical = mem::dma_physical(SLOT_MEM).ok()? as u32;
         let (mixer, bus) = (Regs::open(SLOT_DEV0)?, Regs::open(SLOT_DEV1)?);
@@ -88,7 +90,7 @@ impl Ac97 {
         mixer.out16(MIC, 0x0008); mixer.out16(RECORD_SELECT, 0x0000); mixer.out16(RECORD_GAIN, 0x0000);
         if ring.len() < CAPTURE_BASE + (CAPTURE_BUFFERS + 1) * BUFFER_BYTES { mind::println!("[AUDIO] DMA REGION TOO SMALL FOR CAPTURE"); }
         let mut device = Self { mixer, bus, ring, physical, head: 0, started: false, interrupts: 0, capture: false, tail: 0, master,
-                                kept_head: 0, kept: 0, lost: false, looked_ms: 0, asked_ms: 0 };
+                                kept, looked_ms: 0 };
         device.reset();
         Some(device)
     }
@@ -153,7 +155,8 @@ impl Ac97 {
         if !self.can_capture() { return false; }
         if self.capture { return true; }
         let now = mind::time::uptime_ms() as u64;
-        (self.kept_head, self.kept, self.lost, self.looked_ms, self.asked_ms) = (0, 0, false, now, now);
+        self.kept.start(now);
+        self.looked_ms = now;
         self.start_ring();
         true
     }
@@ -174,7 +177,7 @@ impl Ac97 {
         self.bus.out8(PI_CR, CR_RUN);
         self.capture = true;
     }
-    fn record_stop(&mut self) { self.bus.out8(PI_CR, 0); self.bus.out8(PI_CR, CR_RESET); self.capture = false; }
+    fn record_stop(&mut self) { self.bus.out8(PI_CR, 0); self.bus.out8(PI_CR, CR_RESET); self.capture = false; self.kept.clear(); }
     // Takes the completed capture buffers into the gateway's copy, as many as it has room for. A DMA ring that filled is
     // an overflow: what it held is taken, the log says whose wait it was, and the ring starts over.
     fn drain(&mut self) {
@@ -183,17 +186,10 @@ impl Ac97 {
         let halted = self.bus.in16(PI_SR) & SR_DCH != 0;
         let civ = self.bus.in8(PI_CIV) as usize % CAPTURE_BUFFERS;
         let ready = if halted { CAPTURE_BUFFERS } else { (civ + CAPTURE_BUFFERS - self.tail) % CAPTURE_BUFFERS };
-        let take = ready.min(KEPT_BUFFERS - self.kept);
-        let kept = unsafe { &mut *core::ptr::addr_of_mut!(KEPT) };
-        for i in 0..take {
-            let (from, to) = (CAPTURE_BASE + ((self.tail + i) % CAPTURE_BUFFERS) * BUFFER_BYTES, ((self.kept_head + i) % KEPT_BUFFERS) * BUFFER_BYTES);
-            kept[to..to + BUFFER_BYTES].copy_from_slice(&self.ring.as_slice()[from..from + BUFFER_BYTES]);
-        }
-        (self.tail, self.kept_head, self.kept) = ((self.tail + take) % CAPTURE_BUFFERS, (self.kept_head + take) % KEPT_BUFFERS, self.kept + take);
+        let take = self.kept.take(&self.ring.as_slice()[CAPTURE_BASE..CAPTURE_BASE + CAPTURE_BUFFERS * BUFFER_BYTES], self.tail, ready);
+        self.tail = (self.tail + take) % CAPTURE_BUFFERS;
         if halted {
-            mind::println!("[AUDIO] CAPTURE OVERFLOW: THE DMA RING ({} MS) FILLED; THE GATEWAY LAST TOOK FROM IT {} MS AGO, ITS READER LAST ASKED {} MS AGO, {} OF {} BUFFERS KEPT",
-                           CAPTURE_BUFFERS * BUFFER_BYTES * 1000 / (AUDIO_RATE * 4), now - self.looked_ms, now - self.asked_ms, self.kept, KEPT_BUFFERS);
-            self.lost = true;
+            self.kept.overflow((CAPTURE_BUFFERS * BUFFER_BYTES * 1000 / (AUDIO_RATE * 4)) as u64, now - self.looked_ms, now);
             self.bus.out16(PI_SR, SR_CLEAR | SR_DCH); self.capture = false; self.start_ring();
         } else {
             self.bus.out8(PI_LVI, ((self.tail + CAPTURE_BUFFERS - 1) % CAPTURE_BUFFERS) as u8);
@@ -202,17 +198,8 @@ impl Ac97 {
     }
     // The kept capture into `out`, whole buffers, oldest first; returns (bytes, an overflow since the last read).
     fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) {
-        if !self.capture && self.kept == 0 { return (0, core::mem::take(&mut self.lost)); }
         self.drain();
-        self.asked_ms = mind::time::uptime_ms() as u64;
-        let take = self.kept.min(out.len() / BUFFER_BYTES);
-        let (first, kept) = ((self.kept_head + KEPT_BUFFERS - self.kept) % KEPT_BUFFERS, unsafe { &*core::ptr::addr_of!(KEPT) });
-        for i in 0..take {
-            let at = ((first + i) % KEPT_BUFFERS) * BUFFER_BYTES;
-            out[i * BUFFER_BYTES..(i + 1) * BUFFER_BYTES].copy_from_slice(&kept[at..at + BUFFER_BYTES]);
-        }
-        self.kept -= take;
-        (take * BUFFER_BYTES, core::mem::take(&mut self.lost))
+        self.kept.read(out, mind::time::uptime_ms() as u64)
     }
     // Clears the write-1-to-clear flags until none is left: a buffer that completes between the read and the write
     // would otherwise keep the line asserted, and on an edge-triggered line no interrupt would come again.
@@ -286,7 +273,7 @@ fn open_sunxi(reg: Option<usize>) -> Option<Sunxi> {
     let dma = Block { mmio: mind::dev::Mmio::map(SLOT_DEV1).ok()?, at: 0 };
     let region = Mapping::new(SLOT_MEM).ok()?;
     let physical = mem::dma_physical(SLOT_MEM).ok()? as u64;
-    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32) {
+    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32, kept_copy()) {
         Ok(mut d) => {
             if !d.non_secure() { mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
             Some(d)
@@ -327,11 +314,11 @@ impl Device {
     // analog one beside its GPU's HDMI audio) is driven when the first has no output path; both share the DMA region.
     fn open() -> Option<(Self, usize)> {
         if let Some(reg) = sunxi_args(mind::process::args_str()) { return open_sunxi(reg).map(|d| (Device::Sunxi(d), SLOT_IRQ)); }
-        if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init().map(|d| (Device::Ac97(d), SLOT_IRQ)); }
-        if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM) { return Some((Device::Hda(d), SLOT_IRQ)); }
+        if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init(kept_copy()).map(|d| (Device::Ac97(d), SLOT_IRQ)); }
+        if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM, kept_copy()) { return Some((Device::Hda(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { return None; }
         mind::println!("[AUDIO] HDA: THE FIRST FUNCTION IS NOT USED; TRYING THE SECOND");
-        let d = hda::Hda::init(SLOT_DEV1, SLOT_MEM)?;
+        let d = hda::Hda::init(SLOT_DEV1, SLOT_MEM, kept_copy())?;
         mind::println!("[AUDIO] HDA: DRIVING THE SECOND FUNCTION");
         Some((Device::Hda(d), SECOND_IRQ))
     }
@@ -339,11 +326,16 @@ impl Device {
     // A stream the loop looks at every POLL_MS: HDA's while it plays or records, AC'97's capture (000-DRV-0066), a USB
     // device's streams (every usbaudio::PUMP_MS).
     fn active(&self) -> bool { match self { Device::Hda(d) => d.active(), Device::Ac97(d) => d.capture, Device::Usb(d) => d.active(), Device::Sunxi(d) => d.active() } }
-    // The codec's streams looked at, and a stall said (100004-DRV-0123).
+    // The streams looked at: a capture's completed buffers kept for its reader, an overflow and a stall said.
     fn drain(&mut self) {
         match self {
-            Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(_) => {}
+            Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(d) => d.update(),
             Device::Sunxi(d) => { d.update(); if let Some(stall) = d.stall() { say_stall(stall); } }
+        }
+        let overflow = match self { Device::Ac97(d) => d.kept.untold(), Device::Hda(d) => d.kept.untold(), Device::Sunxi(d) => d.kept.untold(), Device::Usb(_) => None };
+        if let Some(o) = overflow {
+            mind::println!("[AUDIO] CAPTURE OVERFLOW: THE DMA RING ({} MS) FILLED; THE GATEWAY LAST TOOK FROM IT {} MS AGO, ITS READER LAST ASKED {} MS AGO, {} OF {} BUFFERS KEPT",
+                           o.ring_ms, o.looked_ms, o.asked_ms, o.kept, o.room);
         }
     }
     fn play(&mut self, pcm: &[u8]) -> usize { match self { Device::Ac97(d) => d.play(pcm), Device::Hda(d) => d.play(pcm), Device::Usb(d) => d.play(pcm), Device::Sunxi(d) => d.play(pcm) } }
@@ -494,6 +486,7 @@ fn main(_info: &'static BootInfo) {
             release(&mut device, &sink, &mut waiters, true);
         } else if another {
             owner = None;
+            if let Some(d) = device.as_mut() { d.record_stop(); }
             set = device.as_ref().map(Device::levels);
             if let Some(l) = &set { l.say("USB DEVICE"); }
             release(&mut device, &sink, &mut waiters, true);
@@ -536,8 +529,8 @@ fn main(_info: &'static BootInfo) {
         }
         // idl/audio.wit. PCM and capture travel in the client's lent buffer, mapped only for the call.
         let (sender, badge) = (request.sender, request.badge);
-        // The capture has one owner (1.1); a task that ended owns nothing.
-        if owner.is_some_and(|pid| pid != sender && !mind::process::alive(pid)) { owner = None; }
+        // The capture has one owner (1.1); a task that ended owns nothing, and its capture ends with it.
+        if owner.is_some_and(|pid| pid != sender && !mind::process::alive(pid)) { owner = None; if let Some(d) = device.as_mut() { d.record_stop(); } }
         let foreign = owner.is_some_and(|pid| pid != sender);
         let (request, call) = match audio::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let lent = |slot: usize| Mapping::new(slot).map_err(|_| Error::Invalid);

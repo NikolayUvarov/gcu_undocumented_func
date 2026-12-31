@@ -4,12 +4,13 @@
 // and the play position is read from LPIB, by the interrupt or by the gateway's polling.
 use mind::dev::Mmio;
 use mind::mem::Mapping;
+use crate::kept::{Follower, Kept, BUFFER_BYTES};
 use crate::levels::{self, Amp};
 use crate::codec::{self, Widget, MIXER, PIN, VENDOR, HEADPHONE, MICROPHONE};
 
 pub const BUFFERS: usize = 32;
-pub const BUFFER_BYTES: usize = 4096;
 pub const CAPTURE_BUFFERS: usize = 16;
+const CAPTURE_MS: u64 = (CAPTURE_BUFFERS * BUFFER_BYTES * 1000 / (mind::abi::AUDIO_RATE * 4)) as u64;
 // DMA layout: playback ring, capture ring, then a page each for the two buffer lists and CORB with RIRB.
 const CAPTURE_AT: usize = BUFFERS * BUFFER_BYTES;
 const OUT_LIST: usize = CAPTURE_AT + CAPTURE_BUFFERS * BUFFER_BYTES;
@@ -40,8 +41,8 @@ pub struct Hda {
     out_sd: usize, in_sd: usize,
     // Playback: the next buffer to fill, the buffers queued and not yet played, the last position seen.
     head: usize, queued: usize, played: usize, started: bool,
-    // Capture: the next buffer to read, buffers ready, the last position seen; whether it overflowed.
-    capture: bool, tail: usize, ready: usize, captured: usize, lost: bool,
+    // Capture: the gateway's place in the ring, and what it keeps for its reader (kept.rs).
+    capture: bool, follower: Follower, pub kept: Kept,
     pub interrupts: usize, pub has_input: bool, pub summary: [u8; SUMMARY], pub summary_len: usize,
     // The levels (000-DRV-0057): the amplifier each side's level sets, if the paths have one, and the samples' factors
     // where they do not (Q15).
@@ -66,7 +67,7 @@ fn put(summary: &mut [u8; SUMMARY], len: &mut usize, args: core::fmt::Arguments)
 
 impl Hda {
     /// The controller in the MMIO capability `slot` with the DMA region `dma`; None if it does not answer.
-    pub fn init(slot: usize, dma: usize) -> Option<Self> {
+    pub fn init(slot: usize, dma: usize, kept: Kept) -> Option<Self> {
         let regs = Mmio::map(slot).ok()?;
         let ring = Mapping::new(dma).ok()?;
         let physical = mind::mem::dma_physical(dma).ok()? as u64;
@@ -85,7 +86,7 @@ impl Hda {
         mind::println!("[AUDIO] HDA: VERSION {}.{}, {} INPUT AND {} OUTPUT STREAMS, CODECS {:#06b}, 64-BIT {}", regs.read8(0x03), regs.read8(0x02), inputs, outputs, codecs, gcap & 1);
         let mut hda = Self { regs, ring, physical, codec: codecs.trailing_zeros(), afg: 1, rirb_read: 0, corb_entries: 256, rirb_entries: 256,
             out_sd: 0x80 + inputs * 0x20, in_sd: 0x80, head: 0, queued: 0, played: 0, started: false,
-            capture: false, tail: 0, ready: 0, captured: 0, lost: false, interrupts: 0, has_input: inputs > 0, summary: [0; SUMMARY], summary_len: 0,
+            capture: false, follower: Follower::default(), kept, interrupts: 0, has_input: inputs > 0, summary: [0; SUMMARY], summary_len: 0,
             out_amp: None, in_amp: None, boost_amp: None, out_factor: 1 << 15, in_factor: 1 << 15, jack: None, followers: [None; codec::SPEAKERS] };
         hda.ring.as_mut_slice()[CAPTURE_AT..DMA_BYTES].fill(0);
         hda.ring.as_mut_slice()[..CAPTURE_AT].fill(0);
@@ -458,7 +459,8 @@ impl Hda {
     fn run(&self, sd: usize, on: bool) { self.regs.write8(sd + SD_CTL, if on { 0x1E } else { 0 }); } // RUN with IOCE, FEIE, DEIE
 
     // Playback position: buffers played since the last look are cleared, so a ring the writer left plays silence.
-    fn update(&mut self) {
+    // Capture: the completed buffers are kept for the reader.
+    pub fn update(&mut self) {
         if self.started {
             let now = self.regs.read32(self.out_sd + SD_LPIB) as usize / BUFFER_BYTES % BUFFERS;
             while self.played != now {
@@ -471,10 +473,8 @@ impl Hda {
         }
         if self.capture {
             let now = self.regs.read32(self.in_sd + SD_LPIB) as usize / BUFFER_BYTES % CAPTURE_BUFFERS;
-            let advanced = (now + CAPTURE_BUFFERS - self.captured) % CAPTURE_BUFFERS;
-            self.captured = now;
-            self.ready += advanced;
-            if self.ready >= CAPTURE_BUFFERS - 1 { self.ready = CAPTURE_BUFFERS - 2; self.tail = (now + 2) % CAPTURE_BUFFERS; self.lost = true; }
+            let ring = &self.ring.as_slice()[CAPTURE_AT..CAPTURE_AT + CAPTURE_BUFFERS * BUFFER_BYTES];
+            self.follower.follow(ring, now, mind::time::uptime_ms() as u64, CAPTURE_MS, &mut self.kept);
         }
     }
 
@@ -525,23 +525,19 @@ impl Hda {
         if !self.has_input { return false; }
         if self.capture { return true; }
         self.program(self.in_sd, IN_LIST, CAPTURE_BUFFERS, IN_TAG, CAPTURE_AT);
-        self.tail = 0; self.ready = 0; self.captured = 0; self.lost = false;
+        let now = mind::time::uptime_ms() as u64;
+        self.kept.start(now);
+        self.follower.start(now);
         self.run(self.in_sd, true);
         self.capture = true;
         true
     }
-    pub fn record_stop(&mut self) { self.run(self.in_sd, false); self.capture = false; }
+    pub fn record_stop(&mut self) { self.run(self.in_sd, false); self.capture = false; self.kept.clear(); }
     pub fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) {
-        if !self.capture { return (0, false); }
         self.update();
-        let take = self.ready.min(out.len() / BUFFER_BYTES);
-        for i in 0..take {
-            let at = CAPTURE_AT + ((self.tail + i) % CAPTURE_BUFFERS) * BUFFER_BYTES;
-            out[i * BUFFER_BYTES..(i + 1) * BUFFER_BYTES].copy_from_slice(&self.ring.as_slice()[at..at + BUFFER_BYTES]);
-        }
-        self.tail = (self.tail + take) % CAPTURE_BUFFERS; self.ready -= take;
-        levels::scale_bytes(&mut out[..take * BUFFER_BYTES], self.in_factor);
-        (take * BUFFER_BYTES, core::mem::take(&mut self.lost))
+        let (bytes, lost) = self.kept.read(out, mind::time::uptime_ms() as u64);
+        levels::scale_bytes(&mut out[..bytes], self.in_factor);
+        (bytes, lost)
     }
 
     /// Sets an amplifier a level controls.
