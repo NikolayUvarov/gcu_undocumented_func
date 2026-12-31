@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** CMD25 timeout isolated, physical cause open (2026-12-30) · **Blocked by:** second-card comparison and [DRV](100005-DRV-0176-a-card-that-holds-a-write-for-seconds.md) and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A155 wrote B156 over USB, trial confirmed and fallback read back (2026-12-30 UTC) · **Blocked by:** second-card comparison, cold start, [100005-DRV-0176](100005-DRV-0176-a-card-that-holds-a-write-for-seconds.md) and [100005-UPD-0070](100005-UPD-0070-a-store-that-went-silent-is-waited-for.md) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -98,6 +98,31 @@ file installation. Both FATs remained valid. The reader completed
 the inactive slot with the confirmed fallback intact. Check the
 cold start and the next native update separately. This result does
 not explain the earlier unequal FATs.
+
+[DRV-0176 on the SD56 branch](../docs/boards/poco-c40-cmd25.md#slow-write-model-2026-12-30-utc)
+waits longer and asks how many sectors the card reports. Keep this
+issue open until the native run and a check after the next cold boot.
+Distinguish the driver installing the next slot from the one in that
+slot. B154 uses the shorter deadline.
+
+## Boots 207 to 210, 2026-12-30 UTC
+
+[Handset results](../docs/boards/poco-c40-cmd25.md#a155-on-the-poco-2026-12-30-utc).
+B154 confirmed and subsequently installed A155 through Effector over
+USB. A155 verified B154, retained the two latest releases and booted
+again on a separate Effector reboot. Both health checks passed. The
+old block store damage counts persist. No long write or journal failure
+was observed with the new driver during these checks. A155 subsequently wrote a full slot under DRV-0176.
+A cold power cycle remains to be checked. Keep recovery
+after a real storage fault separate from a successful normal boot.
+
+## Boots 211 and 212, 2026-12-30 UTC
+
+[Handset result](../docs/boards/poco-c40-b156.md). A155 accepted B156
+with stable counter 149 after refusing counter 1 before staging. Effector
+confirmed B156. The device verified the two retained pins and the separate
+A155 fallback. FAT copies agreed, the prior block store counts persisted.
+This run did not induce a card timeout, force fallback or cut power.
 
 ## Related
 

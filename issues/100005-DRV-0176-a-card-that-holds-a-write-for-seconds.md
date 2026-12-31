@@ -1,6 +1,6 @@
 # 100005-DRV-0176 — An SD card that stays busy for seconds inside a write is waited for
 
-**Type:** driver (`sunxi_mmc`), a fault · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-30: the driver and its host tests; the POCO left) · **Blocked by:** [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md) and [100005-MOB-0093](100005-MOB-0093-poco-sdhci-stop.md), which this branch holds; for the run on the POCO, its owner (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.8, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_mmc`), a fault · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-31: tested, landing asked; the POCO left) · **Blocked by:** [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md) and [100005-MOB-0093](100005-MOB-0093-poco-sdhci-stop.md), which this branch holds; for the run on the POCO, its owner (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.8, MC-12.1, MC-12.3
 
 **Asked by:** MOB, 2026-12-30, for [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md): "JR510 completion timeout after a multiblock write".
 
@@ -43,7 +43,7 @@ Both hosts change, the SDHCI (`sdhci.rs`) and the Allwinner one (`host.rs`).
 - [x] Past the limit the failure names the blocks handed over, the controller's count and CMD12's answer, and the next request succeeds once the card is ready. A card that stays busy costs a write of 32 sectors less than 15 s.
 - [x] The tests fail with the old limit of 2 s, with the phone's own failure: the transfer's end, INT_STATUS 0, RESPONSE 0x900.
 - [x] The driver writes and reads a card in QEMU (`sdhci-pci`), and ACMD22 counts the sectors written (Evidence, 2026-12-31).
-- [ ] All host tests, and the images of both architectures.
+- [x] All host tests, and the images of both architectures (LEG9, 2026-12-31, at a3df9d50a4: every host test file and every driver crate, none skipped).
 - [ ] On the POCO: an update onto its card, and what the log says of slow writes (MOB).
 
 ## Evidence (2026-12-30, LEG9)
