@@ -1249,6 +1249,11 @@ fn a_scopes_root_is_its_directory_on_its_volume_alone_and_no_path_leaves_it() {
         assert_eq!(listed(&mut fs, s, p, root), [entry("a.txt", File, 5), entry("sub", Directory, 1)]);
         let v = fs.volume(s, p, root).unwrap();
         assert_eq!((v.name(), v.writable, v.version), ("home", false, version(s, "fs/home")));
+        // No name is its volume too, as a program opens its own directory (311-KRN-0237); another client's is no volume.
+        let unnamed = fs.root(s, p, "", every).unwrap();
+        assert_eq!(listed(&mut fs, s, p, unnamed), listed(&mut fs, s, p, root));
+        fs.close(s, p, unnamed).unwrap();
+        assert_eq!(fs.root(s, USER, "", every), Err(Error::NotFound));
         let a = fs.open(s, p, root, "a.txt", 0).unwrap();
         assert_eq!(read_all(&mut fs, s, p, a), b"alpha");
         let sub = fs.open_dir(s, p, root, "/sub/", false).unwrap();
@@ -1261,8 +1266,8 @@ fn a_scopes_root_is_its_directory_on_its_volume_alone_and_no_path_leaves_it() {
         assert_eq!(fs.open(s, p, sub, "../a.txt", 0), Err(Error::Invalid));
         assert_eq!((fs.open(s, p, root, "/top.txt", 0), fs.open(s, p, root, "top.txt", 0)), (Err(Error::NotFound), Err(Error::NotFound)));
         assert_eq!((fs.remove(s, p, root, ""), fs.rename(s, p, root, "", sub, "x")), (Err(Error::Invalid), Err(Error::Invalid)));
-        // Every other volume is refused, a store volume, vfs_server's, the boot disk's or no volume.
-        for other in ["work", "homes", "ram", "models", "", "a/b"] { assert_eq!(fs.root(s, p, other, every), Err(Error::Denied), "{other:?}"); }
+        // Every other volume is refused, a store volume, vfs_server's or no volume.
+        for other in ["work", "homes", "ram", "models", "a/b"] { assert_eq!(fs.root(s, p, other, every), Err(Error::Denied), "{other:?}"); }
         assert_eq!(fs.held_by(p), (3, 1, 1, 0));
         // A scope of a volume's root reads all of it, and does not write.
         let (whole, _) = fs.scope(s, USER, r, false, 0, mint).unwrap();

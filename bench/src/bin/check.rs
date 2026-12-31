@@ -456,6 +456,20 @@ fn own(run: &mut Run) {
         Ok(detail) => fail(detail),
         Err(e) => fail(format!("{:?}", e)),
     });
+    // Longer than a store volume holds back before a flush (128 KiB until 311-STO-0069): written whole all the same (311-KRN-0237).
+    const LONG: usize = 300 << 10;
+    run.report("a long file of its own", match (|| -> Result<bool, mind::fs::Error> {
+        let wrote: Vec<u8> = (0..LONG).map(|n| (n ^ n >> 8 ^ n >> 16) as u8).collect();
+        own::write("long.bin", &wrote)?;
+        let mut read = alloc::vec![0u8; LONG];
+        let same = own::read("long.bin", &mut read)? == LONG && read == wrote;
+        own::remove("long.bin")?;
+        Ok(same)
+    })() {
+        Ok(true) => pass(format!("{} KiB written, read back, removed", LONG >> 10)),
+        Ok(false) => fail(String::from("what is read is not what was written")),
+        Err(e) => fail(format!("{:?}", e)),
+    });
     run.report("system/own/ hidden", match mind::fs::list("system/own", |_| ()) {
         Err(e) => pass(format!("system/own/ refused to its files client ({:?})", e)),
         Ok(n) => fail(format!("system/own/ listed: {} entries", n)),
