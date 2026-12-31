@@ -308,7 +308,7 @@ SECONDS = {
     "x86: power lost during an update": 278, "x86: protection probes": 54, "x86: reproducible build": 1200,
     "x86: scheduling, isolation, heap": 268, "x86: services, storage, audio": 2094,
     "x86: the cable with no words": 1169, "x86: the communication clients and the agents": 463,
-    "x86: the documents of write": 1300, "x86: the editor, tables and readers": 1200,
+    "x86: the documents of write": 1387, "x86: the editor, tables and readers": 1134,
     "x86: the updater and an update through the link": 2032, "x86: the watchdog": 517,
     "x86: the window manager": 1386, "x86: x2APIC": 308, "aarch64: 16 CPUs": 178, "aarch64: GICv2 with GICv2m": 1231,
     "aarch64: NVMe boot disk": 205, "aarch64: RAM, ACPI and PCI above 4 GiB": 239, "aarch64: TLS and Effector": 1370,
