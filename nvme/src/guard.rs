@@ -109,6 +109,9 @@ impl Refusals {
 // What the log adds to refusal `n`: at SAID, that the later ones are counted.
 pub fn after(n: u64) -> &'static str { if n == SAID { "; LATER REFUSALS ARE COUNTED, EVERY 1024TH SAID" } else { "" } }
 
+// The model (MN) from Identify Controller's bytes 24 to 63, as the drive gives it (352-DRV-0118).
+pub fn model(controller: &[u8]) -> [u8; 40] { core::array::from_fn(|i| controller[24 + i]) }
+
 // An Identify string (space-padded ASCII) as text: printable bytes only, trailing spaces and NULs cut.
 pub fn ascii<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a str {
     let mut n = 0;
