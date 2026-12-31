@@ -84,6 +84,11 @@ mod series;
 mod ends;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[allow(dead_code)]
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/editing.rs"]

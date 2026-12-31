@@ -1,9 +1,9 @@
 //! The objects of a PDF file (ISO 32000-1, PDF 1.7) written one after another as they are made: small ones together in packed
 //! streams, and at the end the list of where each is. No system calls: tested on the host by tests/write_pdf_host.rs.
+use crate::dots::Packer;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::deflate::Deflate;
 use mind::md5::Md5;
 
 /// Where the file goes, a part at a time.
@@ -17,26 +17,6 @@ const TOGETHER: usize = 200;
 enum Place { /** Nothing was written under this number. */ None, At(u32), In(u32, u16) }
 
 pub struct File<'a> { sink: &'a mut Sink<'a>, out: Vec<u8>, at: u64, places: Vec<Place>, /** The small objects that wait: their numbers and where each begins. */ small: Vec<(u32, usize)>, text: String, sum: Md5 }
-
-/// A stream of zlib (RFC 1950), as PDF files have them.
-pub struct Packer { deflate: Deflate, out: Vec<u8>, sum: (u32, u32) }
-impl Packer {
-    pub fn new() -> Self { Self { deflate: Deflate::new(), out: alloc::vec![0x78, 0x9C], sum: (1, 0) } }
-    pub fn write(&mut self, data: &[u8]) {
-        // The sums stay below 2^32 for so many bytes.
-        for part in data.chunks(5552) {
-            for &byte in part { self.sum.0 += byte as u32; self.sum.1 += self.sum.0; }
-            self.sum = (self.sum.0 % 65_521, self.sum.1 % 65_521);
-        }
-        self.deflate.write(data, &mut self.out);
-    }
-    pub fn finish(self) -> Vec<u8> {
-        let Self { deflate, mut out, sum } = self;
-        deflate.finish(&mut out);
-        out.extend_from_slice(&(sum.1 << 16 | sum.0).to_be_bytes());
-        out
-    }
-}
 
 /// A text of the file: as it is if it is of plain letters, else in UTF-16.
 pub fn words(text: &str) -> String {

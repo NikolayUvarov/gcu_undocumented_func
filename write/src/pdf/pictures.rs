@@ -1,6 +1,7 @@
 //! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, a WebP
 //! that is no exact one as a JPEG, and all others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
-use super::file::{File, Packer};
+use super::file::File;
+use crate::dots::{laid, Rows, LIMIT, QUALITY};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -9,11 +10,6 @@ use mind::gif::{Gif, CLEAR};
 use mind::jpeg::Encoder;
 use mind::png::Png;
 use mind::{bmp, gif, jpegdec, png, webp};
-
-/// The widest and the highest one, in dots.
-const LIMIT: usize = 16_384;
-/// How well a picture is written as a JPEG, of 100.
-const QUALITY: u8 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind { Jpeg(Jpeg), Png, Gif, Webp, Bmp }
@@ -134,11 +130,7 @@ fn as_webp(one: &webp::Frame, (w, h): (usize, usize), about: &dyn Fn(String) -> 
         shown.extend(line.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]));
         rows.push(&shown);
     };
-    for _ in 0..one.top { push(&line); }
-    let mut count = one.top;
-    let _ = one.rows(&mut |_, dots| { line[one.left..][..one.wide].copy_from_slice(dots); push(&line); count += 1; });
-    line.fill(0);
-    while count < h { push(&line); count += 1; }
+    laid(one, h, &mut line, &mut push);
     let mut more = String::new();
     if clear {
         let mask_number = file.number();
@@ -187,39 +179,10 @@ fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut F
     file.packed(number, &about, &[&rows.packed(h)])
 }
 
-/// Rows of a picture packed, each less what is beside it or above it, whichever leaves the least; `step` bytes are a dot. Those of
-/// `numbers`, of a palette or several dots a byte, are packed as they are, which is less.
-struct Rows { step: usize, numbers: bool, before: Vec<u8>, made: Vec<u8>, best: Vec<u8>, count: usize, packer: Packer }
-
 impl Rows {
-    fn new(stride: usize, step: usize, numbers: bool) -> Self { Self { step, numbers, before: alloc::vec![0; stride], made: Vec::new(), best: Vec::new(), count: 0, packer: Packer::new() } }
-    fn push(&mut self, row: &[u8]) {
-        let mut least = u64::MAX;
-        for kind in if self.numbers { &[0u8][..] } else { &[0, 1, 2, 4] }.iter().copied() {
-            self.made.clear();
-            self.made.push(kind);
-            let mut sum = 0;
-            for (i, &byte) in row.iter().enumerate() {
-                let (left, up, corner) = if i >= self.step { (row[i - self.step], self.before[i], self.before[i - self.step]) } else { (0, self.before[i], 0) };
-                let less = byte.wrapping_sub(match kind { 0 => 0, 1 => left, 2 => up, _ => png::paeth(left, up, corner) });
-                sum += (less as i8).unsigned_abs() as u64;
-                self.made.push(less);
-            }
-            if sum < least { least = sum; core::mem::swap(&mut self.made, &mut self.best); }
-        }
-        self.packer.write(&self.best);
-        self.before.copy_from_slice(row);
-        self.count += 1;
-    }
-    /// All of them; those that are missing are white.
-    fn packed(mut self, h: usize) -> Vec<u8> {
-        let white = alloc::vec![0xFF; self.before.len()];
-        while self.count < h { self.push(&white); }
-        self.packer.finish()
-    }
     /// Writes them as a picture of 8 bits a colour.
     fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
-        let (step, wide) = (self.step, self.before.len() / self.step);
+        let (step, wide) = (self.step, self.wide());
         file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {step}/Columns {wide}>>"), &[&self.packed(h)])
     }
 }
