@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod buttons;
+mod keep;
 mod layout;
 mod level;
 mod output;
@@ -22,6 +23,7 @@ mod view;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use keep::Call;
 use layout::{Act, Buttons, CLOSE, NOTHING};
 use mind::abi::BootInfo;
 use mind::input::Input;
@@ -29,6 +31,7 @@ use mind::fs::own;
 use mind::keys::Key;
 use mind::mem::Pages;
 use mind::picture::Picture;
+use mind::unsaved::Own;
 use queue::{Kept, Repeat, LAST};
 use level::{Level, Levels};
 use output::{Output, BUFFER, FRAMES_PER_BUFFER, PRIME};
@@ -49,11 +52,11 @@ const LEVELS: &str = "levels.txt";
 const MAX_PLAYLIST: usize = 1 << 20;
 /// Memory for a decoder's blocks and a resampler's table.
 const QUOTA: usize = 8 << 20;
-/// The next file is read in the last seconds of the one playing, a slice at a time between the writes.
+/// The next file is read in the last seconds of the one playing, as much between two writes as comes in SLICE_MS.
 const NEXT_S: u64 = 30;
-const SLICE: usize = 128 << 10;
+const SLICE_MS: u64 = 40;
 /// How far ahead of what has played the output is written.
-const AHEAD_MS: u64 = 400;
+const AHEAD_MS: u64 = 600;
 /// What a step of ← or → moves, in seconds.
 const STEP_S: u64 = 10;
 /// The place is kept this often while a file plays.
@@ -88,7 +91,7 @@ fn main(boot: &'static BootInfo) {
         view.now = Now::default();
         view.take(kept, 0);
     }
-    keep_last(&view);
+    keep_last(&mut view);
     let (mut next, mut from) = (view.queue.current(), second);
     while let Some(index) = next {
         let second = core::mem::take(&mut from);
@@ -106,14 +109,15 @@ fn main(boot: &'static BootInfo) {
             After::List(kept) => {
                 view.take(kept, 0);
                 ahead = Ahead::Nothing; // its number means a file of the list before
-                keep_last(&view);
+                keep_last(&mut view);
                 view.queue.first()
             }
             After::Quit => break,
         };
         // The list has ended: `play` alone begins it again.
-        if next.is_none() { keep_place(view.queue.first().unwrap_or(0), 0); }
+        if next.is_none() { let first = view.queue.first().unwrap_or(0); keep_place(&mut view, first, 0); }
     }
+    while keep_on(&mut view) {}
     mind::input::pointer(false);
     mind::println!("[PLAY] DONE");
 }
@@ -155,16 +159,26 @@ fn last() -> Option<(Kept, usize, u64)> {
     Some((kept, index, second))
 }
 
-// The list as the last one, to go on with; a program run by its path has no directory for it, which is no fault.
-fn keep_last(view: &View) {
-    if !own::given() { return; }
-    if let Err(error) = own::write(&alloc::format!("{}.m3u8", LAST), Kept::new(&view.files, &view.queue).text().as_bytes()) { mind::println!("[PLAY] THE LIST IS NOT KEPT: {:?}", error); }
+// The list as the last one, to go on with.
+fn keep_last(view: &mut View) { view.keep.ask(&alloc::format!("{}.m3u8", LAST), Kept::new(&view.files, &view.queue).text()); }
+
+// One of the calls that write what is to be kept; false: there is none, or no directory for it, which is no fault.
+fn keep_on(view: &mut View) -> bool {
+    let View { keep, own: Some(own), .. } = view else { return false };
+    let made = keep.step(|name, call| match call {
+        Call::Remove => { own.remove(name); Ok(()) }
+        Call::Create => own.create(name),
+        Call::Write(at, part) => own.write(at, part),
+        Call::Finish => own.finish(),
+    });
+    if let Some(Err((name, why))) = &made {
+        let _ = own.finish(); // its file is closed
+        mind::println!("[PLAY] {} IS NOT KEPT: {}", name, why);
+    }
+    made.is_some()
 }
 
-fn keep_place(index: usize, second: u64) {
-    if !own::given() { return; }
-    if let Err(error) = own::write(PLACE, queue::place_text(index, second).as_bytes()) { mind::println!("[PLAY] THE PLACE IS NOT KEPT: {:?}", error); }
-}
+fn keep_place(view: &mut View, index: usize, second: u64) { view.keep.ask(PLACE, queue::place_text(index, second)); }
 
 // The names of the kept lists, in order.
 fn names() -> Vec<String> {
@@ -314,7 +328,7 @@ impl Ahead {
         match self { Ahead::Nothing => None, Ahead::Loading { index, .. } | Ahead::Refused(index, _) | Ahead::Later(index) => Some(*index), Ahead::Ready(track) => Some(track.index) }
     }
 
-    /// One slice of file `index`, which may take `room` bytes; false when there is nothing more to do for it.
+    /// What SLICE_MS bring of file `index`, which may take `room` bytes; false when there is nothing more to do for it.
     fn step(&mut self, index: usize, path: &str, room: usize) -> bool {
         if self.index() != Some(index) {
             *self = Ahead::Nothing; // its memory first
@@ -326,11 +340,14 @@ impl Ahead {
             return true;
         }
         let Ahead::Loading { file, pages, size, at, .. } = self else { return false };
-        let end = (*at + SLICE).min(*size);
-        match file.read_at(*at, &mut pages.as_mut_slice()[*at..end]) {
-            Ok(n) if *at + n < end => *size = *at + n, // it became shorter
-            Ok(n) => *at += n,
-            Err(error) => { *self = Ahead::Refused(index, alloc::format!("CANNOT READ IT: {:?}", error)); return true; }
+        let until = mind::time::monotonic_ns() + SLICE_MS * 1_000_000;
+        while *at < *size && mind::time::monotonic_ns() < until {
+            let end = (*at + mind::fs::CHUNK).min(*size);
+            match file.read_at(*at, &mut pages.as_mut_slice()[*at..end]) {
+                Ok(n) if *at + n < end => *size = *at + n, // it became shorter
+                Ok(n) => *at += n,
+                Err(error) => { *self = Ahead::Refused(index, alloc::format!("CANNOT READ IT: {:?}", error)); return true; }
+            }
         }
         if *at >= *size {
             let Ahead::Loading { index, path, pages, size, .. } = core::mem::replace(self, Ahead::Nothing) else { return false };
@@ -338,6 +355,9 @@ impl Ahead {
         }
         true
     }
+
+    /// The rate of file `index` once it is ready.
+    fn rate(&self, index: usize) -> Option<u32> { match self { Ahead::Ready(track) if track.index == index => Some(track.rate), _ => None } }
 
     /// The track when it is ready.
     fn ready(&mut self, index: usize) -> Option<Track> {
@@ -377,7 +397,7 @@ fn asked(view: &mut View) -> Option<Act> {
 fn begin(view: &mut View, index: usize, second: u64) {
     view.begin(index);
     mind::println!("[PLAY] {}/{} {}", index + 1, view.files.len(), view.files[index]);
-    keep_place(index, second);
+    keep_place(view, index, second);
 }
 
 // What the file is, in the log and on the screen, from `origin` on; `filter`: the milliseconds a filter for its rate took.
@@ -428,17 +448,26 @@ fn ended(track: &Track, position: u64, underruns: u32) {
     mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", track.path, m, s, underruns, skipped);
 }
 
-// A file of `rate` joined to the stream: where it begins, and how long a new filter took.
+// The filter of `rate` made, if there is none: how long it took is kept for the log. False: there is one, or it cannot be made.
+fn filter(stream: &mut Stream, rate: u32) -> bool {
+    if !stream.needs_filter(rate) { return false; }
+    let started = mind::time::monotonic_ns();
+    let made = stream.prepare(rate).is_ok();
+    if made { stream.took = Some((rate, ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)); }
+    made
+}
+
+// A file of `rate` joined to the stream: where it begins, and how long its filter took, if it is a new one.
 fn join(stream: &mut Stream, rate: u32) -> Result<(u64, Option<u64>), String> {
-    let (new, started) = (stream.needs_filter(rate), mind::time::monotonic_ns());
+    filter(stream, rate);
     let at = stream.begin(rate).map_err(|error| alloc::format!("{} HZ CANNOT BE PLAYED ({:?})", rate, error))?;
-    Ok((at, new.then(|| ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)))
+    Ok((at, stream.took.take_if(|(made, _)| *made == rate).map(|(_, ms)| ms)))
 }
 
 // Turned, kept, and applied to what is made from now on: what is queued, at most AHEAD_MS, plays as it is.
 fn turn_levels(view: &mut View, now: &mut Track, link: usize, joined: Option<&mut Track>) {
     view.levels = view.levels.turn();
-    if own::given() { if let Err(error) = own::write(LEVELS, view.levels.word().as_bytes()) { mind::println!("[PLAY] THE LEVELS ARE NOT KEPT: {:?}", error); } }
+    view.keep.ask(LEVELS, String::from(view.levels.word()));
     now.set_level(view.levels);
     if let Some(track) = joined { track.set_level(view.levels); }
     if view.levels == Levels::Off { mind::println!("[PLAY] LEVELS OFF"); }
@@ -457,7 +486,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     now.set_level(view.levels);
     announce(view, &now, device, origin, filter);
     let mut joined: Option<Joined> = None;
-    let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) * FRAMES_PER_BUFFER;
+    let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER * FRAMES_PER_BUFFER).min(output.room().saturating_sub(2 * FRAMES_PER_BUFFER));
     // `kept`: the minute of the place last kept; `before`: the underruns of the files before.
     let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
     // The cover is still to be shown: once enough sound is queued; the one of the file before stays until then.
@@ -493,7 +522,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
                     mind::println!("[PLAY] {}", if paused { "PAUSED" } else { "GOES ON" });
                     view.now.paused = paused;
                     view.draw();
-                    if paused { keep_place(view.now.index, position / rate); }
+                    if paused { keep_place(view, view.now.index, position / rate); }
                     paused.then_some(position)
                 }
                 Act::Repeat => {
@@ -536,7 +565,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             shown = position / rate;
             view.now.position = position;
             view.draw();
-            if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view.now.index, shown); }
+            if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view, view.now.index, shown); }
         }
         let near = total.saturating_sub(position) <= NEXT_S * rate;
         if uncovered && (paused || output.queued() > most || stream.ended()) {
@@ -551,11 +580,12 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             show_cover(view, &path, cover, started);
             continue;
         }
-        if paused { mind::time::sleep(50); continue; }
+        if paused { if !keep_on(view) { mind::time::sleep(50); } continue; }
         if stream.ended() && stream.pcm.is_empty() && output.queued() == 0 && joined.is_none() { break (After::Ended, false); }
         match make(view, stream, output, &mut now, &mut joined, ahead, most, near) {
             Ok(true) => {}
-            Ok(false) => { mind::time::sleep(10); }
+            // Enough is queued and the next file is ready: time for the disk.
+            Ok(false) => if !keep_on(view) { mind::time::sleep(10); }
             Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
         }
     };
@@ -563,7 +593,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     if by_key { let _ = mind::audio::stop(); }
     ended(&now, played, output.underruns - before);
     if let Some((track, ..)) = joined { put_back(ahead, track); }
-    if matches!(after, After::Quit) { keep_place(view.now.index, played / now.rate as u64); }
+    if matches!(after, After::Quit) { keep_place(view, view.now.index, played / now.rate as u64); }
     // A file that reads and holds no sound would repeat without end.
     if matches!(after, After::Ended) && origin == 0 && stream.made() == start { return refuse(view, String::from("NO SOUND IN IT")); }
     after
@@ -607,5 +637,7 @@ fn make(view: &View, stream: &mut Stream, output: &mut Output, now: &mut Track, 
         stream.finish();
         if !stream.pcm.is_empty() { return Ok(true); }
     }
-    Ok(next.filter(|_| near || stream.ended()).is_some_and(|index| ahead.step(index, &view.files[index], room)))
+    let Some(index) = next.filter(|_| near || stream.ended()) else { return Ok(false) };
+    // Then the filter of its rate: made at the join, it would take a large part of what is queued.
+    Ok(ahead.step(index, &view.files[index], room) || ahead.rate(index).is_some_and(|rate| filter(stream, rate)))
 }
