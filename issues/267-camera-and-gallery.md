@@ -67,7 +67,7 @@
 - **WebP pictures**, those that move too, came with [000-APP-0391](../issues-done/000-APP-0391-webp-pictures.done) (2026-12-31).
 - **Left of the gallery:**
   - a turn given by hand kept for the next time;
-  - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
+  - copying to another disk (the program has only the directory of the pictures), opening with another program;
   - a trackpad's pinch;
   - the next picture decoded ahead;
   - tiles and buttons of a size for a finger on a phone's screen.
@@ -76,6 +76,7 @@
 - **JPEGs are decoded twice as fast or more** ([267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done), 2026-12-24), pixel for pixel as before: a video of 1920 × 1080 at 30 frames a second is now within reach of one core of a 2.1 GHz Xeon.
 - **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass.
 - **Files are read in a worker** ([267-APP-0336](../issues-done/267-APP-0336-gallery-reads-files-in-a-worker.done), 2026-12-25): pictures and videos are decoded by a copy of `gallery` that has the bytes of one file and nothing else, and the next picture is shown while one is read.
+- **Several pictures at once, and folders** ([267-APP-0395](../issues-done/267-APP-0395-several-pictures-at-once-in-gallery.done), 2026-12-31): marked by a key, the right button or a press, they go into the trash, back, away for good or into a folder together.
 - **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 

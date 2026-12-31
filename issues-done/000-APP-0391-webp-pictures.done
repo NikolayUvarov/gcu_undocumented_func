@@ -42,7 +42,7 @@ What was left out of [000-APP-0387](000-APP-0387-gif-and-interlaced-png-pictures
 
 **Known limits:**
 - `write` shows a picture as it lies in its file, not turned by its EXIF: it reads the head of a picture alone, and a WebP has its EXIF behind the picture.
-- A `.docx` file has no place for WebP: such a picture stays beside it, as before.
+- A `.docx` file has no place for WebP: such a picture stays beside it, as before. Since [000-APP-0394](000-APP-0394-webp-pictures-in-word-files.done) it goes there as a JPEG or a PNG.
 - Of a moving one of more than 8.4 megapixels only the first picture is shown.
 - Colour profiles are passed over, as in the other kinds.
 

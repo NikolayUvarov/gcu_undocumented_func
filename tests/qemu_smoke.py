@@ -14036,7 +14036,7 @@ def write_styles_check(args):
 def write_letters_check(args):
     """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
     pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
-    changed again, in a web page and in a PDF file."""
+    changed again, in a web page and in a PDF file. 000-APP-0392: 60 letters that come together take fewer than 30 pictures."""
     if not raw_tools():
         print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
         return
@@ -14062,6 +14062,13 @@ def write_letters_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             before = lines()
+            # Letters that come together are taken before the next picture, not each with one of its own (000-APP-0392).
+            since = len(vm.log)
+            keys(b"x" * 60, "PARAGRAPH=1/2 AT=60/74 ")
+            pictures = vm.log[since:].count("[WRITE] PARAGRAPH=")
+            assert pictures < 30, f"60 letters at once took {pictures} pictures"
+            keys(b"\x15", "UNDO=0/1")
+            keys(b"\x1b[1;5H", "PARAGRAPH=1/2 AT=0/14 ")
             keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
             keys(b"\x1bOQ", "DIALOG=FORM")
             keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
@@ -14112,7 +14119,7 @@ def write_letters_check(args):
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
         assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
-    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+    print(f"PASS: 60 letters sent to write at once taken with {pictures} pictures; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
 def write_room_check(args):
@@ -14897,15 +14904,18 @@ def write_pose_check(args):
 
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
-    saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant."""
+    saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
+    000-APP-0394: a WebP picture goes into the `.docx` file as a PNG of the same dots."""
     if not raw_tools():
         print("SKIP: write's check of documents saved elsewhere needs mkfs.fat and mtools", flush=True)
         return
     images = ROOT / "tests/data/images"
     pictures = {name: (size, (images / f"{name}.rgb").read_bytes()) for name, size in (("noise.gif", (160, 96)), ("woven8.png", (40, 24)))}
+    argb = (images / "smooth.webp.argb").read_bytes()
+    pictures["smooth.webp"] = ((203, 90), bytes(argb[at + n] for at in range(0, len(argb), 4) for n in (1, 2, 3)))
     with tempfile.TemporaryDirectory(prefix="smoke-write-elsewhere-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={
-            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
+            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n\n![smooth](pics/smooth.webp)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
             **{f"data/docs/pics/{name}": (images / name).read_bytes() for name in pictures}})
         right, copy, over, follow = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40, b"\x1b[23~"
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -14925,7 +14935,7 @@ def write_elsewhere_check(args):
                 places = [(y, at) for y, row in enumerate(rows[:-high]) for at in [row.find(line(0))] if at >= 0 and at % 3 == 0]
                 assert any(all(rows[y + n][at:at + wide * 3] == line(n) for n in range(high)) for y, at in places), f"{when}: {name} is not on the page as its file has it"
         try:
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             shown("opened")
             vm.keep("write-elsewhere", vm.screenshot())
@@ -14937,13 +14947,13 @@ def write_elsewhere_check(args):
             keys(follow, "PARAGRAPH=1/1 ")
             require(keys(b"\x1b[F", "AT=9/9 "), "FILE=data/docs/b.md")
             keys(b"\x1bOR", "DIALOG=OPEN")
-            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/3 ")
+            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/4 ")
             shown("opened again")
             for name in ("c.odt", "out/deep.md"):
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + f"data/docs/{name}\r".encode(), f"FILE=data/docs/{name} SAID=Saved ")
             done()
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
             keys(copy, "DIALOG=SAVEAS")
             # The program shows pages as it did when it was left.
             keys(over + b"data/docs/out/a.md\r", "VIEW=PAGES ZOOM=100 PAGE=1/1 FILE=data/docs/out/a.md SAID=Saved ")
@@ -14952,7 +14962,7 @@ def write_elsewhere_check(args):
             # In gallery, not enlarged.
             for name, ((wide, high), dots) in pictures.items():
                 text = seen.asked(f"gallery data/docs/pics/{name}\n".encode(), f"[GALLERY] SHOWN data/docs/pics/{name}: ")
-                x, y = map(int, re.search(rf" OF 2, {wide}x{high} AT (\d+),(\d+)", text).groups())
+                x, y = map(int, re.search(rf" OF 3, {wide}x{high} AT (\d+),(\d+)", text).groups())
                 assert b"".join(seen.rows(x, y, wide, high)) == dots, f"gallery: {name} is not as its file has it"
                 done(b"q", "GALLERY")
         finally:
@@ -14962,11 +14972,14 @@ def write_elsewhere_check(args):
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/docs/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert 'Target="../b.md"' in part("out/a.docx", "word/_rels/document.xml.rels"), part("out/a.docx", "word/_rels/document.xml.rels")
+        kinds = lambda name, inner: sorted(entry.rsplit(".")[-1] for entry in zipfile.ZipFile(io.BytesIO(raw(name))).namelist() if entry.startswith(inner) and not entry.endswith("/"))
+        # The .odt file is made from the .docx one.
+        assert (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/")) == (["gif", "png", "png"], ["gif", "png", "png"]), (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/"))
         # An address in an .odt file leads from within it.
         assert 'xlink:href="../b.md"' in part("c.odt", "content.xml"), part("c.odt", "content.xml")
         for name, wanted in (("a.md", b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)"), ("out/a.md", b"[The plan](../b.md) is beside it.\n\n![noise](../pics/noise.gif)"), ("out/deep.md", b"[The plan](../b.md) is beside it.\n\n![noise](deep-pictures/")):
             assert wanted in raw(name), (name, raw(name))
-    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant", flush=True)
+    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant; a WebP picture is a PNG of the same dots in the .docx file", flush=True)
 
 
 def write_box_check(args):
@@ -15967,7 +15980,8 @@ def write_contents_files_check(args):
                 seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
                 seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
                 assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
-                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                # "Three and more" and the place that the list leads to: two marks in a Word file, one in an OpenDocument text.
+                seen.asked(last + up + end + b" and more", f"AT={'16/16' if kind == 'docx' else '15/15'} KIND=Heading 1")
                 seen.asked(up + end, "PARAGRAPH=6/8 ")
                 seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
                 seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
@@ -18376,6 +18390,135 @@ def tones_avi(seconds, fps=10, rate=22050):
     head = b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + chunk(b"LIST", b"strl" + video) + chunk(b"LIST", b"strl" + sound)
     body = b"AVI " + chunk(b"LIST", head) + chunk(b"LIST", bytes(movi)) + chunk(b"idx1", bytes(index))
     return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def gallery_marks_check(args):
+    """267-APP-0395: several pictures marked in gallery by a key, the right button and a press go into a folder of their places,
+    what `camera` told of one with it, all into the trash and back, two for good after a second word, and out of the folder again. One
+    shown alone goes into a folder and is shown on; of many that go Esc leaves the rest where they are, marked."""
+    if not raw_tools():
+        print("SKIP: gallery's marks need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    told = b'{"photo":"phone.jpg"}'
+    files = {"photos/one.png": ((data / "rgb.png").read_bytes(), "2026-12-24 12:00"), "photos/two.bmp": ((data / "bmp565.bmp").read_bytes(), "2026-12-24 11:00"),
+             "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-24 10:00"), "photos/phone.json": (told, "2026-12-24 10:00"),
+             "videos/clip.avi": (b"no video at all", "2026-12-23 12:00"), "photos/three.gif": ((data / "few.gif").read_bytes(), "2026-12-22 12:00")}
+    with tempfile.TemporaryDirectory(prefix="smoke-marks-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        many = Path(temp) / "data/many"
+        many.mkdir()
+        for n in range(400):
+            (many / f"{n:03}.bmp").write_bytes(files["photos/two.bmp"][0])
+            os.utime(many / f"{n:03}.bmp", (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(Path(temp) / "data" / name) for name in ("photos", "videos", "many")], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen = Painted(vm)
+            asked, words, title, foot = screen.asked, screen.words, 8, 800 - 32 - 20 + 2
+            kb = lambda *names: -(-sum(len(files[name][0]) for name in names) // 1024)
+            # The corner of a tile: the sign of a mark is there.
+            corner = lambda column, row: b"".join(screen.rows(28 + column * 176 + 4, 32 + row + 4, 2, 2))
+            sign = bytes.fromhex("80d0ff") * 4
+            def press(column, row, button):
+                since = len(vm.log)
+                vm.tablet_at(28 + column * 176 + 84, 32 + row + 64)
+                for down in (True, False):
+                    vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+                    time.sleep(.2)
+                return since
+            asked(b"gallery\n", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
+            assert words(title) == canon("4 pictures and 1 video, by date"), words(title)
+            # By a key, by the right button and, once one is marked, by a press.
+            asked(b" ", "[GALLERY] 1 OF 5 MARKED")
+            assert (corner(0, 32), corner(2, 32) == sign) == (sign, False), (corner(0, 32), corner(2, 32))
+            vm.logged("[GALLERY] 2 OF 5 MARKED", press(2, 32, "right"))
+            vm.logged("[GALLERY] 3 OF 5 MARKED", press(0, 200, "left"))
+            time.sleep(.3)
+            vm.keep("gallery-marks", vm.screenshot())
+            assert (corner(0, 32), corner(1, 32) == sign, corner(2, 32), corner(0, 200)) == (sign, False, sign, sign)
+            some = ("photos/one.png", "photos/phone.jpg", "videos/clip.avi")
+            assert words(title) == canon(f"4 pictures and 1 video, by date   3 marked, {kb(*some)} KB"), words(title)
+            # Each into a folder of its own place.
+            asked(b"m", "")
+            text = asked("Лето".encode() + b"\r", "[GALLERY] 3 OF 3 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Лето/one.png", "data/photos/Лето/phone.jpg", "data/videos/Лето/clip.avi"], text
+            assert (words(title), words(foot)) == (canon("4 pictures and 1 video, by date"), canon("in Лето: 3")), (words(title), words(foot))
+            asked(b"o", "")
+            # All into the trash, and back from it.
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"d", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("TO THE TRASH: ") == 5 and words(title) == canon("0 pictures, by folder"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"u", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("PUT BACK: ") == 5 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # The first two for good: asked for twice, and not while the marks are others.
+            text = asked(b"\x1b[H  d", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"TRASH: data/photos/trash/\S+ (\S+)", text) == ["two.bmp", "three.gif"], text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 2 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 2 for good"), words(foot)
+            asked(b" ", "[GALLERY] 1 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 1 for good"), words(foot)
+            asked(b"\x1b[H ", "[GALLERY] 2 OF 2 MARKED")
+            text = asked(b"dd", "[GALLERY] 2 OF 2 DONE")
+            assert text.count("REMOVED: ") == 2 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # Out of the folder again: the name is taken back from the last one.
+            asked(b"  ", "[GALLERY] 2 OF 3 MARKED")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + b"\r", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/one.png", "data/photos/phone.jpg"] and words(foot) == canon("out of its folder: 2"), text
+            # Esc takes the marks away, and the program only when there are none.
+            asked(b"a", "[GALLERY] 3 OF 3 MARKED")
+            asked(b"\x1b", "[GALLERY] 0 OF 3 MARKED")
+            # The one shown alone, and nothing else, though another is marked.
+            asked(b"\x1b[H\x1b[C ", "[GALLERY] 1 OF 3 MARKED")
+            asked(b"\x1b[H\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 3, ")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "Море".encode() + b"\r", "[GALLERY] SHOWN data/photos/Море/one.png: 2 OF 3, ")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/one.png"], text
+            asked(b"g", "")
+            assert "1 marked" in words(title), words(title)
+            # The marked one after it: a folder is the same in other letters, and keeps its name.
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "МОРЕ".encode() + b"\r", "[GALLERY] 1 OF 1 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/phone.jpg"], text
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Of many Esc leaves the rest, marked.
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            asked(b"a", "[GALLERY] 400 OF 400 MARKED")
+            since = len(vm.log)
+            vm.send_bytes(b"d")
+            vm.logged("[GALLERY] TO THE TRASH: ", since)
+            text = asked(b"\x1b", " OF 400 DONE", timeout=120)
+            gone = int(re.search(r"(\d+) OF 400 DONE", text)[1])
+            assert 0 < gone < 400 and f"{400 - gone} marked" in words(title) and words(foot) == canon(f"in the trash for 30 days: {gone} of 400; stopped"), (gone, words(title), words(foot))
+            asked(b"\x1b", "[GALLERY] 0 OF ")
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Another of the same name, thrown away the same day, has a name of its own in the trash.
+            assert "BYTES" in vm.command("screenshot data/many/000.bmp", timeout=60)
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            text = asked(b"\x1b[Hd", "[GALLERY] TO THE TRASH: ")
+            assert re.search(r"TO THE TRASH: data/many/trash/\d{4}-\d\d-\d\d 000 \(2\)\.bmp", text), text
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-marks.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        assert [read(name) for name in ("photos/Море/one.png", "photos/Море/phone.jpg", "photos/Море/phone.json", "videos/Лето/clip.avi", "photos/two.bmp")] == [files[name][0] for name in ("photos/one.png", "photos/phone.jpg", "photos/phone.json", "videos/clip.avi")] + [b""]
+    print("PASS: gallery's marks (267-APP-0395): three marked by a key, the right button and a press go into a folder of their places with what is told of them, five into the trash and back, two for good, and two out of the folder; one shown alone goes into a folder; Esc stops while many go", flush=True)
 
 
 def gallery_moving_check(args):
@@ -42666,6 +42809,7 @@ def main():
             gallery_film_check(args)
             gallery_moving_check(args)
             gallery_webp_check(args)
+            gallery_marks_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

@@ -21,6 +21,11 @@ Learned while `mind::webp`, `mind::vp8` and `mind::vp8l` were written ([000-APP-
 
 A PDF has no kind of picture for WebP. A lossy one packed as rows is large: `flower.webp` of Pillow's tests, 480 by 360 dots, has 29 556 bytes, 229 614 as a PNG and 54 127 as a JPEG of quality 95 (both written by Pillow). So `write` makes such a JPEG of it; what is clear goes into a mask. A lossless one is packed as rows, dot by dot.
 
+## In a Word file
+
+- **LibreOffice 24.2.7.2 puts no WebP into a `.docx`:** it wrote the lossy `usual.webp` (203 by 90 dots, 442 bytes) as a PNG of 18 295 bytes, and `exact.webp` as one of 103. It does read a WebP that is in a `.docx` (seen here on 2026-12-31 with two of `tests/data/images` put into such a file by hand). What Word does with one was not tried.
+- **`write` makes a JPEG of quality 95 of a photo, a PNG of the rest** (000-APP-0394): `usual.webp` becomes 4304 bytes, `exact.webp` 106. A photo of 4000 by 3000 dots grew from 1.5 to 4.3 MB.
+
 ## Time on the host
 
 One core of a 2.1 GHz Xeon, optimized, while other work ran:

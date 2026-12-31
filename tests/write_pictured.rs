@@ -26,6 +26,8 @@ fn beside(path: &str, most: usize) -> Option<Vec<u8>> {
         "ram:photo.jpeg" => photo(6),
         "ram:lines.svg" => LINES.into(),
         "ram:few.gif" => b"GIF89a\x40\0\x20\0rest".to_vec(),
+        "ram:notes.webp" => b"RIFF\x30\0\0\0WEBPVP8L\0\0\0\0\x2F\xC7\xC0\x18\0rest".to_vec(),
+        path if path.ends_with(".webp") => std::fs::read(format!("tests/data/images/{}", &path[4..])).ok()?,
         "ram:notes.png" => b"no picture at all".to_vec(),
         "ram:huge.png" => { let mut huge = CAT.to_vec(); huge.resize(most.min(pictures::LARGEST + 2), 0); huge }
         _ => return None,
@@ -143,6 +145,51 @@ fn pictures_go_from_one_kind_of_file_into_the_other() {
     // Once it is that file's, what was not saved finds them there.
     let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
     assert_eq!(shown(&kept)[..3], ["Pictures/p.png", "Pictures/p.png", "Pictures/photo.jpg"]);
+}
+
+/// 000-APP-0394: Word shows no WebP: a photo goes into its file as a JPEG, and what is exact or clear in places as a PNG.
+#[test]
+fn webp_pictures_go_into_a_word_file_as_kinds_it_shows() {
+    let all = [("usual", "jpg"), ("rough", "jpg"), ("sharp", "jpg"), ("veiled", "png"), ("thin", "png"), ("exact", "png"), ("smooth", "png"), ("few", "png"), ("two", "png"), ("clear", "png"), ("moves", "png")];
+    let text: String = all.iter().map(|(name, _)| format!("![{name}]({name}.webp)\n\n")).chain(["![none](notes.webp)\n".into()]).collect();
+    let mut s = begun(&text);
+    let docx = saved(&mut s, "a.docx");
+    assert!(s.status().contains(", 11 pictures put in it, 1 left beside it"), "{}", s.status());
+    assert_eq!(parts(&docx), all.map(|(name, end)| format!("word/media/{name}.{end}")));
+    let types = words(&docx, "[Content_Types].xml");
+    assert!(types.contains("ContentType=\"image/png\"") && types.contains("ContentType=\"image/jpeg\"") && !types.contains("webp"), "{types}");
+    if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/webp.docx"), &docx).unwrap(); }
+    // Saved again, the file has them as it had.
+    typed(&mut s, "x");
+    let more = again(&mut s);
+    assert_eq!(parts(&more), parts(&docx));
+    for name in parts(&docx) { assert!(part(&more, &name) == part(&docx, &name), "{name}"); }
+    // The same pictures as an OpenDocument text has, which keeps them as they are.
+    let odt = saved(&mut begun(&text), "a.odt");
+    assert_eq!(parts(&odt)[..11], all.map(|(name, _)| format!("Pictures/{name}.webp")));
+    for (name, end) in all {
+        let (was, now) = (part(&odt, &format!("Pictures/{name}.webp")), part(&docx, &format!("word/media/{name}.{end}")));
+        assert_eq!((was == std::fs::read(format!("tests/data/images/{name}.webp")).unwrap(), size(&now)), (true, size(&was)), "{name}");
+        let one = crate::webp::Pictures::open(&was, 4096).unwrap().next().unwrap().unwrap();
+        let (wide, high) = crate::webp::size(&was).unwrap();
+        let mut dots = vec![0u32; wide * high];
+        one.rows(&mut |y, row| dots[(one.top + y) * wide + one.left..][..one.wide].copy_from_slice(row)).unwrap();
+        if end == "png" {
+            let png = crate::png::Png::open(&now, 4096).unwrap();
+            let mut there = Vec::new();
+            png.rows(&mut |_, row| there.extend(png.pixels(row).map(|[r, g, b, a]| u32::from_be_bytes([a, r, g, b])))).unwrap();
+            assert_eq!((there == dots, png.colour), (true, if dots.iter().any(|dot| dot >> 24 < 255) { 6 } else { 2 }), "{name}");
+        } else {
+            let there = crate::picture::Picture::decode(&now, 0, (wide, high), &mut || {}).unwrap().dots;
+            let far: u64 = there.iter().zip(&dots).map(|(a, b)| [16, 8, 0].iter().map(|by| u64::from((a >> by & 255).abs_diff(b >> by & 255))).sum::<u64>()).sum();
+            assert!(there.len() == dots.len() && far < 12 * 3 * dots.len() as u64, "{name}: {far} of {}", dots.len());
+        }
+    }
+    // Out of the OpenDocument text they go into a Word file in the same way, with nothing beside; the damaged one cannot.
+    let mut s = opened(&odt, "ram:a.odt");
+    let other = saved(&mut s, "b.docx");
+    assert_eq!(parts(&other), parts(&docx));
+    for name in parts(&docx) { assert!(part(&other, &name) == part(&docx, &name), "{name}"); }
 }
 
 #[test]

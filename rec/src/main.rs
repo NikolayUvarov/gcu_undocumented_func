@@ -12,6 +12,7 @@ mod deck;
 mod level;
 mod names;
 mod notes;
+#[allow(dead_code)] // play asks what fits into the queue
 #[path = "../../play/src/output.rs"]
 mod output;
 mod shelf;

@@ -2,7 +2,7 @@
 #![no_main]
 // gallery: the user's pictures (267-APP-0281), JPEG, PNG, GIF, WebP and BMP, and videos (267-APP-0283), Motion JPEG in AVI: a grid of
 // thumbnails, the newest first under the day they were written on, and each one alone, fitted or at a size of its own,
-// turned, renamed, put into a trash; a video plays with its sound. It draws pixels, on a screen of its own or in a wm
+// turned, renamed, put into folders and a trash, several at once (267-APP-0395); a video plays with its sound. It draws pixels, on a screen of its own or in a wm
 // window.
 extern crate alloc;
 
@@ -16,8 +16,10 @@ mod clock;
 mod files;
 mod film;
 mod look;
+mod marks;
 mod moves;
 mod names;
+#[allow(dead_code)] // play asks what fits into the queue
 #[path = "../../play/src/output.rs"]
 mod output;
 mod reading;
@@ -42,6 +44,7 @@ use mind::{exif, movie, moving, picture};
 use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
+use marks::Marks;
 use thumbs::{Thumb, Thumbs};
 use view::View;
 
@@ -49,6 +52,8 @@ use view::View;
 // program's own directory for the thumbnails; one worker, which reads what is in the files.
 mind::request!(REQUEST_FILES | REQUEST_OWN, memory: 224, more: more::WORKER);
 
+/// What is said of one that was put into a folder.
+const MOVED: &str = "MOVED";
 /// A picture of the slide show stays so long.
 const SLIDE_MS: u64 = 5000;
 /// Pixels a finger may slip and still press, and the least a swipe goes.
@@ -66,15 +71,22 @@ const THUMBS: usize = 600;
 const TURN_MS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act { Open, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
+enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
 
-const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("S slide show", Act::Slides), ("O order", Act::Order), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
-const TRASH: Buttons<Act> = &[("Enter view", Act::Open), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("T pictures", Act::Trash), ("Q close", Act::Quit)];
+const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("M to a folder", Act::Shelve), ("S slide show", Act::Slides), ("O order", Act::Order), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
+/// While some are marked a press on a picture marks it too.
+const MARKED: Buttons<Act> = &[("Space mark", Act::Mark), ("A all", Act::Every), ("Esc none", Act::NoMarks), ("M to a folder", Act::Shelve), ("D to the trash", Act::Throw), ("Enter view", Act::Open), ("Q close", Act::Quit)];
+const MARKED_TRASH: Buttons<Act> = &[("Space mark", Act::Mark), ("A all", Act::Every), ("Esc none", Act::NoMarks), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("Enter view", Act::Open), ("Q close", Act::Quit)];
+const TRASH: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("T pictures", Act::Trash), ("Q close", Act::Quit)];
 const VIEW: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const MOVING: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("P stand or go", Act::Play), (", . by a picture", Act::FrameOn), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), (", . by a frame", Act::FrameOn), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("R turn", Act::Turn), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const THROWN_FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const THROWN: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
+
+/// What the line asked for is: a new name, or the folder for so many pictures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks { Name, Folder }
 
 /// The button of the pointer as it was pressed: where, where it was last, and whether it moved further than a finger slips.
 struct Held { from: (usize, usize), last: (usize, usize), moved: bool }
@@ -87,8 +99,10 @@ struct Gallery {
     /// What is shown of the list, in its order: a thumbnail for each file, how they lie, the one chosen, the first line.
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
-    asked: Option<InputLine>, /** The buttons under it. */ foot: Foot, /** The file that goes for good when it is asked for once more. */ sure: Option<String>,
-    said: String, held: Option<Held>, /** A video still being read is to play. */ plays: bool, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
+    /// Those marked in the list shown, and the folder that pictures were put into last.
+    marks: Marks, folder: String,
+    asked: Option<InputLine>, asks: Asks, /** The buttons under it. */ foot: Foot, /** The files that go for good when it is asked for once more. */ sure: Option<Vec<String>>,
+    said: String, held: Option<Held>, /** The right button is down. */ right: bool, /** A video still being read is to play. */ plays: bool, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
     /// What the line under a video showed last: whether it plays, the second, and the pixel its place is at.
     at: (bool, u64, usize),
 }
@@ -98,7 +112,7 @@ fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
     reading::serve();
-    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, WebP, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF or WebP follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
+    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, WebP, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF or WebP follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. M puts it into a folder of the name typed, made if there is none, or out of its folder when none is typed. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. Space or the right button marks one in the grid, A all, Esc none; M, D and U are for all that are marked, and a press marks too while some are. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
     let typed = mind::process::args_str().trim();
     // A name with a slash at its end is a directory's, whatever is there.
     let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed };
@@ -113,7 +127,7 @@ fn main(boot: &'static BootInfo) {
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
-        view: None, bars: true, asked: None, foot: Foot::default(), sure: None, said: String::new(), held: None, plays: false, slide: None, at: Default::default() };
+        view: None, bars: true, marks: Marks::default(), folder: String::new(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
     thumbs::cut();
@@ -131,7 +145,7 @@ fn main(boot: &'static BootInfo) {
 
 impl Gallery {
     fn files(&self) -> &[File] { if self.in_trash { &self.trash } else { &self.pictures } }
-    fn buttons(&self) -> Buttons<Act> { match (self.view.is_some(), self.in_trash) { (false, false) => GRID, (false, true) => TRASH, _ => self.alone() } }
+    fn buttons(&self) -> Buttons<Act> { match (self.view.is_some(), self.in_trash) { (false, false) if self.marks.count() > 0 => MARKED, (false, true) if self.marks.count() > 0 => MARKED_TRASH, (false, false) => GRID, (false, true) => TRASH, _ => self.alone() } }
     /// The buttons under a picture alone.
     fn alone(&self) -> Buttons<Act> { match (self.in_trash, self.is_film()) { (false, false) if self.moves() => MOVING, (false, false) => VIEW, (true, false) => THROWN, (false, true) => FILM, (true, true) => THROWN_FILM } }
     /// The chosen one is a video.
@@ -157,6 +171,8 @@ impl Gallery {
         let had = self.had();
         (self.pictures, self.trash) = (found.pictures, found.trash);
         self.arrange(had);
+        let files = if self.in_trash { &self.trash } else { &self.pictures };
+        self.marks.keep(files);
     }
 
     // The thumbnails of the list shown, each with its file.
@@ -346,9 +362,10 @@ impl Gallery {
         let arrow = |dx: isize, dy: isize| (dx * ARROW, dy * ARROW);
         let (step, act) = match key.code() {
             Code::Left => (Some((-1, 0)), if film { Act::Back } else { Act::Previous }), Code::Right => (Some((1, 0)), if film { Act::On } else { Act::Next }), Code::Up => (Some((0, -1)), Act::Previous), Code::Down => (Some((0, 1)), Act::Next),
-            Code::Esc => (None, if shown && !self.single { Act::All } else { Act::Quit }),
+            Code::Esc => (None, if shown && !self.single { Act::All } else if !shown && self.marks.count() > 0 { Act::NoMarks } else { Act::Quit }),
             Code::Enter => (None, if shown { Act::Next } else { Act::Open }),
             Code::Delete => (None, Act::Throw),
+            Code::Insert if !shown => (None, Act::Mark),
             Code::F(2) => (None, Act::Rename),
             Code::Tab if shown => (None, Act::Bars),
             Code::PageDown if shown => (None, Act::Next), Code::PageUp | Code::Backspace if shown => (None, Act::Previous),
@@ -385,6 +402,9 @@ impl Gallery {
             Act::Quit => return true,
             // One chosen in the grid plays at once; one come to from another waits.
             Act::Open => { self.open(); match self.film() { Some(film) => film.play(), None => self.plays = true } }
+            Act::Mark => { self.mark(self.chosen); self.go(Code::Right); }
+            Act::Every => { let files = if self.in_trash { &self.trash } else { &self.pictures }; self.marks.all(files); self.marked(); }
+            Act::NoMarks => { self.marks.clear(); self.marked(); }
             Act::Previous => self.next(-1),
             Act::Next => self.next(1),
             Act::All => self.shut(),
@@ -400,15 +420,29 @@ impl Gallery {
             }
             Act::Order => { let (path, had) = (self.path(), self.had()); self.order = self.order.next(); self.arrange(had); self.choose(path); self.said = String::from(self.order.name()); }
             Act::Again => { let path = self.path(); self.look(); self.choose(path); }
-            Act::Trash => { self.in_trash = !self.in_trash; (self.chosen, self.top) = (0, 0); self.arrange(BTreeMap::new()); }
+            Act::Trash => { self.in_trash = !self.in_trash; self.marks.clear(); (self.chosen, self.top) = (0, 0); self.arrange(BTreeMap::new()); }
             Act::Rename => if let (Some(path), false) = (self.path(), self.in_trash) {
                 if let Some(film) = self.film() { film.pause(); }
                 let mut line = InputLine::new();
                 let name = names::part(&path).1;
                 line.set(names::split(name).map_or(name, |(stem, _)| stem));
-                self.asked = Some(line);
+                (self.asked, self.asks) = (Some(line), Asks::Name);
                 wants_text(true);
             },
+            Act::Shelve => if !self.in_trash && !self.files().is_empty() {
+                if let Some(film) = self.film() { film.pause(); }
+                let mut line = InputLine::new();
+                line.set(&self.folder);
+                (self.asked, self.asks) = (Some(line), Asks::Folder);
+                wants_text(true);
+            },
+            Act::Throw | Act::Restore if self.view.is_none() && self.marks.count() > 0 => {
+                let paths = self.marks.of(self.files());
+                if act == Act::Restore { self.each(paths, "PUT BACK", "put back", &|path| files::restore(path).map(Some)); }
+                else if !self.in_trash { self.each(paths, "TO THE TRASH", &format!("in the trash for {} days", shelf::DAYS), &|path| files::throw(path).map(Some)); }
+                else if self.sure.take().as_ref() == Some(&paths) { self.each(paths, "REMOVED", "removed", &|path| files::remove(path).map(|()| None)); }
+                else { self.said = format!("D once more removes {} for good", paths.len()); self.sure = Some(paths); }
+            }
             Act::Throw => self.throw(),
             Act::Restore => if let (Some(path), true) = (self.path(), self.in_trash) {
                 self.let_go();
@@ -440,7 +474,7 @@ impl Gallery {
         let Some(path) = self.path() else { return };
         let name = String::from(names::part(&path).1);
         if self.in_trash {
-            if self.sure.take().as_ref() != Some(&path) { self.said = String::from("D once more removes it for good"); self.sure = Some(path); return; }
+            if !self.sure.take().is_some_and(|sure| sure == [path.as_str()]) { self.said = String::from("D once more removes it for good"); self.sure = Some(Vec::from([path])); return; }
             self.let_go();
             match files::remove(&path) {
                 Ok(()) => { mind::println!("[GALLERY] REMOVED: {}", path); self.said = String::from("removed"); self.moved(&path, None); }
@@ -453,6 +487,78 @@ impl Gallery {
             Ok(to) => { mind::println!("[GALLERY] TO THE TRASH: {}", to); self.said = format!("in the trash for {} days: {}", shelf::DAYS, name); self.moved(&path, Some(&to)); }
             Err(why) => self.kept(format!("not put into the trash: {}", why)),
         }
+    }
+
+    fn mark(&mut self, index: usize) {
+        let Some(path) = self.files().get(index).map(|file| file.path.clone()) else { return };
+        self.marks.turn(&path);
+        self.marked();
+    }
+    // The buttons change with the first mark, and so may the page's height.
+    fn marked(&mut self) {
+        mind::println!("[GALLERY] {} OF {} MARKED", self.marks.count(), self.files().len());
+        self.top = self.layout.clamp(self.top, self.page());
+    }
+
+    // Each of the pictures goes where `goes` puts it, which gives its path there, or none when it is gone; `log` and `done` say so. Esc
+    // ends it between two. One that stays keeps its mark.
+    fn each(&mut self, paths: Vec<String>, log: &str, done: &str, goes: &dyn Fn(&str) -> Result<Option<String>, String>) {
+        self.let_go();
+        let mut had = self.had();
+        let (total, mut went, mut why, mut told) = (paths.len(), BTreeMap::new(), None, now_ms());
+        for path in &paths {
+            if now_ms() >= told + 250 {
+                self.said = format!("{} of {}; Esc stops", went.len(), total);
+                self.foot();
+                self.canvas.show_all();
+                mind::windowed::flush();
+                told = now_ms();
+                if core::iter::from_fn(mind::input::read_input).any(|input| matches!(input, Input::Key(event) if Key::from_event(event.to_word()).is_some_and(|key| key.code() == Code::Esc))) { why = Some(String::from("stopped")); break; }
+            }
+            match goes(path) {
+                Ok(to) => { mind::println!("[GALLERY] {}: {}", log, to.as_deref().unwrap_or(path)); if to.as_ref() != Some(path) { thumbs::forget(path); } went.insert(path.clone(), to); }
+                Err(error) => { mind::println!("[GALLERY] {}: {}", path, error); why.get_or_insert(error); }
+            }
+        }
+        // Out of the list, but for those that only have another place in it.
+        let within = !self.in_trash && log == MOVED;
+        let next = marks::after(self.files(), self.chosen, |path| went.contains_key(path)).map(String::from);
+        let (from, other) = if self.in_trash { (&mut self.trash, &mut self.pictures) } else { (&mut self.pictures, &mut self.trash) };
+        let mut chosen = next;
+        for (index, file) in core::mem::take(from).into_iter().enumerate() {
+            let Some(to) = went.get(&file.path) else { from.push(file); continue };
+            let thumb = had.remove(&file);
+            let Some(to) = to else { continue };
+            let there = File { path: to.clone(), ..file.clone() };
+            if !within { other.push(there); continue; }
+            // Of one directory alone the folders in it are not shown.
+            if self.flat && names::part(&there.path).0 != names::part(&file.path).0 { continue; }
+            if index == self.chosen { chosen = Some(there.path.clone()); }
+            if let Some(thumb) = thumb { had.insert(there.clone(), thumb); }
+            from.push(there);
+        }
+        for path in went.keys() { if self.marks.has(path) { self.marks.turn(path); } }
+        self.arrange(had);
+        self.choose(chosen);
+        self.said = match why { None => format!("{}: {}", done, went.len()), Some(why) => format!("{}: {} of {}; {}", done, went.len(), total, why) };
+        mind::println!("[GALLERY] {} OF {} DONE", went.len(), total);
+    }
+
+    // The folder typed for the marked pictures, or for the one shown or chosen.
+    fn shelved(&mut self, typed: &str) {
+        let alone = self.view.is_some();
+        let paths = if alone || self.marks.count() == 0 { self.path().into_iter().collect() } else { self.marks.of(self.files()) };
+        if let Err(why) = marks::folder("", typed) { self.said = String::from(why); return; }
+        // The disk takes no notice of large and small letters: a folder keeps its name.
+        let old = marks::folders(&self.dirs, &self.pictures).into_iter().find(|name| name.to_lowercase() == typed.trim().to_lowercase()).map(String::from);
+        self.folder = old.unwrap_or_else(|| String::from(typed.trim()));
+        let dirs = self.dirs.clone();
+        let folder = self.folder.clone();
+        let place = |path: &str| marks::folder(marks::place(&dirs, path), &folder).unwrap_or_default();
+        let done = if self.folder.is_empty() { String::from("out of its folder") } else { format!("in {}", self.folder) };
+        self.each(paths, MOVED, &done, &|path| files::shelve(path, &place(path)).map(Some));
+        // The one shown is looked at where it is now, or the next one if it is not shown any more.
+        if alone { let said = core::mem::take(&mut self.said); if self.files().is_empty() { self.shut(); } else { self.open(); } self.said = said; }
     }
 
     // The video's file is closed before it goes elsewhere.
@@ -477,6 +583,7 @@ impl Gallery {
         self.asked = None;
         wants_text(false);
         let (Some(typed), Some(path)) = (typed, self.path()) else { return };
+        if self.asks == Asks::Folder { self.shelved(typed); return; }
         self.let_go();
         match files::rename(&path, typed).and_then(|to| files::one(&to)) {
             Ok(file) => {
@@ -512,8 +619,9 @@ impl Gallery {
         }
         let down = pointer.buttons & POINTER_LEFT != 0;
         if pointer.buttons & POINTER_RIGHT != 0 && self.view.is_none() && self.held.is_none() {
-            if let Some(index) = self.under(at).filter(|&index| index != self.chosen) { self.chosen = index; self.said.clear(); self.draw(); }
+            if !core::mem::replace(&mut self.right, true) { if let Some(index) = self.under(at) { self.chosen = index; self.said.clear(); self.sure = None; self.mark(index); self.draw(); } }
         }
+        if pointer.buttons & POINTER_RIGHT == 0 { self.right = false; }
         match (&mut self.held, down) {
             (None, true) => self.held = Some(Held { from: at, last: at, moved: false }),
             (Some(held), true) => {
@@ -562,7 +670,7 @@ impl Gallery {
         let foot = !self.bars || self.view.is_none() || at.1 >= self.area().1;
         let act = match (if foot && self.bars { self.canvas.button(self.buttons(), at) } else { None }, &self.view) {
             (Some(act), _) => Some(act),
-            (None, None) => { if let Some(index) = self.under(at) { self.chosen = index; Some(Act::Open) } else { None } }
+            (None, None) => match self.under(at) { Some(index) if self.marks.count() > 0 => { self.chosen = index; self.mark(index); None } Some(index) => { self.chosen = index; Some(Act::Open) } None => None },
             (None, Some(_)) if self.bars && at.1 >= self.area().1 => None,
             (None, Some(_)) => Some(match at.0 * 4 / self.canvas.width { 0 => Act::Previous, 3.. => Act::Next, _ if self.is_film() => Act::Play, _ => Act::Bars }),
         };
@@ -574,7 +682,11 @@ impl Gallery {
 
     fn draw(&mut self) {
         match self.view.is_some() { true => self.draw_view(), false => self.draw_grid() }
-        if let Some(line) = &mut self.asked { self.foot = self.canvas.dialog(|grid| { let width = grid.cols.min(56); input_dialog(grid, " A new name ", "Enter gives it, Esc leaves the old one", line, width, &DARK) }).1; }
+        let (title, prompt) = match self.asks {
+            Asks::Name => (" A new name ", String::from("Enter gives it, Esc leaves the old one")),
+            Asks::Folder => (" To a folder ", match marks::folders(&self.dirs, &self.pictures).into_iter().collect::<Vec<_>>().join(", ") { there if there.is_empty() => String::from("A new or an old one's name; none: out of it"), there => format!("There are {}", there) }),
+        };
+        if let Some(line) = &mut self.asked { self.foot = self.canvas.dialog(|grid| { let width = grid.cols.min(56); input_dialog(grid, title, &prompt, line, width, &DARK) }).1; }
         self.canvas.show_all();
     }
 
@@ -602,7 +714,8 @@ impl Gallery {
         }
         // Over what of the first row was drawn above the page.
         self.canvas.screen().fill(0, 0, width, LINE, BAR);
-        let title = if self.in_trash { format!("The trash: {}", count(&self.trash)) } else { format!("{}, {}", count(&self.pictures), self.order.name()) };
+        let mut title = if self.in_trash { format!("The trash: {}", count(&self.trash)) } else { format!("{}, {}", count(&self.pictures), self.order.name()) };
+        if self.marks.count() > 0 { title += &format!("   {} marked, {} KB", self.marks.count(), self.marks.size(self.files()).div_ceil(1024)); }
         self.canvas.text(8, 8, width - 16, &title, TEXT);
         self.foot();
     }
@@ -630,6 +743,17 @@ impl Gallery {
             }
             Thumb::Bad(_) => if (0..16).all(|row| line(h / 2 - 8 + row).is_some()) { if let Some(at) = line(h / 2 - 8) { screen.text16(x + (w - 12 * 8) / 2, at, "not readable", DIM, None); } },
         }
+        self.sign(index);
+    }
+
+    // The sign of a marked one, in the upper left corner of its tile.
+    fn sign(&mut self, index: usize) {
+        let marked = self.files().get(index).is_some_and(|file| self.marks.has(&file.path));
+        let (Some((x, y)), page, top) = (self.layout.place(index).filter(|_| marked), self.page(), self.top) else { return };
+        let screen = self.canvas.screen();
+        let line = |row: usize| (y + 2 + row).checked_sub(top).filter(|&at| at < page).map(|at| LINE + at);
+        for row in 0..20 { if let Some(at) = line(row) { screen.fill(x + 2, at, 20, 1, BRIGHT); } }
+        if (2..18).all(|row| line(row).is_some()) { if let Some(at) = line(2) { screen.text16(x + 8, at, "✓", GROUND, None); } }
     }
 
     // The line of what is chosen or was said, and the buttons.
@@ -678,7 +802,7 @@ fn letter(key: Key, shown: bool, film: bool, moving: bool, in_trash: bool) -> Op
     let act = match key.latin()?.to_ascii_uppercase() {
         'Q' => Act::Quit, 'D' => Act::Throw, 'U' => Act::Restore, 'S' => Act::Slides,
         ' ' if film => Act::Play, 'P' if moving => Act::Play, ',' if film || moving => Act::FrameBack, '.' if film || moving => Act::FrameOn,
-        ' ' if shown => Act::Next, ' ' => Act::Open,
+        ' ' if shown => Act::Next, ' ' => Act::Mark, 'A' if !shown => Act::Every, 'M' if !in_trash => Act::Shelve,
         '+' | '=' => Act::Larger, '-' => Act::Smaller, '0' => Act::Fit, '1' => Act::Full,
         'R' if shown => Act::Turn, 'G' if shown => Act::All,
         'R' => Act::Again, 'O' if !shown => Act::Order, 'T' if !shown => Act::Trash,

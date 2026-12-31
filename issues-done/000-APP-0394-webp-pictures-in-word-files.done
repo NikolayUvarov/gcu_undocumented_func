@@ -1,0 +1,44 @@
+# 000-APP-0394 — WebP pictures go into Word files — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+`write` shows WebP pictures since [000-APP-0391](000-APP-0391-webp-pictures.done) and puts them into `.odt` files. In a `.docx` file they stayed beside it: whoever got the file had a link to a picture they did not have. One inside an `.odt` was lost when that was saved as `.docx`.
+
+## Plan
+
+- A WebP that goes into a `.docx` becomes a kind that is shown everywhere: a photo a JPEG, what is exact or clear in places a PNG.
+- `.odt` files, web pages and Markdown keep the WebP itself.
+
+## Acceptance criteria
+
+- [x] Every kind of WebP of the tests (lossy, lossless, clear in places, moving) goes into a `.docx`, from beside the document and out of an `.odt`.
+- [x] A PNG has every dot of the WebP, clear ones too; a JPEG is near to it.
+- [x] Another program reads them.
+- [x] A damaged WebP stays beside the file, as before.
+
+## Resolution
+
+**For the user:** a document with WebP pictures saved as a Word file has them inside. Of a moving one the file gets the first picture.
+
+**In the program:** `usual` in the new `write/src/dots.rs` makes the picture, and `Pictures::of` in `write/src/pictures.rs` asks it. The packing of rows and the zlib stream came there from `write/src/pdf`, which uses them as before.
+
+**Tested here** (2026-12-31, x86-64, this container):
+- `webp_pictures_go_into_a_word_file_as_kinds_it_shows` in `tests/write_pictured.rs`: 11 pictures and a damaged one. The PNG have every dot; the JPEG are less than 12 of 255 a colour away on average.
+- Pillow 13.0.0 reads all 11, the eight PNG dot by dot as it reads the WebP. LibreOffice 24.2.7.2 opens the file and shows 11 pictures.
+- All nine host tests of `write`: 447 passed.
+- On the host, optimized, while two QEMU ran beside it: a lossy one of 4000 by 3000 dots took 581 ms and grew from 1.5 to 4.3 MB; a lossless one of 2000 by 1500 took 693 ms and grew from 4.8 to 5.6 MB.
+- In QEMU (TCG, 4 CPUs): `write_elsewhere_check` has a WebP picture without loss now. It is on the page dot by dot, before and after the document was saved as `.docx` and opened again, and the file holds it as a PNG. `write_docx_check`, `write_docx_ends_check`, `write_odt_check`, `write_odt_ends_check`, `write_pdf_check`, `write_web_check`, `write_frames_check`, `write_pose_check`, `write_captions_check`, `write_box_check`, `write_sheets_check`, `write_contents_files_check` and `write_letters_check` pass.
+
+**Not run:** Word itself; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+- The file is larger than with the WebP: about three times for the photo above.
+- A picture is put there as it lies in its file, not turned by its EXIF, as `write` shows it.
+- A WebP that a `.docx` has already stays as it is.
+
+## Related
+
+- [000-APP-0391](000-APP-0391-webp-pictures.done), WebP pictures.
+- [knowledge/72](../knowledge/72-webp-pictures.md), what was learned of WebP.

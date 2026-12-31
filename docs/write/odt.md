@@ -222,8 +222,9 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
 
 - **Which:** those that are found beside the document, and those inside the file it came from when it is saved as the other kind. A
   picture goes in once, however often it is shown.
-- **What it is, its first bytes say,** not its name: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF; SVG and WebP in `.odt` only, as `.docx`
-  files have no place for them alone.
+- **What it is, its first bytes say,** not its name: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF; SVG in `.odt` only, as `.docx`
+  files have no place for it alone. A WebP goes into a `.docx` as a kind that is shown everywhere (000-APP-0394): its first picture as
+  a JPEG of quality 95 if it is a photo that nothing is clear in, or else as a PNG with every dot as it was.
 - **Its name there** is that of its file in letters of ASCII, `picture` if none are left, with a number after it if there is one of
   that name.
 - **How large it is shown:** the part of the text's width that the document says, or as many dots as it has at 96 an inch, and no
