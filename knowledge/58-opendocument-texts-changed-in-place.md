@@ -97,6 +97,13 @@ Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files we
 - **`fo:margin` beside `fo:margin-left`:** of `fo:margin="30mm" fo:margin-left="10mm"` LibreOffice takes 30 mm at the left, and nothing of it above.
 - **Checked:** the size that `write` reads is that of LibreOffice's pages for all 31 papers that the files have (one file gave no PDF). 181 files whose paper `write` changed to 200 × 260 mm have such pages in 178 of LibreOffice's PDF files; two have a page of another kind besides, and one gives none.
 
+Parts on papers of their own (2026-12-31, [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done)), with LibreOffice 24.2.7.2:
+
+- **A paragraph or a table whose style names a kind of pages begins a page of that kind,** and what follows goes on on it. The name may be on the paragraph's own automatic style or on a named one above it.
+- **None of the 362 files has kinds of pages with other sizes or margins** in its text; 16 use two kinds. So the reading was tried on 50 files that LibreOffice made of `.docx` ones: it calls the parts' kinds `Converted1`, `Converted2` and so on. Of these 49 have pages of LibreOffice's sizes in its order in `write`; the other is `1063`, whose sheet has no room for text.
+- **The first paragraph's style says which head and foot the first pages have.** With that paragraph taken out and nothing else done LibreOffice shows neither (tried with `docutils_007_odt_header_footer.odt`). `write` gives the name to the paragraph that is the first now.
+- **Checked:** LibreOffice opens the 6 of 300 random documents that have made kinds of pages, `Wmp1` with the layout `Wpl1`, with the same sizes in the same order. The text with a table on a sheet on its side has the same three pages, with the same words on each, from the `.odt` and from the `.docx` file.
+
 ## Heads and feet of pages
 
 Measured with LibreOffice 24.2.7 on 35 small files and on 362 sample files, whose PDF files were read by `pdftotext -bbox` (2026-12-29 and 30, [258-APP-0364](../issues-done/258-APP-0364-heads-and-feet-of-odt-files.done)). The small ones have margins of 20 mm and Liberation Serif at 12 points, a line of which is 4.87 mm high.

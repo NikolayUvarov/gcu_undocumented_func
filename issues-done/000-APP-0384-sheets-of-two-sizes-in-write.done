@@ -1,0 +1,64 @@
+# 000-APP-0384 — Sheets of two sizes in one document of `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The sixth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). A document of `write` has one paper. A wide table on a page that lies on its side, between pages that stand, cannot be made, and a file that has one is shown on the paper that most of its text is on.
+
+Of 1973 real `.docx` files (counted 2026-12-31) 170 have several sections. In 100 of them a section begins a page, and `write` shows none of these pages begin there. In 50 such pages have another size or other margins. None of 362 real `.odt` files has kinds of pages with other sizes or margins.
+
+## Plan
+
+1. **In the document:** a paragraph that begins a page may bring another paper, which holds until the next such one.
+2. **On the pages:** each has the sheet of its part of the document, on the screen and in a PDF; heads and feet are as wide as it.
+3. **By hand:** the dialog of the paper says what it is for: the whole document, this part, from here on, or what is selected. The ruler moves the margins of the part it shows.
+4. **In the files:** Markdown, `.docx` (sections), `.odt` (kinds of pages). What nobody changed stays as it is. A section that begins a page does so in `write` too.
+
+## Acceptance criteria
+
+- [x] Host tests: random documents with several papers become the same in each kind of file and out of it again; what is done with them is undone; the pages after changes are those of a document set anew.
+- [x] Real files: left as they are and written anew without a loss; the pages of those with several sections beside LibreOffice's.
+- [x] In QEMU: a page on its side in the middle of a document by the dialog, seen on the screen dot by dot, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** the last field of the dialog of the paper says what it is for: the whole document, this part, from here on, or what is selected. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/doc.rs` (`Opens`), `sheets.rs`: which paper a paragraph begins, which part a place is in, and what is done with parts.
+- `write/src/pages/`, `desk/`, `pdf/`: each page has the sheet of its part, and heads and feet are as wide as it. The ruler is that of the part the cursor is in.
+- `write/src/docx/parts.rs`: sections. `odt/layouts.rs`: kinds of pages. `attributes.rs`, `writing.rs`, `hypertext.rs`: in Markdown and web pages.
+- `write/src/packed.rs`: its form is 23.
+
+**Sections that begin a page** begin one in `write` now, on the same paper as well. They did not before.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages.md](../docs/write/pages.md), [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md), [web.md](../docs/write/web.md) and [pdf.md](../docs/write/pdf.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **All nine host tests of `write`** pass, 415 in all. The random documents of all tests have parts on papers of their own now. Longer rounds without a failure: 4000 Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 1500 PDF files, 3000 documents in which nothing lies over what takes room, and 5000 documents with keys and the mouse on the pages.
+- **Real files:** 1969 of 1971 `.docx` files stay as they were and 1965 are the same after they were written anew as a whole; the others are damaged or were known. Of 362 `.odt` files 361 and 362.
+- **Beside LibreOffice 24.2.7.2:** of the 95 `.docx` files whose pages are others than before 80 have as many as there, before it was 20. Of the 50 with several papers 47 have the same sizes of pages in the same order. The three others are `0160`, `1063` and `1686`; why is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
+- **The PDF files of 2335 real office files:** 2239 are the same byte for byte as before. The 96 others are those 95 and `0702.docx`.
+- **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, for the same reasons as before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
+- **QEMU:** the new `write_sheets_check` passes.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Mended after the check in QEMU showed it:** a `.docx` file whose sections say nothing but their paper was told to lose "sections" when it was saved as another kind of file. That is told now only of what is lost: columns, numbers of pages that begin anew, pages that begin on an odd or an even one.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **Heads and feet are those of one section** on all pages. What other sections have for themselves is told when the file is opened, and stays in the file.
+- **Columns** are kept in the file; the pages have one.
+- **A part that ends in a table** has an empty paragraph of two points behind it in a `.docx` file, which holds the section's end.
+- **A sheet with less than an inch of room for text** is not taken.
+- **One word of LibreOffice's `.odt` of `1562.docx`** loses its boldness behind a bold number of a page when the even pages' foot is changed, as before this task.
+
+## Related
+
+[258-APP-0354](258-APP-0354-the-documents-own-paper.done) (the paper of a document), [258-APP-0363](258-APP-0363-heads-and-feet-of-docx-files.done) (heads and feet of sections).

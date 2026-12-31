@@ -29,6 +29,16 @@ pub fn turns(raw: &str) -> bool {
     let kind = children(inside(section(raw))).into_iter().find(|(name, _)| *name == "w:type").and_then(|(_, whole)| first(whole));
     !matches!(kind.as_ref().and_then(|tag| said(tag, "val")), Some("continuous" | "nextColumn"))
 }
+/// Whether a section says nothing but its paper and that it begins a page, or goes on in it: so much every kind of file can say. Heads
+/// and feet that are not those of all pages are told for themselves.
+pub fn plain(raw: &str) -> bool {
+    children(inside(section(raw))).into_iter().all(|(name, whole)| match name {
+        "w:pgSz" | "w:pgMar" | "w:docGrid" | "w:headerReference" | "w:footerReference" | "w:titlePg" => true,
+        "w:type" => first(whole).is_none_or(|tag| matches!(said(&tag, "val"), None | Some("nextPage" | "continuous"))),
+        "w:cols" => first(whole).is_none_or(|tag| matches!(said(&tag, "num"), None | Some("1"))),
+        _ => false,
+    })
+}
 /// The section beginning another way; `stays`: what of it is as before.
 fn begun(raw: &str, kind: &str, stays: impl Fn(&str, &str) -> Option<String>) -> String {
     let own = section(raw);

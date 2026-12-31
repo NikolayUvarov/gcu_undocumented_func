@@ -76,3 +76,13 @@ fn a_section_ends_in_an_index() {
     let (_, now) = round(&other);
     assert!(now.contains(&section("continuous", TALL, "<w:cols w:num=\"2\"/>")) && now.contains(&section("", TALL, "")) && now.contains("w:w=\"23811\" w:h=\"16838\"") && !now.contains("w:w=\"16838\" w:h=\"11906\""), "{now}");
 }
+
+/// Another kind of file says a section's paper and its page as well; its columns, and that it begins on an odd page, it does not.
+#[test]
+fn what_a_section_says_beside_its_paper_is_told() {
+    let told = |kind: &str, more: &str| { let document = opened(&file(&[ending("one", &section("", TALL, more)), line("two")].concat(), &section(kind, WIDE, ""))).unwrap(); files::in_words(&files::marked(&document, Default::default()).left) };
+    assert_eq!(told("nextPage", ""), Vec::<String>::new());
+    assert_eq!(told("", "<w:cols w:space=\"708\"/><w:docGrid w:linePitch=\"360\"/>"), Vec::<String>::new());
+    assert_eq!(told("nextPage", "<w:cols w:num=\"2\"/>"), ["sections, whose paragraphs stay"]);
+    assert_eq!(told("nextPage", "<w:pgNumType w:start=\"5\"/>"), ["sections, whose paragraphs stay"]);
+}

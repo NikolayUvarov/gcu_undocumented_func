@@ -32,6 +32,17 @@ In 1973 files that could be read, and in LibreOffice 24.2.7's PDF files of them 
 - **`w:orient` is only what a printer is told.** The width and the height are those of the sheet as it is seen. `w:code`, a printer's number of the size, is wrong once the size is another one.
 - **Checked:** the paper read is the size of LibreOffice's pages in 396 of 399 files, one for each paper and up to three; the other three have sheets of several sizes. Of 1971 files changed to 200 × 260 mm, 1969 have nothing that the schema refuses and did not refuse before; in the other two the order of a section's parts was wrong already. In 271 of 282 of these LibreOffice has such pages alone, in the other 11 those of the sections with another sheet too.
 
+Parts of a document on papers of their own, in the same 1973 files and with LibreOffice 24.2.7.2 (2026-12-31, [000-APP-0384](../issues-done/000-APP-0384-sheets-of-two-sizes-in-write.done)):
+
+- **How sections begin:** of those that follow another one 194 go on in the page (`continuous`), 136 begin a page (`nextPage`, or nothing said), 8 an odd page, 4 an even one, 8 a column.
+- **100 files have sections that begin a page, and in 50 of them such pages have another sheet or other margins.** Between two parts on different papers (68 places) the new one begins with a paragraph 52 times, with a table 11 times. The part before ends in an empty paragraph 39 times, in an empty one after a table 10 times and in words 18 times.
+- **How a section begins is said at its own end,** as all it says: `w:type` in the last paragraph of the part it is of.
+- **Sections that go on in the page may say another sheet** (17 files). LibreOffice keeps the sheet of the first of them for the whole page and those after it. `write` takes the one that most of the text is on; they differ in one file (`0160.docx`: Letter here, A4 there).
+- **A section's end may stand in what a field made,** such as an index in two columns or a list of contents (7 of the 170 files with several sections). A reader that keeps such a field as a whole has to look for ends in it, or it counts one section too few and gives all papers after it to the wrong text.
+- **An empty paragraph with nothing but a section's end** after a page break is a page of its own by the text. LibreOffice leaves the paragraph out, so it has a page less in `0919`, `0938`, `1123`, `1181`, `1315`, `1372` and `1524.docx`. What Word does was not seen.
+- **A sheet with next to no room for text** (`1063.docx`: 148.5 × 74.3 mm with margins of 25 mm) is not taken by `write`, which needs 25.4 mm; LibreOffice shows it.
+- **Checked:** of the 50 files the pages have LibreOffice's sizes in its order in 47: in 42 to the point, in 5 with halves of a point rounded the other way. The others are `0160`, `1063` and `1686` (two sections at the end of the text, which no schema allows). The 95 files whose pages changed have as many pages as LibreOffice's in 80; before it was 20.
+
 ## Heads and feet of pages
 
 In 1986 files, of which 1973 can be read, and in LibreOffice 24.2.7's PDF files of them (2026-12-30, [258-APP-0363](../issues-done/258-APP-0363-heads-and-feet-of-docx-files.done)):
