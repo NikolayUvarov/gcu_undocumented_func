@@ -64,7 +64,8 @@
 **Progress.**
 - **Step 1 is done** ([267-APP-0281](../issues-done/267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), 2026-12-24): `gallery` with the grid, the viewer, a slide show, names and the trash. Its thumbnails are in the program's own directory, `system/own/gallery/`, and not under `data/apps/`.
 - **GIF pictures** came with [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done), and those that move with [267-APP-0389](../issues-done/267-APP-0389-moving-gifs-in-gallery.done) (2026-12-31).
-- **Left of the gallery, besides WebP:**
+- **WebP pictures**, those that move too, came with [000-APP-0391](../issues-done/000-APP-0391-webp-pictures.done) (2026-12-31).
+- **Left of the gallery:**
   - a turn given by hand kept for the next time;
   - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
   - a trackpad's pinch;

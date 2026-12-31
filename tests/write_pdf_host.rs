@@ -16,6 +16,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -631,7 +639,7 @@ fn png_in(passes: &[(usize, usize, usize, usize)], colour: u8, depth: u8, (w, h)
 #[test]
 fn pictures_are_as_they_were() {
     let mut all: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "woven1.png", "woven4.png", "woven8.png", "woven16.png", "few.gif", "clear.gif", "noise.gif", "moving.gif", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
+    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "woven1.png", "woven4.png", "woven8.png", "woven16.png", "few.gif", "clear.gif", "noise.gif", "moving.gif", "exact.webp", "smooth.webp", "few.webp", "two.webp", "clear.webp", "moves.webp", "usual.webp", "sharp.webp", "veiled.webp", "thin.webp", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
         all.push((name.into(), std::fs::read(format!("tests/data/images/{name}")).unwrap()));
     }
     // Every way a JPEG can be turned: its EXIF says 6, a quarter to the right.
@@ -690,6 +698,12 @@ fn pictures_are_as_they_were() {
                 let (got, want) = (layer.pixels[i] & 0xFF_FFFF, own.dots[(way.first + (i % w) as isize * way.across + (i / w) as isize * way.down) as usize]);
                 ([16, 8, 0].iter().map(|n| (got >> n & 255).abs_diff(want >> n & 255)).max().unwrap(), i, got, want)
             }).max().unwrap();
+            // A WebP that is no exact one is a JPEG here: near to it on the whole (000-APP-0391).
+            if webp::size(data).is_some() && webp::Pictures::open(data, 4096).unwrap().next().unwrap().is_some_and(|one| !one.exact()) {
+                let far: u32 = (0..w * h).map(|i| [16, 8, 0].iter().map(|n| (layer.pixels[i] >> n & 255).abs_diff(own.dots[i] >> n & 255)).sum::<u32>()).sum();
+                assert!(far as usize <= 3 * 3 * w * h, "{name}: {}", far as f64 / (3 * w * h) as f64);
+                continue;
+            }
             assert!(worst.0 <= if data[1] == 0xD8 { 2 } else { 1 }, "{name}: {:06x}, not {:06x}, at {}, {}", worst.2, worst.3, worst.1 % w, worst.1 / w);
         }
     }
