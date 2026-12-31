@@ -12,10 +12,23 @@ use alloc::vec;
 use alloc::vec::Vec;
 use mind::fs::own;
 use mind::jpeg::Encoder;
-use mind::picture::Picture;
+use mind::picture::{shrink, Picture};
 
 /// A picture's thumbnail as it lies, or that of a video's first picture, and what is known of it; or why there is none.
-pub enum Thumb { Missing, Ready { size: (usize, usize), dots: Vec<u32>, of: Shown }, Bad(String) }
+pub enum Thumb { Missing, Ready { size: (usize, usize), dots: Vec<u32>, of: Shown, /** Shrunk, for tiles it does not fit in as it is. */ small: Option<Small> }, Bad(String) }
+
+/// A thumbnail's dots at another size.
+pub type Small = ((usize, usize), Vec<u32>);
+
+/// The thumbnail at `most`: its own dots, or those shrunk to it, which are kept.
+pub fn at<'t>(size: (usize, usize), dots: &'t [u32], small: &'t mut Option<Small>, most: (usize, usize)) -> &'t [u32] {
+    if most == size { *small = None; return dots; }
+    if small.as_ref().is_none_or(|small| small.0 != most) {
+        let mut to = vec![0; most.0 * most.1];
+        if shrink(dots, size, most, &mut to).is_ok() { *small = Some((most, to)); }
+    }
+    small.as_ref().map_or(dots, |small| &small.1)
+}
 
 /// How many were made and how many found kept; the one being made, of which file, and the quarters that is turned by.
 pub struct Thumbs { encoder: Encoder, pub made: usize, pub kept: usize, pub bad: usize, work: Option<(File, u8, Work)> }
@@ -66,7 +79,7 @@ impl Thumbs {
             self.encoder.encode(&dots, size.0, size.1, size.0, &mut jpeg);
             if let Err(error) = own::write(&cache::name(&file.path), &cache::write(source(file), of, &jpeg)) { mind::println!("[GALLERY] A THUMBNAIL IS NOT KEPT: {:?}", error); }
         }
-        Ok(Thumb::Ready { size, dots, of })
+        Ok(Thumb::Ready { size, dots, of, small: None })
     }
 }
 
@@ -75,7 +88,7 @@ fn kept(file: &File) -> Option<Thumb> {
     let data = files::kept(&cache::name(&file.path), cache::LARGEST)?;
     let (of, jpeg) = cache::read(&data, source(file))?;
     let thumb = Picture::decode(jpeg, GROUND, cache::SIZE, &mut || {}).ok()?;
-    Some(Thumb::Ready { size: (thumb.width, thumb.height), dots: thumb.dots, of })
+    Some(Thumb::Ready { size: (thumb.width, thumb.height), dots: thumb.dots, of, small: None })
 }
 
 /// The picture at `path` is gone from there.

@@ -68,7 +68,8 @@
 - **Left of the gallery:**
   - copying to another disk (the program has only the directory of the pictures), opening with another program;
   - a trackpad's pinch;
-  - tiles and buttons of a size for a finger on a phone's screen.
+  - buttons as high as `wm`'s own targets on a phone's screen (they take 64 pixels at 200 %, `wm`'s 72).
+- **The tiles have three sizes** ([267-APP-0399](../issues-done/267-APP-0399-tiles-of-three-sizes-in-gallery.done), 2026-12-31): on a screen of a phone's size three stand side by side, where there was one.
 - **Step 2 is done** ([267-APP-0282](../issues-done/267-APP-0282-camera-takes-photos-and-videos.done), 2026-12-24): `camera` without a file is an application with photo and video modes, a shutter, a timer, JPEG photos with EXIF and videos with the microphone's sound, each with a `.json` beside it, on the synthetic source. `gallery` finds its photos in the QEMU check. The microphone's sound, a part of step 5, came with it.
 - **Step 3 is done** ([267-APP-0283](../issues-done/267-APP-0283-gallery-plays-videos.done), 2026-12-24): `gallery` lists and plays Motion JPEG videos in AVI with their sound, those of `camera` and `record` and of other writers.
 - **JPEGs are decoded twice as fast or more** ([267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done), 2026-12-24), pixel for pixel as before: a video of 1920 × 1080 at 30 frames a second is now within reach of one core of a 2.1 GHz Xeon.
