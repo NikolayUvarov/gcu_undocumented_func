@@ -83,7 +83,7 @@
 
 ## Resolution (2026-12-19)
 
-Completed in [255-COM-0008](255-COM-0008-www-text-browser.done) (with the isolated parser IDL & service work recorded under [261-NET-0119](../issues/261-NET-0119-mime-html-and-imap-in-the-parser-session.md)'s HTML slice and CI gate group registration in [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)):
+Completed in [255-COM-0008](255-COM-0008-www-text-browser.done) (with the isolated parser IDL & service work recorded under [261-NET-0119](261-NET-0119-mime-html-and-imap-in-the-parser-session.done)'s HTML slice and CI gate group registration in [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)):
 
 1. **Isolated WHATWG HTML5 & 32 KiB HTTP response-head parsing in `parse` (`MC-11.11`, `parse.wit` 5.2.0):**
    - `parse/` (`libmind/src/{html_whatwg,html_entities,parse}.rs`) runs a zero-`alloc` streaming WHATWG HTML5 tokenizer (covering all 2,231 WHATWG §13.5 named character references) and WHATWG tree builder inside a `NOLOAD` `.bss` arena (`16,384` nodes, `16,384` attributes, `1 MiB` string pool; `parse.elf` is `428 KiB` on disk), plus `http-response-extra` up to 32 KiB.

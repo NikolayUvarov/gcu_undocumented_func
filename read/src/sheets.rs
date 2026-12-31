@@ -2,7 +2,6 @@
 //! large and turned how, what of them is in sight, what of them was drawn and what is to be drawn next. No system calls:
 //! tested on the host by tests/read_sheets_host.rs.
 use crate::book::Place;
-use crate::fonts::{mixed, Dots, Fonts, Way};
 use crate::page::{self, Area, Colours, Linked, Painted};
 use crate::pdf::draw::{self, Store};
 use crate::pdf::pages::{Document, Entry, Page, Spot, Target};
@@ -13,6 +12,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use mind::faces::{mixed, Dots, Fonts, Way};
 
 /// How large pages are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -12,6 +12,7 @@
 - **How `sunxi_mmc` runs it:** the FIFO by the CPU (GCTRL bit 31), polled, IMASK 0, TMOUT 0xFFFFFFFF, no IDMAC. Resets within 250 ms; a clock update (START | CLOCK_ONLY | WAIT_DATA) within 750 ms with DAT0 masked (CLKCR bit 31); a command 1 s, data 2 s + 10 ms per block, busy 2 s. *main*.
 - **What U-Boot leaves on the SD slot:** CLKCR 0x00010000 (divider 0), WIDTH 1 (4 lines), NTSR 0x81710000 (the new timing mode), THLDC 0 on the H5 and 0x02000001 on the Zero 3, SAMP_DL 0x80. The driver keeps U-Boot's card clock. *board*, both boards.
 - **Throughput:** on the H5 the store's mount read 266 566 sectors in 13.5 s, about 10 MB/s by the CPU, including the store's own work (main 7ffb81e37, 2026-12-13). *board*, arithmetic.
+- **The automatic CMD12's answer:** CMD bit 12 has the controller send CMD12 after the last block, and RINT bit 14 says it was sent. Linux' `sunxi-mmc.c` and U-Boot's `sunxi_mmc.c` (both `master` on 2026-12-30) read no register for the card's answer to it; Linux reads RESP0 after a CMD12 it sends itself. Whether RESP1 (0x24) holds it is *not known*: the driver logs RESP1 after its first write of several sectors ([100005-DRV-0162](../issues/100005-DRV-0162-a-cards-status-after-a-write.md)). *source*.
 - **Cards seen:** the H5's SDHC (MID 0x28, OEM "BE", 62 535 680 sectors, high speed); the Zero 3's "EB1QT" (MID 0x1B, OEM "SM", 62 521 344 sectors). *board*.
 
 ### Quirks found on the board

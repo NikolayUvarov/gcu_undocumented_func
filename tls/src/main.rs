@@ -10,7 +10,8 @@
 // for. 1.4 (111-NET-0073): a client session may offer one application protocol (ALPN), and any established session's
 // client may derive keying material from its exporter (`exporter.rs`). 2.0 (801-NET-0110): a client's connection is
 // started and taken a step at each `connected`, TCP included (socket.wit 2.13), so no call waits for a peer. 2.1
-// (000-NET-0142): nor does `send`: what TCP does not take is held (`held.rs`) and given to it from the loop.
+// (000-NET-0142): nor does `send`: what TCP does not take is held (`held.rs`) and given to it from the loop. 2.2
+// (104000-NET-0123): a flow whose grant has a proxy reaches its server through a tunnel of the proxy's (`tunnel.rs`).
 // Random bytes come from RDRAND only: without it
 // every connection is refused. Holds: an RTC client (slot 2,
 // certificate times), a VFS client (slot 3, the root store and the server's chain), the key service's signer client (slot 4).
@@ -22,6 +23,7 @@ mod held;
 mod pem;
 mod pinned;
 mod provider;
+mod tunnel;
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -63,8 +65,9 @@ impl KeyLog for Keys {
     fn log(&self, label: &str, _client_random: &[u8], secret: &[u8]) { self.0.log(label, secret); }
 }
 
-/// Why a connection failed: a TLS error (logged with its details) or an error for the client.
-enum Failure { Tls(rustls::Error), Client(Error) }
+/// Why a connection failed: a TLS error (logged with its details), an error for the client, or the proxy's answer with
+/// what the client is told (2.2).
+enum Failure { Tls(rustls::Error), Client(Error), Proxy(Error, String) }
 impl From<Error> for Failure { fn from(error: Error) -> Self { Failure::Client(error) } }
 
 fn socket_error(error: socket::Error) -> Error {
@@ -95,6 +98,7 @@ fn broken(id: u32, failure: Failure) -> Error {
         Failure::Client(error) => error,
         Failure::Tls(rustls::Error::AlertReceived(rustls::AlertDescription::CloseNotify)) => Error::Closed,
         Failure::Tls(error) => { mind::println!("[TLS] SESSION {}: {:?}", id, error); Error::Handshake }
+        Failure::Proxy(error, line) => { mind::println!("[TLS] SESSION {}: THE PROXY: {}", id, line); error }
     }
 }
 
@@ -149,9 +153,10 @@ struct Serving { address: u32, port: u16, until: u64, outcome: Option<Result<Pee
 struct Closing { until: u64, call: Option<wire::Call> }
 
 /// A client connection started (2.0, 801-NET-0110): what its log line says of the server, the protocol it offers,
-/// when it must be done, whether TCP is set up, and how it went once it is over.
-struct Opening { name: String, how: &'static str, unmatched: &'static str, pinned: bool, alpn: Option<String>, until: u64, tcp: bool,
-                 outcome: Option<Result<Peer, Error>> }
+/// when it must be done, whether TCP is set up, the tunnel asked of the flow's proxy until it is open (2.2), and how it
+/// went once it is over.
+struct Opening { name: String, how: String, unmatched: &'static str, pinned: bool, alpn: Option<String>, until: u64, tcp: bool,
+                 tunnel: Option<(String, tunnel::Tunnel)>, outcome: Option<Result<Peer, Error>> }
 
 struct Session {
     id: u32, owner: u64, flow: usize, boot: bool,
@@ -275,14 +280,28 @@ impl Session {
     }
 
     // A started client connection taken as far as the network and the peer allow (2.0): whether it is done. TCP is
-    // asked, not waited for; then the handshake goes as far as the bytes that have arrived.
+    // asked, not waited for; so is the proxy's answer, where the flow has a proxy (2.2); then the handshake goes as far as
+    // the bytes that have arrived.
     fn opened(&mut self) -> Result<bool, Failure> {
-        if !self.opening.as_ref().ok_or(Error::Invalid)?.tcp {
-            let link = self.link.as_ref().ok_or(Error::Invalid)?;
+        let (opening, link) = (self.opening.as_mut().ok_or(Error::Invalid)?, self.link.as_mut().ok_or(Error::Invalid)?);
+        if !opening.tcp {
             match flow(socket::tcp_opened(link.flow, link.socket)) {
-                Ok(()) => if let Some(opening) = self.opening.as_mut() { opening.tcp = true },
+                Ok(()) => opening.tcp = true,
                 Err(Error::Again) => return Ok(false),
                 Err(error) => return Err(error.into()),
+            }
+            if let Some((request, _)) = &opening.tunnel { link.transmit(request.as_bytes())?; }
+        }
+        while let Some((_, tunnel)) = opening.tunnel.as_mut() {
+            link.flush()?;
+            let mut arrived = Vec::new();
+            let more = link.fill(&mut arrived)?;
+            match tunnel.take(&arrived) {
+                tunnel::Answer::Open(first) => { self.incoming = first; opening.tunnel = None; }
+                tunnel::Answer::Refused(line) => return Err(Failure::Proxy(Error::Denied, line)),
+                tunnel::Answer::Bad(why) => return Err(Failure::Proxy(Error::Handshake, why.into())),
+                tunnel::Answer::More if link.eof => return Err(Failure::Proxy(Error::Closed, "CLOSED BEFORE ITS ANSWER ENDED".into())),
+                tunnel::Answer::More => if !more { return Ok(false); },
             }
         }
         self.advance()
@@ -398,7 +417,11 @@ impl Service {
         if session.conn.is_some() || session.listener.is_some() || session.serving.is_some() || session.opening.is_some() { return Err(Error::Invalid); }
         let until = now() + timeout.clamp(100, 60_000) as u64;
         let endpoint = Endpoint(session.flow);
-        let socket = flow(socket::tcp_open(endpoint, address, port))?;
+        // In the proxy-only mode the flow's grant reaches its proxy alone, which takes the server by name (2.2).
+        let proxy = match socket::grant_proxy(endpoint) { Ok(Ok(proxy)) if proxy.port != 0 => Some(proxy), _ => None };
+        let socket = flow(match &proxy { Some(proxy) => socket::tcp_open(endpoint, proxy.address, proxy.port), None => socket::tcp_open(endpoint, address, port) })?;
+        let how = if proxy.is_some() { alloc::format!("{} THROUGH THE PROXY", how) } else { how.into() };
+        let tunnel = proxy.map(|_| (tunnel::request(name, port), tunnel::Tunnel::default()));
         let conn = match UnbufferedClientConnection::new(config, server) {
             Ok(conn) => conn,
             Err(error) => {
@@ -411,7 +434,7 @@ impl Service {
         session.conn = Some(Conn::Client(conn));
         session.device = device;
         session.secret = Some(secret);
-        session.opening = Some(Opening { name: name.into(), how, unmatched, pinned, alpn: alpn.map(String::from), until, tcp: false, outcome: None });
+        session.opening = Some(Opening { name: name.into(), how, unmatched, pinned, alpn: alpn.map(String::from), until, tcp: false, tunnel, outcome: None });
         Ok(())
     }
 
@@ -429,13 +452,13 @@ impl Service {
             Err(failure) => Err(failure),
         };
         let Some(opening) = session.opening.as_ref() else { return Err(Error::Invalid) };
-        let (name, how, unmatched, pinned, alpn) = (opening.name.clone(), opening.how, opening.unmatched, opening.pinned, opening.alpn.clone());
+        let (name, how, unmatched, pinned, alpn) = (opening.name.clone(), opening.how.clone(), opening.unmatched, opening.pinned, opening.alpn.clone());
         let alpn = alpn.as_deref();
         // A server that did not agree on the protocol offered (1.4).
         let agreed = session.conn.as_ref().and_then(|c| c.state().alpn_protocol());
         let disagreed = result.is_ok() && alpn.is_some_and(|p| agreed != Some(p.as_bytes()));
         let result = if disagreed { Err(Failure::Client(Error::Handshake)) } else { result };
-        let how: String = match alpn { Some(p) if agreed == Some(p.as_bytes()) => alloc::format!("{}, PROTOCOL {}", how, p), _ => how.into() };
+        let how: String = match alpn { Some(p) if agreed == Some(p.as_bytes()) => alloc::format!("{}, PROTOCOL {}", how, p), _ => how };
         let outcome = match result {
             Ok(()) => {
                 let (suite, group) = negotiated(session.conn.as_ref().ok_or(Error::Invalid)?);
@@ -454,6 +477,7 @@ impl Service {
                         mind::println!("[TLS] SESSION {} OF PID {}: {} REFUSED: IT DID NOT AGREE ON THE PROTOCOL {}", id, pid, name, alpn.unwrap_or("")); Error::Handshake
                     }
                     Failure::Client(error) => { mind::println!("[TLS] SESSION {} OF PID {}: {} FAILED: {:?}", id, pid, name, error); *error }
+                    Failure::Proxy(error, line) => { mind::println!("[TLS] SESSION {} OF PID {}: {} NOT REACHED THROUGH THE PROXY: {}", id, pid, name, line); *error }
                 };
                 if let Some(link) = session.link.take() { let _ = socket::close(link.flow, link.socket); }
                 session.conn = None;
@@ -683,6 +707,7 @@ impl Service {
                     Failure::Client(Error::Timeout) => { mind::println!("[TLS] SESSION {} OF PID {}: HANDSHAKE WITH {}.{}.{}.{}:{} TIMED OUT", id, pid, a, b, c, d, port); Error::Timeout }
                     Failure::Client(error) => { mind::println!("[TLS] SESSION {} OF PID {}: HANDSHAKE WITH {}.{}.{}.{}:{} FAILED: {:?}", id, pid, a, b, c, d, port, error); error }
                     Failure::Tls(error) => { mind::println!("[TLS] SESSION {} OF PID {}: HANDSHAKE WITH {}.{}.{}.{}:{} FAILED: {:?}", id, pid, a, b, c, d, port, error); Error::Handshake }
+                    Failure::Proxy(error, _) => error, // a client's alone
                 };
                 if let Some(link) = session.link.take() { let _ = socket::close(link.flow, link.socket); }
                 session.conn = None;

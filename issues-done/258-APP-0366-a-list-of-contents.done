@@ -1,0 +1,62 @@
+# 258-APP-0366 — A list of contents made from the headings in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](258-wysiwyg-document-editor.done). The lists that `.docx` and `.odt` files have are the next part (258-APP-0367).
+
+## Problem
+
+A document of more than a few pages wants a list of its headings with their pages. `write` had none: F5 lists the headings on the screen and a PDF has them beside its pages, but nothing of it is on paper. Typed by hand, such a list is wrong after the next change.
+
+## Plan
+
+- **A paragraph of a kind of its own,** whose words are the title. The lines below it are made of the headings, down to a level that it says, wherever it is shown. They are not in the document and not in its file, so they cannot be old.
+- **On the pages and in a PDF** each line has its heading's words, dots, and the number of the page. In the text view it has the words alone, in a web page a link.
+- **Made and changed** in the menu Insert, one step to undo. Ctrl and a press on a line lead to the heading.
+- **Kept** in the document's Markdown. For `.docx` and `.odt` its title stays as a paragraph until 258-APP-0367, which is said before the file is saved.
+
+## Acceptance criteria
+
+- The numbers are those of the pages the headings are on, in random documents too, on the screen and in a PDF.
+- A heading typed in, taken out or made another kind is in the list at once, and in a long document typing in one is no slower than elsewhere.
+- Files without such a list are read, written, and laid out as before.
+- QEMU: a list made by the menu, seen with its numbers, used, saved, and read back from a PDF.
+
+## Resolution
+
+**For the user:** "List of contents" in the menu Insert puts one before the paragraph at the cursor, called "Contents", or "Содержание" in a Russian text. It is always as the headings are, with their pages. In a PDF and a web page its lines lead to the headings. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/contents.rs` (new): which headings there are, what a list has of them, and where one can stand: in the text, a quote or an item.
+- `write/src/doc.rs`, `attributes.rs`: `Kind::Contents`, written `{.contents levels=3}` before the title.
+- `write/src/pages/`: the lines are set after the title's, and may part over pages. The numbers come from the pages themselves (`paging.rs`): what is not known yet has dots and gets its number when its page is made.
+- `write/src/desk/`: the pages from the first list on are made again when the words of a heading change, and only then. What the cursor stands on keeps its place on the screen meanwhile.
+- `write/src/pdf/`: the pages are made twice if there is a list; its lines are links and entries of a list of contents (`TOC`) for programs that read aloud.
+- `write/src/hypertext.rs`, `web/`: a `nav` with links. Headings have an `id` only if something leads to them.
+- `write/src/editing.rs`: of the two halves of a parted title the one is the list that is it again if the parting is rejected as a change.
+
+How it is written is in [docs/write/format.md](../docs/write/format.md), section 2, how it is set in [docs/write/pages.md](../docs/write/pages.md), section 1. What a PDF has for it is in [knowledge/60](../knowledge/60-pdf-files-written.md).
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_contents.rs`** (new, in `write_screen_host`), 11 tests, and one each in `write_pdf_host` and `write_web_host`. All nine host tests of `write` pass, 290 in all, without warnings.
+- **Random documents,** which have such lists now: 8000 PDF files, whose words, places, links and tree are the document's; 20 000 web pages and 20 000 Markdown files read back; 15 000 changes made, undone and recorded, accepted or rejected; 7000 texts and 15 000 lines of pages after changes; 1500 lists whose every number is that of its heading's page. 15 000 through `.docx`. 15 000 through `.odt`, one of which is the known seed 2273 of [258-APP-0364](258-APP-0364-heads-and-feet-of-odt-files.done).
+- **Files without a list are as before:** the PDF files of 5063 real files (2036 Markdown, 1986 `.docx`, 362 `.odt`, the others web pages) are the same byte for byte as those of the program before this change. Of 4926 web pages read and written again 4768 are the same, and 158 differ in nothing but that a heading that a link leads to has an `id` now.
+- **A long document** of 120 headings on more than 80 pages: while one of them is typed in, fewer than 40 pages are made again before the screen shows it, and the line typed in does not move.
+- **By other programs,** the PDF files of 300 real texts in Markdown with a list put before them: qpdf finds nothing wrong, and in all 3222 lines MuPDF and PDFium follow the link to the page whose number the line has, where the heading's words are. Poppler lists their tree as contents with entries, references and links.
+- **QEMU** (TCG, 4 CPUs): `write_contents_check` (new, in the `edit` suite): made by the menu, four numbers seen, Ctrl and a press lead to a heading, its new words in the list, one level instead of three, the Markdown, the PDF read by `read`, and the web page.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the other checks of `write` in QEMU and the whole suites; the group "host tests"; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+
+- `.docx` and `.odt` files do not get the list yet, only its title.
+- The numbers are 1, 2, 3 from the first page on, as the pages' own.
+- The lines have the look of the text, each level a step farther in. How they look cannot be chosen.
+- Page Down from the title of a list that is longer than the screen goes past the list.
+
+## Related
+
+- [docs/write/format.md](../docs/write/format.md), [docs/write/pages.md](../docs/write/pages.md), [docs/write/pdf.md](../docs/write/pdf.md), [docs/write/web.md](../docs/write/web.md)

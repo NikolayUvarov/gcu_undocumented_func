@@ -1,0 +1,42 @@
+# 258-APP-0374 — A page of `write` compared with its picture, and justified words beside pictures — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+- [258](258-wysiwyg-document-editor.done) asks that QEMU compare a page of the graphical view with its expected picture. The checks look at single colours and places so far.
+- The first page made for it showed a fault of [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done): justified words did not stand beside a picture but below it. Such words may have narrower spaces than written, and the place beside the picture was asked for as if they had not.
+
+## Plan
+
+1. **A page with one of each thing there is,** `tests/data/write/page.md`: all looks of words, a list of contents, lists, a quote, a caption, a table, a picture at an edge, a program, tab stops, a note, a head and a foot, recorded changes, a word not known.
+2. **Its picture,** `tests/data/write/page.png`, 1272 by 736 dots: the desk of `write` on a screen of 1280 by 800. A host test draws the page and compares every dot. Another one makes the picture anew when a change is meant.
+3. **In QEMU,** `write_desk_check` compares the screen with the same picture.
+4. **Justified words** are beside a picture if they fit there with their spaces as narrow as they may be.
+
+## Acceptance criteria
+
+- [x] The host test and the check in QEMU find no dot that differs.
+- [x] Justified words are beside pictures at both edges, whatever words the line begins with; none lies over a picture in random documents.
+
+## Resolution
+
+- **The page and its picture** are `tests/data/write/page.md` and `page.png` (75 KB). `a_page_is_as_its_picture` (`tests/write_desk_host.rs`) draws the desk and compares it; `page_drawn_anew` with `MIND_TO` writes the picture again.
+- **In QEMU** `write_desk_check` opens the page on the screen of 1280 by 800 and compares 1272 by 736 dots of it.
+- **Justified words** (`write/src/pages/text.rs`): a line counts as wider than its room beside a picture only beyond a third of its spaces, by which they may be narrower.
+- **Found by it:** `write` is lent the document's directory alone (MC-3.4), so a picture in the directory above (`../pic.png`) is shown by its words. The documents say so now.
+
+**Tested here (2026-12-30, x86-64):**
+
+- **All nine host tests of `write`** pass, 322 in all, without warnings; 9000 random documents have nothing over a picture at an edge.
+- **The PDFs of 2335 real `.docx` and `.odt` files:** 2331 are the same byte for byte. In the other four, justified words stood below a picture at an edge and are beside it now, as in LibreOffice 24.2.
+- **In QEMU** (TCG, 4 CPUs): `write_desk_check` with no dot that differs, and `write_aside_check`.
+- `write` builds for x86-64 and AArch64 without warnings.
+
+**Not run:** AArch64 in QEMU; a real machine.
+
+**Known limit:** the picture is of one page at 100 %, on the screen. A window of `wm`, other sizes and dark colours are compared on the host, with what is drawn at once.
+
+## Related
+
+[258-APP-0344](258-APP-0344-the-pages-on-the-screen.done) · [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done)

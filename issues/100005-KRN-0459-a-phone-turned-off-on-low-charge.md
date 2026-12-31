@@ -25,8 +25,8 @@ KRN's and UPD's decisions of 2026-12-30:
 
 ## Acceptance criteria
 
-- [ ] Part 1, in QEMU on x86 and aarch64: a program writes and closes files in a loop while the machine restarts, by `init` and by the shell's `reboot`. The boot volume reads clean afterwards, and every closed file is whole.
-- [ ] Host tests of `init`'s check: an old sample, one above the threshold, an external supply, no battery service, a caller without the badge. Each is refused with no change.
+- [x] Part 1, in QEMU on x86 and aarch64: a program writes and closes files in a loop while the machine restarts, by `init` and by the shell's `reboot`. The boot volume reads clean afterwards, and every closed file is whole.
+- [x] Host tests of `init`'s check: an old sample, one above the threshold, an external supply, no battery service, a caller without the badge. Each is refused with no change.
 - [ ] A restart asked for while the updater copies a release: the running slot and the records are as before, and the copy goes through afterwards.
 - [ ] On the POCO C40, with a raised test threshold (100005-MOB-0099).
 
@@ -34,3 +34,6 @@ KRN's and UPD's decisions of 2026-12-30:
 
 - **2026-12-30:** KRN, PRT and UPD reviewed MOB's branch with parts 2 and 3 twice: 2cb431f87 went back with two defects, 4074913d4 has them corrected and is accepted for landing. Before it lands: its groups in QEMU and part 1 in `main` or in the same round. DRV has no objection to `off.rs` and asks for four small changes.
 - **2026-12-30:** part 1 is on `claude/000-KRN-0457-a-move-cut-short-keeps-one-name`; it runs on x86 in QEMU. aarch64 and the host tests are to come.
+- **2026-12-30:** the [host matrix](../docs/boards/poco-c40-gauge.md#calling-init-with-a-low-sample) at 01c9b2daf and the paired 3f893ee4d exercised the actual admission and sample checks with mock IPC, including the missing battery service and a client without the badge. The POCO hardware check is still pending.
+
+**Part 1 landed in round 263** (`main` bbab095c0296, 2026-12-31). `restart_while_writing` passed there on x86-64 and aarch64.

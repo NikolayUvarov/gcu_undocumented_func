@@ -58,11 +58,18 @@ pub struct Language {
     opens: &'static [u8],
     /// What the lines are that name something (257-APP-0319).
     names: Names,
+    /// b"..." is a string with its b.
+    bytes: bool,
+    /// Words that are keywords only on a line that begins with this one (MindApp's `require files`).
+    needs: Option<(&'static str, &'static [&'static str])>,
+    /// `std::fs` is one name of a library.
+    library: Option<&'static str>,
 }
 
 const fn language(name: &'static str, extensions: &'static [&'static str]) -> Language {
     Language { name, extensions, line_comments: &[], comment_at_word: false, block: None, nested: false, quotes: b"\"", multiline: false, triple: false, raw: false,
-               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false, opens: b"{[(", names: Names::None }
+               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false, opens: b"{[(", names: Names::None,
+               bytes: false, needs: None, library: None }
 }
 
 const RUST: Language = Language {
@@ -118,6 +125,17 @@ const WIT: Language = Language {
     ..language("WIT", &["wit"])
 };
 
+// The words of `mindvm/src/mindc/lexer.rs`, all of them (105000-APP-0370; a host test compares).
+const MINDAPP: Language = Language {
+    line_comments: &["//"], block: Some(("/*", "*/")), capitalized_types: true, meta: Meta::Decorator, bytes: true, library: Some("std::"),
+    keywords: &["app", "version", "title", "fuel", "memory_pages", "state_schema", "require", "import", "pub", "const", "static", "var", "struct", "fn", "let", "mut",
+                "if", "else", "while", "for", "in", "break", "continue", "return", "as", "true", "false", "ro", "rw", "degrade", "optional"],
+    types: &["bool", "i32", "i64", "f32", "f64", "u8", "str", "bytes"],
+    needs: Some(("require", &["console", "files", "store", "ui", "net", "clock"])),
+    names: Names::Words(&["struct", "fn"], &["pub"]),
+    ..language("MindApp", &["ma"])
+};
+
 const TOML: Language = Language {
     line_comments: &["#"], quotes: b"\"'", triple: true, meta: Meta::Section, key: Some(b'='), keywords: &["true", "false"],
     names: Names::Sections,
@@ -134,7 +152,7 @@ const JSON: Language = Language { key: Some(b':'), keywords: &["true", "false", 
 
 const MARKDOWN: Language = Language { markdown: true, opens: b"", names: Names::Hashes, ..language("Markdown", &["md"]) };
 
-const LANGUAGES: [&Language; 10] = [&RUST, &C, &PYTHON, &SHELL, &MSH, &WIT, &TOML, &INI, &JSON, &MARKDOWN];
+const LANGUAGES: [&Language; 11] = [&RUST, &C, &PYTHON, &SHELL, &MSH, &WIT, &MINDAPP, &TOML, &INI, &JSON, &MARKDOWN];
 
 /// The language of a file by its extension (case ignored), if one is known.
 pub fn for_path(path: &str) -> Option<&'static Language> {
@@ -225,6 +243,12 @@ impl Language {
                     continue;
                 }
             }
+            if self.bytes && word_start && starts(text, at, "b\"") {
+                let end = single(text, at + 2, b'"');
+                mark(kinds, at, end, Kind::String);
+                at = end;
+                continue;
+            }
             if self.triple && (starts(text, at, "\"\"\"") || starts(text, at, "'''")) {
                 let open = at;
                 (at, state) = self.quote(text, at + 3, Close::Triple(b), kinds);
@@ -271,10 +295,18 @@ impl Language {
                 at = end;
                 continue;
             }
+            if let Some(root) = self.library.filter(|l| word_start && starts(text, at, l)) {
+                let end = (at + root.len()..text.len()).find(|&i| !word_byte(text[i])).unwrap_or(text.len());
+                mark(kinds, at, end, Kind::Type);
+                at = end;
+                continue;
+            }
             if word_start && word_byte(b) {
                 let end = (at..text.len()).find(|&i| !word_byte(text[i])).unwrap_or(text.len());
                 let word = &text[at..end];
-                let kind = if self.keywords.iter().any(|k| k.as_bytes() == word) { Kind::Keyword }
+                let needed = self.needs.is_some_and(|(first_word, words)| at > first && starts(text, first, first_word) && text[first + first_word.len()].is_ascii_whitespace()
+                                                    && words.iter().any(|w| w.as_bytes() == word));
+                let kind = if needed || self.keywords.iter().any(|k| k.as_bytes() == word) { Kind::Keyword }
                            else if self.types.iter().any(|t| t.as_bytes() == word) || (self.capitalized_types && b.is_ascii_uppercase()) { Kind::Type }
                            else if self.meta == Meta::Rust && text.get(end) == Some(&b'!') && text.get(end + 1) != Some(&b'=') { mark(kinds, at, end + 1, Kind::Meta); at = end + 1; continue; }
                            else if self.key.is_some() && at == first && self.is_key(text, end) { Kind::Type }

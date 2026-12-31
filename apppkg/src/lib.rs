@@ -1,7 +1,7 @@
-//! Signed application packages (750-UPD-0019, 264-UPD-0058): one application for one architecture. The signed bytes
-//! are MANIFEST's exactly (`MIND-APP-MANIFEST 2`); MANIFEST.SIG is an Ed25519 signature over `PREFIX` and them, so an
-//! application key's signature never passes as a boot manifest's or a channel's. Format 1 (`MIND-APP-MANIFEST 1`) is
-//! replaced and refused explicitly by name (MC-12.4). `parse` demands format 2's one encoding within its bounds:
+//! Signed application packages (750-UPD-0019, 264-UPD-0058, 205-UPD-0069): one application for one architecture. The signed bytes
+//! are MANIFEST's exactly (`MIND-APP-MANIFEST 3`); MANIFEST.SIG is an Ed25519 signature over `PREFIX` and them, so an
+//! application key's signature never passes as a boot manifest's or a channel's. Formats 1 and 2 are
+//! replaced and refused by name (MC-12.4). `parse` demands format 3's one encoding within its bounds:
 //! anything else is refused, not repaired. `helper` lines after `file` lines name the package's own helper programs
 //! that 264-KRN-0358 may start; a manifest describes and grants nothing (MC-3.11).
 #![no_std]
@@ -14,11 +14,11 @@ use core::fmt;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-/// The first line of a manifest of format 2 (264-UPD-0058).
-pub const FORMAT_LINE: &str = "MIND-APP-MANIFEST 2";
+mod format;
+pub use format::FORMAT_LINE;
 /// What the signature covers before MANIFEST's bytes.
-pub const PREFIX: &[u8] = b"MIND application package 2\0";
-const OBSOLETE_PREFIX_V1: &[u8] = b"MIND application package 1\0";
+pub const PREFIX: &[u8] = b"MIND application package 3\0";
+const REPLACED: [(u8, &[u8]); 2] = [(1, b"MIND application package 1\0"), (2, b"MIND application package 2\0")];
 pub const MANIFEST_MAX: usize = 512 * 1024;
 pub const FILES_MAX: usize = 4096;
 pub const HELPERS_MAX: usize = 64;
@@ -38,8 +38,8 @@ impl Arch {
 pub enum Error {
     /// Larger than MANIFEST_MAX, more than FILES_MAX files, or more than HELPERS_MAX helpers.
     TooLarge,
-    /// Format 1 (`MIND-APP-MANIFEST 1`), replaced by format 2 and refused explicitly (MC-12.4).
-    Version1,
+    /// An earlier format, by its number, replaced by format 3 and refused by name (MC-12.4).
+    Replaced(u8),
     /// Not the one encoding: this line (from 1) is unknown, out of order, out of range or malformed.
     Malformed(usize),
     /// A `helper` line (from 1) names a path that no `file` line of the package holds.
@@ -57,11 +57,12 @@ pub enum Error {
 }
 
 impl Error {
-    /// A stable human-readable summary; names `MIND-APP-MANIFEST 1` explicitly for the v1 -> v2 transition (MC-12.4).
+    /// A stable human-readable summary; names the format it refuses (MC-12.4).
     pub fn describe(self) -> &'static str {
         match self {
             Error::TooLarge => "MANIFEST exceeds MANIFEST_MAX, FILES_MAX or HELPERS_MAX",
-            Error::Version1 => "MIND-APP-MANIFEST 1 is unsupported; MIND-APP-MANIFEST 2 is required (MC-12.4)",
+            Error::Replaced(1) => "MIND-APP-MANIFEST 1 is unsupported; MIND-APP-MANIFEST 3 is required (MC-12.4)",
+            Error::Replaced(_) => "MIND-APP-MANIFEST 2 is unsupported; MIND-APP-MANIFEST 3 is required (MC-12.4)",
             Error::Malformed(_) => "MANIFEST is malformed",
             Error::MissingHelper(_) => "helper names a file the package does not hold",
             Error::Untrusted => "signing key is not trusted for this application",
@@ -83,10 +84,10 @@ impl fmt::Display for Error {
     }
 }
 
-/// One file of the package: its path under the application's directory, size, SHA-256, the requests its program
-/// makes (as the boot manifest's) and the memory it asks for.
+/// One file of the package: its path under the application's directory, size, SHA-256, the two words of the requests
+/// its program makes (`mind::request!`) and the memory it asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct File<'a> { pub path: &'a str, pub size: u64, pub sha256: [u8; 32], pub requests: u32, pub memory: u64 }
+pub struct File<'a> { pub path: &'a str, pub size: u64, pub sha256: [u8; 32], pub requests: u32, pub more: u32, pub memory: u64 }
 
 impl File<'_> {
     /// Whether `data` is this file: its size and SHA-256.
@@ -143,7 +144,7 @@ pub fn verify<'a>(manifest: &'a [u8], signature: &[u8; 64], trusted: &[Trusted],
 /// `verify` for a caller without a heap (the loader, 750-KRN-0169): `signed` is `PREFIX` followed by MANIFEST's bytes.
 pub fn verify_prefixed<'a>(signed: &'a [u8], signature: &[u8; 64], trusted: &[Trusted], arch: Arch, system: u64, installed: Option<Installed>,
                            downgrade: bool) -> Result<Manifest<'a>, Error> {
-    if signed.starts_with(OBSOLETE_PREFIX_V1) { return Err(Error::Version1); }
+    if let Some((format, _)) = REPLACED.iter().find(|(_, prefix)| signed.starts_with(prefix)) { return Err(Error::Replaced(*format)); }
     let manifest = signed.strip_prefix(PREFIX).ok_or(Error::Signature)?;
     let parsed = parse(manifest)?;
     let key = trusted.iter().find(|t| (t.name == "*" || t.name == parsed.name) && key_id(&t.key) == parsed.key).ok_or(Error::Untrusted)?;
@@ -158,7 +159,7 @@ pub fn verify_prefixed<'a>(signed: &'a [u8], signature: &[u8; 64], trusted: &[Tr
     Ok(parsed)
 }
 
-/// Parses MANIFEST's bytes, demanding format 2's one encoding and refusing format 1 by name (MC-12.4).
+/// Parses MANIFEST's bytes, demanding format 3's one encoding and refusing the earlier ones by name (MC-12.4).
 pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
     if bytes.len() > MANIFEST_MAX { return Err(Error::TooLarge); }
     let text = core::str::from_utf8(bytes).map_err(|_| Error::Malformed(1))?;
@@ -169,8 +170,9 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
         line.strip_prefix(word).and_then(|rest| rest.strip_prefix(' ')).ok_or(Error::Malformed(n))
     };
     match header(1, "MIND-APP-MANIFEST")? {
-        "2" => {}
-        "1" => return Err(Error::Version1),
+        "3" => {}
+        "1" => return Err(Error::Replaced(1)),
+        "2" => return Err(Error::Replaced(2)),
         _ => return Err(Error::Malformed(1)),
     }
     let key = hex::<8>(header(2, "key")?).ok_or(Error::Malformed(2))?;
@@ -230,7 +232,7 @@ fn path_ok(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-// `file <path> <size> <sha256> <requests> <memory>`.
+// `file <path> <size> <sha256> <requests> <more> <memory>`.
 fn file_line(line: &str) -> Option<File<'_>> {
     let mut words = line.split(' ');
     if words.next()? != "file" { return None; }
@@ -238,8 +240,9 @@ fn file_line(line: &str) -> Option<File<'_>> {
     let size = decimal(words.next()?)?;
     let sha256 = hex::<32>(words.next()?)?;
     let requests = u32::from_be_bytes(hex::<4>(words.next()?)?);
+    let more = u32::from_be_bytes(hex::<4>(words.next()?)?);
     let memory = decimal(words.next()?)?;
-    words.next().is_none().then_some(File { path, size, sha256, requests, memory })
+    words.next().is_none().then_some(File { path, size, sha256, requests, more, memory })
 }
 
 // `helper <path>`: a helper program of the package that 264-KRN-0358 may start (describes, never grants: MC-3.11).

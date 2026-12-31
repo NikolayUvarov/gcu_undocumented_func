@@ -16,10 +16,12 @@ mod dwc3;
 mod ehci;
 mod hub;
 mod iso_ring;
+mod isoch;
 mod ohci;
 mod pending;
 mod revive;
 mod spill;
+mod words;
 mod xhci;
 
 use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
@@ -35,6 +37,7 @@ use xhci::{Ms, Ring, Tag, Xhci, DATA, EP_BULK_IN, EP_BULK_OUT, EP_CONTROL, EP_IN
 const RECEIVED_CAP: usize = 9;
 const SCAN_MS: u64 = 250;
 const STREAM_MS: u32 = 2; // a stream's iTDs are collected this often (a tick, in practice), and at each request
+const LATE_NS: u64 = 1_000_000; // since the last look: streams are looked at before the next wait as well
 const MAX_DEVICES: usize = 16; const MAX_RINGS: usize = 6; const MAX_DEPTH: u8 = 5;
 const ROOT_TRIES: u8 = 3; // set-up attempts for a device on a root port before it is left alone until reconnected
 
@@ -554,12 +557,23 @@ impl Controller {
         Ok(())
     }
 
-    // The streams of device `index`'s interface `number` closed (000-DRV-0081): SET_INTERFACE to `alternate` first, while
-    // their TDs still go out, then their endpoints dropped and their rings freed, whatever the request's end. Its error.
+    // The streams of device `index`'s interface `number` closed. One that plays: SET_INTERFACE to `alternate` first, while
+    // its TDs still go out, then the endpoints dropped and their rings freed, whatever the request's end (000-DRV-0081).
+    // Those that only bring: their endpoints dropped first, so the device is told on a quiet bus (205-DRV-0168). Its error.
     fn close_streams(&mut self, index: usize, number: u8, alternate: u8) -> core::result::Result<(), u32> {
         let slot = self.devices[index].ok_or(0u32)?.slot;
+        let first = close::device_first(self.xhci.streams_of(slot, Some(number)));
         self.xhci.close_streams(slot, number);
         let start = mind::time::monotonic_ns();
+        if !first {
+            let dropped = self.streams(index, number, &[]);
+            let end = mind::time::monotonic_ns();
+            let told = self.control(index, 0x01, 11, alternate as u16, number as u16, 0);
+            let set = mind::time::monotonic_ns();
+            mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: STREAMS CLOSED: ENDPOINTS {} IN {} MS, THEN SET_INTERFACE {} IN {} MS (205-DRV-0168)",
+                Tag(self.xhci.number), slot, number, alternate, if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - start), if told.is_ok() { "DONE" } else { "FAILED" }, Ms(set - end));
+            return told.map(drop);
+        }
         let told = self.control(index, 0x01, 11, alternate as u16, number as u16, 0);
         let set = mind::time::monotonic_ns();
         let dropped = self.streams(index, number, &[]);
@@ -1014,6 +1028,7 @@ impl Host {
         let (offset, length) = (offset as usize, length as usize);
         if length == 0 || length > BULK_MAX || offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
         match bus.hc.bulk(qh, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
@@ -1290,6 +1305,19 @@ impl Host {
         let Some((b, _)) = ehci_device(handle) else { return self.xhci_stream(badge, handle, index, address, offset, length, true) };
         let Host { ehci, buffers, .. } = self;
         let bus = ehci[b].as_mut().ok_or(Error::NotFound)?;
+        // A bulk endpoint kept polled: its transfers. One that an error stopped runs again.
+        if let Some(qh) = bus.pipe_of(index, address).filter(|_| bus.devices[index].is_some_and(|d| d.interfaces[iface].info.endpoints().iter().any(|e| e.address == address && e.is_bulk()))) {
+            let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
+            let (offset, length) = (offset as usize, length as usize);
+            if offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
+            let written = bus.hc.take_polled(qh, &mut buffer[offset..offset + length]).ok_or(Error::Invalid)?;
+            if let Some(code) = bus.hc.polled_halted(qh) {
+                mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: A POLLED TRANSFER ENDED WITH COMPLETION {}", b, bus.address_of(index), address, code);
+                let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); // CLEAR_FEATURE ENDPOINT_HALT, then its ring anew
+                if bus.hc.polled_halted(qh).is_some() { bus.hc.rewind(qh); }
+            }
+            return Ok(written as u32);
+        }
         if bus.streaming != Some((index, iface)) || bus.hc.iso_of().is_none_or(|(_, e)| e != address & 0xF) || address & 0x80 == 0 { return Err(Error::Invalid); }
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let (offset, length) = (offset as usize, length as usize);
@@ -1330,7 +1358,8 @@ impl Host {
     // A bulk IN endpoint kept polled, its transfers then taken by `isochronous`, or no longer (usb.wit 1.6, 158-DRV-0082).
     fn bulk_stream(&mut self, badge: u16, handle: u32, address: u8, on: bool) -> Result<()> {
         let (index, iface) = self.interface(handle, badge)?;
-        if ehci_device(handle).is_some() || ohci_device(handle).is_some() || dwc2_device(handle).is_some() { return Err(Error::Invalid); }
+        if let Some((b, _)) = ehci_device(handle) { return self.ehci_bulk_stream(b, index, iface, address, on); }
+        if ohci_device(handle).is_some() || dwc2_device(handle).is_some() { return Err(Error::Invalid); }
         let root = self.root(xhci_device(handle).0)?;
         let device = root.devices[index].ok_or(Error::NotFound)?;
         let info = device.interfaces[iface].info;
@@ -1348,6 +1377,24 @@ impl Host {
         };
         mind::println!("[USB] {}SLOT {} ENDPOINT {:02X}: KEPT POLLED BY {} TRANSFERS OF {} BYTES", Tag(root.xhci.number), device.slot, address, tds, BULK_STREAM_BYTES);
         Ok(())
+    }
+
+    // The same on EHCI (usb.wit 1.7, 205-DRV-0169).
+    fn ehci_bulk_stream(&mut self, b: usize, index: usize, iface: usize, address: u8, on: bool) -> Result<()> {
+        let bus = self.ehci[b].as_mut().ok_or(Error::NotFound)?;
+        if !bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().any(|e| e.address == address && e.is_bulk() && e.is_in()) { return Err(Error::Invalid); }
+        let (qh, device) = (bus.pipe_of(index, address).ok_or(Error::Invalid)?, bus.address_of(index));
+        if !on {
+            if let Some(s) = bus.hc.stop_polled(qh) {
+                mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: BULK STREAM ENDED: {} BYTES IN {} TRANSFERS, {} ERRORS; ITS SPILL HELD {} BYTES AT MOST, FULL {} TIMES, {} LEFT UNREAD; ITS RING STOOD EMPTY {} TIMES",
+                    b, device, address, s.bytes, s.transfers, s.errors, s.spilled, s.full, s.left, s.dry);
+            }
+            return Ok(());
+        }
+        match bus.hc.start_polled(qh) {
+            Ok(tds) => { mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: KEPT POLLED BY {} TRANSFERS OF {} BYTES", b, device, address, tds, BULK_STREAM_BYTES); Ok(()) }
+            Err(why) => { mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: NO BULK STREAM: {}", b, device, address, why); Err(Error::NoMemory) }
+        }
     }
 
     // The OUT packets of the selected setting's isochronous endpoint `address` (usb.wit 1.5, 000-DRV-0073).
@@ -1577,13 +1624,20 @@ fn main(_info: &'static BootInfo) {
     for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
     if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
     host.scanned = mind::time::uptime_ms() as u64;
+    let mut looked = 0;
     loop {
-        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
+        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
         // A deferred bulk transfer is looked at every millisecond (000-DRV-0101).
         let wait = if host.pending_bulks() { 1 } else if streaming { STREAM_MS } else { SCAN_MS as u32 };
+        // A request that took long is not followed by the wait's 2 ms as well: a wide stream's ring lasts 4 (205-DRV-0167).
+        if streaming && mind::time::monotonic_ns() >= looked + LATE_NS {
+            for root in host.roots.iter_mut().flatten() { root.xhci.pump(); root.xhci.spill_streams(); }
+            for bus in host.ehci.iter_mut().flatten() { bus.hc.pump(); }
+        }
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait);
         // A bulk stream's finished transfers go into its spill and their TDs back on the ring (158-DRV-0082).
         for root in host.roots.iter_mut().flatten() { root.xhci.pump(); if streaming { root.xhci.spill_streams(); root.xhci.watch_streams(); } }
+        looked = mind::time::monotonic_ns();
         // The deferred bulk transfers that ended are answered, and their minute's tally said (000-DRV-0101).
         if host.pending_bulks() { host.bulks(); }
         host.say_tally();

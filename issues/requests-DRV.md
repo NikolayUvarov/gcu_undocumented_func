@@ -1,8 +1,10 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 **Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: H5 EC25 command interface (MOB, 2026-12-29), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -39,21 +41,14 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
 - **2026-12-11:**
   - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
+- **2026-12-30:**
+  - a card's status after a write (STO's, for 100005-STO-0066): [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md).
+
+  - `nvme` disabling its controller before it is let master (KRN's, 2026-12-25, for 205-KRN-0449): [205-DRV-0163](205-DRV-0163-nvme-stops-its-controller-before-it-masters.md), made by DRV; init's part stays KRN's.
+
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
-
-### `nvme` disables its controller before it is let master (KRN's, 2026-12-25)
-
-**For:** [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) · **Priority:** P2 · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
-
-On the A733 the SSD is lost when `nvme` starts again: the controller is still enabled, and the kernel does not let such a one master. The issue has the shape and why. Asked of `nvme`:
-
-- A last word `pci=<index>` in its arguments, after today's (none, `read-only`, or the instance). Without it, nothing changes.
-- With it: after CC.EN = 0 and CSTS.RDY = 0, and before AQA, ASQ and ACQ are written, `mind::platform::resume(index)`. An error there is said in the log, and the driver serves no disk.
-- When RDY does not clear within CAP.TO, one line that says so. Today the log has only `NO USABLE NAMESPACE`, as for every other failed start.
-- `guard::instance` and `guard::mode` leave the new word aside: today an argument they do not know makes the disk read-only.
-
-It works with today's init, where the device masters already, so it may land before init's part. If DRV would rather have KRN make both in one change, a word in `KRN/` is enough.
 
 ### A733 NPU driver boundary (MOB's, 2026-12-09)
 
@@ -149,7 +144,7 @@ record; DRV has been asked to split them without changing behavior.
 
 ### A733 radio and native display ownership (MOB, 2026-12-11)
 
-**Numbered:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
+**Numbered:** [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
@@ -373,6 +368,8 @@ Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in 
 
 ## POCO power off (MOB, 2026-12-16)
 
+**Reviewed by DRV on 2026-12-30** at 4074913d4: no objection to landing, four changes asked for (`MOB/2026-12-30…-DRV-the-pocos-off-rs-reviewed.md` on `internal-dev-messages`). The section stays while 100005-MOB-0072 links to it.
+
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the frost-specific PM6125 action and trigger readbacks, restoration on errors and the independent Power plus Volume Down recovery path on `codex/100005-MOB-0072-poco-poweroff` at eda820d3d. Check the pmic 1.2 client restrictions, the other PMIC provider's refusal and interaction with pmic_keys. MOB keeps the phone driver and bench tests. Please report concerns before integration.
 
 ## POCO C40 OTG input
@@ -418,19 +415,6 @@ Asked:
 2. The same after `host.rs`' automatic CMD12, on the A733 and the H5.
 3. A host test: a card that reports ERROR or CARD_ECC_FAILED in CMD12's response, and one that reports it in CMD13's only. Both writes fail; today both succeed.
 4. A word to STO and MOB when a build has it, so that the POCO's next runs can show whether its card reports any.
-
-## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
-
-For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, MC-11.4 and MC-12.3. The KRN half (the request flag, the grant and the mark) is in [requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196).
-
-**Today.** Every program holds `audio_gw`'s client: the loader's standard grant in `SLOT_AUDIO`. In `audio.wit` 1.3 any client may call `record-start` and `record-read`, so a program can capture the microphone without asking and without a mark.
-
-Asked of DRV:
-1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
-2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
-3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
-
-APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
 
 ## EC25 command interface on H5
 

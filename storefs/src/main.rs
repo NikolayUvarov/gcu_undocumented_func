@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// storefs (issue 311-STO-0032, docs/storage; MC-3.4, 4.1, 4.3, 4.9): `vfs.wit` 2.6 over the store's names `fs/<volume>`,
+// storefs (issue 311-STO-0032, docs/storage; MC-3.4, 4.1, 4.3, 4.9): `vfs.wit` 2.7 over the store's names `fs/<volume>`,
 // each a directory tree, through fs.rs (its logic: tests/storefs_host.rs). A handle belongs to the client that opened it,
 // by the PID and badge of its request. A files client asks vfs_server first and storefs for a volume vfs_server answers
 // `not-found` (the kernel track's way (b), 2026-10-30), so the boot disk, `ram`, `log` and `models` are refused here.
@@ -175,10 +175,11 @@ fn serve(fs: &mut Fs, store: &mut Remote, client: Client, request: Request, call
             end_scopes(fs);
             vfs::reply_adopt(call, fs.adopt(client, scope, task).map_err(Error::wire))
         }
-        // vfs_server's alone: a FAT check, formatting, a fill of a memory object.
+        // vfs_server's alone: a FAT check, formatting, a fill of a memory object, its volumes closed to changes.
         Request::Check { .. } => vfs::reply_check(call, Err(vfs::Error::Denied)),
         Request::Format { .. } => vfs::reply_format(call, Err(vfs::Error::Denied)),
         Request::Fill { .. } => vfs::reply_fill(call, Err(vfs::Error::Denied)),
+        Request::Settle => vfs::reply_settle(call, Err(vfs::Error::Denied)),
     }
 }
 

@@ -38,7 +38,7 @@ In `main` (8def173, gate g0138). The `link` suite checks `link`'s four grants in
   - put a program into `data/link/t/`;
   - started it twice through `mindlink run`;
   - read its output to its end.
-- **Stopping a program** went to [800-KRN-0138](../issues/800-KRN-0138-stop-and-watch-the-programs-a-caller-started.md) (`loader.wit` 1.11 `stop` and `watch`).
+- **Stopping a program** went to [800-KRN-0138](800-KRN-0138-stop-and-watch-the-programs-a-caller-started.done) (`loader.wit` 1.11 `stop` and `watch`).
 
 ## Related
 

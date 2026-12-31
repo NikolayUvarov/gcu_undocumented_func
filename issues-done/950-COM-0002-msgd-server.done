@@ -39,4 +39,4 @@ MIND Core's micro-messenger ([950](../issues/950-our-own-micro-messenger.md)) ne
 
 ## Related
 
-[950](../issues/950-our-own-micro-messenger.md), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [110-NET-0067](110-NET-0067-httpd-over-tls-with-a-pinned-key.done).
+[950](../issues/950-our-own-micro-messenger.md), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0003](950-COM-0003-msg-console-client.done), [110-NET-0067](110-NET-0067-httpd-over-tls-with-a-pinned-key.done).

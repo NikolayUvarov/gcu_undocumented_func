@@ -5,7 +5,8 @@
 //! a display driver offers it a second screen, which it mirrors the first screen into (1.3, 213-KRN-0272), kept in shape or
 //! stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
 //! a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
-//! the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
+//! the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274);
+//! the audio gateway lights the microphone mark while a program captures sound (1.8, 205-KRN-0429).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -15,11 +16,11 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:display";
-pub const VERSION: (u8, u8, u8) = (1, 7, 0);
+pub const VERSION: (u8, u8, u8) = (1, 8, 0);
 const MAJOR: usize = 1;
 
 /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
-/// `remote` from a client with no mark of its own (1.2), or a driver screen from a client not badged
+/// `remote` or a `microphone` from a client with no such mark of its own (1.2, 1.8), or a driver screen from a client not badged
 /// `BADGE_SCREEN` (1.3) or `BADGE_THIRD_SCREEN` (1.5), or a fit from a client with a badge (1.4); `bad-screen`: a second screen whose shape the lent
 /// pixels do not hold, or whose format or size the compositor does not draw (1.3). `no-screen` also answers `mirror`
 /// while no second screen is offered (1.4).
@@ -181,8 +182,8 @@ pub fn mode(endpoint: Endpoint) -> Result<Mode> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Mode as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
-/// What is on the screen now (the screen of the task in front): a sealed read-only copy (SHARE_RO) of
-/// `stride * height` pixels `0x00RRGGBB`, row after row.
+/// What is on the screen now (the screen of the task in front, or the first screen's part of the desk it lends): a
+/// sealed read-only copy (SHARE_RO) of `stride * height` pixels `0x00RRGGBB`, row after row.
 pub fn capture(endpoint: Endpoint, receive: usize) -> Result<core::result::Result<(), Error>> {
     let words = [2 | MAJOR << 8, 0];
     let (reply, received) = wire::call_receiving(endpoint, words, None, receive)?;
@@ -202,7 +203,8 @@ pub fn camera(endpoint: Endpoint) -> Result<()> {
 
 /// The caller's remote mark (1.2, 800-KRN-0156), shown for 3 s after the last call, grey, yellow or red for its
 /// state: a ring with a dot for a client badged `BADGE_REMOTE_LINK` (link's), a filled circle for one badged
-/// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`.
+/// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`; link's
+/// client is refused every other call (1.8, 205-KRN-0429).
 pub fn remote(endpoint: Endpoint, state: RemoteState) -> Result<core::result::Result<(), Error>> {
     let words = [4 | MAJOR << 8 | ((state) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -382,6 +384,19 @@ pub fn desk_gone(endpoint: Endpoint) -> Result<core::result::Result<(), DeskErro
     Ok(Ok(()))
 }
 
+/// A capture of sound is open: the compositor shows the microphone mark for 1.5 s after the last call, on every screen
+/// and over a lent desk (1.8, 205-KRN-0429). The audio gateway, badged `BADGE_MICROPHONE` by init (`mind::display`),
+/// calls it while any capture is open, as the video gateway calls `camera`; nothing turns the mark off sooner. Other
+/// clients get `denied`, so a lit mark means what it says; and the audio gateway's client is refused every other call,
+/// so it does not see the screen (MC-3.1).
+pub fn microphone(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [17 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `display` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -401,6 +416,7 @@ pub enum Request {
     DeskSurface { generation: u32, pixels: usize },
     DeskDrawn { x: u16, y: u16, width: u16, height: u16 },
     DeskGone,
+    Microphone,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -497,6 +513,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::DeskGone, Call::words(request, cap)))
         }
+        17 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Microphone, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -560,6 +580,10 @@ pub fn reply_desk_drawn(call: Call, value: core::result::Result<(), DeskError>) 
     wire::finish(call, [0, 0])
 }
 pub fn reply_desk_gone(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_microphone(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
 }

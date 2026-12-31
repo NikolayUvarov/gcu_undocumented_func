@@ -126,21 +126,22 @@ pub unsafe fn init(map: &[crate::abi::StatPhys]) -> Result<(), &'static str> {
     }
     KERNEL_ROOT.store(root.ptr() as usize, Ordering::Release);
     core::mem::forget(root);
-    enable();
-    activate(kernel_root());
+    enable(kernel_root());
     Ok(())
 }
 
-// MAIR and TCR for 48-bit TTBR0 walks with the physical address size the CPU has; TTBR1 is unused.
-unsafe fn enable() {
+// `root` with MAIR and TCR for 48-bit TTBR0 walks with the physical address size the CPU has; TTBR1 is unused. Translation is off while
+// they change, so no entry is read through the other's attributes (205-KRN-0345): identity-mapped code, clean to memory, registers alone.
+unsafe fn enable(root: usize) {
     let mmfr0: u64;
     asm!("mrs {}, id_aa64mmfr0_el1", out(reg) mmfr0);
-    let ips = (mmfr0 & 0xF).min(5);
     let tcr = 16 // T0SZ: 48 bits
         | 1 << 8 | 1 << 10 | 3 << 12 // inner/outer write-back, inner shareable walks
         | 1 << 23 // EPD1: no TTBR1 walks
-        | ips << 32;
-    asm!("msr mair_el1, {}", "msr tcr_el1, {}", "isb", in(reg) MAIR, in(reg) tcr, options(nostack));
+        | (mmfr0 & 0xF).min(5) << 32; // the physical address size
+    asm!("adr {s}, 2f", "dc cvac, {s}", "add {s}, {s}, #64", "dc cvac, {s}", "dsb sy", "mrs {d}, daif", "msr daifset, #0xf", "mrs {s}, sctlr_el1", "bic {s}, {s}, #1", "isb",
+         "2: msr sctlr_el1, {s}", "isb", "msr mair_el1, {m}", "msr tcr_el1, {t}", "msr ttbr0_el1, {r}", "isb", "tlbi vmalle1", "dsb nsh", "isb",
+         "orr {s}, {s}, #1", "msr sctlr_el1, {s}", "isb", "msr daif, {d}", s = out(reg) _, d = out(reg) _, m = in(reg) MAIR, t = in(reg) tcr, r = in(reg) root, options(nostack));
 }
 
 /// Device registers the kernel writes itself (MSI-X tables): the first GiB is already device memory.

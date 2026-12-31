@@ -1430,10 +1430,16 @@ fn main(_info: &'static BootInfo) {
             }
             socket::Request::GrantProxy => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.proxy(grant, now)),
+                    // Not only the grant's own task: `tls` asks on a flow lent to it (2.18, 104000-NET-0123).
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, false, now, lookup_program).and_then(|()| policy.proxy(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
+            }
+            // A name asked of the configured server by a grant with a proxy: the proxy looks it up (2.18, 104000-NET-0123).
+            socket::Request::Resolve { server: 0, port: 0, .. } if matches!(policy::access(badge), Access::Grant(grant) if policy.has_proxy(grant, now)) => {
+                let result = match policy::access(badge) { Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program), _ => Err(Error::Denied) };
+                let _ = socket::reply_resolve(call, result.map(|()| 0)); continue;
             }
             // The policy's resolver and a grant's task/program binding (socket.wit 2.16–2.17, 264-NET-0117, 264-LBD-0003).
             socket::Request::PolicyResolver { address, port } => {

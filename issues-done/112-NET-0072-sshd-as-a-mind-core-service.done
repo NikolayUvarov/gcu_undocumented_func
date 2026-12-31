@@ -60,4 +60,4 @@
 
 - [112](../issues/112-our-own-ssh-server.md): the main task.
 - [112-NET-0071](112-NET-0071-the-ssh-servers-role-in-ssh.done): the protocol's server role.
-- [110-NET-0070](../issues/110-NET-0070-httpd-as-a-mind-core-service.md): `httpd`, the other listening service, started the same way.
+- [110-NET-0070](110-NET-0070-httpd-as-a-mind-core-service.done): `httpd`, the other listening service, started the same way.

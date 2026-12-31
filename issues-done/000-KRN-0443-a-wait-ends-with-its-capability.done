@@ -21,7 +21,7 @@ The kernel remembered a blocked `IPC_RECV` or `IPC_SEND` by the endpoint's numbe
 - **Read in the code, not tested:** a capability carried by such a message went with it; an exit notice could go to an endpoint with a new owner; an `IRQ_WAIT` went on after its capability was gone.
 - **Since when** was not traced. One program is enough since threads share a capability space (650-KRN-0355, 2026-12-19); before that it took two that worked together.
 - **Affected:** every build of `main` before e586c2da8828 (2026-12-25). A machine with an older image needs a newer one before it runs a program its owner does not trust.
-- **The check of the three cases** is [000-KRN-0461](../issues/000-KRN-0461-the-three-cases-of-a-stale-wait-in-the-suite.md).
+- **The check of the three cases** is [000-KRN-0461](000-KRN-0461-the-three-cases-of-a-stale-wait-in-the-suite.done).
 
 ## Plan
 

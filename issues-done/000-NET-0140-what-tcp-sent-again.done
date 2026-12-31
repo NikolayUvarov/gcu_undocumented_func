@@ -34,6 +34,14 @@ Landed in round 261 (`main` 57ff620b6262, 2026-12-26). "network, TLS and Effecto
 
 The POCO's stops are TCP's own back-off after frames the radio lost. What to do about them was decided in [000-NET-0141](000-NET-0141-tcps-smallest-timeout.done): TCP stays as it is.
 
+**The check on a fast machine (2026-12-31).** The landing gate `r263c` stopped red at "x86: network benchmark", on acc1 and again on x32, at two assumptions of the check itself:
+- x32 had done the suite (63 s in all) before the minute of the lost frames ended, so the minute's line was not there yet. The check now waits for it, and adds two neighbouring minutes when the loss lies across the end of one.
+- On acc1 the repeats stood at 10.123, 11.123, 13.123 and 17.123 s. The first is smoltcp's fast retransmission of one segment after three equal acknowledgements; it leaves the timeout at 1 s (`socket/tcp.rs`: `on_rto` runs for an expired timer only), hence 16 segments and not 15. The check now looks at the last two gaps.
+
+With both mended the group passed five times (213ad3033cf8, 2026-12-31, QEMU, TCG): twice on acc1, once each on acc2, x32 and x32's second lane, 70 to 72 s.
+
+**Round 263 landed on this** (`main` bbab095c0296, 2026-12-31). The ten groups `r263c` had not reached passed on 213ad3033cf8 too, so each of the 59 groups had passed on the same code, but no gate had passed as a whole. The maintainer decided that the round lands without another one. It is a decision about this round alone; the rule of [AGENTS.md](../AGENTS.md), section 4, stands.
+
 ## Related
 
 [000-NET-0141](000-NET-0141-tcps-smallest-timeout.done) (the wait itself), [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).

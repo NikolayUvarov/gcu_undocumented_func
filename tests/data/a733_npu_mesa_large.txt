@@ -1,0 +1,43 @@
+# Mesa 5ebfd870's v8 encoder on the layers of real size of tools/npu_mesa_golden/main.c: lengths and FNV-1a hashes (golden.sh DIR large; 178-DRV-0155)
+shape k3s1-same-32-64-relu
+lowered 64 32 3 64 64
+weights 18432 9384817cbd6ad827
+tiling 64 4 superblocks 1
+coef_cache_size 19776 bo_size 38016
+coefficients 19776 a0cebc7df7249526
+descriptor 136 445897b75ddf22f2
+shape k1-64-64
+lowered 64 64 1 64 64
+weights 4096 745eb21bfd2fc8e0
+tiling 64 4 superblocks 1
+coef_cache_size 5440 bo_size 9344
+coefficients 5440 9b7f6b74075d01c3
+descriptor 136 f16c52628d69638b
+shape dw3-same-64
+lowered 64 64 3 64 64
+weights 576 e77cc974dcb73242
+tiling 64 4 superblocks 1
+coef_cache_size 1344 bo_size 3200
+coefficients 1344 7181a9e792e19468
+descriptor 136 84e5ac99ef9e9fd5
+shape k3s2-same-16-64
+lowered 33 64 2 32 64
+weights 16384 b665a41f7f69660a
+tiling 32 4 superblocks 1
+coef_cache_size 15680 bo_size 33920
+coefficients 15680 4462ce42fe0b8ab5
+descriptor 136 386c3e36ed90452b
+shape k5s1-same-16-32
+lowered 64 16 5 64 32
+weights 12800 bafd2eea468715c4
+tiling 64 4 superblocks 1
+coef_cache_size 14016 bo_size 26752
+coefficients 14016 92bda3e5206b4e05
+descriptor 136 beb886cb4b510dfe
+shape k3s1-valid-3-64
+lowered 64 3 3 62 64
+weights 1728 82746dc272b163dd
+tiling 62 4 superblocks 1
+coef_cache_size 2368 bo_size 5248
+coefficients 2368 9ada437b8fbf93ba
+descriptor 136 342c1e2db0141e50

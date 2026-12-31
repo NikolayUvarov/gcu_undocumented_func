@@ -4,7 +4,7 @@
 ## Problem
 
 MOB's request of 2026-12-13 (`issues/requests-KRN.md`, "A733 SDIO in init for DRV-0141") and its candidate (`KRN/2026-12-16T0435Z-MOB-a733-sdio-init-candidate-for-drv-0141.md`, branch `claude/205-DRV-0141-a733-wifi` at 1c2014038).
-- The Orange Pi 4 Pro's Wi-Fi and Bluetooth chip, the AIC8800D80, sits on SDC1 (0x04021000, SPI 162). [205-DRV-0141](../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md)'s driver `aic8800` needs that page, the pins PG0..PG5 at `sdc1`, and WLAN_REG_ON (R_PIO PM1) driven.
+- The Orange Pi 4 Pro's Wi-Fi and Bluetooth chip, the AIC8800D80, sits on SDC1 (0x04021000, SPI 162). [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done)'s driver `aic8800` needs that page, the pins PG0..PG5 at `sdc1`, and WLAN_REG_ON (R_PIO PM1) driven.
 - SDC0 (0x04020000) and SDC2 (0x04022000) stay as they are. init keeps power, pins and the CCU.
 - The rails (the AXP8191's BLDO5 and CLDO1, 1.8 V) are left on by the previous Ubuntu boot. MIND does not read them yet.
 
@@ -56,4 +56,4 @@ Landed in round 257 (`main` 13f6ae31f665, 2026-12-24), made by MOB on 205-KRN-04
 
 ## Related
 
-[205-DRV-0141](../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.done), [205-KRN-0390](../issues/205-KRN-0390-the-a733s-uart1-a-second-console-channel.md), 205-KRN-0352 (the GMAC's delegation, the same shape).
+[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.done), [205-KRN-0390](../issues/205-KRN-0390-the-a733s-uart1-a-second-console-channel.md), 205-KRN-0352 (the GMAC's delegation, the same shape).

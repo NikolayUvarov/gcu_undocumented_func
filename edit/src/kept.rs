@@ -1,60 +1,22 @@
 //! What is typed and not saved is kept (257-APP-0311): a record of it in the program's own directory, which goes when the
 //! file is saved or its changes are given up. One that is still there when the file is opened again is what a crash, a
 //! power cut or a window closed in haste left, and is offered.
-use crate::buffer::{Buffer, Moment, Refused, LIMIT};
+use crate::buffer::{Buffer, Moment, Refused};
 use crate::chooser::same;
 use crate::document::Document;
 use crate::editor::{Dialog, Editor};
 use crate::forms::{Form, PLAIN};
 use crate::sha256::{Sha256, DIGEST};
-use crate::watch::Stamp;
+use crate::unsaved::{ENDING, LATER, LONG, MOST, PART, PATH, QUIET, SHARE};
+pub use crate::unsaved::{saved, when, Answer, Kept, Own, Stamp};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// A record is written this many milliseconds after the last change, and while changes go on so long after the first one.
-const QUIET: usize = 2000;
-const LONG: usize = 15_000;
-/// A record that takes long to write is not written again for so many times as long.
-const SHARE: usize = 20;
-/// After a failure the next one is tried this much later.
-const LATER: usize = 60_000;
-/// Bytes written at once: between two such parts keys are answered.
-const PART: usize = 64 << 10;
-/// The largest record.
-const MOST: usize = 2 * LIMIT;
-
 const MAGIC: &[u8; 8] = b"EDITKEPT";
 const VERSION: u32 = 1;
 const HEAD: usize = 64;
-/// What a record's name ends in.
-const ENDING: &str = ".kept";
-/// The longest path a record has.
-const PATH: usize = 1 << 10;
-
-/// What the program gives for it: its own directory, and what the system says of a file and of the time.
-pub trait Own {
-    /// The names there; of each, whether it was not written to for the last ten minutes.
-    fn names(&mut self) -> Vec<(String, bool)>;
-    fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize;
-    /// Makes a file, the one that `write` and `finish` go to; fails if there is one of this name.
-    fn create(&mut self, name: &str) -> Result<(), String>;
-    fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String>;
-    /// All of it is on the disk after this.
-    fn finish(&mut self) -> Result<(), String>;
-    fn remove(&mut self, name: &str);
-    /// A whole file in place of the one before: the files' places (257-APP-0313), the settings (257-APP-0316). It is written
-    /// as `name.new` first, so one of the two is whole whenever the power goes.
-    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String>;
-    /// How a file is on the disk, or none if that is not known.
-    fn stamp(&mut self, path: &str) -> Option<Stamp>;
-    /// The local time as a file's is told: a FAT date and time; 0 if it is not known.
-    fn now(&mut self) -> u32;
-}
-
-/// Reads what `put` wrote; a power cut between the old one's going and the new one's getting its name leaves the new one.
-pub(crate) fn saved(own: &mut dyn Own, name: &str, out: &mut [u8]) -> usize { match own.read(name, 0, out) { 0 => own.read(&format!("{}.new", name), 0, out), got => got } }
 
 /// What a record says of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,12 +42,6 @@ impl Head {
     }
     /// Whether its text can only be put together with the file as it was.
     fn needs_file(&self) -> bool { self.beside < self.len }
-}
-
-/// The date and the time of day of a FAT time.
-pub fn when(at: u32) -> String {
-    if at == 0 { return String::from("time not known"); }
-    format!("{}-{:02}-{:02} {:02}:{:02}", 1980 + (at >> 25), at >> 21 & 15, at >> 16 & 31, at >> 11 & 31, at >> 5 & 63)
 }
 
 /// The stretches of a record and what lies beside its file, if it is whole.
@@ -143,22 +99,6 @@ pub struct Keeping {
     asked: bool, // a record of it was looked for since it was opened
 }
 
-/// What `Editor::keep` did: in how many milliseconds it has more to do, whether there is something new to show, and what is
-/// said of it in the log.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Kept { pub again: Option<usize>, pub shown: bool, pub told: Vec<String> }
-
-impl Kept {
-    /// This and what `other` says.
-    pub fn and(mut self, other: Self) -> Self {
-        if let Some(ms) = other.again { self.sooner(ms); }
-        self.shown |= other.shown;
-        self.told.extend(other.told);
-        self
-    }
-    pub(crate) fn sooner(&mut self, ms: usize) { self.again = Some(self.again.map_or(ms, |again| again.min(ms))); }
-}
-
 /// A record that is offered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer { name: String, pub head: Head, old: bool, /** The file is not as it was then. */ pub changed: bool }
@@ -168,18 +108,15 @@ impl Offer {
     pub fn whole(&self) -> bool { !self.changed || !self.head.needs_file() }
 }
 
-/// What was answered to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer { Restore, Later, Drop }
-
 /// The editor's part in it: who writes its records, and what is to be done when the program's directory is at hand.
 #[derive(Default)]
-pub struct Keeper { pub(crate) writer: u64, turn: u32, gone: Vec<String>, answers: Vec<(Offer, Answer)>, /** All the records are asked for. */ pub(crate) listing: bool }
+pub struct Keeper { pub(crate) writer: u64, turn: u32, gone: Vec<String>, /** One of them was being written. */ left: bool, answers: Vec<(Offer, Answer)>, /** All the records are asked for. */ pub(crate) listing: bool }
 
 impl Editor {
     /// Keeps what was typed and not saved, a part at a time: called whenever there is no key to answer.
     pub fn keep(&mut self, now: usize, own: &mut dyn Own) -> Kept {
         let mut kept = Kept::default();
+        if core::mem::take(&mut self.keeper.left) { let _ = own.finish(); }
         for name in core::mem::take(&mut self.keeper.gone) { own.remove(&name); }
         for (offer, answer) in core::mem::take(&mut self.keeper.answers) { kept.told.push(self.answered(offer, answer, own)); kept.shown = true; }
         if core::mem::take(&mut self.keeper.listing) { self.list_kept(own); kept.shown = true; }
@@ -273,6 +210,7 @@ impl Editor {
     /// A file is closed, its changes saved or given up.
     pub(crate) fn left(&mut self, mut file: Document) {
         self.place_of(&file);
+        self.keeper.left |= file.keeping.writes();
         self.keeper.gone.extend(file.keeping.names());
     }
 

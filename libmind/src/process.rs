@@ -258,6 +258,7 @@ pub const BADGE_NAMED: u16 = 6;
 /// The badge of init's client for the Effector agent (init.wit 1.12, 750-KRN-0194): `stop-notice`, `agent-step` (1.13,
 /// 801-KRN-0242) and what any client may ask; never a lifecycle change.
 pub const BADGE_NOTICE: u16 = 7;
+pub const BADGE_LOW_CHARGE: u16 = 8;
 /// The badge of the shell's command client init mints for link at its every start (800-KRN-0148, 801-KRN-0247): the shell takes
 /// that client's lines on the link's rule.
 pub const BADGE_SHELL_LINK: u16 = 1;

@@ -1,0 +1,50 @@
+# 000-APP-0379 — Narrow windows: the shell's lines are laid out anew, and `fm`'s panels keep the names — done
+
+**Type:** task, tools (`shell/`, `fm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-12.1, MC-12.3
+
+## Problem
+
+KRN ran `packages_check` (105000-APP-0370) on aarch64 on 2026-12-30. The screen there has 100 columns, and `wm` gives one of two windows 48 inside its frame. Two things of ours fail a person there:
+
+- **The shell's window** opens 80 wide and gets its size from `wm` a moment later. Lines written before that kept the characters beyond the edge and did not show them. So the shell asked "RUN IT? (Y/N)" about a line whose end nobody saw: `run /data/pk/hello.mapp --tui    (ASKED BY`, then `ANDS)`. A longer command would lose its own end.
+- **`fm`'s full listing** takes 27 columns for the size, the date and the time, and gives the names what is left. In a panel of 22 that is nothing.
+
+## Plan
+
+1. The shell's lines know which of them go on in the next. At a new width all of them are laid out again, and the input line is found where it is then.
+2. A question that waits for its answer is drawn again when its window gets another size.
+3. `fm` drops the time, then the date, then the size, where the names would have less than ten characters.
+
+## Acceptance criteria
+
+- [x] Host tests: texts of any lines at any widths one after another are as if written at the last one; what is typed and what overwrites a line land where they should.
+- [x] Host test: which columns `fm` shows at which width.
+- [x] In QEMU: the question read whole in a narrow window and on the whole screen; `fm`'s names in a panel of 22.
+
+## Resolution
+
+- **`shell/src/ring.rs`:** a bit for each line that was full and goes on; `resize` writes the lines kept once more at the new width. The place of the input line is in the ring (`mark`), so nobody holds one that is out of date; `prompt_at` is gone from the shell's sessions. Without memory for the copy the lines stay as they were, and only new text wraps at the new width.
+- **`shell/src/console.rs`:** `fit` takes the window's size before the cursor's place is asked for; `mark`, `unmark` and `marked`.
+- **`shell/src/msh.rs`, `installctl.rs`:** a question and a typed line draw while they wait.
+- **`fm/src/panel.rs`:** `NAME_MIN` is 10. At 80 columns all four columns stay, as before.
+- **Documents:** [docs/tools/README.md](../docs/tools/README.md), the shell's window and `fm`.
+
+**Tested here** (2026-12-30, x86-64):
+
+- `tests/shell_host.rs`: 54 tests, one of them 4000 random texts at up to six widths each. `tests/fm_host.rs`: 37.
+- `packages_check` in QEMU (TCG) on a screen of 160 and on one of 100 columns.
+- Whole suites in QEMU (TCG) on the image with both programs: `shell` (24 checks), `wm` (29) and `edit` (73) pass.
+- Both programs are built for both processors without warnings.
+
+**Not run:** this commit on AArch64 in QEMU; a real machine.
+
+**Known limits:**
+
+- Spaces at the end of a line that is laid out anew are not kept.
+- A line that `\r` went back to and that is several rows long after the change is overwritten from its last row.
+- While `fm` waits for the shell's answer it draws nothing, so its window shows the left part of what was there.
+
+## Related
+
+- [105000-APP-0370](105000-APP-0370-mapp-packages-started-and-ma-coloured.done), whose check showed it.
+- [211-APP-0040](211-APP-0040-the-shells-commands-in-console.done), the shell's window.
