@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <float.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

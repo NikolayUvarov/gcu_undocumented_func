@@ -8,7 +8,7 @@ Records: issues 178-KRN-0341, 178-DRV-0154, 178-DRV-0155, 178-MOB-0024.
 **Scope of every fact below** unless it says otherwise:
 
 - Orange Pi 4 Pro (Allwinner A733), MIND booted by a warm reboot from Ubuntu with the firmware's clocks;
-- the NPU polled (SPI 65 is not lent by the kernel in these builds), its MMU off, physical addresses below 4 GiB;
+- the NPU polled (SPI 65 is not lent by the kernel in these builds), its MMU off (on since 2026-12-30, with the same results: below), physical addresses below 4 GiB;
 - bench images of `claude/205-MOB-0023-a733-npu-bench-1216`, logs taken over the effector485 cable, 2026-12-16 (boots 12–15: MIND's ring through Effector's `collect_logs`; the cable received nothing, and since 2026-12-17 it is off the board).
 
 These are observations on one board, not proofs (MC-12.1, 12.2).
@@ -54,6 +54,50 @@ These are observations on one board, not proofs (MC-12.1, 12.2).
   - pooling field 2 (boot 7).
 
 - **The interrupt, SPI 65** (2026-12-19, boot 17, ring `3048c6d7…`; 178-KRN-0341 part B, 205-KRN-0398): lent through the A733's wakeupgen bridge, it fires at the job's end event. Waiting on it, submit to event for the first job was least 41 µs, median 186 µs and most 2535 µs (20 jobs). Polling every 1 ms gave least 1013 µs and median 1014 µs.
+
+## Its MMU (2026-12-30, image AC, rings `76df2e48…` and `7eead57d…`; 178-DRV-0154)
+
+Formats from vipcore (`memory/vip_drv_mmu.c`, `vip_drv_hardware.c`, `vip_drv_debug.c` at linux-orangepi 3de7a14a, MIT), each used on the board as written here; the hwdb row has `mmu_pd_mode` 1 and 32-bit device addresses.
+
+- **Directory:** 256 words in a 4 KiB-aligned page, one for each 16 MiB: the table's physical address, bit 0 present, bits 2–3 the page size (0: 4 KiB; vipcore also has 64 KiB, 1 MiB and 16 MiB, not tried).
+- **Table:** 4096 words (16 KiB) of 4 KiB pages: the page's physical address, bits 4–11 its bits 32–39 (not tried), bit 2 writable, bit 1 a fault when refused, bit 0 present. An absent entry is 2 in both.
+- **A table's place:** 4096 words, put on a multiple of 16 KiB. Whether the core adds an entry's place to the table's address or joins the bits is not known: the run of 2026-12-30 had its tables on a 4 KiB page, with entries where both give one address. vipcore aligns its tables to `vipdMEMORY_ALIGN_SIZE` only.
+- **On:** +0x3b4 = (directory >> 12) << 4 | 1, then +0x388 = 0x21. Read back: 0x21. A soft reset turns it off.
+- **Flush of the translations,** run once after each switch on: 0x08010061 0xffffff7f, 0x08010e02 0x30000701, 0x48000000 0x30000701, END. It raises no event; the core is idle after it.
+- **All device addresses go through it:** the command stream, descriptors, coefficients, inputs and outputs. The on-chip SRAM offsets in a descriptor do not: no page was mapped for them, and the jobs that use them ran.
+- **No read past what a job names was seen:** the pages before the pool and after the job's part were absent, and none of the check's jobs faulted. vipcore puts a dummy page on each side of a mapping; these jobs did not need one.
+- **A refused access** raises bit 30 of the acknowledge register; +0x384 says why, four bits a unit (1 no table, 2 no page, 3 a write to a page only read; vipcore's names), +0x380 where. Seen: 2 for a read and for a write of an absent page, 3 for a write to a read-only page, each with the first address of the region the job named. Nothing was written. The soft reset takes the core out of it.
+- **Cost:** about 8 µs a job (median 29–30 µs from submit to event in four runs, against 21–22 µs in four of the five runs without it and 46 µs in one).
+
+## Layers of 64×64 (2026-12-30, image AD, rings `518ed5b9…` and `3ba93710…`; 178-DRV-0155)
+
+Seven jobs of up to 64 channels a side and up to 75 million multiplications, uint8, planar, as Mesa's encoder lays them out (one superblock, tiles of up to 64×4), each exact at every output in four checks of five runs. The firmware's clocks, the pool uncached for the CPU, nothing else using the NPU.
+
+| Job | Bytes in, out | Submit to event, least |
+|---|---|---|
+| 3×3 same, 32→64, relu | 131072, 262144 | 480 µs |
+| 1×1, 64→64 | 262144, 262144 | 290 µs |
+| depthwise 3×3 same, 64 | 262144, 262144 | 377 µs |
+| 3×3 stride 2 as Mesa lowers it: 2×2 valid, 64→64 on 33×33 | 69696, 65536 | 145 µs |
+| 5×5 same, 16→32 | 65536, 131072 | 344 µs |
+| 3×3 valid, 3→64 | 12288, 246016 | 271 µs |
+| depthwise 3×3 then 1×1, 64→64, one submit | 262144, 262144 and again | 647 µs |
+
+- The most was 157 multiplications a nanosecond (the first job). The hwdb row's 8 cores of 64 MADs make 512 a clock at most; the NPU's clock was not read in this run.
+- Two jobs in one submit took 20 µs less than the two alone.
+- A coefficient stream of 19776 bytes was read whole.
+
+**Asked for by another program (image AG, rings `e0169d92…` and `f3b7a64b…`; 178-DRV-0172).** `tests/npu_stub` in `nnd`'s place, through `npu.wit` 2.0, the fastest of five runs, every output exact, and the first job again after `svc restart a733_npu`:
+
+| Job | Input, `submit` | `wait` (the core) | Output, `read` | Call to answer |
+|---|---|---|---|---|
+| 3×3 same, 32→64, relu | 128 KiB, 0.25 ms | 0.58 ms (0.49) | 256 KiB, 5.39 ms | 6.22 ms |
+| depthwise 3×3 then 1×1, 64→64 | 256 KiB, 0.24 ms | 0.70 ms (0.65) | 256 KiB, 5.31 ms | 6.26 ms |
+| four layers from 32×32×3 at stride 2 | 3 KiB, 0.23 ms | 0.17 ms (0.11) | 1568 bytes, 0.17 ms | 0.57 ms |
+
+- `load` took 3.4 ms for 18688 bytes of weights and biases and 1.2 to 1.4 ms for 3680 and 5184: once for a job.
+- Writing the pool costs next to nothing; reading it, by words of 8 bytes, is most of a run: 1.3 ms for 64 KiB, as elsewhere on this board ([a733-usb.md](a733-usb.md)).
+- Read by pairs of vector registers (178-DRV-0173, image AH, ring `b6605f3f…`), the same outputs took 1.94, 1.82 and 0.15 ms, and the three calls 2.85, 2.76 and 0.56 ms.
 
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 

@@ -1,10 +1,10 @@
-# 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset
+# 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset — done
 
-**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: jobs by interrupt, the timeout's reset and restarts shown on the board from `main`'s service; the MMU tables' model test is open) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [178](../issues/178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
-[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md)'s boundary needs a device service for the A733's VIP9000NANODI: model 0x9000, revision 0x9202, customer 0x1000003b, at 0x03600000 on SPI 65. No open driver has run this core. [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16) chose VeriSilicon's vipcore v2 kernel sources as the reference, under their MIT licence. That is linux-orangepi `3de7a14a`, `bsp/drivers/npu/aw_nna_vip/vip2`, where 65 of 67 files are dual MIT/GPL.
+[178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md)'s boundary needs a device service for the A733's VIP9000NANODI: model 0x9000, revision 0x9202, customer 0x1000003b, at 0x03600000 on SPI 65. No open driver has run this core. [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16) chose VeriSilicon's vipcore v2 kernel sources as the reference, under their MIT licence. That is linux-orangepi `3de7a14a`, `bsp/drivers/npu/aw_nna_vip/vip2`, where 65 of 67 files are dual MIT/GPL.
 
 ## Plan
 
@@ -22,13 +22,13 @@
 
 ## Acceptance criteria
 
-- [ ] The model tests above pass. The aarch64 build passes.
+- [x] The model tests above pass (2026-12-30: all of plan item 4's, the MMU tables among them). The aarch64 build passes (33efb6f98, the Resolution).
 - [x] On the board (MC-12.1): a job completes by interrupt, a forced timeout resets the core, and the next job completes. No late result is accepted (the board's runs of 2026-12-30, below; a late event is refused in the model test, and none came on the board).
-- [ ] Nothing is claimed for another board or configuration.
+- [x] Nothing is claimed for another board or configuration.
 
 ## Related
 
-[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+[178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.done), [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
 
 ## Progress, 2026-12-16: the front end on a register model
 
@@ -869,9 +869,58 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 
 ## On the board, 2026-12-30: `main`'s service, its jobs by interrupt and its restarts
 
-The service as it is in `main` since 13f6ae31f, on two images of the day (U: `main` 87ea347ca with the bench's lines; V: the same with 178-KRN-0341's restart). Their rings' hashes and the restarts are in [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+The service as it is in `main` since 13f6ae31f, on two images of the day (U: `main` 87ea347ca with the bench's lines; V: the same with 178-KRN-0341's restart). Their rings' hashes and the restarts are in [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
 
 - **Five whole checks** (one on U, four on V: the first start, two after restarts and one after a kill), each `FIRST JOB PASS, SHAPES 13/13, TIMEOUT RESET true, AFTER THE RESET true`, all 13 shapes exact, no job writing outside its output.
 - **By interrupt:** submit to event with the line, 20 jobs each: least 20–21 µs, median 21–46 µs, most 43–145 µs. Polled at 1 ms: median 1015–1054 µs.
 - **The timeout:** a stream that never ends was reset after 20.8 ms, and the job after it gave identical outputs.
 - **int16 affine:** 3072 of 3072 exact against the simulation; at most 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64, the bound 0.01.
+
+## The NPU behind its own page tables, 2026-12-30
+
+Plan item 4's last case, and more than a model: the service now runs every job with the core's MMU on.
+
+**What it does** (`a733_npu/src/mmu.rs`, `fe.rs`):
+- The service writes the core's page tables into its pool, past the job's 64 KiB: a directory of 256 sections of 16 MiB, then tables of 4096 pages of 4 KiB. `init`'s pool for `a733_npu` grows from 64 to 116 KiB for them (0x1d000; 0x1a000 in the board run below, before the tables were put on multiples of their size).
+- A page the core may reach is at its physical address. The first 16 KiB (commands, descriptors, coefficients) are only read; the next 48 KiB (inputs, outputs, the guard) are written too; the page with the flush stream is only read. **Every other entry is absent and marked a fault, the tables' own pages among them.**
+- The core's `init` writes the directory's page into the page descriptor register (+0x3b4), turns the MMU on (+0x388 = 0x21), runs vipcore's flush of the translations and requires the core idle. A soft reset turns the MMU off, so `init` follows each.
+- **No job starts with the MMU off:** the submit reads +0x388 and refuses (`Unconfined`). A core that does not take the tables, or tables that cannot describe the pool, leave the service `unavailable`.
+- A fault keeps its status (+0x384) and address (+0x380), read before the reset.
+
+**Sources:** vipcore's `memory/vip_drv_mmu.c` (SHA-256 `4f6cd970…`), `vip_drv_mmu.h` (`970d1cc4…`), `vip_drv_hardware.c` (`c02d81df…`) and `vip_drv_debug.c` (`825db748…`) at linux-orangepi 3de7a14a, taken under MIT. Linux's etnaviv (v6.12, GPL-2.0) was read, not copied, for one fact that vipcore leaves open: an absent directory entry is written 2 (a fault), where vipcore leaves 0.
+
+**Model tests:**
+- `tests/a733_npu_mmu_host.rs` (4 tests) walks every entry of the directory and of each table: what is reached is the pages given, at their own addresses and with their rights, and nothing else, for the board's pool and for pools whose job part or tables cross a section. Pools off a page, above 4 GiB, or that would give the core the tables are refused with nothing written.
+- The model core (`tests/a733_npu_model.rs`) translates every byte it reads or writes by those tables, so the board check and the client's jobs run through them there too.
+- `tests/a733_npu_fe_host.rs`: `init`'s exact register sequence, no submit with the MMU off, the fault's status and address.
+
+**The tables' place, corrected on 2026-12-30 after that run.** A table takes 16 KiB and first lay on any 4 KiB page. vipcore asks its allocator for `vipdMEMORY_ALIGN_SIZE` only, and nothing we have says whether the core adds an entry's place to the table's address or joins the bits. The board's pool at 0xef300000 cannot tell: its entries lie in the first 8 KiB of their table, where both give the same address. A pool in the upper half of a 16 MiB section would have given a core that joins the bits the wrong entry. The tables now lie on multiples of 16 KiB. The model core joins the bits, and `tests/a733_npu_first_host.rs` runs the whole check with the pool at three such places. 178-DRV-0155's layers of real size found it on the host.
+
+**On the board** (Orange Pi 4 Pro, image AC, bench fc7b06fc9 = this branch at 0f24e9bca with bench-only lines; a warm reboot from Ubuntu, the firmware's clocks, 15:10–15:13 UTC; rings `76df2e48…` and `7eead57d…`):
+- **Four whole checks** (the first start, a restart when idle, a restart in the middle of a check, a kill in the middle of a check), each `TEST COMPLETE: FIRST JOB PASS, SHAPES 13/13, CONFINED 3/3, TIMEOUT RESET true, AFTER THE RESET true`. The shapes, addition, fully connected, bands and int16 jobs gave the same exact results as with the MMU off.
+- **Three jobs aimed past the core's pages, each stopped by the MMU** in all four checks, with an interrupt, 316–355 µs from the submit to the end of the reset, and nothing changed outside the job's own output region:
+
+  | The job | Status | Address |
+  |---|---|---|
+  | Output in the page tables (+0x12000) | 2, no page | 0xef312000 |
+  | Output over a page only read (+0x3000) | 3, a write violation | 0xef303000 |
+  | Input in the page tables (+0x12000) | 2, no page | 0xef312000 |
+
+- **Its cost:** submit to event with the line, 20 jobs each: median 29–30 µs, least 29 µs; without the MMU (images U and V of the same day) median 21–46 µs, least 20–21 µs. About 8 µs a job of this size.
+- The pool, the capabilities and the free memory were the same after each restart. The board was back in Ubuntu and restored (p3, GPT and EFI files as before) at 15:14 UTC.
+
+**Again with the tables on multiples of 16 KiB** (image AD, bench 58dd9aabb = this branch at 9693721f2, 178-DRV-0155's layers of real size and bench-only lines; 15:52–15:55 UTC; rings `518ed5b9…` and `3ba93710…`): the same four whole checks, each `TEST COMPLETE` as above, `CONFINED 3/3` among them. The jobs aimed at the tables went to 0xef315000 (status 2), the one over a page only read to 0xef303000 (status 3), each stopped in 310–323 µs. In one check the first job took 223 µs, in the others 41–55 µs. The pool was at 0xef300000 again, so the run says nothing about a pool in the upper half of a section. Restored at 15:56 UTC as before.
+
+**What it does not give.** `a733_npu` holds the core's registers and writes the tables, so it could turn the MMU off or give the core any page: the service stays in the TCB for memory. The tables bound what the core does with a job that is wrong, not what the service may do. Nothing is claimed for another board, or for an attack through the NPU.
+
+## Resolution
+
+The service is in `main` since 2026-12-24. What this branch adds is the NPU behind page tables of its own, which reach the job's part of the pool alone: every job stayed exact on the board, and three jobs aimed past their pages were stopped (2026-12-30, above).
+
+**The full run of 2026-12-30 and 31, LEG9 (WSL2), at 33efb6f98,** which holds 178-DRV-0154, 0155, 0172 and 0173, 178-KRN-0470 and 178-KRN-0341:
+- the x86 and the aarch64 build;
+- x86 suites `boot`, `normal`, `services`, `isolation`, `nnd`;
+- aarch64's boot smoke and suites `normal`, `smp`, `nnd`;
+- every host test (377 results in the files, 113 in the crates) with no failure; the tests that need the Ryzen's VBIOS image, which is not in the repository, skipped themselves.
+
+The suites have no NPU: QEMU shows only that nothing else changed. What is said of the NPU holds for the Orange Pi 4 Pro and the runs named here (MC-12.1). What was learned of the core is in [hwdocs/vip9000nanodi.md](../hwdocs/vip9000nanodi.md).
