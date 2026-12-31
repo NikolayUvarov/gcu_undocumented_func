@@ -14,12 +14,12 @@ APP's session runs in the cloud and does not reach `effector485`, which stays lo
 
 | # | For | `effector485` operations | What APP expects |
 |---|---|---|---|
-| 1 | [211-APP-0057](211-APP-0057-top-and-free-show-the-machines-memory.md) | `shell line=free` | the machine's memory, about 7.6 GiB (7768 MiB), not 64 MB |
+| 1 | [211-APP-0057](../issues-done/211-APP-0057-top-and-free-show-the-machines-memory.done) | `shell line=free` | the machine's memory, about 7.6 GiB (7768 MiB), not 64 MB |
 | 2 | [000-APP-0074](000-APP-0074-redirection-and-pipes.md) | `shell line="dmesg -s battery > data/battery.txt"`, then `shell line="cat data/battery.txt"` | the first prints nothing; the file holds the battery service's lines |
 | 3 | 000-APP-0074 | `shell line="dmesg -s battery \| grep -c BATTERY"`, then `shell line="grep -c BATTERY < data/battery.txt"` | the same count twice, no error |
 | 4 | [550-APP-0078](550-APP-0078-wifi-join-without-a-screen.md) | `run name=wifi args=status`, then `shell line=ip` | the network the station joined, and `card2`'s address |
-| 5 | [000-APP-0091](000-APP-0091-wms-background-by-rows.md) | the owner's `data/wm.conf` put aside; `background = abstract`, `contrast = 100`; `run name=wm timeout_seconds=180` for at least 70 s, with a screenshot through EFF's agent; its `[WM] BACKGROUND` lines; `wm` ended; the owner's settings back | `[WM] BACKGROUND FRAME … MS ON AVERAGE, … MS AT MOST`, within a few frame times of each other, at full contrast, on 2880 × 1800 |
-| 6 | [000-APP-0080](000-APP-0080-dzen-current-hour-sector.md) | `run name=dzen-clock`; a screenshot through EFF's agent; the Mac's time noted; ended with `shell line="kill <pid>"` | the orbit's zero tick points to the corner of the hour now |
+| 5 | [000-APP-0091](../issues-done/000-APP-0091-wms-background-by-rows.done) | the owner's `data/wm.conf` put aside; `background = abstract`, `contrast = 100`; `run name=wm timeout_seconds=180` for at least 70 s, with a screenshot through EFF's agent; its `[WM] BACKGROUND` lines; `wm` ended; the owner's settings back | `[WM] BACKGROUND FRAME … MS ON AVERAGE, … MS AT MOST`, within a few frame times of each other, at full contrast, on 2880 × 1800 |
+| 6 | [000-APP-0080](../issues-done/000-APP-0080-dzen-current-hour-sector.done) | `run name=dzen-clock`; a screenshot through EFF's agent; the Mac's time noted; ended with `shell line="kill <pid>"` | the orbit's zero tick points to the corner of the hour now |
 
 - **What goes back to APP:** each operation's output and the stick's `[INIT] BUILD` line, posted to `APP/` on `internal-dev-messages`.
 - **What is recorded:** only what the machine shows.

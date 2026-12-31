@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** I2C6 discovery and gauge transfer model tested (2026-12-29) · **Blocked by:** I2C6 clock owner and [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** B154 reader and supervisor started on the phone (2026-12-30 UTC) · **Blocked by:** integration gate and power transition checks · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -54,3 +54,9 @@ The [host and QEMU runs](../docs/boards/poco-c40-gauge.md#host-checks-2026-12-29
 cover a disabled and an enabled fixture, rejection of invalid resources,
 the two words on the model and the return from a failed poll. Two
 four-CPU AArch64 suites passed. The complete gate is outstanding.
+
+## B154 handset, 2026-12-30 UTC
+
+With the same slot and a new loader the two services started. The
+reader returned 82% and 4216 mV. Supply changed from Unknown to External.
+See [boots 207 and 208](../docs/boards/poco-c40-gauge.md#b154-live-charge-2026-12-30-utc).
