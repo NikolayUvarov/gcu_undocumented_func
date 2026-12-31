@@ -85,6 +85,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     # and lends SPIs above 15 as node lines, one raised through the GIC (205-KRN-0398).
     (cd "$ROOT/kernel" && cargo build --release --target "$TARGET" --features contained-read-test,node-line-test --target-dir "$ROOT/kernel/target/contained-read")
     cp "$ROOT/kernel/target/contained-read/$TARGET/release/kernel" "$OUT/fixture-kernel-contained-read.elf"
+    # The init that keeps one empty VirtIO node's registers past READY and says what NODE_UPDATE answers (100004-KRN-0464).
+    (cd "$ROOT/init" && cargo build --release --target "$TARGET" --features node-keep-test --target-dir "$ROOT/init/target/node-keep")
+    cp "$ROOT/init/target/node-keep/$TARGET/release/init" "$OUT/fixture-init-node-keep.elf"
     # The VirtIO block driver that refuses every flush, for the store on such a drive (307-STO-0055).
     (cd "$ROOT/virtio_blk" && cargo build --release --target "$TARGET" --features refuse-flush-test --target-dir "$ROOT/virtio_blk/target/refuse-flush")
     cp "$ROOT/virtio_blk/target/refuse-flush/$TARGET/release/virtio_blk" "$OUT/fixture-virtio-refuse.elf"

@@ -1,6 +1,6 @@
 # 205-KRN-0429 — The microphone lent like the camera, and a mark no program can hide
 
-**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-21) · **Blocked by:** step 2: DRV's capture badge ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196)) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
+**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: KRN's part and the heartbeat of [205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md) made) · **Blocked by:** APP's word on its programs · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
 
 **Asked by:** APP, 2026-12-21, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md) (formerly a section of [requests-KRN.md](requests-KRN.md)).
 
@@ -26,7 +26,26 @@ The camera has both safeguards: its client is lent only to a program that asks f
    - no program can hide or draw over it;
    - `init` gives `audio_gw` the compositor's client for it.
    Old `display.wit` 1.7 clients keep working: 1.8 only adds a call (MC-12.4, a new minor version).
-4. The shell's own `voice` keeps the client `init` gives the shell.
+4. The shell's own `voice` keeps the client `init` gives the shell. (Found while making it, by APP: it does not. `voice` listens through the same calls as `hear`, and asks for the microphone by its note, as the others.)
+
+## Progress
+
+**2026-12-30: the mark (step 3).** `display.wit` 1.8 has `microphone: func() -> result<_, error>`, last in the interface, as a call's number is its place:
+- **Who may call it:** only the client badged `BADGE_MICROPHONE` (6), which `init` gives `audio_gw` in `SLOT_DISPLAY` while a compositor runs. Any other client gets `denied`, so a lit mark means what it says (stricter than `camera`, which every client may light). The badged client is refused every other call: a service that parses what USB devices send does not see the screen (MC-3.1).
+- **`link`'s client too:** the profile said it lights the link's mark and nothing else, but the compositor served it the screen's copy. It is refused every call but `remote` now. The Effector gateway's client keeps `capture`, which its screenshots need.
+- **What is seen:** an orange microphone at `width - 120` pixels, left of the Effector's mark, for 1.5 s after the last call, on every screen, over a lent desk and in a flipping driver's buffers, as the camera's. On the framebuffer only, so no capture holds it.
+- **What is said:** `MICROPHONE MARK ON: PID n` and `OFF` in the compositor's log, and a refusal with its badge, in a budget of lines of their own.
+
+`audio_gw` lights it: at once when a capture opens, then every 500 ms ([205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md)).
+
+**2026-12-30: the flag and the client (steps 1 and 2),** over DRV's `audio.wit` 1.4, whose capture calls answer `rights` without `BADGE_CAPTURE`:
+- **A slot of its own.** The capturing client is in `SLOT_MICROPHONE` (49) of the shell and of a program it is lent to, not in `SLOT_AUDIO` in place of the standard one, as the plan said. So it is lent as every other client is, the loader's own grants stay as they are, and what a program holds shows whether it can record. `SLOT_DYNAMIC` moves to 50: ABI 58.
+- **`init`** gives the shell the only client with the capture badge. The shell's client for the levels stays apart.
+- **`more::MICROPHONE`** (`More(2)`): the shell lends the client to a program that asks, says so on the serial line, and in a script only when the script declares `microphone`. `--help` gets none.
+- **`libmind`'s** `record_start`, `record_read` and `record_stop` go through `SLOT_MICROPHONE` and answer `Rights` for a program that was lent none.
+- **APP's programs** in commits of their own, with APP's yes (2026-12-30, 11:51 UTC, `KRN/2026-12-30T1151Z-APP-the-microphone-yes-with-voice-added.md`): `listen`, `hear`, `voice`, `rec`, `camera`, `check` and `wm` ask for the microphone, and `wm` and `console` pass it on as they do the camera. `diag/full.msh` and `diag/quick.msh` declare it.
+
+**Tested (the mark):** the marks' host test (which badge may call what, the place and every pixel of the mark, 5 cases). In QEMU, x86-64 under TCG with 4 CPUs, the `modes` suite's part with stand-ins (`gateway_stub_check`), on an image of 87ea347ca with this branch's `compositor`, `init` and `audio_gw`: `tests/gateway_stub`, in `audio_gw`'s place, lights the mark for 8 s and leaves it for 5 s; the screendump shows the mark while the viewer in front draws one page after another over the whole screen, and none while it is not lit; the stand-in's `capture`, `camera`, `remote` and `mode` are refused; the Effector stand-in's `microphone` is `denied`. Not run yet: aarch64 (its virtual machine has no sound device, so only the refusal can run there), a board, the real `audio_gw`.
 
 ## Acceptance criteria
 
@@ -38,5 +57,5 @@ The camera has both safeguards: its client is lent only to a program that asks f
 ## Related
 
 - [205-APP-0196](205-APP-0196-the-recorders-media-path.md): APP adds the flag to `camera -a`, `listen` and `wm`'s level meter.
-- DRV's half: the capture badge and the mark's heartbeat in `audio_gw` ([requests-DRV.md](requests-DRV.md)).
+- DRV's half: the capture badge and the mark's heartbeat in `audio_gw` ([205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md)).
 - Issue 158 (the camera's mark), 100005-KRN-0416 (the request note's second word).
