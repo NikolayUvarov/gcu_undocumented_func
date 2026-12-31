@@ -41,11 +41,11 @@ pub fn listed(paragraph: &Paragraph) -> bool { matches!(paragraph.within.iter().
 pub fn around(paragraph: &Paragraph) -> Around {
     if let (Kind::Body, Some(Frame::Item(item))) = (paragraph.kind, paragraph.within.last()) { return if item.loose { Around::Text } else { Around::Close }; }
     if matches!(paragraph.kind, Kind::Code | Kind::Rule) { return Around::Text; }
-    match paragraph.within.iter().rev().find(|frame| !matches!(frame, Frame::Quote(_))) { Some(Frame::Cell(_) | Frame::Note(_) | Frame::End(_)) => Around::Aside, _ => Around::Text }
+    match paragraph.within.iter().rev().find(|frame| !matches!(frame, Frame::Quote(_))) { Some(Frame::Cell(_) | Frame::Note(_) | Frame::Box(_) | Frame::End(_)) => Around::Aside, _ => Around::Text }
 }
 
 /// Whether its kind can make a paragraph begin a page: not in a cell and in a note.
-pub fn turns(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) }
+pub fn turns(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) && !paragraph.within.iter().any(|frame| frame.cages()) }
 /// Whether a page begins with it.
 pub fn begins(styles: &Styles, paragraph: &Paragraph) -> bool { paragraph.page || turns(paragraph) && styles.manner(paragraph).page }
 

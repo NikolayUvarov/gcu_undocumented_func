@@ -122,6 +122,32 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
   25.4 mm for the text either way, or has a side of more than 1200 mm, is a word that `write` does not know.
 
+**Text boxes** (000-APP-0383) are written as notes are. The mark stands in the paragraph that the box goes with, and its braces say where it stands and how it looks:
+
+```markdown
+Words of the paragraph[^box-1]{align=right width=60mm background=#fff2cc} go on beside it.
+
+[^box-1]: What the box says.
+
+    - and an item
+```
+
+| Word | What it says | Without it |
+|------|------|------|
+| `width=60mm` | its width, 5 to 560 mm | it is the mark of a note |
+| `align=left`, `center`, `right`, or `from-left=10mm` | where it stands across the sheet, as a picture at a place of its own does (below) | it is the mark of a note |
+| `lower=`, `from-top=`, `wrap=` | how far down it stands, and what the words do, as there | at the top of its paragraph, with the words at both its sides |
+| `lines=`, `line-above=` and the others, `background=` | its lines and its ground, as those of a cell (below) | a thin grey line around it, and no ground |
+| `height=20mm`, `height=exactly-20mm` | how high it is at the least, or whatever its words need | as high as its words |
+| `stands=middle`, `stands=bottom` | where its words stand in one that is higher | at the top |
+| `room=1,2,1,2mm` | the room between its lines and its words: above, right, below, left | 1.1 mm above and below, 1.9 mm beside |
+
+- **What a box holds:** paragraphs, lists, tables, pictures, captions, but no notes and no other box. It stands in the text, also in items, quotes and cells, not in notes or in heads and feet.
+- **A box is seen once,** at its first mark. One that no mark leads to is not on the pages.
+- **Its headings** are not counted and stand in no list of contents. The numbers of its captions go by where its mark is.
+- A least height of 2 mm or less says nothing, since a line is higher.
+- Another program shows a box as a note, with the braces behind its mark.
+
 **Heads and feet of pages** (258-APP-0362) are written as notes that no mark leads to:
 
 ```markdown

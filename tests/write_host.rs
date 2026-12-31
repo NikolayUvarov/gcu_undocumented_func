@@ -99,6 +99,8 @@ mod settled;
 mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/writing.rs"]
@@ -324,12 +326,13 @@ fn any_document_is_written_and_read_again() {
         grown(&mut dice, &mut document, &[], own, &notes, 0);
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
         if own { commented(&mut dice, &mut document); }
+        if own && seed % 3 == 0 { beside(&mut Dice(seed.wrapping_mul(0x8A5C_D789_635D_2DFF) | 1), &mut document); }
         let written = writing::write(&document);
         if written.lost.is_some() {
             bad += 1;
             // The fewest paragraphs that still lose something say more.
             let mut nth = 0;
-            while nth < document.paragraphs.len() { let taken = document.paragraphs.remove(nth); if writing::write(&document).lost.is_none() { document.paragraphs.insert(nth, taken); nth += 1; } }
+            while nth < document.paragraphs.len() { let taken = document.paragraphs.remove(nth); if !called(&document) || writing::write(&document).lost.is_none() { document.paragraphs.insert(nth, taken); nth += 1; } }
             let written = writing::write(&document);
             let nth = written.lost.unwrap_or(0);
             let wanted = settled::settled(&document);
@@ -565,7 +568,8 @@ fn a_copy_is_put_in_elsewhere() {
 fn sound(editor: &Editor) -> Result<(), String> {
     let document = &editor.document;
     let cursor = editor.cursor();
-    if !document.paragraphs.get(cursor.paragraph).is_some_and(|p| p.text().is_char_boundary(cursor.at)) { return Err(format!("cursor {cursor:?}")); }
+    let whole = |at: Place| document.paragraphs.get(at.paragraph).is_some_and(|p| p.text().is_char_boundary(at.at));
+    if !whole(cursor) || !editor.selected.anchor.is_none_or(whole) { return Err(format!("cursor {:?}", editor.selected)); }
     let mut seen = std::collections::HashSet::new();
     let mut lists = std::collections::HashMap::new();
     let mut grids: std::collections::HashMap<Id, Vec<Cell>> = std::collections::HashMap::new();
@@ -579,7 +583,7 @@ fn sound(editor: &Editor) -> Result<(), String> {
         let before = nth.checked_sub(1).map(|at| &document.paragraphs[at].within[..]).unwrap_or(&[]);
         let common = shared(before, &paragraph.within);
         for (depth, frame) in paragraph.within.iter().enumerate() {
-            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::End(end) => (5, end.nth() as u32, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0) };
+            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::End(end) => (5, end.nth() as u32, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0), Frame::Box(id) => (6, *id, 0, 0) };
             if depth < common { if before[depth] != *frame { return err("two views of a container"); } } else if !seen.insert(number) { return err("a container met again"); }
             if let Frame::Item(item) = frame {
                 let of = (item.from, item.loose, depth);
@@ -588,8 +592,12 @@ fn sound(editor: &Editor) -> Result<(), String> {
                 seen.insert((4, item.list, 0, 0));
             }
             if let (Frame::Cell(cell), true) = (frame, depth >= common) { grids.entry(cell.table).or_default().push(*cell); }
-            if matches!(frame, Frame::Note(_)) && depth > 0 { return err("a note within"); }
+            if matches!(frame, Frame::Note(_) | Frame::Box(_)) && depth > 0 { return err("a note or a box within"); }
         }
+        // Words of boxes that nothing calls, and signs of boxes without words.
+        let called = |id: Id| document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id));
+        if boxes::of(paragraph).is_some_and(|id| !called(id)) { return err("a box that is not called"); }
+        if rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Box(_))) && !document.paragraphs.iter().any(|p| boxes::of(p) == Some(run.look.object))) { return err("a box without words"); }
     }
     for cells in grids.values() {
         if cells.windows(2).any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column)) { return Err(format!("cells out of order {cells:?}")); }
@@ -610,6 +618,7 @@ fn any_changes_leave_a_document_whole_and_are_taken_back() {
         if dice.roll(3) > 0 { grown(&mut dice, &mut document, &[], true, &notes, 0); }
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], true, &notes, 1); }
         if !document.paragraphs.is_empty() { commented(&mut dice, &mut document); }
+        if seed % 3 == 0 { beside(&mut Dice(seed.wrapping_mul(0x8A5C_D789_635D_2DFF) | 1), &mut document); }
         // As it is read, with where each paragraph stands in the file.
         let text = writing::write(&document).text;
         let mut one = Editor::new(read(&text));

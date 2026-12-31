@@ -1,6 +1,7 @@
 //! Office Open XML texts, `.docx` (258-APP-0342): read, and written so that what nobody changed stays as the file has it. No
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
+pub mod boxes;
 pub mod captions;
 mod cells;
 mod contents;
@@ -63,6 +64,7 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     document.source.paper = document.paper;
     let paper = document.paper;
     document.widened(files, paper.text(), &|raw| (reading::stated(raw), reading::site(raw, &paper)));
+    crate::boxes::dressed(&mut document, |raw| boxes::look(raw, &paper, &texts.theme));
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let numbers = numbering::read(&texts.numbering);

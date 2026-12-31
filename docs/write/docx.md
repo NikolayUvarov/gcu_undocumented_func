@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
+- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes other than the text boxes below, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -49,6 +49,7 @@ The rules are those of `.odt` files:
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
 | a picture at a place of its own | `wp:anchor` with `wp:posOffset` from the `column`, and from the `paragraph` or the `page`; `wp:wrapSquare` with the side of the words, `wp:wrapTopAndBottom`, or `wp:wrapNone` with `behindDoc` |
+| a text box | `wp:anchor` with a `wps:wsp`: a rectangle (`rect`, `roundRect`) with its `w:txbxContent`; one of the older kind (`v:shape` or `v:rect` with a `v:textbox`) is read too (below) |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a caption | the style named `caption` |
@@ -58,6 +59,15 @@ The rules are those of `.odt` files:
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
 | words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
 | the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
+
+**Text boxes** (000-APP-0383, `write/src/docx/boxes.rs`).
+
+- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
+- **How one looks:** its line (`a:ln`; double, dashed and dotted ones), its ground (`a:solidFill`; the mean of its colours where it goes from one to another), the room around its words, where they stand, and its height, which is exact, or that of the words with `a:spAutoFit`. What it says by a
+  colour or an index of the theme is looked up in `word/theme/`.
+- **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
+  One of the older kind whose look changes becomes one of the newer kind.
+- **Told before a save:** lines that are not alike at all sides, as a shape has one line; a least height that is more than the words need, since a shape is as high as its words or as it says; notes in a box, whose marks then stand beside it; a second mark of one box; places of comments in it.
 
 **Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
 
@@ -117,7 +127,7 @@ The rules are those of `.odt` files:
   long as nobody settles them.
 - **Changes of looks** (`w:rPrChange`, `w:pPrChange`), of cells and of a table's width are kept as they are and are not shown. They go
   when all changes are accepted. `write` cannot take them back: what stood there before is not looked at.
-- Changes within contents, pictures, controls and text boxes, which are kept as things, stay with them. Those in a program's text are
+- Changes within contents, pictures, controls and shapes, which are kept as things, stay with them. Those in a program's text are
   shown as if they were accepted. The line below the page names such changes when the file is opened.
 - **Whether changes are recorded** (258-APP-0348) is `w:trackRevisions` in the settings (`word/settings.xml`): with it `write` records
   what is done, and a switch puts it at its place among the settings or takes it out. The other settings keep their bytes. A file

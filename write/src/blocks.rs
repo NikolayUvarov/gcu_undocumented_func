@@ -566,9 +566,11 @@ struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut
 
 impl<'a, 'b> Flat<'a, 'b> {
     fn new(reader: &'a Reader, document: &'b mut Document) -> Self {
-        let mut notes = BTreeMap::new();
-        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
-        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
+        let (mut notes, mut within) = (BTreeMap::new(), BTreeSet::new());
+        for (at, node) in reader.nodes.iter().enumerate() { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { let id = document.thing(Thing::Note(name.clone())); notes.insert(folded, id); if !reader.nodes[0].children.contains(&at) { within.insert(id); } } } }
+        // A box is none that stands in something else.
+        let boxes = notes.values().copied().filter(|&id| !within.contains(&id)).collect();
+        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own, boxes }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
     }
 
     fn all(mut self, matter: &str, starts: &[usize]) {
@@ -594,6 +596,8 @@ impl<'a, 'b> Flat<'a, 'b> {
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
             self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
+        // The notes whose signs said that they are boxes.
+        for paragraph in &mut self.document.paragraphs { if let Some(frame @ Frame::Note(_)) = paragraph.within.first_mut() { if let Some(id) = frame.called() { if matches!(self.document.things.get(id as usize - 1), Some(Thing::Box(_))) { *frame = Frame::Box(id); } } } }
         crate::ends::bodied(&mut self.document.paragraphs);
     }
 
@@ -613,7 +617,13 @@ impl<'a, 'b> Flat<'a, 'b> {
         self.within.pop();
     }
 
-    fn words(&mut self, text: &str) -> Rich { inline::read(text, &self.context, self.document) }
+    fn words(&mut self, text: &str) -> Rich {
+        if crate::boxes::allowed(&self.within) { return inline::read(text, &self.context, self.document); }
+        let boxes = core::mem::take(&mut self.context.boxes);
+        let rich = inline::read(text, &self.context, self.document);
+        self.context.boxes = boxes;
+        rich
+    }
 
     fn node(&mut self, at: usize) {
         let node = &self.nodes[at];

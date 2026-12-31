@@ -69,6 +69,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let mut document = walk.document;
     for paragraph in &mut paragraphs { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { item.loose |= walk.loose.contains(&item.list); } } }
     mended(&mut paragraphs, &mut document.last, &mut document.containers);
+    crate::boxes::settled(&document, &mut paragraphs);
     if paragraphs.is_empty() { paragraphs.push(Paragraph::default()); }
     for paragraph in &mut paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); }
     document.paragraphs = paragraphs;

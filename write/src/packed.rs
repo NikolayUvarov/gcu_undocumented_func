@@ -1,5 +1,6 @@
 //! A document as bytes with all it has here (258-APP-0340): numbers of containers and things, and where each paragraph was read,
 //! so that what was not saved comes back as it was. No system calls: tested on the host by tests/write_host.rs.
+use crate::boxes::Boxed;
 use crate::doc::*;
 use crate::editing::Place;
 use crate::ends::ENDS;
@@ -14,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 21;
+pub const FORM: u32 = 22;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -52,6 +53,15 @@ fn sited(out: &mut Vec<u8>, site: Option<&Site>) {
     for n in far.into_iter().chain([low]) { number(out, signed(n)); }
 }
 
+fn walled(out: &mut Vec<u8>, walls: &Walls) {
+    for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
+    match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
+    out.push(walls.stand as u8);
+    let (sort, high) = match walls.high { High::Own => (0, 0), High::Least(high) => (1, high), High::Exact(high) => (2, high) };
+    out.push(sort);
+    for n in [high].into_iter().chain(walls.room) { number(out, u64::from(n)); }
+}
+
 /// The document and where the cursor is.
 pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     let mut out = Vec::with_capacity(document.paragraphs.iter().map(|p| p.rich.text.len() + 24).sum());
@@ -65,21 +75,14 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             // One that went into the file is known by its name there.
             Thing::Image { from, words, title, width, site } => { out.extend([1, *width]); sited(&mut out, site.as_ref()); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
+            Thing::Box(one) => { out.push(17); text(&mut out, &one.name); sited(&mut out, Some(&one.site)); number(&mut out, u64::from(one.wide)); walled(&mut out, &one.walls); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
             Thing::Style(names) => { out.push(4); text(&mut out, names); }
             Thing::Said(said) => { out.push(9); number(&mut out, said.len() as u64); for id in said { number(&mut out, u64::from(*id)); } }
             Thing::Spot(id) => { out.push(10); number(&mut out, u64::from(*id)); }
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
             Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
-            Thing::Walls(walls) => {
-                out.push(16);
-                for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
-                match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
-                out.push(walls.stand as u8);
-                let (sort, high) = match walls.high { High::Own => (0, 0), High::Least(high) => (1, high), High::Exact(high) => (2, high) };
-                out.push(sort);
-                for n in [high].into_iter().chain(walls.room) { number(&mut out, u64::from(n)); }
-            }
+            Thing::Walls(walls) => { out.push(16); walled(&mut out, walls); }
             Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Refer { to, by, is } => { out.extend([15, *by as u8]); text(&mut out, to); text(&mut out, is); }
@@ -114,6 +117,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             match frame {
                 Frame::Quote(id) => { out.push(0); number(&mut out, u64::from(*id)); }
                 Frame::Note(id) => { out.push(1); number(&mut out, u64::from(*id)); }
+                Frame::Box(id) => { out.push(5); number(&mut out, u64::from(*id)); }
                 Frame::End(end) => out.extend([4, end.nth() as u8]),
                 Frame::Item(item) => {
                     out.extend([2, u8::from(item.from.is_some()) | u8::from(item.loose) << 1 | match item.ticked { None => 0, Some(false) => 4, Some(true) => 8 }]);
@@ -180,6 +184,17 @@ impl<'a> Reader<'a> {
         let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered] = all;
         Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
+    fn walls(&mut self) -> Option<Walls> {
+        let ink = |from: &mut Self| Some([from.byte()?, from.byte()?, from.byte()?]);
+        let mut lines = [walls::USUAL; 4];
+        for line in &mut lines { *line = Stroke { thick: self.byte()?, drawn: *[Drawn::Solid, Drawn::Dotted, Drawn::Dashed, Drawn::Double].get(usize::from(self.byte()?))?, ink: ink(self)? }; }
+        let ground = match self.byte()? { 0 => Ground::Own, 1 => Ground::Bare, 2 => Ground::Ink(ink(self)?), _ => return None };
+        let stand = *[Stand::Top, Stand::Middle, Stand::Bottom].get(usize::from(self.byte()?))?;
+        let (sort, high) = (self.byte()?, self.small()?);
+        let high = match sort { 0 => High::Own, 1 => High::Least(high), 2 => High::Exact(high), _ => return None };
+        let walls = Walls { lines, ground, stand, high, room: [self.small()?, self.small()?, self.small()?, self.small()?] };
+        Some(walls).filter(|walls| walls.sound() == *walls)
+    }
     // In its one form.
     fn site(&mut self) -> Option<Option<Site>> {
         let Some(how) = self.byte()?.checked_sub(1) else { return Some(None) };
@@ -218,17 +233,8 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             10 => Thing::Spot(from.small()?),
             14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },
             15 => { let by = crate::refers::WAYS.get(usize::from(from.byte()?))?.0; Thing::Refer { to: from.text().filter(|name| crate::refers::sound(name))?, by, is: from.text()? } }
-            16 => {
-                let ink = |from: &mut Reader| Some([from.byte()?, from.byte()?, from.byte()?]);
-                let mut lines = [walls::USUAL; 4];
-                for line in &mut lines { *line = Stroke { thick: from.byte()?, drawn: *[Drawn::Solid, Drawn::Dotted, Drawn::Dashed, Drawn::Double].get(usize::from(from.byte()?))?, ink: ink(&mut from)? }; }
-                let ground = match from.byte()? { 0 => Ground::Own, 1 => Ground::Bare, 2 => Ground::Ink(ink(&mut from)?), _ => return None };
-                let stand = *[Stand::Top, Stand::Middle, Stand::Bottom].get(usize::from(from.byte()?))?;
-                let (sort, high) = (from.byte()?, from.small()?);
-                let high = match sort { 0 => High::Own, 1 => High::Least(high), 2 => High::Exact(high), _ => return None };
-                let walls = Walls { lines, ground, stand, high, room: [from.small()?, from.small()?, from.small()?, from.small()?] };
-                Thing::Walls(Some(walls).filter(|walls| walls.sound() == *walls)?)
-            }
+            16 => Thing::Walls(from.walls()?),
+            17 => { let one = Boxed { name: from.text()?, site: from.site()??, wide: from.small()?, walls: from.walls()? }; Thing::Box(Some(one).filter(|one| one.clone().sound() == *one)?) }
             13 => Thing::Count(match from.byte()? { 0 => Count::Page, 1 => Count::Pages, _ => return None }),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
             12 => { let flags = from.byte()?; let (align, part, indent) = (aligned(flags & 7)?, flags & 8 != 0, i16::try_from(from.small::<i32>()? - 32_768).ok()?); let count = from.count(1)?; Thing::Spread(Spread { columns: (0..count).map(|_| from.small()).collect::<Option<Vec<u16>>>()?, part, align, indent }.sound()?) }
@@ -266,6 +272,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             within.push(match from.byte()? {
                 0 => Frame::Quote(from.small()?),
                 1 => Frame::Note(from.small().filter(|&id| matches!(thing(id), Some(Thing::Note(_))))?),
+                5 => Frame::Box(from.small().filter(|&id| matches!(thing(id), Some(Thing::Box(_))))?),
                 4 => Frame::End(*ENDS.get(usize::from(from.byte()?))?),
                 2 => {
                     let flags = from.byte()?;

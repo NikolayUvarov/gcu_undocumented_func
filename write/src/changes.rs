@@ -182,7 +182,7 @@ const ROWS: [&str; 7] = ["w:ins", "w:del", "w:cellIns", "w:cellDel", "w:cellMerg
 /// Whether two paragraphs stand in the same cell or note, or both in none.
 pub fn together(a: &Paragraph, b: &Paragraph) -> bool { let (one, other) = (caged(a), caged(b)); one == other && shared(&a.within, &b.within) >= one }
 /// How many of its containers a paragraph's cell or note takes.
-pub fn caged(p: &Paragraph) -> usize { p.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |depth| depth + 1) }
+pub fn caged(p: &Paragraph) -> usize { p.within.iter().rposition(|frame| frame.cages()).map_or(0, |depth| depth + 1) }
 
 /// The rows of tables that go: their paragraphs, and their numbers in each table.
 #[derive(Default)]
@@ -354,13 +354,13 @@ pub fn accepted(mut of: Document) -> Document {
 }
 /// The signs of notes among the words of paragraphs, and the notes that have paragraphs there.
 fn signs(of: &Document, all: &[Paragraph]) -> [BTreeSet<Id>; 2] {
-    let signs = all.iter().flat_map(|p| p.rich.runs.iter()).map(|run| run.look.object).filter(|&id| matches!(of.get(id), Some(Thing::Note(_)))).collect();
-    [signs, all.iter().filter_map(|p| if let Some(Frame::Note(id)) = p.within.first() { Some(*id) } else { None }).collect()]
+    let signs = all.iter().flat_map(|p| p.rich.runs.iter()).map(|run| run.look.object).filter(|&id| of.get(id).is_some_and(Thing::calls)).collect();
+    [signs, all.iter().filter_map(|p| p.within.first()?.called()).collect()]
 }
 /// The paragraphs without the notes whose signs are gone, and without the signs of notes that are.
 fn without_notes(of: &Document, mut paragraphs: Vec<Paragraph>) -> Vec<Paragraph> {
     let ([was, noted], [now, notes]) = (signs(of, &of.paragraphs), signs(of, &paragraphs));
-    if was != now { paragraphs.retain(|p| !matches!(p.within.first(), Some(Frame::Note(id)) if was.contains(id) && !now.contains(id))); }
+    if was != now { paragraphs.retain(|p| !p.within.first().and_then(Frame::called).is_some_and(|id| was.contains(&id) && !now.contains(&id))); }
     if noted == notes { return paragraphs; }
     for p in &mut paragraphs {
         let lost = |look: Look| noted.contains(&look.object) && !notes.contains(&look.object);
@@ -408,7 +408,7 @@ impl Editor {
         self.lay(range, by);
         for id in lost {
             if self.document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id)) { continue; }
-            let of = |p: &Paragraph| p.within.first() == Some(&Frame::Note(id));
+            let of = |p: &Paragraph| p.within.first().and_then(Frame::called) == Some(id);
             if let Some(begins) = self.document.paragraphs.iter().position(of) { let count = self.document.paragraphs[begins..].iter().take_while(|p| of(p)).count(); self.lay(begins..begins + count, Vec::new()); }
         }
         if self.document.paragraphs.is_empty() { self.lay(0..0, alloc::vec![Paragraph::default()]); }

@@ -23,7 +23,7 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
-**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a list of figures, a list of contents that is more than those below. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
+**What `write` does not edit is kept as a thing in the text:** a field, a frame other than the text boxes below, a formula, a list of figures, a list of contents that is more than those below. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
 
 ## 2. What a document is there
@@ -44,6 +44,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
 | a picture at an edge of the text | the same frame at `text:anchor-type="char"`, with a style of its own (`WFrame1`): `style:wrap="parallel"`, `style:horizontal-pos` `left` or `right`, at the paragraph's top, 0.125 inch from the words |
 | a picture at a place of its own | the same with `style:horizontal-pos="from-left"` and `svg:x`, `style:vertical-pos="from-top"` and `svg:y`, from the paragraph or the `page`; `style:wrap` `parallel`, `left`, `right`, `none`, or `run-through` with `style:run-through` `foreground` or `background` |
+| a text box | `draw:frame` at `text:anchor-type="char"`, with a `draw:text-box` in it and a style of its own that is made from the style `Frame` (below) |
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a caption | the style `Caption` |
 | a number that counts its series | `text:sequence` with its name, `text:formula="ooow:Figure+1"` and the number; the name is in `text:sequence-decls` too |
@@ -56,7 +57,17 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
 
-**Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text, not in a frame.
+**Text boxes** (000-APP-0383, `write/src/odt/boxes.rs`).
+
+- **Which are read:** a frame with one `draw:text-box` that has a paragraph in it at least, anchored to a paragraph or a letter. Kept as things are those in the line of words, at a page, in groups, turned, whose words go on in another one (`draw:chain-next-name`), and those in notes, in other boxes, in heads and in feet.
+  So a picture with its caption, as LibreOffice makes one, is a box with a picture in it, and its number is counted.
+- **How one looks** its style says, and those that this is made from: the lines and the room as those of a cell, `draw:fill` or the older `fo:background-color`, both with how much is seen through them, and `draw:textarea-vertical-align`. Its height is `fo:min-height`, or `svg:height` where that is not said.
+  Its width is `svg:width`. One of less than 5 mm was never laid out: then it is `style:rel-width` of the text's width.
+- **Nobody having changed it,** the file keeps the frame as it is, and so when its words change. When its look changes, its style gets what is new.
+- **LibreOffice takes a frame whose style is made from no other one for a drawing.** That has no tables and other lines. If such a one gets a table or another look, it becomes a frame.
+- **Told before a save** are only marks: those of notes in a box, which then stand beside it, and a second mark of one box. A frame has all the rest.
+
+**Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text or in a text box, not in a frame that is kept.
 A number keeps the name it is referred to by (`text:ref-name`).
 
 **References** (000-APP-0377) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). `text:bookmark-ref`, `text:reference-ref` (to a mark that LibreOffice calls a reference) and `text:sequence-ref` are read.
@@ -198,7 +209,7 @@ is passed over, for the text goes on on the other. Kinds of pages that begin fur
 - **One that was taken off** is gone from the file, with its words.
 - **Told before a save** into the file it was opened from: how far a head or a foot is from the edge, if that was changed and there is none, as the file has no place for it. Comments and changes that were recorded stay in heads as they do in the text;
   one that is said once more has no comments, and names of its own for its changes.
-- **Not shown:** text boxes and other frames, which are things that stay, and the lines and grounds that a layout gives a head.
+- **Not shown:** text boxes and other frames in them, which are things that stay, and the lines and grounds that a layout gives a head.
 - If the names of styles in a file have signs that are not letters of any language (U+FDD0) or a zero byte, its heads and feet are left alone, and it is told that there are some.
 
 ## 3. Pictures

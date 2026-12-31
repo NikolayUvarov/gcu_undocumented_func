@@ -223,7 +223,7 @@ pub fn used(document: &Document, mut style: impl FnMut(&str) -> (String, Option<
     let mut faces: BTreeMap<Id, Stands> = BTreeMap::new();
     for paragraph in &document.paragraphs {
         let has = |of: fn(&Frame) -> bool| paragraph.within.iter().any(of);
-        let stands = if has(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) { Stands::Aside } else if has(|frame| matches!(frame, Frame::Item(_))) { Stands::Listed } else { Stands::Text };
+        let stands = if has(|frame| frame.cages()) { Stands::Aside } else if has(|frame| matches!(frame, Frame::Item(_))) { Stands::Listed } else { Stands::Text };
         faces.entry(paragraph.face).and_modify(|old| *old = stands.max(*old)).or_insert(stands);
     }
     let mut used = Used::new();

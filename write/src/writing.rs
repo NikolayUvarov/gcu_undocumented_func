@@ -2,6 +2,7 @@
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
 use crate::blocks::{self, FORMAT, LOOKS};
+use crate::boxes::Boxed;
 use crate::changes;
 use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
@@ -12,7 +13,7 @@ use crate::paper::Paper;
 use crate::stops;
 use crate::styles::{allowed, Says};
 use crate::walls::{Told, Walls};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -201,7 +202,7 @@ impl<'a> Writer<'a> {
             }
             Sort::Quote => { let outer = self.enter("> ", "> "); self.blocks(range, depth + 1, true, None, 0); self.leave(outer); }
             Sort::Note => {
-                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::End(end)) => end.name(), Some(Frame::Note(id)) => match of.get(*id) { Some(Thing::Note(name)) => name.as_str(), _ => "" }, _ => "" };
+                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::End(end)) => end.name(), Some(Frame::Note(id) | Frame::Box(id)) => match of.get(*id) { Some(Thing::Note(name) | Thing::Box(Boxed { name, .. })) => name.as_str(), _ => "" }, _ => "" };
                 let outer = self.enter(&format!("[^{name}]: "), "    ");
                 self.blocks(range, depth + 1, true, None, 0);
                 self.leave(outer);
@@ -350,9 +351,9 @@ fn alone(of: &Document, rich: &Rich) -> Document {
 
 /// Whether a text is read as the words of a document of one paragraph.
 fn says(of: &Document, place: Place, text: &str) -> bool {
-    let names: BTreeMap<String, Id> = of.things.iter().enumerate().filter_map(|(nth, thing)| match thing { Thing::Note(name) => Some((inline::folded(name), nth as Id + 1)), _ => None }).rev().collect();
+    let names: BTreeMap<String, Id> = of.things.iter().enumerate().filter_map(|(nth, thing)| match thing { Thing::Note(name) | Thing::Box(Boxed { name, .. }) => Some((inline::folded(name), nth as Id + 1)), _ => None }).rev().collect();
     let mut again = Document { things: of.things.clone(), own: of.own, ..Document::default() };
-    let context = Context { definitions: &[], known: &BTreeMap::new(), notes: names, own: of.own };
+    let context = Context { definitions: &[], known: &BTreeMap::new(), notes: names, own: of.own, boxes: BTreeSet::new() };
     let text = if place == Place::Cell { text.replace("\\|", "|") } else { text.to_string() };
     let read = inline::read(&text, &context, &mut again);
     again.paragraphs.push(Paragraph { rich: read, ..Paragraph::default() });
@@ -399,7 +400,7 @@ struct Emit<'a> {
     /// The signs of the looks that are open.
     signs: Vec<(Layer, u8)>,
     brackets: usize,
-    /// A picture stands last: braces after it would be its own.
+    /// A picture stands last, or a note's sign: braces after it would be its own.
     picture: bool,
     /// Where tags stand, whose lines are written as they are.
     tags: Vec<Range<usize>>,
@@ -551,6 +552,7 @@ impl<'a> Emit<'a> {
                 format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || site.is_some() { format!("{{{}}}", attributes::pictured(*width, site.as_ref())) } else { String::new() })
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
+            Some(Thing::Box(one)) => format!("[^{}]{{{}}}", one.name, attributes::boxing(one)),
             Some(Thing::Count(count)) => format!("[#]{}", attributes::counted(*count)),
             Some(Thing::Nth { of, .. }) => format!("[#]{}", if cell { attributes::numbered(of).replace('|', "&#124;") } else { attributes::numbered(of) }),
             Some(Thing::Refer { to, by, .. }) => format!("[#]{}", attributes::referring(to, *by)),
@@ -568,7 +570,7 @@ impl<'a> Emit<'a> {
             _ => OBJECT.to_string(),
         };
         self.put(&text);
-        self.picture = matches!(self.of.get(id), Some(Thing::Image { .. }));
+        self.picture = matches!(self.of.get(id), Some(Thing::Image { .. } | Thing::Note(_)));
         if matches!(self.of.get(id), Some(Thing::Tag(_))) { self.tags.push(self.out.len() - text.len()..self.out.len()); }
     }
 

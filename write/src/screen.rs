@@ -15,7 +15,7 @@ use crate::headings;
 use crate::rows::{self, INKS, NOWHERE};
 use crate::series::{self, Of};
 use crate::settled;
-use crate::site::{Across, Down, Site, FAR, WIDEST, WRAPS};
+use crate::site::WIDEST;
 use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
@@ -29,7 +29,7 @@ use crate::spelling::Spelling;
 use crate::styles::{from_points, points, sort, FONTS, SIZES, SORTS};
 use crate::usual::{self, Stand};
 use crate::walls::Walls;
-use crate::{blocks, hypertext, office, pdf, restyling, walling, walls, writing};
+use crate::{blocks, boxes, hypertext, office, pdf, restyling, walling, walls, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -62,14 +62,14 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 16] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption"];
+const INSERT: [&str; 17] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption", "Text box: a new one, or this one"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 22] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground"];
 const TABLE: [&str; 17] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T", "Lines and grounds"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 37] = [
+const HELP: [&str; 38] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -95,7 +95,8 @@ const HELP: [&str; 37] = [
     "Alt+E: what you do is recorded as changes, or no longer",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
-    "A picture on its page is taken by a press and made larger by its corners",
+    "A picture on its page, or a box by its edge, is taken by a press, moved, and made",
+    "larger by its corners. F9, Insert: a text box, with words of its own beside the text",
     "F9, Insert: heads and feet of the pages, and their numbers. A press leads into one",
     "F9, Insert: a list of contents, always as the headings are. Ctrl and a press: to one",
     "F9, Insert: a caption with a number, and a reference to it, a heading or its page",
@@ -123,12 +124,9 @@ const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
 pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
-/// Where a picture stands, and what the words do there: `WRAPS`.
-const PLACES: [&str; 5] = ["Among the words", "At the left", "At the right", "In the middle", "So far from the left:"];
-const BESIDE: [&str; 6] = ["Stand at both its sides", "Stand at its left", "Stand at its right", "Stand above and below it", "Are behind it", "Are over it"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -286,6 +284,7 @@ impl Screen {
                 Frame::End(end) => words += &format!(", in {}", end.told()),
                 Frame::Item(item) => match List::of(item) { List::Bullets => words += ", in a list", List::Numbers => words += &self.view_number(item.item), List::Boxes => words += if item.ticked == Some(true) { ", in a list, ticked" } else { ", in a list, not ticked" } },
                 Frame::Note(id) => if let Some(Thing::Note(name)) = self.editor.document.get(*id) { words += &format!(", in note {}", single(name)); },
+                Frame::Box(id) => if let Some(Thing::Box(one)) = self.editor.document.get(*id) { words += &format!(", in box {}", single(&one.name)); },
                 Frame::Cell(cell) => {
                     let range = self.editor.table(nth, depth);
                     let (rows, columns) = self.editor.document.paragraphs[range].iter().filter_map(|p| match p.within.get(depth) { Some(Frame::Cell(cell)) => Some((cell.row + u32::from(cell.down), cell.column + cell.across)), _ => None }).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
@@ -512,6 +511,7 @@ impl Screen {
             (2, 13) => return self.ask(Asked::Contents),
             (2, 14) => return self.ask(Asked::Caption),
             (2, 15) => { self.targets(); return Outcome::Redraw; }
+            (2, 16) => return self.ask(Asked::Box),
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -642,12 +642,12 @@ impl Screen {
                 let here = editor.here();
                 if let Err(why) = editor.lists_contents() { self.say(false, why); return Outcome::Redraw; }
                 let form = Form::new(if contents::levels(here).is_some() { "This list of contents" } else { "List of contents" }).note(String::from("It is made of the headings, and is always as they are"));
-                form.pick("Which of them", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
+                form.pick("Of", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
             }
             Asked::Caption => {
                 let of = editor.captioned().map_or(Of::Picture, |(of, ..)| of);
                 let form = Form::new("Caption").note(String::from("The number is counted: it is always right")).text("The word before the number:", &series::usual(&editor.document, of));
-                if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("Where it stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
+                if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("It stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
             }
             Asked::Reference(nth) => {
                 let ways = refers::ways(&editor.document, nth);
@@ -660,12 +660,14 @@ impl Screen {
             }
             Asked::Image => {
                 let (from, words, title, width, site) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, site }) => Some((from.clone(), words.clone(), title.clone(), *width, *site)), _ => None }).unwrap_or_default();
-                Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() })
-                    .pick("Where it stands", PLACES.map(String::from).into(), site.map_or(0, |site| match site.across { Across::Left => 1, Across::Right => 2, Across::Middle => 3, Across::At(_) => 4 }))
-                    .text("How far from the left, in mm:", &match site { Some(Site { across: Across::At(n), .. }) => crate::styles::millimetres(n), _ => String::new() })
-                    .text("How far down, in mm:", &match site.map(|site| site.down) { None | Some(Down::Lower(0)) => String::new(), Some(Down::Lower(n) | Down::Sheet(n)) => crate::styles::millimetres(n) })
-                    .pick("From", ["Its paragraph's top", "The sheet's upper edge"].map(String::from).into(), usize::from(matches!(site, Some(Site { down: Down::Sheet(_), .. }))))
-                    .pick("The words", BESIDE.map(String::from).into(), site.map_or(0, |site| site.wrap as usize))
+                let form = Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() });
+                walling::standing(form, site, true)
+            }
+            Asked::Box => {
+                // One that is new is at the right, beside the words.
+                let own = editor.box_here().and_then(|id| match editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
+                if own.is_none() { if let Err(why) = editor.calls_box() { self.say(false, why); return Outcome::Redraw; } }
+                walling::boxed(&own.unwrap_or_else(boxes::Boxed::usual))
             }
             Asked::Table => Form::new("New table").text("Columns:", "3").text("Rows:", "3").tick("The first row is a head", true),
             Asked::Looks => {
@@ -702,17 +704,16 @@ impl Screen {
             Asked::Image => {
                 let from = form.typed(0).trim();
                 if from.is_empty() { wrong!("a picture needs a file or an address"); }
-                // Lengths can be negative: farther to the left than the text, or higher than the paragraph.
-                let far = |field: usize| match form.typed(field).trim() { "" => Some(0), typed => crate::attributes::tenths(&typed.trim_end_matches("mm").trim_end().replace(',', ".")).and_then(|n| i16::try_from(n).ok()).filter(|n| (-FAR..=FAR).contains(n)) };
-                let across = match form.picked(4) { 0 => None, 1 => Some(Across::Left), 2 => Some(Across::Right), 3 => Some(Across::Middle), _ => match far(5) { Some(n) => Some(Across::At(n)), None => wrong!("how far from the left is a number of millimetres") } };
-                let site = match across { None => None, Some(across) => {
-                    let Some(low) = far(6) else { wrong!("how far down is a number of millimetres") };
-                    Site { across, down: if form.picked(7) == 1 { Down::Sheet(low) } else { Down::Lower(low) }, wrap: WRAPS[form.picked(8).min(WRAPS.len() - 1)].1 }.sound()
-                } };
+                let site = match walling::stood(&form, 4, true) { Ok(site) => site, Err(why) => wrong!(why) };
                 let most = if site.is_some() { WIDEST } else { 100 };
                 let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width) if (1..=most).contains(&width) => width, _ => wrong!(if site.is_some() { "the width is 1 to 250, or nothing" } else { "the width is 1 to 100, or nothing" }) } };
                 let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, site };
                 self.editor.set_image(image)
+            }
+            Asked::Box => {
+                let own = self.editor.box_here().and_then(|id| match self.editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
+                let new = match walling::reboxed(&form, own.as_ref().unwrap_or(&boxes::Boxed::usual())) { Ok(new) => new, Err(why) => wrong!(why) };
+                if own.is_some() { self.editor.set_box(new) } else { self.editor.put_box(new) }
             }
             Asked::Table => match (form.typed(0).trim().parse(), form.typed(1).trim().parse()) {
                 (Ok(columns), Ok(rows)) => match self.editor.insert_table(rows, columns, form.ticked(2)) { Err(why) => wrong!(why), done => done },

@@ -145,7 +145,7 @@ impl Styles {
             let (Event::Start(tag), from) = (event, reader.start) else { continue };
             if local(tag.name) != b"style" { continue; }
             let parts = parts(&mut reader, xml, &tag);
-            let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, _ => continue };
+            let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("graphic") => Family::Frame, _ => continue };
             let key = (family, String::from(value(&parts.own, "style:name").unwrap_or("")));
             if !self.named.contains_key(&key) { let style = Style { says: self.says(&parts), parts }; let raw = &xml[from..reader.at()]; let raw = if puts.contains_key(&key.1) { restyled(raw, puts) } else { raw.into() }; self.spare.insert(key, (style, raw)); }
         }

@@ -1,4 +1,5 @@
 //! The parts of a `.docx` file: found by the relations between them, not by their names, and written again with a changed text.
+use super::boxes::Theme;
 use super::looks::Letters;
 use super::remarks::Parts;
 use super::styles::Styles;
@@ -46,7 +47,7 @@ impl Names {
 /// The parts beside the text; one that is not there is empty. `strict`: the names are those of the standard's strict form;
 /// `all`: the names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
+pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub theme: Theme, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
 
 /// The heads and feet of a file: what is shown of them, in the order of `ENDS`; the section they are of, and how many there
 /// are; its paper; how many parts with others there are; and those that cannot be read.
@@ -161,8 +162,9 @@ impl Texts {
         let mut relations: [String; PARTS] = Default::default();
         for (nth, to) in relations.iter_mut().enumerate() { *to = of(names.text(nth))?; }
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        let letters = Letters::read(&read(&names.theme).unwrap_or_default(), &read(&names.fonts).unwrap_or_default());
-        Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names, ends })
+        let theme = read(&names.theme).unwrap_or_default();
+        let letters = Letters::read(&theme, &read(&names.fonts).unwrap_or_default());
+        Ok(Texts { styles: read(&names.styles)?, letters, theme: Theme::read(&theme), numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names, ends })
     }
 
     /// Whether the words of a table begin where the text does, and not its edge: so it is in texts for Word before 2013.

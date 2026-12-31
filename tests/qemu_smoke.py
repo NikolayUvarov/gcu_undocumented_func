@@ -14113,6 +14113,141 @@ def write_site_check(args):
     print("PASS: a picture in write stands so far from the left and so far down as its dialog says (Shift+F8), with the words at both its sides, over them or behind them; the mouse carries it; .docx and .odt files keep its place at the same dots, a web page and a PDF file show it (000-APP-0381)", flush=True)
 
 
+def write_box_check(args):
+    """000-APP-0383: a box with words of its own in `write`: put in by the menu, as its dialog says, and typed in; on the page it
+    stands so far from the left and so far down, with its ground, its line and the paragraph's words at both its sides. A press in it
+    puts the cursor there, the mouse carries it by its edge, and its dialog changes it. `.docx` and `.odt` files keep it at the same
+    dots, a web page and a PDF file show it."""
+    if not raw_tools():
+        print("SKIP: write's check of text boxes needs mkfs.fat and mtools", flush=True)
+        return
+    words = b"Some words that stand at both sides of the box and go on below it. " * 14
+    with tempfile.TemporaryDirectory(prefix="smoke-write-box-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": words.strip() + b"\n\nAfter.\n"})
+        left, right, down, copy, over = b"\x1b[D", b"\x1b[C", b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The box's ground, how many dots its red line has, whether words are on it, and the words' sides in its lines.
+        def places():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            ground = [(x, y) for y, row in enumerate(rows) for x, dot in enumerate(row) if dot == b"\xff\xf2\xcc"]
+            assert ground, "the box is on the page"
+            (left, right), (top, bottom) = ((min(side), max(side)) for side in zip(*ground))
+            dark = [(x, y) for y, row in enumerate(rows[top + 4:bottom - 4]) for x, dot in enumerate(row) if max(dot) < 120 and max(dot) - min(dot) < 40]
+            beside = [x for x, _ in dark if not left - 3 <= x <= right + 3]
+            line = sum(dot[0] - dot[1] > 40 for row in rows for dot in row)
+            return (left, top, right, bottom), line, sum(left < x < right for x, _ in dark), (min(beside), max([x for x in beside if x < left], default=None), min([x for x in beside if x > right], default=None), max(beside))
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        mm = lambda n: n / 25.4 * 96
+        near = lambda box, wanted, by=1: all(abs(a - b) <= by for a, b in zip(box, wanted))
+        # The dialog, by its fields from the first one: a text, or so many steps of a choice.
+        def dialog(answers, wanted):
+            keys(b"\x1b[20~" + right * 2 + down * 16 + b"\r", "DIALOG=FORM")
+            sent, at = b"", 0
+            for field, answer in answers:
+                sent += b"\t" * (field - at) + (b"\x1b[F" + b"\x7f" * 12 + answer if isinstance(answer, bytes) else (right if answer > 0 else left) * abs(answer))
+                at = field
+            return keys(sent + b"\r", wanted)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            # 60 mm from the left, 10 mm lower, 50 mm wide and just 30 high, a dark red line of 1 pt and a light yellow ground.
+            dialog(((0, 3), (1, b"60"), (2, b"10"), (5, b"50"), (6, b"exactly 30"), (8, 1), (9, 1), (10, 1), (11, 3)), ", in box box-1 ")
+            keys(b"Words of the box", "AT=16/")
+            box, line, inside, sides = places()
+            vm.keep("write-box", vm.screenshot())
+            text = sides[0]
+            assert abs(box[0] - text - mm(60)) <= 3 and near((box[2] - box[0], box[3] - box[1]), (mm(50), mm(30)), 3), f"60 mm from the left, 50 mm wide and 30 high: {box}; the text is at {text}"
+            assert line > 2 * (mm(50) + mm(30)) - 20 and inside > 100, f"its line and its words: {line}, {inside} dots"
+            assert 8 <= box[0] - sides[1] < 90 and 8 <= sides[2] - box[2] <= 18 and sides[3] - text > 540, f"words at both its sides: {sides}, it is at {box}"
+            # A press on the paragraph's words leaves the box, one in the box goes there.
+            press = lambda x, y, wanted: (vm.tablet_at(250 + x, 60 + y), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))
+            press(text + 40, box[1] + 30, "PARAGRAPH=1/3 ")
+            press(box[0] + 40, box[1] + 14, ", in box box-1 ")
+            # Its edge carries it 20 mm to the right and 15 down; a key gives up what is held.
+            def drag(by, given_up=False):
+                x, y = 250 + box[0] + 60, 60 + box[1]
+                since = len(vm.log)
+                vm.tablet_at(x, y)
+                time.sleep(.2)
+                hold(True)
+                time.sleep(.2)
+                for part in (.5, 1):
+                    vm.tablet_at(round(x + mm(by[0]) * part), round(y + mm(by[1]) * part))
+                    time.sleep(.2)
+                vm.logged("SAID=", since, timeout=20)
+                if given_up:
+                    vm.send_bytes(b"\x1b")
+                    time.sleep(.5)
+                hold(False)
+                time.sleep(.5)
+                vm.collect()
+            drag((20, 15), given_up=True)
+            assert near(places()[0], box), "what is given up stays where it was"
+            since = len(vm.log)
+            drag((20, 15))
+            vm.logged("UNDO=", since, timeout=20)
+            moved = places()[0]
+            assert near(moved, [at + by for at, by in zip(box, (mm(20), mm(15)) * 2)], 2), f"carried by the mouse: {moved}, it was at {box}"
+            keys(b"\x15", "UNDO=")
+            assert near(places()[0], box), "taken back"
+            press(box[0] + 40, box[1] + 14, ", in box box-1 ")
+            # Over the words, twice as wide.
+            dialog(((4, 4), (5, b"100")), ", in box box-1 ")
+            wide, _, _, sides = places()
+            assert near(wide, (box[0], box[1], box[0] + mm(100), box[3]), 3), f"twice as wide, over the words: {wide}, it was at {box}"
+            keys(b"\x15", "UNDO=")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # Opened from there it stands and looks as it did; more words in it, and it is saved again.
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40), "VIEW=PAGES ")
+                again, line, inside, _ = places()
+                assert near(again, box, 2) and line > 2 * (mm(50) + mm(30)) - 20 and inside > 100, f"in the .{kind} file: {again}, {line} dots of its line, {inside} of its words; it was at {box}"
+                keys(b"\x1b[1;5F", ", in box box-1 ")
+                keys(b" there", "UNDO=")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/3 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-box.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        look = b"[^box-1]{from-left=60mm lower=10mm width=50mm lines=1pt,#c00000 background=#fff2cc height=exactly-30mm}"
+        assert text.startswith(b"---\nwrite: 2\n---\n\n" + look + b"Some words") and text.endswith(b"\n[^box-1]: Words of the box\n"), text
+        for kind in ("docx", "odt"):
+            again = raw(f"{kind}.md")
+            assert re.search(rb"\n\[\^box-1\]\{from-left=60mm lower=10mm width=50mm lines=1pt,#c00000 background=#fff2cc height=exactly-30mm\}Some words", again) and again.rstrip().endswith(b"[^box-1]: Words of the box there"), again
+        page = raw("a.html").decode()
+        assert re.search(r'<aside data-box="box-1" [^>]*>', page) and "Words of the box" in page, page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert document.count("<wps:txbx>") == 1 and "<wp:posOffset>2160000</wp:posOffset>" in document and "Words of the box there" in document, document
+        assert content.count("<draw:text-box") == 1 and 'svg:x="2.3622in"' in content and "Words of the box there" in content, content
+    print("PASS: a text box in write stands and looks as its dialog says (Insert, Text box), with the words at both its sides; a press goes into it, the mouse carries it by its edge; .docx and .odt files keep it at the same dots, a web page and a PDF file show it (000-APP-0383)", flush=True)
+
+
 def write_ruler_check(args):
     """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
     table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
@@ -15389,9 +15524,19 @@ def read_worker_check(args):
                 if "[READ] AT 0:0" in vm.log[since:]:
                     asked(b"q", "[READ] DONE", "MIND> ")
                     return None
-                began = time.monotonic()
+                began, sent = time.monotonic(), len(vm.log)
                 stop()
-                vm.logged("[READ] STOPPED AFTER ", since)
+                while not (met := re.search(r"\[READ\] (STOPPED AFTER |AT 0:0)", vm.log[since:])):
+                    assert time.monotonic() - began < 60, vm.log[since:][-2000:]
+                    time.sleep(.05)
+                    vm.collect()
+                if met[1] == "AT 0:0":
+                    # It opened before the stop came: Esc leaves an open text, and a press only turns its pages.
+                    if stop is pressed:
+                        vm.send_bytes(b"q")
+                    vm.logged("[READ] DONE", sent)
+                    vm.logged("MIND> ", sent)
+                    return None
                 vm.logged("[READ] 1 TEXTS READ BEFORE", since)
                 took = time.monotonic() - began
                 assert canon(f"{name}: reading it was stopped") in shown()
@@ -15411,8 +15556,9 @@ def read_worker_check(args):
 
             stops = [begun("large.txt", "read data/books/large.txt", escaped), begun("large.fb2", "large.fb2: READ BY PID=", pressed)]
             began = time.monotonic()
-            asked(b"read data/books/large.fb2\n", f"[READ] OPEN data/books/large.fb2: {len(large)} BYTES, ", "[READ] AT 0:0, ", timeout=300)
+            since = asked(b"read data/books/large.fb2\n", f"[READ] OPEN data/books/large.fb2: {len(large)} BYTES, ", "[READ] AT ", timeout=300)
             opened = time.monotonic() - began
+            assert stops[1] is None or at(since)[0] == "0:0"
             asked(b"q", "[READ] DONE", "MIND> ")
         finally:
             vm.close()
@@ -16404,7 +16550,7 @@ def read_words_check(args):
             looking = screen_text(vm)[-1]
             vm.keep("read-words-looking", vm.screenshot())
             assert re.search(canon("looking: ") + r"\d+" + canon(" of 4000"), looking), looking
-            since = asked(vm, b"\x1b", "[READ] STOPPED AT ")
+            since = asked(vm, b"\x1b", "[READ] STOPPED AT ", " OF 4000")
             stopped = int(re.search(r"\[READ\] STOPPED AT (\d+) OF 4000", ANSI.sub("", vm.log[since:])).group(1))
             assert 2 < stopped < 4000, stopped
             asked(vm, "q", "[READ] DONE")
@@ -16567,12 +16713,13 @@ def write_desk_check(args):
             seen.asked(b"\x1b[1;5F", " PAGE=")
             at_end = time.monotonic() - began
             for _ in range(600):
-                count = re.search(r"PAGE=(\d+)/(\d+) FILE=data/long\.md", vm.log[since:])
+                # Its last page: on a fast machine the pages are counted, and said at the first one, before the key comes.
+                count = re.search(r"PAGE=(\d+)/\1 FILE=data/long\.md", vm.log[since:])
                 if count:
                     break
                 time.sleep(.1)
                 vm.collect()
-            assert count and count[1] == count[2] and int(count[1]) > 30, vm.log[since:][-3000:]
+            assert count and int(count[1]) > 30, vm.log[since:][-3000:]
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
             time.sleep(.1); vm.collect(); vm.output = ""
@@ -40106,6 +40253,7 @@ def main():
             write_frames_check(args)
             write_aside_check(args)
             write_site_check(args)
+            write_box_check(args)
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)

@@ -1,6 +1,7 @@
 //! Where on a page the text is (258-APP-0344): its lines with the bytes each holds, the place at a point, and where a cursor
 //! stands. Lengths are those of `pages`, from the sheet's upper left corner. No system calls: tested on the host by
 //! tests/write_desk_host.rs.
+use crate::doc::Id;
 use crate::editing::Place;
 use crate::ends;
 use crate::pages::flow::{Of, Piece, Sign, What};
@@ -16,32 +17,44 @@ use mind::shape::mark;
 
 /// A line of a paragraph, or the one across a page. A press between `from` and `to` and between `above` and `below` is one
 /// on it.
-pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub part: Part }
+pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub part: Part, /** Where on the sheet that begins which it stands in: the text, or a box. */ pub left: i32 }
 
-/// Which part of a page a line is in: the notes stand below the text, heads and feet in the margins.
+/// Which part of a page a line is in: the notes stand below the text, boxes anywhere, heads and feet in the margins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part { Text, Note, Head, Foot }
-impl Part { pub fn end(self) -> bool { matches!(self, Part::Head | Part::Foot) } }
+pub enum Part { Text, Note, Box(Id), Head, Foot }
+impl Part {
+    pub fn end(self) -> bool { matches!(self, Part::Head | Part::Foot) }
+    pub fn boxed(self) -> bool { matches!(self, Part::Box(_)) }
+}
+
+/// A box beside the text: what it is, the place of its sign, from where to where it goes (x, y, how wide, how high), and whether it
+/// stands behind the words, beside them or over them.
+pub struct Framed { pub thing: Id, pub place: Place, pub frame: [i32; 4], pub depth: i8 }
+impl Framed {
+    fn holds(&self, x: i32, y: i32, more: i32) -> bool { let [left, top, wide, high] = self.frame; (left - more..left + wide + more).contains(&x) && (top - more..top + high + more).contains(&y) }
+    /// Whether a point is as near as that to its edge.
+    pub fn edged(&self, x: i32, y: i32, near: i32) -> bool { self.holds(x, y, near) && !self.holds(x, y, -near) }
+}
 
 /// The box of an item that can be ticked, and the paragraph it is before.
 pub struct Boxed { pub paragraph: usize, pub x: i32, pub y: i32, pub high: i32 }
 
 /// A line between two cells or beside one: the edge `nth` of the table's columns.
-pub struct Border { pub columns: Rc<Columns>, pub nth: usize, pub x: i32, pub y: i32, pub high: i32 }
+pub struct Border { pub columns: Rc<Columns>, pub nth: usize, /** Where the columns are measured from. */ pub left: i32, pub x: i32, pub y: i32, pub high: i32, pub part: Part }
 
 /// A line that a list of contents has for a heading, by its place among those of `Contents`; `paragraph`: the list's title, `line`: which
 /// of the heading's lines. No cursor stands on it.
 pub struct Listed { pub paragraph: usize, pub head: usize, pub line: usize, pub y: i32, pub high: i32, pub from: i32, pub to: i32 }
 
 /// A page with its lines.
-pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub listed: Vec<Listed>, pub boxes: Vec<Boxed>, pub borders: Vec<Border> }
+pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub listed: Vec<Listed>, pub boxes: Vec<Boxed>, pub borders: Vec<Border>, pub framed: Vec<Framed> }
 
 /// How wide a box is with the room after it.
 const BOX: i32 = 14 * POINT;
 
 impl Leaf {
     pub fn new(set: &Setting, page: Page) -> Self {
-        let mut leaf = Self { page: Page::default(), spots: Vec::new(), listed: Vec::new(), boxes: Vec::new(), borders: Vec::new() };
+        let mut leaf = Self { page: Page::default(), spots: Vec::new(), listed: Vec::new(), boxes: Vec::new(), borders: Vec::new(), framed: Vec::new() };
         let (left, top) = (set.sheet.left, page.top);
         let room = (left, set.sheet.width - set.sheet.right);
         for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, Part::Text); }
@@ -63,7 +76,7 @@ impl Leaf {
                     let (down, high) = band.span(cell);
                     let first = self.spots.len();
                     let (from, to) = (cell.cell.column as usize, (cell.cell.column + cell.cell.across.max(1)) as usize);
-                    for nth in [from, to] { if nth == to || nth == 0 { self.borders.push(Border { columns: band.columns.clone(), nth, x: left + band.columns.edges[nth.min(band.columns.edges.len() - 1)], y: y + down, high }); } }
+                    for nth in [from, to] { if nth == to || nth == 0 { self.borders.push(Border { columns: band.columns.clone(), nth, left, x: left + band.columns.edges[nth.min(band.columns.edges.len() - 1)], y: y + down, high, part }); } }
                     for (own, piece) in cell.placed() { self.add(piece, left, y + down + own, (left + cell.x, left + cell.x + cell.wide), part); }
                     // All of the cell is its lines'.
                     if let Some(spot) = self.spots.get_mut(first) { spot.above = y + down; }
@@ -76,17 +89,32 @@ impl Leaf {
         // Lines beside one another have the height of all, and each its own part of the room.
         let (mut high, mut from, mut to) = (piece.high, from, to);
         if let Some((text, nth)) = &line { let line = &text.lines[*nth]; if let Some((first, last)) = line.part { let begins = x - if *nth == 0 { text.stand.first } else { 0 }; (high, from, to) = (line.up + line.down, begins + first, begins + last); } }
-        self.spots.push(Spot { paragraph, line, x, y, high, from, to, above: y, below: y + high, part });
+        let boxes = line.as_ref().filter(|(_, nth)| *nth == 0).map(|(text, _)| text.clone());
+        self.spots.push(Spot { paragraph, line, x, y, high, from, to, above: y, below: y + high, part, left });
+        let Some(text) = boxes else { return };
+        for picture in &text.pictures {
+            let Some(What::Rows(band)) = text.inside(picture).map(|piece| &piece.what) else { continue };
+            let (left, top) = (x + picture.x, picture.top(y));
+            self.framed.push(Framed { thing: picture.thing, place: Place { paragraph, at: Spot::byte(&text, picture.at) }, frame: [left, top, picture.wide, band.high()], depth: i8::from(picture.over()) - i8::from(picture.behind()) });
+            for cell in &band.cells { for (own, piece) in cell.placed() { self.add(piece, left, top + own, (left, left + picture.wide), Part::Box(picture.thing)); } }
+        }
     }
 
     /// The line a place is on.
     pub fn spot_of(&self, place: Place) -> Option<usize> { self.spots.iter().position(|spot| spot.paragraph == place.paragraph && spot.covers(place.at)) }
 
-    /// The line at a point, or the one nearest to it, of those that `among` takes: in a margin one of the head or the foot that
-    /// is there, elsewhere one of the text and the notes.
+    /// The box at a point that lies over the others there; one behind the words only where there are none near.
+    pub fn framed_at(&self, x: i32, y: i32) -> Option<&Framed> {
+        let on = |spot: &Spot| !spot.part.boxed() && spot.words().is_some_and(|(from, to)| (from - 2 * POINT..to + 2 * POINT).contains(&x) && (spot.y..spot.y + spot.high).contains(&y));
+        self.framed.iter().filter(|one| one.holds(x, y, 0)).max_by_key(|one| one.depth).filter(|one| one.depth >= 0 || !self.spots.iter().any(on))
+    }
+    /// The line at a point, or the one nearest to it, of those that `among` takes: in a box one of its own, in a margin one of the head or
+    /// the foot that is there, elsewhere one of the text and the notes.
     pub fn spot_at(&self, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<usize> {
         let end = if y < self.page.top { Some(Part::Head) } else if y >= self.page.top + self.page.high { Some(Part::Foot) } else { None };
         let mut all: Vec<usize> = (0..self.spots.len()).filter(|&nth| among(&self.spots[nth])).collect();
+        let inside = self.framed_at(x, y).map(|one| Part::Box(one.thing));
+        if all.iter().any(|&nth| Some(self.spots[nth].part) == inside) { all.retain(|&nth| Some(self.spots[nth].part) == inside); } else if all.iter().any(|&nth| !self.spots[nth].part.boxed()) { all.retain(|&nth| !self.spots[nth].part.boxed()); }
         let own = |nth: &usize| match end { Some(end) => self.spots[*nth].part == end, None => !self.spots[*nth].part.end() };
         if all.iter().any(own) { all.retain(own); } else if all.iter().any(|&nth| !self.spots[nth].part.end()) { all.retain(|&nth| !self.spots[nth].part.end()); }
         let far = |at: i32, from: i32, to: i32| if at < from { from - at } else { (at - to + 1).max(0) };
@@ -100,7 +128,7 @@ impl Leaf {
 
 /// A line under a word of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Under { pub from: i32, pub to: i32, pub y: i32, pub size: u16 }
+pub struct Under { pub from: i32, pub to: i32, pub y: i32, pub size: u16, pub part: Part }
 
 /// Where a cursor stands: how far from the sheet's left edge, and from where to where it goes down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,9 +209,10 @@ impl Spot {
         // Of several spaces at the line's end all but the last have places on it.
         let spaces = if last || !line.spaced { 0 } else { text.chars[line.to..].iter().take_while(|&&ch| ch == ' ').count() };
         let x = x - self.x - line.x;
-        // The words of a picture that is not there are one place; the number of a heading has none.
+        // The words of a picture that is not there are one place; the number of a heading has none, but where it fills the line the
+        // text begins behind it.
         let from = line.from.max(text.lead).min(line.to);
-        let own = |at: usize| at == from || !mark(text.chars[at]) && text.at[at] != text.at[at - 1];
+        let own = |at: usize| at == from || at == text.lead || !mark(text.chars[at]) && text.at[at] != text.at[at - 1];
         let near = (from..line.to + spaces.max(1)).filter(|&at| at == line.to || own(at)).min_by_key(|&at| (self.far(text, line, &sets, at, fonts) - x).abs()).unwrap_or(from);
         let (first, next) = self.bytes();
         let at = if near == from { first } else { Self::byte(text, near) };
@@ -222,7 +251,7 @@ impl Spot {
         let (from, to) = self.selected(place(word.start), place(word.end), fonts)?;
         let nth = text.nth(word.start).clamp(line.from, line.to.max(line.from + 1) - 1);
         let dress = text.dress(nth);
-        Some(Under { from, to, y: self.y + line.up - dress.up, size: dress.way.size })
+        Some(Under { from, to, y: self.y + line.up - dress.up, size: dress.way.size, part: self.part })
     }
 
     /// Where its words are: what is beside pictures above them is not theirs, and how high.

@@ -23,7 +23,7 @@ MOB found it on the POCO C40 (100005-MOB-0101, `codex/100005-MOB-0101-poco-touch
 **Tested here** (2026-12-31, x86-64):
 
 - `the_list_of_programs_comes_into_an_open_launcher` in `tests/wm_host.rs`; all 98 tests there pass.
-- **QEMU:** the touch check of the suite `tablet` opens the launcher as soon as `wm` is ready, before the list is read, and then taps on Files. The whole suite passes (`exit=0`).
+- **QEMU:** the touch check of the suite `tablet` opens the launcher as soon as `wm` is ready, before the list is read, and then taps on Files. The whole suite passes (`exit=0`), and so does the suite `wm`.
 - **Built** for x86-64 and AArch64, 0 warnings: `wm`.
 
 **Not run:** the POCO.

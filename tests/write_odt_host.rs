@@ -106,6 +106,8 @@ mod random;
 mod ended;
 #[path = "write_odt_contents.rs"]
 mod contents_there;
+#[path = "write_odt_boxes.rs"]
+mod boxed;
 #[path = "write_odt_headings.rs"]
 mod counted;
 #[path = "write_odt_walls.rs"]
@@ -116,6 +118,8 @@ mod settled;
 mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -694,8 +698,9 @@ fn any_document_is_written_and_read_again() {
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}\n", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&wanted).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
             continue;
         }
-        // What was read is left as it is.
+        // What was read is left as it is, and boxes stand and look as they did.
         let again = opened(&written.bytes).unwrap();
+        for (wanted, got) in boxed::standing(&document, &again) { assert_eq!(got, wanted, "seed {seed}"); }
         let more = odt::write(&again, None, NONE, NOWHERE).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
         assert_eq!(again.recording, document.recording, "seed {seed}");
@@ -794,6 +799,8 @@ fn files_are_left_as_they_were_and_written_anew() {
         let document = match opened(&bytes) { Ok(document) => document, Err(why) => { println!("{path}: {why}"); continue; } };
         if let Err(why) = wire::take(&wire::put(&files::read(&bytes))) { println!("{path}: does not come from its reader: {why}"); }
         for thing in &document.things { if let Thing::Kept(kept) = thing { let name = kept.file.split([' ', '>', '/']).next().unwrap_or(""); *kinds.entry(format!("{:?} {} {name}", kept.stands, kept.what)).or_default() += 1; } }
+        let boxes = document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+        if boxes > 0 { *kinds.entry("boxes, files with".into()).or_default() += 1; *kinds.entry("boxes, all".into()).or_default() += boxes; if std::env::var("MIND_ALL").is_ok() { println!("BOXES {boxes} {path}"); } }
         for (_, what) in &document.source.fragile { *kinds.entry(format!("fragile: {what}")).or_default() += 1; }
         let same = odt::write(&document, None, NONE, NOWHERE).unwrap();
         if ["content.xml", "styles.xml"].iter().any(|name| part(&same.bytes, name) != part(&bytes, name)) || same.lost.is_some() || !same.left.is_empty() { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }

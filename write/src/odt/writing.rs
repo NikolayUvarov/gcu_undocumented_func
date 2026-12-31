@@ -2,7 +2,7 @@
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
-use super::{captions, cells as walled, refers};
+use super::{boxes, captions, cells as walled, refers};
 use super::contents::{self, Piece};
 use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
@@ -14,6 +14,7 @@ use crate::office::own::Stood;
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, settle, stands_there, Folded, Taken};
 use super::{placed, reading, spread};
+use crate::boxes::Boxed;
 use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
 use crate::contents::Paged;
@@ -177,8 +178,8 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
         let Some(at) = differs else { break (text?, styled, missing, counted, None) };
         if groups.iter().all(|group| group.way == Way::Strict) { break (text?, styled, missing, counted, Some(at)); }
         tries += 1;
-        // A note's paragraph is of the block that refers to it.
-        let at = fitted.notes.iter().find(|(_, range)| range.contains(&at)).and_then(|(id, _)| fitted.document.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id))).unwrap_or(at);
+        // A paragraph of a note or a box is of the block that calls it.
+        let at = fitted.boxes.iter().chain(&fitted.notes).find(|(_, range)| range.contains(&at)).and_then(|(id, _)| fitted.document.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id))).unwrap_or(at);
         match groups.iter_mut().find(|group| group.range.contains(&at)) {
             Some(group) if tries <= TRIES && group.way != Way::Strict => {
                 let block = group.block;
@@ -229,7 +230,7 @@ fn opened(document: &Document, fitted: &mut Fitted, groups: &mut [Group], blocks
 // What was done is made to fit the file once more, now that no other blocks than these stay as they are.
 fn again_fits(fitted: &mut Fitted, intact: BTreeSet<usize>) {
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
-    for range in core::iter::once(0..fitted.body).chain(fitted.notes.values().cloned()).chain(fitted.ends.iter().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
+    for range in core::iter::once(0..fitted.body).chain(fitted.boxes.values().cloned()).chain(fitted.notes.values().cloned()).chain(fitted.ends.iter().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
     settle(&mut fitted.document);
     fitted.intact = intact;
 }
@@ -265,8 +266,8 @@ fn with(old: &str, styles: &Styles, needed: &BTreeSet<(Family, String)>) -> Stri
 struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)>, /** The lines around it and what is behind it, if it can have any. */ walls: Option<Walls> }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum In { Body, Cell, Note, Head, Foot }
-impl In { fn of(frame: Option<&Frame>) -> In { match frame { Some(Frame::Cell(_)) => In::Cell, Some(Frame::Note(_)) => In::Note, Some(Frame::End(end)) => if end.foot { In::Foot } else { In::Head }, _ => In::Body } } }
+enum In { Body, Cell, Box, Note, Head, Foot }
+impl In { fn of(frame: Option<&Frame>) -> In { match frame { Some(Frame::Cell(_)) => In::Cell, Some(Frame::Box(_)) => In::Box, Some(Frame::Note(_)) => In::Note, Some(Frame::End(end)) => if end.foot { In::Foot } else { In::Head }, _ => In::Body } } }
 
 // Whether the tabs of a paragraph that is so go where they are to.
 fn goes(want: &Want, stood: &Stood) -> bool { want.stops.as_ref().is_none_or(|(stops, by)| stops::sound(stops::shifted(&stood.stops, -by)) == *stops) }
@@ -961,7 +962,7 @@ impl<'a> Writer<'a> {
                 LISTING => "Contents_20_Heading".into(),
                 _ if want.quote => self.sheet(QUOTE),
                 _ if want.head == Some(true) => "Table_20_Heading".into(),
-                _ => match want.within { In::Cell => "Table_20_Contents".into(), In::Note => "Footnote".into(), In::Head => "Header".into(), In::Foot => "Footer".into(), In::Body => self.sheet(BODY) },
+                _ => match want.within { In::Cell => "Table_20_Contents".into(), In::Box => "Frame_20_contents".into(), In::Note => "Footnote".into(), In::Head => "Header".into(), In::Foot => "Footer".into(), In::Body => self.sheet(BODY) },
             }
         };
         let (mut parts, mut dress) = if same { (self.styles.parts(Family::Paragraph, face), dress) } else {
@@ -1230,9 +1231,52 @@ impl<'a> Writer<'a> {
                 if let Some(range) = of.notes.get(&id) { let around = self.gap; self.blocks(range.clone(), 1, In::Note, None, None); self.gap = around; }
                 self.out.push_str("</text:note-body></text:note>");
             }
+            Some(Thing::Box(_)) => self.boxed(id, raw),
             _ => {}
         }
         self.gap = false;
+    }
+
+    // A box with its words, which are paragraphs like others.
+    fn boxed(&mut self, id: Id, raw: Option<&str>) {
+        let of = self.of;
+        let (Some(own), Some(range)) = (of.looks.get(&id), of.boxes.get(&id)) else { return };
+        let (before, behind) = match raw.and_then(|raw| Some((raw, boxes::words(raw)?))) {
+            Some((raw, at)) => {
+                let was = boxes::look(raw, self.styles, &self.sizes.was);
+                let same = boxes::same(&was, own);
+                // LibreOffice takes one whose style is made from no other one for a drawing, which has no tables and other lines.
+                let drawing = boxes::bare(raw, self.styles) && (!same || of.document.paragraphs[range.clone()].iter().any(|p| p.within.iter().any(|frame| matches!(frame, Frame::Cell(_)))));
+                let [frame, body] = ["draw:frame", "draw:text-box"].map(|name| find(raw, name).map_or(0..0, |found| found.tag));
+                (if same && !drawing { String::from(&raw[..at.start]) } else { self.framed([&raw[frame.clone()], &raw[frame.end..body.start], &raw[body]], Some(&was).filter(|_| !drawing), own) }, &raw[at.end..])
+            }
+            None => (self.framed([""; 3], None, own), "</draw:text-box></draw:frame>"),
+        };
+        self.out.push_str(&before);
+        let around = self.gap;
+        self.blocks(range.clone(), 1, In::Box, None, None);
+        self.gap = around;
+        self.out.push_str(behind);
+    }
+    // What stands before its words: the two tags, with what is between them; `was`: how it looked, if its style is to be kept.
+    fn framed(&mut self, [frame, between, body]: [&str; 3], was: Option<&Boxed>, own: &Boxed) -> String {
+        let of = |tag: &str| first(tag).map_or(Attributes::new(), |tag| attributes(&tag));
+        let (mut frame, mut body) = (of(frame), of(body));
+        let name = value(&frame, "draw:style-name").map(String::from).unwrap_or_default();
+        let (site, walls) = (was.is_none_or(|was| was.site != own.site), was.is_none_or(|was| Walls { high: own.walls.high, ..was.walls } != own.walls));
+        if site || walls {
+            let mut parts = if was.is_some() { self.styles.parts(Family::Frame, &name) } else {
+                self.need(Family::Frame, "Frame");
+                drop(&mut frame, &["draw:text-style-name"]);
+                Parts { own: alloc::vec![("style:parent-style-name".into(), "Frame".into())], ..Parts::default() }
+            };
+            if site { stood(&mut frame, &mut parts.block, Some(&own.site)); }
+            if walls { boxes::dressed(&mut parts, self.styles, &name, was.map(|was| &was.walls), &own.walls); }
+            let name = self.make(Family::Frame, parts);
+            put(&mut frame, "draw:style-name", &name);
+        }
+        boxes::sized(&mut frame, &mut body, was, own);
+        format!("<draw:frame{}>{between}<draw:text-box{}>", written(&frame), written(&body))
     }
 
     /// `width`: hundredths of the text's; 0: its own; `site`: where it stands.
@@ -1263,22 +1307,7 @@ impl<'a> Writer<'a> {
         if stands != site {
             same = false;
             let mut parts = value(&own, "draw:style-name").map_or_else(Parts::default, |name| self.styles.parts(Family::Frame, name));
-            drop(&mut parts.block, &["fo:margin", "fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom", "style:number-wrapped-paragraphs", "style:horizontal-rel", "style:horizontal-pos", "style:vertical-pos", "style:vertical-rel", "style:wrap", "style:run-through", "style:flow-with-text"]);
-            drop(&mut own, &["svg:x", "svg:y"]);
-            put(&mut own, "text:anchor-type", if site.is_none() { "as-char" } else { "char" });
-            let far = |tenths: i16| format!("{:.4}in", site::inches(tenths));
-            let mut says = alloc::vec![("style:vertical-pos", "top"), ("style:vertical-rel", "baseline")];
-            if let Some(site) = &site {
-                let across = match site.across { Across::Left => "left", Across::Middle => "center", Across::Right => "right", Across::At(n) => { put(&mut own, "svg:x", &far(n)); "from-left" } };
-                let (down, of) = match site.down { Down::Lower(0) => ("top", "paragraph"), Down::Lower(n) => { put(&mut own, "svg:y", &far(n)); ("from-top", "paragraph") } Down::Sheet(n) => { put(&mut own, "svg:y", &far(n)); ("from-top", "page") } };
-                says = alloc::vec![("style:vertical-pos", down), ("style:vertical-rel", of), ("style:horizontal-pos", across), ("style:horizontal-rel", "paragraph")];
-                says.push(("style:wrap", match site.wrap { Wrap::Both => "parallel", Wrap::Left => "left", Wrap::Right => "right", Wrap::Apart => "none", Wrap::Over | Wrap::Behind => "run-through" }));
-                // As far from the words as it is on the pages here; at an edge of the text it touches that.
-                let [left, right] = [Across::Left, Across::Right].map(|edge| if site.wrap.takes() && site.across != edge { "0.125in" } else { "0in" });
-                says.extend([("style:number-wrapped-paragraphs", "no-limit"), ("fo:margin-left", left), ("fo:margin-right", right), ("fo:margin-top", "0in"), ("fo:margin-bottom", if site.wrap.takes() { "0.0556in" } else { "0in" })]);
-                if !site.wrap.takes() { says.push(("style:run-through", if site.wrap == Wrap::Behind { "background" } else { "foreground" })); }
-            }
-            for (name, value) in says { put(&mut parts.block, name, value); }
+            stood(&mut own, &mut parts.block, site.as_ref());
             let name = self.make(Family::Frame, parts);
             put(&mut own, "draw:style-name", &name);
         }
@@ -1300,6 +1329,26 @@ impl<'a> Writer<'a> {
         if !title.is_empty() || !words.is_empty() { let _ = write!(self.out, "<svg:desc>{}</svg:desc>", escaped(words)); }
         self.out.push_str("</draw:frame>");
     }
+}
+
+/// A frame says that it stands there, with `says` of its style.
+fn stood(own: &mut Attributes, says: &mut Attributes, site: Option<&Site>) {
+    drop(says, &["fo:margin", "fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom", "style:number-wrapped-paragraphs", "style:horizontal-rel", "style:horizontal-pos", "style:vertical-pos", "style:vertical-rel", "style:wrap", "style:run-through", "style:flow-with-text"]);
+    drop(own, &["svg:x", "svg:y"]);
+    put(own, "text:anchor-type", if site.is_none() { "as-char" } else { "char" });
+    let far = |tenths: i16| format!("{:.4}in", site::inches(tenths));
+    let mut all = alloc::vec![("style:vertical-pos", "top"), ("style:vertical-rel", "baseline")];
+    if let Some(site) = site {
+        let across = match site.across { Across::Left => "left", Across::Middle => "center", Across::Right => "right", Across::At(n) => { put(own, "svg:x", &far(n)); "from-left" } };
+        let (down, of) = match site.down { Down::Lower(0) => ("top", "paragraph"), Down::Lower(n) => { put(own, "svg:y", &far(n)); ("from-top", "paragraph") } Down::Sheet(n) => { put(own, "svg:y", &far(n)); ("from-top", "page") } };
+        all = alloc::vec![("style:vertical-pos", down), ("style:vertical-rel", of), ("style:horizontal-pos", across), ("style:horizontal-rel", "paragraph")];
+        all.push(("style:wrap", match site.wrap { Wrap::Both => "parallel", Wrap::Left => "left", Wrap::Right => "right", Wrap::Apart => "none", Wrap::Over | Wrap::Behind => "run-through" }));
+        // As far from the words as it is on the pages here; at an edge of the text it touches that.
+        let [left, right] = [Across::Left, Across::Right].map(|edge| if site.wrap.takes() && site.across != edge { "0.125in" } else { "0in" });
+        all.extend([("style:number-wrapped-paragraphs", "no-limit"), ("fo:margin-left", left), ("fo:margin-right", right), ("fo:margin-top", "0in"), ("fo:margin-bottom", if site.wrap.takes() { "0.0556in" } else { "0in" })]);
+        if !site.wrap.takes() { all.push(("style:run-through", if site.wrap == Wrap::Behind { "background" } else { "foreground" })); }
+    }
+    for (name, value) in all { put(says, name, value); }
 }
 
 fn joined(a: &[Frame], b: &[Frame], depth: usize) -> bool { shared(a, b) >= depth }

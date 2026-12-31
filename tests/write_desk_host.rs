@@ -123,6 +123,8 @@ mod site;
 mod spelling;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -147,6 +149,7 @@ mod acts;
 mod random;
 
 use std::collections::BTreeMap;
+use desk::spots::Part;
 use desk::drawing::{DAY, NIGHT};
 use desk::{Desk, Zoom};
 use editing::{Editor, Place};
@@ -288,8 +291,8 @@ fn pages_of(editor: &Editor) -> Vec<(String, String)> {
     let (mut pager, mut all) = (Pager::new(&set), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page); }
     let count = all.len();
-    let heads: Vec<Vec<usize>> = all.iter().map(|page| page.heads(&set)).collect();
-    let set = Setting { leads: pages::paging::leads(&set, heads.iter()), ..set };
+    let begins: Vec<Vec<pages::paging::Begins>> = all.iter().map(|page| page.begins(&set)).collect();
+    let set = Setting { leads: pages::paging::leads(&set, begins.iter()), ..set };
     all.into_iter().map(|page| { let page = page.dressed(&set, Some(count), &mut fonts); (said(&page), ends_said(&page)) }).collect()
 }
 
@@ -373,7 +376,7 @@ fn a_cursor_is_where_a_press_puts_it() {
             let mut last: Option<(Place, usize, usize, i32)> = None;
             for place in places(&editor) {
                 let of = || format!("seed {seed}, {place:?} of {:?}", editor.document.paragraphs[place.paragraph].text());
-                let (page, nth) = desk.main.find(place, set, &mut desk.fonts).unwrap_or_else(|| panic!("no line: {}", of()));
+                let (page, nth) = desk.reach(set, place).unwrap_or_else(|| panic!("no line: {}", of()));
                 let leaf = desk.main.leaf(page, set, &mut desk.fonts).unwrap();
                 let spot = &leaf.spots[nth];
                 assert_eq!((spot.paragraph, spot.covers(place.at)), (place.paragraph, true), "{}", of());
@@ -411,7 +414,9 @@ fn moves_go_over_all_lines() {
                     desk.fit(&editor, size);
                     let cursor = editor.cursor();
                     // The middle of it, or its top if it is as high as most of the screen.
+                    // What is outside its sheet, in a cell higher than a page or a box there, comes as near as the pages go.
                     let seen = desk.with(&editor.document, |desk, set| desk.caret(set, cursor)).map(|(page, caret)| {
+                        if caret.top >= desk.sheet.height { return 0; }
                         let [top, bottom] = [caret.top, caret.bottom].map(|y| (page as i32 - desk.top.0 as i32) * desk.step() - desk.top.1 + desk.scale.px(y));
                         if bottom - top > size.1 as i32 / 2 { top } else { (top + bottom) / 2 }
                     });
@@ -438,6 +443,22 @@ fn seeded() {
     let editor = editor(std::env::var("MIND_SEED").unwrap().parse().unwrap());
     println!("{}", random::all(&editor.document).join("\n"));
     println!("{}", pages_of(&editor).into_iter().map(|page| page.0 + &page.1).collect::<Vec<_>>().join("\n"));
+}
+
+/// Where the boxes and the lines of a random document's pages stand: MIND_SEED.
+#[test]
+#[ignore]
+fn framed() {
+    let editor = editor(std::env::var("MIND_SEED").unwrap().parse().unwrap());
+    let mut desk = desk(&editor);
+    desk.with(&editor.document, |desk, set| {
+        for (id, one) in set.boxes.iter() { println!("box {id} {one:?}"); }
+        for nth in 0.. {
+            let Some(leaf) = desk.main.leaf(nth, set, &mut desk.fonts) else { break };
+            for one in &leaf.framed { println!("page {nth} box {} at {:?} {:?}", one.thing, one.place, one.frame); }
+            for spot in &leaf.spots { println!("page {nth} line of {} {:?} x {} y {} from {} to {}", spot.paragraph, spot.part, spot.x, spot.y, spot.from, spot.to); }
+        }
+    });
 }
 
 /// The way down over a random document and up again: MIND_SEED, MIND_SCREENS.
@@ -553,20 +574,22 @@ fn anything_is_done_to_a_desk() {
             let cursor = editor.cursor();
             // A column can be narrower than what is before the text in it: that is over the next one then.
             let shown = desk.with(&editor.document, |desk, set| {
-                let (page, caret) = desk.caret(set, Desk::seen_place(set.document, cursor))?; let seen = desk.seen(set).into_iter().find(|seen| seen.nth == page)?; Some((seen.x + desk.scale.px(caret.x), seen.y + desk.scale.px((caret.top + caret.bottom) / 2), caret, !seen.leaf.spots.iter().any(|spot| spot.paragraph == cursor.paragraph && spot.covers(cursor.at) && caret.x >= spot.to)))
+                let (page, caret) = desk.caret(set, Desk::seen_place(set.document, cursor))?; let seen = desk.seen(set).into_iter().find(|seen| seen.nth == page)?; Some((seen.x + desk.scale.px(caret.x), seen.y + desk.scale.px((caret.top + caret.bottom) / 2), caret, !seen.leaf.spots.iter().any(|spot| spot.paragraph == cursor.paragraph && spot.covers(cursor.at) && caret.x >= spot.to), (0..set.sheet.height).contains(&((caret.top + caret.bottom) / 2)) && seen.leaf.framed_at(caret.x, (caret.top + caret.bottom) / 2).map(|one| one.thing) == boxes::of(&set.document.paragraphs[cursor.paragraph])))
             });
+            // Where a box lies over the place, or the place is outside its own one or outside the sheet, a press finds the other.
             // Between a letter and its mark a press puts it before both.
             let within = editor.document.paragraphs[cursor.paragraph].text()[cursor.at..].chars().next().is_some_and(shape::mark);
-            let Some((x, y, caret, held)) = shown else {
-                // A note that nothing names is on no page.
-                assert!(desk.with(&editor.document, |desk, set| desk.caret(set, Desk::seen_place(set.document, cursor)).is_none()), "seed {seed} step {step}: the cursor is not seen");
+            let Some((x, y, caret, held, clear)) = shown else {
+                // A note that nothing names is on no page, and what goes over the end of its sheet is not seen.
+                assert!(desk.with(&editor.document, |desk, set| desk.caret(set, Desk::seen_place(set.document, cursor)).is_none_or(|(_, caret)| caret.top >= set.sheet.height)), "seed {seed} step {step}: the cursor is not seen");
                 continue;
             };
             let high = desk.scale.px(caret.bottom - caret.top);
-            assert!((-1..=size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y) || high > size.1 as i32 / 2, "seed {seed} step {step}: the cursor at {x}, {y} of {size:?}");
+            let on = (0..=desk.sheet.width).contains(&caret.x) && caret.top < desk.sheet.height;
+            assert!(!on || (-1..=size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y) || high > size.1 as i32 / 2, "seed {seed} step {step}: the cursor at {x}, {y} of {size:?}");
             let place = desk.place(&editor, x, y, None).unwrap();
             let other = desk.with(&editor.document, |desk, set| desk.caret(set, place)).unwrap();
-            assert!((desk.scale.px(other.1.x) - desk.scale.px(caret.x)).abs() <= 1 + desk.scale.px(2 * POINT) || !held || within || !(0..size.1 as i32).contains(&y), "seed {seed} step {step}: {place:?} pressed for {cursor:?} at {x}, {y} of {size:?}, {:?} and {caret:?}, {:?}, {} %", other.1, desk.top, desk.percent());
+            assert!(!clear || (desk.scale.px(other.1.x) - desk.scale.px(caret.x)).abs() <= 1 + desk.scale.px(2 * POINT) || !held || within || !(0..size.1 as i32).contains(&y), "seed {seed} step {step}: {place:?} pressed for {cursor:?} at {x}, {y} of {size:?}, {:?} and {caret:?}, {:?}, {} %", other.1, desk.top, desk.percent());
         }
     }
 }
@@ -658,14 +681,15 @@ fn words_at(spot: &desk::spots::Spot, fonts: &mut faces::Fonts) -> Option<([i32;
     let (left, right) = spot.selected(from, to, fonts)?;
     (!words.trim().is_empty()).then_some(([left, y, right - left, high], words))
 }
-/// Which of a page's pictures stand at an edge, and where.
-fn aside_at(leaf: &desk::spots::Leaf, fonts: &mut faces::Fonts) -> Vec<([i32; 4], bool)> {
+/// Which of a page's pictures and boxes take room from the words, where they are, whether at an edge or in the middle, and among what.
+fn aside_at(leaf: &desk::spots::Leaf, fonts: &mut faces::Fonts) -> Vec<([i32; 4], bool, Part)> {
     leaf.spots.iter().flat_map(|spot| {
-        spot.pictures(fonts).into_iter().filter(|(shown, _, _)| shown.takes()).map(|(shown, _, place)| (place, !matches!(shown.site, Some(site::Site { across: site::Across::At(_), .. })))).collect::<Vec<_>>()
+        spot.pictures(fonts).into_iter().filter(|(shown, _, _)| shown.takes()).map(|(shown, _, place)| (place, !matches!(shown.site, Some(site::Site { across: site::Across::At(_), .. })), spot.part)).collect::<Vec<_>>()
     }).collect()
 }
 
-/// Words, pictures and the lines of tables are nowhere over a picture at an edge of the text, and none of those is outside the text.
+/// Words, pictures, boxes and the lines of tables are nowhere over a picture or a box at an edge of the text, and none of those is
+/// outside the text; the same holds among the words of a box.
 #[test]
 fn nothing_lies_over_a_picture_at_an_edge() {
     let mut fonts = faces::Fonts::new();
@@ -676,21 +700,22 @@ fn nothing_lies_over_a_picture_at_an_edge() {
         let sheet = Sheet::of(&SMALL);
         for leaf in leaves(&document, [40, 100, 300][seed as usize % 3], &mut fonts) {
             // One is 12 points wide at least, in a cell that is narrower as well.
-            let (pictures, held): (Vec<[i32; 4]>, Vec<bool>) = aside_at(&leaf, &mut fonts).into_iter().filter(|(place, _)| place[2] > 12 * POINT).unzip();
+            let all: Vec<_> = aside_at(&leaf, &mut fonts).into_iter().filter(|(place, ..)| place[2] > 12 * POINT).collect();
+            let among = |a: Part, b: Part| a == b || !a.boxed() && !b.boxed();
             let over = |a: &[i32; 4], b: &[i32; 4], by: i32| a[0] + by < b[0] + b[2] && b[0] + by < a[0] + a[2] && a[1] + by < b[1] + b[3] && b[1] + by < a[1] + a[3];
-            for (nth, one) in pictures.iter().enumerate() {
+            for (nth, (one, held, part)) in all.iter().enumerate() {
                 seen += 1;
                 // Tables may be set out of the text by themselves, and a picture may be wider than the text.
                 let cell = leaf.spots.iter().any(|spot| document.paragraphs[spot.paragraph].within.iter().any(|frame| matches!(frame, doc::Frame::Cell(_))) && spot.pictures(&mut fonts).iter().any(|(_, _, place)| place == one));
-                assert!(cell || !held[nth] || one[2] > sheet.wide() || one[0] >= sheet.left && one[0] + one[2] <= sheet.width - sheet.right, "seed {seed}: {one:?} is outside");
-                assert!(pictures[..nth].iter().all(|other| !over(one, other, 0)), "seed {seed}: {pictures:?}");
+                assert!(cell || !held || part.boxed() || one[2] > sheet.wide() || one[0] >= sheet.left && one[0] + one[2] <= sheet.width - sheet.right, "seed {seed}: {one:?} is outside");
+                assert!(all[..nth].iter().all(|(other, _, its)| !among(*part, *its) || !over(one, other, 0)), "seed {seed}: {all:?}");
                 // In a cell without any room it begins at the line itself.
-                for border in &leaf.borders { assert!(border.x == one[0] || !over(one, &[border.x, border.y, 1, border.high], 0), "seed {seed}: {one:?} on the line of a table at {}, {}+{}", border.x, border.y, border.high); }
+                for border in leaf.borders.iter().filter(|border| among(*part, border.part)) { assert!(border.x == one[0] || !over(one, &[border.x, border.y, 1, border.high], 0), "seed {seed}: {one:?} on the line of a table at {}, {}+{}", border.x, border.y, border.high); }
             }
             for spot in &leaf.spots {
                 // What an italic letter leans over its room is no fault.
                 let Some((words, text)) = words_at(spot, &mut fonts) else { continue };
-                for one in &pictures {
+                for (one, _, _) in all.iter().filter(|(_, _, part)| among(*part, spot.part)) {
                     assert!(!over(&words, one, POINT), "seed {seed}: {text:?} at {words:?} over {one:?}");
                     beside += usize::from(words[1] < one[1] + one[3] && one[1] < words[1] + words[3]);
                 }
@@ -711,7 +736,7 @@ fn words_stand_beside_a_picture() {
         let document = of(body);
         let leaf = leaves(&document, high, &mut fonts).remove(0);
         let all: Vec<(usize, [i32; 4])> = leaf.spots.iter().filter_map(|spot| words_at(spot, &mut fonts).map(|(place, _)| (spot.paragraph, place))).collect();
-        (all, aside_at(&leaf, &mut fonts).into_iter().map(|(place, _)| place).collect::<Vec<_>>(), leaf.borders.iter().map(|border| border.y).min())
+        (all, aside_at(&leaf, &mut fonts).into_iter().map(|(place, ..)| place).collect::<Vec<_>>(), leaf.borders.iter().map(|border| border.y).min())
     };
     let sheet = Sheet::of(&of("a").paper);
     let (left, wide) = (sheet.left, sheet.wide());

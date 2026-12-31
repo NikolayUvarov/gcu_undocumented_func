@@ -7,11 +7,11 @@ use super::pictures::Picture;
 use super::tree::Tree;
 use crate::doc::*;
 use crate::hypertext::{harmless, plain};
-use crate::pages::around::Rounds;
+use crate::pages::around::{joined, Reach, Rounds};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
-use crate::pages::text::{Dress, Line, Text};
+use crate::pages::text::{Dress, Line, Shown, Text};
 use crate::pages::{lead, readable, Setting, Style, BAR, INK, NUMBER, POINT};
 use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
@@ -53,8 +53,9 @@ struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far i
 struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
 
 impl Canvas {
+    fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() } }
     /// A line of a table.
-    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         if line.thick == 0 { return; }
         let ([r, g, b], thick) = (line.ink, i32::from(line.thick) * POINT / 8);
         let (colour, wide) = if line == USUAL { (BAR, decimal(THIN, 2)) } else { (u32::from_be_bytes([0, r, g, b]), points(thick)) };
@@ -62,9 +63,10 @@ impl Canvas {
         let dash = match line.drawn { Drawn::Solid | Drawn::Double => String::from("[] 0 d 2 J"), Drawn::Dotted => format!("[{0} {0}] 0 d 0 J", points(thick)), Drawn::Dashed => format!("[{} {}] 0 d 0 J", points(thick * 3), points(thick * 2)) };
         self.rules.push_str(&format!("{}{wide} w {dash}\n", stroke(colour)));
         let high = self.high;
-        for aside in if line.drawn == Drawn::Double { &[-1, 1][..] } else { &[0][..] } {
-            let (x, y) = if y0 == y1 { (0, aside * thick) } else { (aside * thick, 0) };
-            self.rules.push_str(&format!("{} {} m {} {} l S\n", points(x0 + x), points(high - y0 - y), points(x1 + x), points(high - y1 - y)));
+        for (nth, aside) in if line.drawn == Drawn::Double { &[-1, 1][..] } else { &[0][..] }.iter().enumerate() {
+            let [first, last] = ends[nth];
+            let [x0, y0, x1, y1] = if y0 == y1 { [x0 - first, y0 + aside * thick, x1 + last, y1 + aside * thick] } else { [x0 + aside * thick, y0 - first, x1 + aside * thick, y1 + last] };
+            self.rules.push_str(&format!("{} {} m {} {} l S\n", points(x0), points(high - y0), points(x1), points(high - y1)));
         }
     }
     fn fill(&mut self, x: i32, y: i32, wide: i32, high: i32, colour: u32) {
@@ -98,7 +100,26 @@ impl Canvas {
     }
     // What follows is drawn over all that stands on the page, or behind it; the same once more: among it again.
     fn turned(&mut self, depth: i32) {
-        if depth != 0 { self.ends(); core::mem::swap(&mut self.over, if depth > 0 { &mut self.front } else { &mut self.behind }); }
+        // The letters and the colour of one are none of the other's.
+        if depth != 0 { self.ends(); core::mem::swap(&mut self.over, if depth > 0 { &mut self.front } else { &mut self.behind }); (self.ink, self.font) = (None, None); }
+    }
+    // What stands behind the words and beside them, none of which is read out.
+    fn under(&mut self) -> String {
+        let (boxes, lines, rules, leads) = (core::mem::take(&mut self.boxes), core::mem::take(&mut self.lines), core::mem::take(&mut self.rules), core::mem::take(&mut self.leads));
+        let mut under = String::new();
+        if boxes.is_empty() && lines.is_empty() && rules.is_empty() && leads.is_empty() { return under; }
+        under.push_str("/Artifact BMC\n");
+        let mut colour = None;
+        for (x, y, wide, high, own) in &boxes {
+            if colour != Some(own) { under.push_str(&fill(*own)); colour = Some(own); }
+            under.push_str(&format!("{} {} {} {} re f\n", points(*x), points(self.high - y - high), points(*wide), points(*high)));
+        }
+        if !lines.is_empty() { under.push_str(&format!("{} w {} G\n{lines}S\n", decimal(THIN, 2), decimal((BAR & 255) as i64 * 1000 / 255, 3))); }
+        if !rules.is_empty() { under.push_str(&rules); under.push_str("[] 0 d 0 J\n"); }
+        under.push_str(&leads);
+        if !leads.is_empty() { under.push_str("[] 0 d\n"); }
+        under.push_str("EMC\n");
+        under
     }
     fn ends(&mut self) { if self.texts { self.over.push_str("ET\n"); } if self.mark.is_some() { self.over.push_str("EMC\n"); } (self.mark, self.texts) = (None, false); }
 }
@@ -107,7 +128,7 @@ impl Canvas {
 fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>) {
     let all = Rounds::of(pieces);
     for ([x, y, wide, high], ground) in all.grounds { to.fill(left + x, top + y, wide, high, ground); }
-    for ([x0, y0, x1, y1], line) in all.lines { to.rule([left + x0, top + y0, left + x1, top + y1], line); }
+    for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { to.rule([left + x0, top + y0, left + x1, top + y1], line, ends); }
 }
 
 pub struct Drawing<'a, 'f> { pub set: &'a Setting<'a>, pub fonts: Fonts, pub file: File<'f>, pub letters: Letters, /** The list of the fonts. */ pub list: u32, pub pictures: Pictures<'a>, placed: BTreeMap<&'a str, u32>, pub tree: Tree, /** The first ones of these paragraphs are looked for. */ pub wanted: BTreeSet<usize>, pub spots: BTreeMap<usize, Spot>, pub pages: Vec<u32>, /** What holds a hundred pages each. */ pub holders: Vec<u32>, /** Whether pages have numbers. */ pub numbered: bool }
@@ -120,7 +141,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
-        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
+        let mut to = Canvas::new(self.file.number(), sheet.height);
         for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
@@ -134,20 +155,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             self.words(&mut to, &chars, (way, INK), (sheet.width - wide) / 2, down, None);
         }
         to.ends();
-        let mut under = String::new();
-        if !to.boxes.is_empty() || !to.lines.is_empty() || !to.rules.is_empty() || !to.leads.is_empty() {
-            under.push_str("/Artifact BMC\n");
-            let mut colour = None;
-            for (x, y, wide, high, own) in &to.boxes {
-                if colour != Some(own) { under.push_str(&fill(*own)); colour = Some(own); }
-                under.push_str(&format!("{} {} {} {} re f\n", points(*x), points(sheet.height - y - high), points(*wide), points(*high)));
-            }
-            if !to.lines.is_empty() { under.push_str(&format!("{} w {} G\n{}S\n", decimal(THIN, 2), decimal((BAR & 255) as i64 * 1000 / 255, 3), to.lines)); }
-            if !to.rules.is_empty() { under.push_str(&to.rules); under.push_str("[] 0 d 0 J\n"); }
-            under.push_str(&to.leads);
-            if !to.leads.is_empty() { under.push_str("[] 0 d\n"); }
-            under.push_str("EMC\n");
-        }
+        let under = to.under();
         if self.pages.len() % 100 == 0 { let holder = self.file.number(); self.holders.push(holder); }
         let contents = self.file.number();
         self.file.stream(contents, "", &[to.behind.as_bytes(), under.as_bytes(), to.over.as_bytes(), to.front.as_bytes()])?;
@@ -179,7 +187,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                     // One over the words, or behind them, is drawn apart from them.
                     let depth = if picture.over() { 1 } else if picture.behind() { -1 } else { 0 };
                     to.turned(depth);
-                    let done = self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, picture.top(y) + picture.high, picture.wide, picture.high), again);
+                    let done = self.float(to, text, picture, (left + x + picture.x, picture.top(y)), again);
                     to.turned(depth);
                     done?;
                 } }
@@ -189,7 +197,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 to.ground = around;
             }
             What::Rows(band) => {
-              for ([x0, y0, x1, y1], line) in band.ruled() { to.rule([left + x0, y + y0, left + x1, y + y1], line); }
+              for ([x0, y0, x1, y1], line, ends) in joined(band.ruled().collect()) { to.rule([left + x0, y + y0, left + x1, y + y1], line, ends); }
               for cell in &band.cells {
                 let (down, high) = band.span(cell);
                 if let Some(behind) = cell.behind { to.fill(left + cell.x, y + down, cell.wide, high, behind); }
@@ -203,6 +211,21 @@ impl<'a, 'f> Drawing<'a, 'f> {
             }
         }
         Ok(())
+    }
+
+    // A picture that is none of the words, or a box with its own: what is behind these comes after all that was drawn before.
+    fn float(&mut self, to: &mut Canvas, text: &Text, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
+        let Some(piece) = text.inside(picture) else { return self.picture(to, text.paragraph, picture.thing, (x, y + picture.high, picture.wide, picture.high), again) };
+        to.ends();
+        let mut own = Canvas { over: core::mem::take(&mut to.over), boxes: core::mem::take(&mut to.boxes), lines: core::mem::take(&mut to.lines), rules: core::mem::take(&mut to.rules), leads: core::mem::take(&mut to.leads), ground: to.ground.take(), ..Canvas::new(to.number, to.high) };
+        (to.ink, to.font) = (None, None);
+        let done = self.piece(to, x, y, piece, again);
+        to.ends();
+        let under = to.under();
+        own.over.push_str(&under);
+        own.over.push_str(&to.over);
+        (to.over, to.boxes, to.lines, to.rules, to.leads, to.ground, to.ink, to.font) = (own.over, own.boxes, own.lines, own.rules, own.leads, own.ground, None, None);
+        done
     }
 
     fn sign(&mut self, to: &mut Canvas, left: i32, y: i32, sign: &Signed, again: bool) {

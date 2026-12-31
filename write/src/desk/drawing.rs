@@ -1,15 +1,15 @@
 //! Sheets drawn in dots (258-APP-0344): what stands behind and beside the words, the words, what of them is selected, and the
 //! cursor; as the PDF file of the document has them. No system calls: tested on the host by tests/write_desk_host.rs.
 use super::pictures::Shelf;
-use super::spots::{Caret, Under};
+use super::spots::{Caret, Part, Under};
 use super::Scale;
 use crate::doc::*;
 use crate::editing::Place;
-use crate::pages::around::Rounds;
+use crate::pages::around::{joined, Reach, Rounds};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
-use crate::pages::text::{Line, Text};
+use crate::pages::text::{Line, Shown, Text};
 use crate::pages::{bright, lead, readable, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
 use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
@@ -39,8 +39,11 @@ impl Paper {
     }
 }
 
-/// What a page is drawn on: `left` and `top` are the sheet's corner among the dots.
-pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32, /** What is behind the cell that is drawn. */ pub ground: Option<u32> }
+/// What lies under the words, with its colour, as what is selected, and in which part of the page.
+pub type Ground = ([i32; 4], u32, Part);
+
+/// What a page is drawn on: `left` and `top` are the sheet's corner among the dots; `wrong`: the words that are not known.
+pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32, /** What is behind the cell that is drawn. */ pub ground: Option<u32>, pub grounds: &'a [Ground], pub wrong: &'a [Under] }
 
 impl Easel<'_, '_> {
     // A box in the lengths of a page: beside or below another one there is no seam.
@@ -54,22 +57,21 @@ impl Easel<'_, '_> {
         self.to.fill(self.left + x0, self.top + self.scale.px(y), x1 - x0, self.scale.px(thick).max(1), colour);
     }
 
-    /// The sheet and all that is on it; `grounds`: what lies under the words, with its colour, as what is selected; `wrong`: the
-    /// words that are not known. `numbered`: with its number at the foot.
-    pub fn page(&mut self, page: &Page, grounds: &[([i32; 4], u32)], wrong: &[Under], numbered: bool) {
+    /// The sheet and all that is on it. `numbered`: with its number at the foot.
+    pub fn page(&mut self, page: &Page, numbered: bool) {
         let sheet = self.set.sheet;
         let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
         self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
         self.floats(page, false);
         for under in [true, false] {
-            if !under { for &([x, y, wide, high], colour) in grounds { self.fill(x, y, wide, high, colour); } }
+            if !under { self.under(&|part| !part.boxed()); }
             for part in [&page.pieces, &page.notes] { self.rounds(sheet.left, page.top, part.iter().map(|(y, piece)| (*y, piece)), under); }
             self.rounds(sheet.left, 0, page.ends.iter().map(|(y, piece)| (*y, piece)), under);
             for (y, piece) in page.pieces.iter().chain(&page.notes) { self.piece(sheet.left, page.top + y, piece, under); }
             for (y, piece) in &page.ends { self.piece(sheet.left, *y, piece, under); }
         }
-        for word in wrong { self.wave(word); }
+        self.waves(&|part| !part.boxed());
         self.floats(page, true);
         if let Some(y) = page.line { self.thin(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
         if let Some(down) = sheet.number().filter(|_| numbered && page.counted(self.set)) {
@@ -80,10 +82,23 @@ impl Easel<'_, '_> {
         }
     }
 
+    fn under(&mut self, of: &dyn Fn(Part) -> bool) { for &([x, y, wide, high], colour, part) in self.grounds { if of(part) { self.fill(x, y, wide, high, colour); } } }
+    fn waves(&mut self, of: &dyn Fn(Part) -> bool) { for word in self.wrong { if of(word.part) { self.wave(word); } } }
+
+    // A picture that is none of the words, or a box with its own.
+    fn float(&mut self, text: &Text, picture: &Shown, x: i32, y: i32) {
+        let Some(piece) = text.inside(picture) else { return self.picture(picture.thing, x, y, picture.wide, picture.high) };
+        let around = self.ground.take();
+        self.piece(x, y, piece, true);
+        self.under(&|part| part == Part::Box(picture.thing));
+        self.piece(x, y, piece, false);
+        self.waves(&|part| part == Part::Box(picture.thing));
+        self.ground = around;
+    }
     // The pictures of a page that stand over its words, or behind them.
     fn floats(&mut self, page: &Page, over: bool) {
         let left = self.set.sheet.left;
-        for (y, piece) in page.all() { piece.floats(left, y, &mut |picture, x, y| if if over { picture.over() } else { picture.behind() } { self.picture(picture.thing, x, y, picture.wide, picture.high); }); }
+        for (y, piece) in page.all() { piece.floats(left, y, &mut |text, picture, x, y| if if over { picture.over() } else { picture.behind() } { self.float(text, picture, x, y); }); }
     }
 
     // Under a word that is not known: three dots high at 100, and no thinner than a dot.
@@ -98,7 +113,7 @@ impl Easel<'_, '_> {
     fn rounds<'p>(&mut self, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>, under: bool) {
         let all = Rounds::of(pieces);
         if under { for ([x, y, wide, high], ground) in all.grounds { self.fill(left + x, top + y, wide, high, self.paper.colour(ground, Some(ground))); } }
-        else { for ([x0, y0, x1, y1], line) in all.lines { self.rule([left + x0, top + y0, left + x1, top + y1], line); } }
+        else { for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { self.rule([left + x0, top + y0, left + x1, top + y1], line, ends); } }
     }
 
     // What is behind the words, or the words.
@@ -113,7 +128,7 @@ impl Easel<'_, '_> {
             What::Space | What::Edge(_) | What::Page => {}
             What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
             What::Line { text, nth, x } => {
-                if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.takes()) { self.picture(picture.thing, left + x + picture.x, y + picture.y, picture.wide, picture.high); } }
+                if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.takes()) { self.float(text, picture, left + x + picture.x, y + picture.y); } }
                 let around = self.ground;
                 self.ground = piece.round.as_ref().and_then(|round| round.ground).or(around);
                 self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under);
@@ -136,10 +151,10 @@ impl Easel<'_, '_> {
             },
         }
         // Lines that are said one by one, over all that stands in the cells.
-        if let (What::Rows(band), false) = (&piece.what, under) { for ([x0, y0, x1, y1], line) in band.ruled() { self.rule([left + x0, y + y0, left + x1, y + y1], line); } }
+        if let (What::Rows(band), false) = (&piece.what, under) { for ([x0, y0, x1, y1], line, ends) in joined(band.ruled().collect()) { self.rule([left + x0, y + y0, left + x1, y + y1], line, ends); } }
     }
     // A line of a table; a little longer at both ends than between them, so that corners are whole.
-    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         let across = y0 == y1;
         let usual = line == USUAL || line.thick == 0;
         let colour = match line { USUAL => self.paper.colour(BAR, None), _ if line.thick == 0 => PALE[usize::from(self.paper.night)], _ => { let [r, g, b] = line.ink; self.paper.colour(u32::from_be_bytes([0, r, g, b]), None) } };
@@ -149,7 +164,10 @@ impl Easel<'_, '_> {
         let (before, after) = (thick / 2, thick - thick / 2);
         match line.drawn {
             Drawn::Solid => lay(from - before, to + after, at - before),
-            Drawn::Double => for own in [at - before - thick, at - before + thick] { lay(from - before - thick, to + after + thick, own); },
+            Drawn::Double => for (own, ends) in [at - before - thick, at - before + thick].into_iter().zip(ends) {
+                let [first, last] = ends.map(|end| self.scale.px(end.abs()).max(i32::from(end != 0)) * end.signum());
+                lay(from - before - first, to + after + last, own);
+            },
             Drawn::Dotted | Drawn::Dashed => {
                 let (long, gap) = if line.drawn == Drawn::Dotted { (thick, thick.max(2)) } else { ((3 * thick).max(4), (2 * thick).max(3)) };
                 let mut own = from;
@@ -273,9 +291,9 @@ impl Easel<'_, '_> {
     }
 }
 
-/// Whether a place is within a selection's picture alone: the one picture that is selected.
+/// The one picture that is selected and nothing else, or the one box, by its sign.
 pub fn alone(document: &Document, from: Place, to: Place) -> Option<Id> {
     if from.paragraph != to.paragraph || from.at + OBJECT.len_utf8() != to.at { return None; }
     let id = document.paragraphs[from.paragraph].rich.look(from.at).object;
-    matches!(document.get(id), Some(Thing::Image { .. })).then_some(id)
+    matches!(document.get(id), Some(Thing::Image { .. } | Thing::Box(_))).then_some(id)
 }

@@ -2,7 +2,7 @@
 use super::fields::{find, Fields};
 use crate::office::captions::{right, Nth, Series};
 use crate::office::refers::Known;
-use crate::office::xml::{first, past};
+use crate::office::xml::{find as element, first, past};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -48,6 +48,8 @@ pub fn all(text: &str, part: Range<usize>, fields: &Fields) -> Vec<Nth> {
     let mut open: Vec<(bool, bool)> = Vec::new();
     // Where the last field ends that others stand in.
     let mut within = 0;
+    // The drawing of a box that is read: where its words begin, and where it ends.
+    let (mut words_from, mut box_end) = (0, 0);
     while let Some(event) = reader.next() {
         let tag = match event { Event::Start(tag) => tag, Event::End(_) => { open.pop(); continue; } _ => continue };
         let (kept, gone) = open.last().copied().unwrap_or_default();
@@ -74,7 +76,15 @@ pub fn all(text: &str, part: Range<usize>, fields: &Fields) -> Vec<Nth> {
             _ => {}
         }
         if tag.empty { continue; }
-        let kept = kept || matches!(tag.name, b"w:txbxContent" | b"mc:AlternateContent" | b"w:drawing" | b"w:pict" | b"w:object") || tag.name == b"w:fldSimple" && !owned(&tag, "instr").trim_start().to_ascii_uppercase().starts_with("HYPERLINK");
+        // What is there for older programs says the words again.
+        if tag.name == b"mc:Fallback" && at < box_end { past(&mut reader, tag.name); continue; }
+        let drawn = matches!(tag.name, b"mc:AlternateContent" | b"w:drawing" | b"w:pict");
+        if drawn && !kept && at >= box_end {
+            let name = core::str::from_utf8(tag.name).unwrap_or("");
+            if let Some((whole, words)) = element(&text[at..part.end], name).and_then(|found| Some((found.whole.end, super::boxes::words(&text[at..at + found.whole.end])?))) { (words_from, box_end) = (at + words.start, at + whole); }
+        }
+        let own = at < box_end && at < words_from;
+        let kept = kept || !own && (drawn || matches!(tag.name, b"w:txbxContent" | b"w:object")) || tag.name == b"w:fldSimple" && !owned(&tag, "instr").trim_start().to_ascii_uppercase().starts_with("HYPERLINK");
         open.push((kept, gone || matches!(tag.name, b"w:del" | b"w:moveFrom")));
     }
     found
@@ -87,8 +97,14 @@ pub fn names(file: &str) -> BTreeSet<String> { there(file, 0..file.len()).into_i
 /// The numbers of these series in the text of a file are made to show what they are.
 pub fn numbered(text: &mut String, series: &Series) {
     if series.is_empty() { return; }
+    let twice = text.contains("<mc:Fallback");
     for (given, number) in right(there(text, 0..text.len()), series).into_iter().rev() {
-        for (nth, at) in words(text, given).unwrap_or_default().into_iter().enumerate().rev() { let now = if nth == 0 { number.as_str() } else { "" }; if text[at.clone()] != *now { text.replace_range(at, now); } }
+        let (from, mut other) = (given.start, false);
+        for (nth, at) in words(text, given).unwrap_or_default().into_iter().enumerate().rev() { let now = if nth == 0 { number.as_str() } else { "" }; if text[at.clone()] != *now { text.replace_range(at, now); other = true; } }
+        // What older programs are to show of a box has the old number.
+        let Some(at) = text[..from].rfind("<mc:AlternateContent").filter(|_| other && twice) else { continue };
+        let Some(whole) = element(&text[at..], "mc:AlternateContent").map(|found| at + found.whole.end).filter(|&end| end > from) else { continue };
+        if let Some(old) = element(&text[at..whole], "mc:Fallback") { text.replace_range(at + old.whole.start..at + old.whole.end, ""); }
     }
 }
 

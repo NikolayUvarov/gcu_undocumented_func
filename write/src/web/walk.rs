@@ -9,7 +9,7 @@ use crate::doc::*;
 use crate::site::{Site, WIDEST};
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, walls, Attributes};
-use crate::hypertext::{harmless, standing, HEAD, NUMBER, REFER, STANDS};
+use crate::hypertext::{harmless, standing, HEAD, NUMBER, REFER, STANDS, BOX};
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
@@ -105,7 +105,7 @@ struct Foreign { name: Name, same: usize, inside: Option<(Name, usize)>, /** Its
 
 pub struct Walk<'a> {
     pub document: Document, pub drafts: Vec<Draft>,
-    /** The numbers of cells' looks. */ looks: Known, open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
+    /** The numbers of cells' looks. */ looks: Known, /** The boxes of our own page, by their names. */ boxes: BTreeMap<String, Id>, open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
     /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>, /** What references call them, in the same way. */ names: Vec<String>,
     sheets: Sheets, active: Vec<u16>, /** The next text is a sheet of styles. */ sheet: bool, mono: Vec<u32>,
     /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: bool, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
@@ -125,7 +125,7 @@ fn blank(text: &str) -> bool { text.chars().all(|c| c == ' ' || c == '\u{A0}') }
 impl<'a> Walk<'a> {
     pub fn new() -> Self {
         Self {
-            document: Document::default(), drafts: Vec::new(), looks: Known::default(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
+            document: Document::default(), drafts: Vec::new(), looks: Known::default(), boxes: BTreeMap::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
             mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: false, foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
         }
     }
@@ -234,8 +234,8 @@ impl<'a> Walk<'a> {
         current.breaks += 1;
     }
 
-    fn object(&mut self, thing: Thing) {
-        let object = self.document.thing(thing);
+    fn object(&mut self, thing: Thing) { let object = self.document.thing(thing); self.object_of(object); }
+    fn object_of(&mut self, object: Id) {
         let look = self.look();
         // It stands as a word does.
         self.put("\u{FFFD}");
@@ -339,6 +339,7 @@ impl<'a> Walk<'a> {
                 self.lead = None;
                 match one.role {
                     Role::Item if one.whole => self.hollow(one.before),
+                    Role::Block if self.within.len() > one.frames => self.hollow(one.before),
                     Role::Quote if self.within.len() > one.frames => self.hollow(one.before),
                     Role::Cell(_) if one.whole => self.hollow(one.before),
                     Role::List(_) | Role::Terms if one.whole => { self.lists.pop(); }
@@ -464,6 +465,11 @@ impl<'a> Walk<'a> {
             Role::Item => self.item(tag),
             Role::Term | Role::Meaning => self.term(role == Role::Term),
             Role::Quote => { let id = self.document.number(); self.enter(Frame::Quote(id)); }
+            Role::Block if self.exact && name == "aside" => if let Some((one, _)) = tag.get(BOX).and_then(|name| crate::attributes::boxed(&alloc::format!("{{{}}}", tag.get(STANDS)?), &name)) {
+                let id = self.document.thing(Thing::Box(one.clone()));
+                self.boxes.insert(one.name, id);
+                self.enter(Frame::Box(id));
+            },
             Role::Pre => {
                 self.first = matches!(name, "pre" | "listing");
                 self.begun().info = language(tag).unwrap_or_default();
@@ -667,6 +673,8 @@ impl<'a> Walk<'a> {
         }
         // A number is counted here: its digits are not read.
         let number = tag.get(NUMBER).filter(|_| self.exact && name == "span" && !self.style().hidden).and_then(|of| crate::series::named(&of).filter(|name| *name == *of));
+        // The sign of a box, which stands before the paragraph.
+        if let Some(&id) = tag.get(BOX).filter(|_| self.exact && name == "span" && !self.style().hidden).and_then(|name| self.boxes.get(&name[..])) { self.object_of(id); }
         // So is what a reference says.
         let refer = tag.get(REFER).filter(|_| self.exact && name == "a" && !self.style().hidden).and_then(|said| { let (to, by) = said.split_once(' ')?; Some((String::from(to), crate::refers::WAYS.iter().find(|(.., name)| *name == by)?.0)) }).filter(|(to, _)| crate::refers::sound(to));
         let referred = refer.is_some();

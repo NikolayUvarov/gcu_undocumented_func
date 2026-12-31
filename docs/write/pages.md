@@ -128,6 +128,12 @@ A long document has thousands of pages, and a key may change where each of them 
   - It is measured from the text's own edge, in a list or a quote too, but in a cell from the cell's. There, and in a note, one that takes room stays inside.
   - One that takes room is not above what is on the page already: it stands below that, or in the margin if it is the first there. One over the words or behind them stands where it says, on the margins and over other paragraphs too. It goes with its paragraph when that comes to another page.
   - In a head it is the same. In a foot, one that says how far below the sheet's edge it is stands there and takes no room; so does one in either that is higher than they may be. It is behind the words then.
+- **A text box** (000-APP-0383) stands where a picture at a place of its own would, and the words go around it in the same way. "Text box" in the menu "Insert" asks where it stands, how wide and high it is, and for its lines, its ground and the room in it; the same item in a box or at its mark changes it.
+  - **To type in it** press in it. The line below says `in box box-1`. The cursor leaves it by a press elsewhere, or by F11, which leads to its mark, and from the mark into it.
+  - **The mouse carries it by its edge** as it does a picture, and its corners make it wider or narrower. One more press on the edge asks for all of it.
+  - It goes with its mark: with that taken out, it and its words are gone, and come back by one step of undo.
+  - Its words are light on a dark ground, if they say no colour. No word is under its lines.
+  - It stays whole on a page. Of one that is higher than the page the end is not seen, and one that says a place beyond the sheet is not seen there.
 
 ## 5. The ruler, and lines of tables
 
@@ -159,7 +165,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - **Sheets of two sizes** in one document.
-- **Text boxes:** a `.docx` or `.odt` file keeps them, and the pages do not show their words. Pictures that a file turns or cuts are whole and upright here, and as high as their dots make them.
+- **Text boxes in the line of words,** in groups or turned, and those in heads and feet: a `.docx` or `.odt` file keeps them, and the pages do not show their words. Pictures that a file turns or cuts are whole and upright here, and as high as their dots make them.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
 ## 7. How it is checked
@@ -181,6 +187,7 @@ A long document has thousands of pages, and a key may change where each of them 
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
   `write_aside_check`: a picture at an edge. `write_site_check`: one at a place of its own by the dialog, carried by the mouse, over the words and behind them, and at the same dots from a `.docx` and an `.odt` file.
+  `write_box_check`: a text box by the dialog, typed in, carried by its edge, and at the same dots from a `.docx` and an `.odt` file.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
   `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.

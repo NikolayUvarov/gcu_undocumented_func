@@ -46,10 +46,10 @@ fn laid(set: &Setting, end: End, fonts: &mut Fonts) -> Vec<Piece> {
 }
 
 // The numbers put among the words of these pieces; `made`: the paragraphs that were met already, with what each has become.
-fn told<'p>(pieces: impl Iterator<Item = &'p mut Piece>, set: &Setting, made: &mut Vec<(Rc<Text>, Rc<Text>)>, fonts: &mut Fonts) {
+pub(super) fn told<'p>(pieces: impl Iterator<Item = &'p mut Piece>, set: &Setting, made: &mut Vec<(Rc<Text>, Rc<Text>)>, fonts: &mut Fonts) {
     for piece in pieces {
         match &mut piece.what {
-            What::Line { text, .. } if !text.counts.is_empty() => {
+            What::Line { text, .. } if text.counted() => {
                 if !made.iter().any(|one| Rc::ptr_eq(&one.0, text)) { made.push((text.clone(), Rc::new(text.numbered(set, fonts)))); }
                 if let Some(one) = made.iter().find(|one| Rc::ptr_eq(&one.0, text)) { *text = one.1.clone(); }
             }

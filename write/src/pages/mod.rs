@@ -9,6 +9,7 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 
+use crate::boxes::{self, Called};
 use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
@@ -125,14 +126,16 @@ pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 
 /// The number of each note that is named, and its paragraphs.
 pub type Notes = BTreeMap<Id, (u32, Range<usize>)>;
+/// The boxes that pages show.
+pub type Boxes = BTreeMap<Id, Called>;
 
 /// What of a document is known before it is set. It is made once for each change of the document.
 #[derive(Clone)]
-pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, /** The page each of those headings begins on, from 1 on, as far as that is known; else 0. */ pub leads: Rc<[usize]>, /** What the one who sets the document finds out with its fonts. */ pub rooms: Rooms }
+pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, /** The page each of those headings begins on, from 1 on, as far as that is known; else 0. */ pub leads: Rc<[usize]>, /** What the one who sets the document finds out with its fonts. */ pub rooms: Rooms }
 
 /// A document that is set, and what of it is known before; `shows`: the numbers of the page that is set.
 #[derive(Clone)]
-pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, pub leads: Rc<[usize]>, pub rooms: Rooms, pub shows: Shows }
+pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, pub leads: Rc<[usize]>, pub rooms: Rooms, pub shows: Shows }
 
 /// A number among the words that only the pages tell: one that is counted of them, the page of a heading, by its place among those
 /// of `Contents`, or that of what a reference leads to.
@@ -140,12 +143,12 @@ pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size:
 pub enum Told { Count(Count), Head(usize), Refer(Id) }
 
 impl Known {
-    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), contents: Rc::new(Contents::new(document)), leads: Rc::new([]), rooms: Rooms::default() } }
+    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), contents: Rc::new(Contents::new(document)), leads: Rc::new([]), rooms: Rooms::default() } }
     /// The same of the document as it is now.
     pub fn again(&self, document: &Document) -> Self {
         let contents = Contents::new(document);
         let leads = contents.follow(&self.contents, &self.leads);
-        Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())), ends: Rc::new(Ends::new(document)), contents: Rc::new(contents), leads, rooms: Rooms::default() }
+        Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())), ends: Rc::new(Ends::new(document)), contents: Rc::new(contents), leads, rooms: Rooms::default() }
     }
 }
 
@@ -163,9 +166,13 @@ fn notes(document: &Document) -> Notes {
     }
     // They are numbered as they are named, those that notes name after the others.
     let (mut notes, mut order) = (BTreeMap::new(), alloc::vec::Vec::new());
+    // The words of a box are read where it is called.
+    let boxed = boxes::all(paragraphs);
+    let named_by = |p: &Paragraph| p.rich.runs.iter().map(|run| run.look.object).collect::<alloc::vec::Vec<Id>>();
+    let all_of = |p: &Paragraph| named_by(p).into_iter().flat_map(|id| core::iter::once(id).chain(boxed.get(&id).into_iter().flat_map(|range| &paragraphs[range.clone()]).flat_map(named_by))).collect::<alloc::vec::Vec<Id>>();
     let mut named = |range: Range<usize>, order: &mut alloc::vec::Vec<Range<usize>>, within: bool| {
-        for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none() && ends::of(p).is_none()) {
-            for id in paragraph.rich.runs.iter().map(|run| run.look.object).filter(|&id| matches!(document.get(id), Some(Thing::Note(_)))) {
+        for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none() && ends::of(p).is_none() && boxes::of(p).is_none()) {
+            for id in all_of(paragraph).into_iter().filter(|&id| matches!(document.get(id), Some(Thing::Note(_)))) {
                 let (next, range) = (notes.len() as u32 + 1, ranges.get(&id).cloned().unwrap_or(0..0));
                 notes.entry(id).or_insert_with(|| { order.push(range.clone()); (next, range) });
             }
@@ -179,7 +186,7 @@ fn notes(document: &Document) -> Notes {
 
 impl<'a> Setting<'a> {
     pub fn new(document: &'a Document, sheet: Sheet, size: Size<'a>) -> Self { Self::of(document, sheet, size, Known::new(document)) }
-    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens, hands, ends, contents, leads, rooms } = known; Self { document, sheet, size, numbers, notes, hyphens, hands, ends, contents, leads, rooms, shows: Shows::default() } }
+    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, boxes, hyphens, hands, ends, contents, leads, rooms } = known; Self { document, sheet, size, numbers, notes, boxes, hyphens, hands, ends, contents, leads, rooms, shows: Shows::default() } }
     /// The room of its heads and feet found out.
     pub fn roomed(mut self, fonts: &mut Fonts) -> Self { self.rooms = Rooms::new(&self, fonts); self }
     /// How high the text of every page can be at the least.
@@ -191,4 +198,6 @@ impl<'a> Setting<'a> {
 
     /// Whether a paragraph is a part of a note.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }
+    /// Whether it stands elsewhere than among the text: in a note, a box, a head or a foot.
+    pub fn is_apart(&self, nth: usize) -> bool { let own = &self.document.paragraphs[nth]; self.is_note(nth) || boxes::of(own).is_some() || ends::of(own).is_some() }
 }

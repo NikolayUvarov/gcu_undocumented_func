@@ -19,25 +19,31 @@ impl Page {
     pub fn all(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().chain(&self.notes).map(|(y, piece)| (self.top + y, piece)).chain(self.ends.iter().map(|(y, piece)| (*y, piece))) }
     /// Its number in the document, if that is known.
     pub fn known(&self) -> Option<usize> { self.sure.then_some(self.number) }
-    /// The headings that begin on it, by their places among those that lists of contents have.
-    pub fn heads(&self, set: &Setting) -> Vec<usize> {
+    /// The paragraphs that begin on it. Which of them are headings of lists is asked when the lists are made: a change behind a page
+    /// can make headings of its paragraphs, or take them from the lists.
+    pub fn begins(&self, set: &Setting) -> Vec<Begins> {
         let mut all = Vec::new();
-        if set.contents.paged() { for (_, piece) in self.pieces[self.again..].iter().chain(&self.notes) { headed(set, piece, &mut all); } }
-        all
+        for (_, piece) in self.pieces[self.again..].iter().chain(&self.notes) { begun(piece, &mut all); }
+        all.into_iter().map(|nth| match set.document.paragraphs[nth].within.first().and_then(Frame::called) { Some(id) => (id, nth - apart(set, id).unwrap_or(0)), None => (0, nth) }).collect()
     }
 }
-fn headed(set: &Setting, piece: &Piece, all: &mut Vec<usize>) {
+/// A paragraph that begins on a page: which one of the text, or of a note or a box, whose paragraphs get other numbers by a change
+/// before them.
+pub type Begins = (Id, usize);
+// Where the paragraphs of a note or a box begin.
+fn apart(set: &Setting, id: Id) -> Option<usize> { set.notes.get(&id).map(|note| note.1.start).or_else(|| set.boxes.get(&id).map(|one| one.range.start)) }
+fn begun(piece: &Piece, all: &mut Vec<usize>) {
     match &piece.what {
-        What::Line { text, nth: 0, .. } if text.head.is_none() => all.extend(set.contents.of(text.paragraph)),
-        What::Rows(band) => for piece in band.cells.iter().flat_map(|cell| &cell.pieces) { headed(set, piece, all); },
+        What::Line { text, nth: 0, .. } if text.head.is_none() => { all.push(text.paragraph); for shown in &text.pictures { if let Some(own) = text.inside(shown) { begun(own, all); } } }
+        What::Rows(band) => for piece in band.cells.iter().flat_map(|cell| &cell.pieces) { begun(piece, all); },
         _ => {}
     }
 }
 
 /// The page each heading begins on, of the lists that pages have, one page after another.
-pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<usize>>) -> Rc<[usize]> {
+pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<Begins>>) -> Rc<[usize]> {
     let mut all = alloc::vec![0; set.contents.heads.len()];
-    for (page, heads) in pages.enumerate() { for &head in heads { if all[head] == 0 { all[head] = page + 1; } } }
+    for (page, begins) in pages.enumerate() { for head in begins.iter().filter_map(|&(id, nth)| set.contents.of(if id == 0 { nth } else { apart(set, id)? + nth })) { if all[head] == 0 { all[head] = page + 1; } } }
     all.into()
 }
 
@@ -59,8 +65,8 @@ impl Pager {
     pub fn used(&self) -> usize { self.flow.used() }
     /// Whether the next page may begin with the rest of a row.
     pub fn goes_on(&self) -> bool { self.held.front().is_some_and(|piece| matches!(piece.what, What::Rows(_))) }
-    /// Whether a part of a note is left for the next page.
-    pub fn owes(&self) -> bool { !self.owed.is_empty() }
+    /// Whether a part of a note is left for the next page, or something with a box beside it.
+    pub fn owes(&self) -> bool { !self.owed.is_empty() || self.held.iter().any(Piece::boxes) || self.flow.boxes() }
     /// The notes that what is made and not on a page yet names: for one of them the last page may have had no room.
     pub fn names(&self) -> Vec<Id> { self.held.iter().flat_map(Piece::named).collect() }
     /// The notes that are on pages, in their order.

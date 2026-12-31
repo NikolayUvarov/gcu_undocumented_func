@@ -110,12 +110,16 @@ mod contents_there;
 mod counted;
 #[path = "write_docx_walls.rs"]
 mod walled;
+#[path = "write_docx_boxes.rs"]
+mod boxed;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -123,6 +127,7 @@ mod wire;
 #[path = "../write/src/writing.rs"]
 mod writing;
 
+use boxes::Boxed;
 use editing::{Editor, Place};
 use doc::*;
 use random::*;
@@ -631,6 +636,22 @@ fn a_large_one() {
     timed("one word more", begun);
 }
 
+/// A document without what is told beside its text: how large pictures are, and where they and boxes stand.
+fn undrawn(mut document: Document) -> Document {
+    for thing in &mut document.things { if let Thing::Image { width, site, .. } = thing { (*width, *site) = (0, None); } }
+    unboxed(document)
+}
+
+/// How the boxes of a document stand and look that was written, and how they do now: a height that is the least one is not said there.
+fn standing(document: &Document, again: &Document) -> Vec<(Boxed, Boxed)> {
+    let fitted = office::fitted(document, Format::Docx);
+    let signs = |of: &Document| -> Vec<Id> { of.paragraphs.iter().flat_map(|p| p.rich.runs.iter().map(|run| run.look.object)).filter(|id| matches!(of.get(*id), Some(Thing::Box(_)))).collect() };
+    let (was, now) = (signs(&fitted.document), signs(again));
+    assert_eq!(was.len(), now.len());
+    let low = |mut one: Boxed| { one.name.clear(); if matches!(one.walls.high, walls::High::Least(_)) { one.walls.high = walls::High::Own; } one };
+    was.iter().zip(now).map(|(was, now)| (low(fitted.looks[was].clone()), match again.get(now) { Some(Thing::Box(one)) => low(one.clone()), _ => unreachable!() })).collect()
+}
+
 #[test]
 fn any_document_is_written_and_read_again() {
     let mut bad = 0;
@@ -642,14 +663,15 @@ fn any_document_is_written_and_read_again() {
             if bad > 3 { continue; }
             let document = least(document, |document| made(document).lost.is_some());
             let written = made(&document);
-            let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
+            let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), undrawn(docx::read(&written.bytes).unwrap()));
             let nth = wanted.differs(&again).unwrap_or(0);
             let content = part(&written.bytes, "word/document.xml");
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\n     {:?}\nGOT  {}\n     {:?}\n", &content[content.find("<w:body").unwrap()..], if nth < wanted.paragraphs.len() { said(&wanted, nth) } else { String::new() }, wanted.paragraphs.get(nth), if nth < again.paragraphs.len() { said(&again, nth) } else { String::new() }, again.paragraphs.get(nth));
             continue;
         }
-        // What was read is left as it is.
+        // What was read is left as it is, and boxes stand and look as they did.
         let again = opened(&written.bytes).unwrap();
+        for (wanted, got) in standing(&document, &again) { assert_eq!(got, wanted, "seed {seed}"); }
         let more = made(&again);
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
         assert_eq!(again.recording, document.recording, "seed {seed}");
@@ -758,7 +780,7 @@ fn files_are_left_as_they_were_and_written_anew() {
             let (was, now) = (talks(&document), talks(&docx::read(&written.bytes).unwrap()));
             if was != now { println!("{path}: its comments\n  WANT {was:?}\n  GOT  {now:?}"); }
             if written.lost.is_some() {
-                let (one, other) = (office::fitted(&anew, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
+                let (one, other) = (office::fitted(&anew, Format::Docx).wanted(), undrawn(docx::read(&written.bytes).unwrap()));
                 let at = one.differs(&other).unwrap_or(0);
                 let of = |document: &Document| if at < document.paragraphs.len() { said(document, at) } else { "none".into() };
                 println!("{path}: paragraph {at} of {}/{}\n  WANT {}\n  GOT  {}", one.paragraphs.len(), other.paragraphs.len(), of(&one), of(&other));
@@ -795,6 +817,8 @@ fn files_are_read() {
                 for (_, what) in &document.source.fragile { if here.insert(what.clone()) { *fragile.entry(what.clone()).or_insert(0) += 1; } }
                 let mut here = std::collections::BTreeSet::new();
                 for thing in &document.things { if let Thing::Kept(thing) = thing { let what = format!("{} {:?}{}", thing.what, thing.stands, if thing.what == "something else" { format!(" {}", thing.file.split([' ', '>', '/']).next().unwrap()) } else { String::new() }); if here.insert(what.clone()) { *kept.entry(what).or_insert(0) += 1; } } }
+                let boxes = document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+                if boxes > 0 { *kept.entry("boxes, files with".into()).or_insert(0) += 1; *kept.entry("boxes, all".into()).or_insert(0) += boxes; if std::env::var("MIND_ALL").is_ok() { println!("BOXES {boxes} {path}"); } }
             }
         }
     }
@@ -877,7 +901,7 @@ fn turned() {
     let written = made(&document);
     println!("left {:?}\nlost {:?}", written.left, written.lost);
     if written.lost.is_some() {
-        let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
+        let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), undrawn(docx::read(&written.bytes).unwrap()));
         for nth in wanted.unlike(&again).into_iter().take(3) { println!("WANT {}\nGOT  {}", said(&wanted, nth), said(&again, nth)); }
     }
     std::fs::write(std::env::var("MIND_TO").unwrap(), &written.bytes).unwrap();
