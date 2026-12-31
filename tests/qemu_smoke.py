@@ -15815,9 +15815,19 @@ def read_worker_check(args):
                 if "[READ] AT 0:0" in vm.log[since:]:
                     asked(b"q", "[READ] DONE", "MIND> ")
                     return None
-                began = time.monotonic()
+                began, sent = time.monotonic(), len(vm.log)
                 stop()
-                vm.logged("[READ] STOPPED AFTER ", since)
+                while not (met := re.search(r"\[READ\] (STOPPED AFTER |AT 0:0)", vm.log[since:])):
+                    assert time.monotonic() - began < 60, vm.log[since:][-2000:]
+                    time.sleep(.05)
+                    vm.collect()
+                if met[1] == "AT 0:0":
+                    # It opened before the stop came: Esc leaves an open text, and a press only turns its pages.
+                    if stop is pressed:
+                        vm.send_bytes(b"q")
+                    vm.logged("[READ] DONE", sent)
+                    vm.logged("MIND> ", sent)
+                    return None
                 vm.logged("[READ] 1 TEXTS READ BEFORE", since)
                 took = time.monotonic() - began
                 assert canon(f"{name}: reading it was stopped") in shown()
@@ -15837,8 +15847,9 @@ def read_worker_check(args):
 
             stops = [begun("large.txt", "read data/books/large.txt", escaped), begun("large.fb2", "large.fb2: READ BY PID=", pressed)]
             began = time.monotonic()
-            asked(b"read data/books/large.fb2\n", f"[READ] OPEN data/books/large.fb2: {len(large)} BYTES, ", "[READ] AT 0:0, ", timeout=300)
+            since = asked(b"read data/books/large.fb2\n", f"[READ] OPEN data/books/large.fb2: {len(large)} BYTES, ", "[READ] AT ", timeout=300)
             opened = time.monotonic() - began
+            assert stops[1] is None or at(since)[0] == "0:0"
             asked(b"q", "[READ] DONE", "MIND> ")
         finally:
             vm.close()
@@ -16830,7 +16841,7 @@ def read_words_check(args):
             looking = screen_text(vm)[-1]
             vm.keep("read-words-looking", vm.screenshot())
             assert re.search(canon("looking: ") + r"\d+" + canon(" of 4000"), looking), looking
-            since = asked(vm, b"\x1b", "[READ] STOPPED AT ")
+            since = asked(vm, b"\x1b", "[READ] STOPPED AT ", " OF 4000")
             stopped = int(re.search(r"\[READ\] STOPPED AT (\d+) OF 4000", ANSI.sub("", vm.log[since:])).group(1))
             assert 2 < stopped < 4000, stopped
             asked(vm, "q", "[READ] DONE")
