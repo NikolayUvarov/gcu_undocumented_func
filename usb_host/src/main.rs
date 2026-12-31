@@ -179,6 +179,18 @@ impl Controller {
         result
     }
 
+    // The controller's data toggle of a device's endpoint, after the device's began again at a client's CLEAR_FEATURE
+    // (USB 2.0, 9.4.5). One that is polled or streams keeps its own: transfers are queued on it.
+    fn rewind(&mut self, index: usize, address: u8) {
+        let Some(device) = self.devices[index] else { return };
+        let target = dci(address);
+        let Some(ring) = device.rings[..device.ring_count].iter().find(|r| r.0 == target).map(|r| r.1) else { return };
+        if self.xhci.armed(device.slot, target).is_some() || self.xhci.stream(device.slot, target).is_some() { return; }
+        if !self.xhci.rewind(device.slot, device.output, target, &ring) {
+            mind::println!("[USB] {}SLOT {} ENDPOINT {:02X}: ITS DATA TOGGLE NOT BEGUN AGAIN: COMPLETION {}", Tag(self.xhci.number), device.slot, address, self.xhci.last);
+        }
+    }
+
     // Gives back a slot and its pages.
     // The completion code of the step that failed stays for the report: Disable Slot's own would take its place.
     fn discard(&mut self, slot: u8, pages: &[usize]) {
@@ -640,8 +652,7 @@ impl Host {
             for index in 0..MAX_DEVICES {
                 let Some(device) = root.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation, slot) = (device.interfaces[iface].info, device.generation, device.slot);
+                let (info, generation, slot) = (device.interfaces[iface].claim(badge), device.generation, device.slot);
                 // A polled endpoint that failed under the last owner runs again for this one (213-DRV-0131).
                 for endpoint in info.endpoints() { root.revive(index, slot, endpoint.address); }
                 info.encode(self.buffer(badge)?);
@@ -653,8 +664,7 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
                 for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, EHCI_BYTE + BUS_BYTES * b + index, iface));
@@ -665,8 +675,7 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
                 for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, OHCI_BYTE + BUS_BYTES * o + index, iface));
@@ -676,8 +685,7 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
                 for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, DWC2_BYTE + index, iface));
@@ -730,7 +738,7 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(p) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(p); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                 }
             }
         }
@@ -739,7 +747,7 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(ed) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(ed); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                 }
             }
         }
@@ -748,7 +756,7 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(qh) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(qh); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                     // A stream of the client's earlier instance stops, and its device goes back to setting 0.
                     if bus.stop_stream(index, iface) { let _ = bus.control(index, 0x01, 11, 0, device.interfaces[iface].info.number as u16, 0); }
                 }
@@ -759,7 +767,7 @@ impl Host {
                 let Some(device) = root.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { root.xhci.forget(device.slot, dci(endpoint.address)); root.revive(index, device.slot, endpoint.address); }
-                    if let Some(d) = root.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = root.devices[index].as_mut() { d.interfaces[iface].leave(); }
                     let number = device.interfaces[iface].info.number;
                     root.end_bulk_streams(index, number);
                     if root.xhci.streams_of(device.slot, Some(number)) != 0 { let _ = root.close_streams(index, number, 0); }
@@ -803,6 +811,8 @@ impl Host {
         if !input { let data: [u8; CONTROL_MAX] = { let mut d = [0; CONTROL_MAX]; d[..length as usize].copy_from_slice(&self.buffer(badge)?[..length as usize]); d }; self.root(c)?.small(length as usize).copy_from_slice(&data[..length as usize]); }
         let got = self.root(c)?.control(device, request_type, request, value, index, length).map_err(refused)?;
         if input { let mut data = [0u8; CONTROL_MAX]; data[..got].copy_from_slice(self.root(c)?.small(got)); self.buffer(badge)?[..got].copy_from_slice(&data[..got]); }
+        let queued = self.pending.iter().flatten().any(|p| p.c == c && p.slot == found.slot && p.target == dci(index as u8));
+        if (request_type, request, value) == (0x02, 1, 0) && !queued { self.root(c)?.rewind(device, index as u8); }
         Ok(got as u16)
     }
 

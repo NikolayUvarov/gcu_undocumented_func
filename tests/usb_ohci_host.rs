@@ -847,6 +847,32 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     nothing_wrong();
 }
 
+// 000-DRV-0181: a new owner of a stick clears both endpoints before its first command, with no stall before it. The
+// device's toggles begin again at that request, wherever they stood, and the controller's have to as well.
+#[test]
+fn clearing_an_endpoint_that_did_not_stall_starts_both_toggles_again() {
+    let mut bus = bus(1);
+    plug(1, Device::stick());
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let (bulk_in, bulk_out) = (bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap());
+    // A command left in the middle: one packet each way, so the next of both is DATA1.
+    bus.hc.data(31).fill(1);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    on_port(1, |d| d.bulk_in.extend([2u8; 64]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(64));
+    assert!(on_port(1, |d| d.toggle(0x81) && d.toggle(0x02)));
+    for address in [0x81, 0x02] { assert_eq!(bus.control(index, 0x02, 1, 0, address, 0), Ok(0)); }
+    assert!(on_port(1, |d| { d.bulk_out.clear(); !d.toggle(0x81) && !d.toggle(0x02) }));
+    bus.hc.data(31).fill(3);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    assert_eq!(on_port(1, |d| d.bulk_out.clone()), [3; 31], "the command reached the device, not taken for a repeat");
+    on_port(1, |d| d.bulk_in.extend([4u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    assert_eq!(bus.hc.data(13), [4; 13]);
+    nothing_wrong();
+}
+
 #[test]
 fn lost_packets_are_tried_again() {
     let mut bus = bus(1);

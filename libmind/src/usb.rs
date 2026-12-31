@@ -91,18 +91,21 @@ impl EndpointInfo {
     pub fn is_interrupt(&self) -> bool { self.attributes & 3 == 3 }
 }
 
-/// A claimed interface as `claim` describes it at the buffer's start.
+/// A claimed interface as `claim` describes it at the buffer's start. `left`: its last owner ended while it held it, so
+/// the device may be in the middle of that owner's exchange (usb.wit 1.8, 000-DRV-0181).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Interface {
     pub class: u8, pub subclass: u8, pub protocol: u8, pub number: u8, pub speed: u8,
-    pub vendor: u16, pub product: u16, pub count: u8, pub endpoints: [EndpointInfo; MAX_ENDPOINTS],
+    pub vendor: u16, pub product: u16, pub count: u8, pub left: bool, pub endpoints: [EndpointInfo; MAX_ENDPOINTS],
 }
 
-pub const INTERFACE_BYTES: usize = 10 + 5 * MAX_ENDPOINTS;
+pub const INTERFACE_BYTES: usize = LEFT_AT + 1;
+const LEFT_AT: usize = 10 + 5 * MAX_ENDPOINTS; // after the rest, where a client of 1.7 does not look
 
 impl Interface {
     pub fn encode(&self, out: &mut [u8]) {
         out[..10].copy_from_slice(&[self.class, self.subclass, self.protocol, self.number, self.speed, self.vendor as u8, (self.vendor >> 8) as u8, self.product as u8, (self.product >> 8) as u8, self.count]);
+        out[LEFT_AT] = self.left as u8;
         for (i, e) in self.endpoints.iter().enumerate() {
             out[10 + 5 * i..15 + 5 * i].copy_from_slice(&[e.address, e.attributes, e.packet as u8, (e.packet >> 8) as u8, e.interval]);
         }
@@ -115,7 +118,7 @@ impl Interface {
             *e = EndpointInfo { address: b[at], attributes: b[at + 1], packet: u16::from_le_bytes([b[at + 2], b[at + 3]]), interval: b[at + 4] };
         }
         Some(Self { class: b[0], subclass: b[1], protocol: b[2], number: b[3], speed: b[4], vendor: u16::from_le_bytes([b[5], b[6]]),
-            product: u16::from_le_bytes([b[7], b[8]]), count: b[9].min(MAX_ENDPOINTS as u8), endpoints })
+            product: u16::from_le_bytes([b[7], b[8]]), count: b[9].min(MAX_ENDPOINTS as u8), left: b[LEFT_AT] != 0, endpoints })
     }
     pub fn endpoints(&self) -> &[EndpointInfo] { &self.endpoints[..self.count as usize] }
 }

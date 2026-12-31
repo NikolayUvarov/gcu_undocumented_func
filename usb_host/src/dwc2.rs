@@ -475,6 +475,8 @@ impl Dwc2 {
         e.failed = false; e.due = 0; e.revivals += 1;
         Some(e.revivals)
     }
+    /// The data toggle of pipe `p` back at DATA0.
+    pub fn rewind(&mut self, p: usize) { if let Some(q) = self.pipes[p].as_mut() { q.toggle = DATA0; } }
     pub fn armed(&self, p: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.pipe == p)) }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length as u32) }
@@ -560,7 +562,9 @@ impl Bus {
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {} (HCINT {:03X})", device.address, request_type, request, value, code, self.hc.last_int & ALL_INT); }
+        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {} (HCINT {:03X})", device.address, request_type, request, value, code, self.hc.last_int & ALL_INT); return result; }
+        // The device's data toggle begins again with this one (USB 2.0, 9.4.5): the pipe's with it (000-DRV-0181).
+        if (request_type, request, value) == (0x02, 1, 0) { if let Some(p) = self.pipe_of(index, windex as u8) { self.hc.rewind(p); } }
         result
     }
 

@@ -385,6 +385,9 @@ impl Ohci {
         barrier();
         self.wr(at, word);
     }
+    /// The toggle ED `ed` carries back at DATA0, as its device's is after CLEAR_FEATURE; a polled endpoint's, whose TDs are
+    /// queued, is left alone.
+    pub fn rewind(&mut self, ed: usize) { if self.armed(ed).is_none() { self.empty(ed, true); } }
     /// The code (as xHCI names it) armed endpoint `ed` failed with; None: it did not.
     pub fn failure(&self, ed: usize) -> Option<u32> { self.interrupts.iter().flatten().find(|e| e.ed == ed && e.failed).map(|e| e.code) }
 
@@ -522,7 +525,9 @@ impl Bus {
         self.hc.root = device.root as usize;
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
         self.hc.root = 0;
-        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); }
+        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
+        // The device's data toggle begins again with this one (USB 2.0, 9.4.5): the ED's with it (000-DRV-0181).
+        if (request_type, request, value) == (0x02, 1, 0) { if let Some(ed) = self.pipe_of(index, windex as u8) { self.hc.rewind(ed); } }
         result
     }
 

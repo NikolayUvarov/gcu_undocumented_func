@@ -32,8 +32,8 @@ const NOT_HERE: &str = ", THE FIRST: NO USB DISK IS THE ONE THE SYSTEM WAS START
 const UNNAMED: &str = ", THE FIRST: THE FIRMWARE NAMED NO PARTITION THE SYSTEM WAS STARTED FROM";
 
 // The claimed interface and its Bulk-Only Transport state. `peer`: usb_host's instance ended since the claim, so its
-// handle may name another device in the new one.
-struct Bot { handle: u32, number: u8, out: u8, input: u8, tag: u32, vendor: u16, product: u16, peer: bool }
+// handle may name another device in the new one. `left`: the claim said that the last owner ended while it held it.
+struct Bot { handle: u32, number: u8, out: u8, input: u8, tag: u32, vendor: u16, product: u16, peer: bool, left: bool }
 
 impl Bot {
     // A transfer that found the interface gone.
@@ -136,7 +136,7 @@ fn bulk_only(handle: u32, info: &mind::usb::Interface) -> Option<Bot> {
     let out = info.endpoints().iter().find(|e| e.is_bulk() && !e.is_in()).map(|e| e.address);
     let input = info.endpoints().iter().find(|e| e.is_bulk() && e.is_in()).map(|e| e.address);
     let (6, 0x50, Some(out), Some(input)) = (info.subclass, info.protocol, out, input) else { return None };
-    Some(Bot { handle, number: info.number, out, input, tag: 0, vendor: info.vendor, product: info.product, peer: false })
+    Some(Bot { handle, number: info.number, out, input, tag: 0, vendor: info.vendor, product: info.product, peer: false, left: info.left })
 }
 
 // The next mass storage interface that is SCSI over Bulk-Only, in up to CLAIM_TRIES tries 100 ms apart.
@@ -156,14 +156,26 @@ fn claim(host: &mut Host) -> Option<Bot> {
 // What the device said while it became ready.
 struct Capacity { sectors: u64, reset: bool, changed: bool }
 
-// Bulk-Only Mass Storage Reset: the interface waits for a command again, whatever it was in the middle of.
-fn restart(host: &mut Host, bot: &Bot) -> Result<usize, Error> { host.control(bot.handle, 0x21, 0xFF, 0, bot.number as u16, 0) }
+// Reset recovery (Bulk-Only Transport 5.3.4): the interface waits for a command again, whatever it was in the middle of,
+// and both sides count its packets from the start. With the reset alone a real stick stayed silent (000-DRV-0181). The
+// first request a gone device refuses ends it; one that knows no such reset still has its endpoints cleared.
+fn restart(host: &mut Host, bot: &Bot) -> Result<(), Error> {
+    for (kind, request, index) in recovery::reset_requests(bot.number, bot.input, bot.out) {
+        match host.control(bot.handle, kind, request, 0, index, 0) { Ok(_) | Err(Error::Invalid) => {} Err(error) => return Err(error) }
+    }
+    Ok(())
+}
 
 // TEST UNIT READY until ready (REQUEST SENSE after each refusal), then READ CAPACITY(10); 512-byte sectors required.
-// Says too whether the device reported a reset, or that its medium may have changed. A device that does not answer is
-// reset once and asked again: the last owner may have ended in the middle of a command (000-DRV-0180).
+// Says too whether the device reported a reset, or that its medium may have changed. A device whose last owner ended
+// while it held it is reset first, for that owner may have been in the middle of a command (000-DRV-0180), and an answer
+// that never comes costs usb_host's 30 s; one that does not answer is reset once and asked again.
 fn capacity(host: &mut Host, bot: &mut Bot) -> Option<Capacity> {
     let (mut reset, mut changed, mut restarted) = (false, false, false);
+    if core::mem::take(&mut bot.left) {
+        let done = restart(host, bot);
+        mind::println!("[USB] STORAGE: {:04X}:{:04X} WAS HELD BY A DRIVER THAT ENDED: RESET BEFORE ITS FIRST COMMAND{}", bot.vendor, bot.product, if done.is_ok() { "" } else { ", WHICH IT DID NOT ANSWER" });
+    }
     for _ in 0..5 {
         match bot_cycle(host, bot, &[0x00, 0, 0, 0, 0, 0], 0, false, PROBE) {
             Cycle::Done(_) => break,

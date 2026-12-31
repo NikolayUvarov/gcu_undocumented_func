@@ -28,6 +28,12 @@
 //! of 1.5 are unchanged; a 1.5 host rejects the new call.
 //! 1.7 (205-DRV-0169): `bulk-stream` is answered on EHCI as well, for two endpoints of a controller at once. The calls
 //! and their wire are those of 1.6, whose host answers invalid there.
+//!
+//! 1.8 (000-DRV-0181): `claim`'s description says, in a last byte, that the interface's last owner ended while it held
+//! it: its device may be in the middle of that owner's exchange. And a client's CLEAR_FEATURE(ENDPOINT_HALT) through
+//! `control` starts the controller's data toggle of that endpoint again with the device's, whether it was halted or not
+//! (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. A client of 1.7 reads the description as
+//! before.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -37,7 +43,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:usb";
-pub const VERSION: (u8, u8, u8) = (1, 7, 0);
+pub const VERSION: (u8, u8, u8) = (1, 8, 0);
 const MAJOR: usize = 1;
 
 /// Lends the client's transfer buffer (at least `mind::usb::BUFFER` bytes) to this host driver instance. A restarted
@@ -50,7 +56,8 @@ pub fn attach(endpoint: Endpoint, buffer: usize) -> Result<()> {
 }
 
 /// Claims the next interface of the client's class that no client holds; returns its handle and writes its
-/// description (`mind::usb::Interface`) at the buffer's start. Errors: not-found, none now (a device may come later);
+/// description (`mind::usb::Interface`) at the buffer's start; its `left` is given once, to the first owner after one
+/// that ended without `release` (1.8). Errors: not-found, none now (a device may come later);
 /// invalid, no buffer is attached to this instance (it was restarted): attach, then claim again.
 pub fn claim(endpoint: Endpoint) -> Result<u32> {
     let words = [2 | MAJOR << 8, 0];

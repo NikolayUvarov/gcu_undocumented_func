@@ -788,6 +788,36 @@ fn a_full_speed_stick_moves_bulk_data_with_its_toggles_in_step() {
     on_root(|d| d.bulk_in.extend([1, 2, 3]));
     assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(3));
     nothing_wrong();
+    // A new owner clears both endpoints with no stall before it (000-DRV-0181): the toggles begin again on both sides.
+    if !on_root(|d| d.toggle(0x02)) { bus.hc.data(31).fill(1); assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31)); }
+    assert!(on_root(|d| d.toggle(0x81) && d.toggle(0x02)));
+    for address in [0x81, 0x02] { assert_eq!(bus.control(index, 0x02, 1, 0, address, 0), Ok(0)); }
+    on_root(|d| d.bulk_out.clear());
+    bus.hc.data(31).fill(3);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    assert_eq!(on_root(|d| d.bulk_out.clone()), [3; 31], "the command reached the device, not taken for a repeat");
+    on_root(|d| d.bulk_in.extend([4u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    nothing_wrong();
+}
+
+#[test]
+fn a_claim_says_once_that_its_last_owner_ended_without_a_release() {
+    let mut iface = classes::Iface::default();
+    assert!(!iface.claim(3).left && iface.owner == 3, "a device nobody had");
+    iface.owner = 0; // released
+    assert!(!iface.claim(3).left);
+    iface.leave(); // its owner's instance ended
+    assert_eq!(iface.owner, 0);
+    assert!(iface.claim(3).left);
+    iface.owner = 0;
+    assert!(!iface.claim(3).left, "said once");
+    // As it goes over the wire.
+    for left in [false, true] {
+        let (mut bytes, info) = ([0; usb::INTERFACE_BYTES], usb::Interface { left, vendor: 0xFFFF, count: 1, ..Default::default() });
+        info.encode(&mut bytes);
+        assert_eq!(usb::Interface::decode(&bytes), Some(info));
+    }
 }
 
 #[test]

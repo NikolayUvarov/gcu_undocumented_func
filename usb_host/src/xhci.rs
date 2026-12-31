@@ -896,6 +896,27 @@ impl Xhci {
         let _ = self.command(dequeue, TYPE_SET_DEQUEUE << 10 | (dci as u32) << 16 | (slot as u32) << 24);
     }
 
+    /// Endpoint `dci`'s data toggle (its sequence number at SuperSpeed) back at its beginning, as the device's is after
+    /// CLEAR_FEATURE(ENDPOINT_HALT): stopped, then dropped and added as it was by one Configure Endpoint (xHCI 4.6.6;
+    /// Linux's xhci_endpoint_reset), or by Reset Endpoint if it is halted. Nothing may be queued on it. `output`: the
+    /// device's context.
+    pub fn rewind(&mut self, slot: u8, output: usize, dci: u8, ring: &Ring) -> bool {
+        match self.endpoint_state(output, dci) {
+            2 => { self.restart(slot, dci, ring, true); return true; }
+            1 => { let _ = self.command(0, TYPE_STOP_ENDPOINT << 10 | (dci as u32) << 16 | (slot as u32) << 24); }
+            _ => {}
+        }
+        let from = output + self.context * dci as usize;
+        let (first, second, last) = (self.dma.read32(from) & !7, self.dma.read32(from + 4), self.dma.read32(from + 16));
+        let (entries, dequeue) = (self.dma.read32(output) >> 27, self.dma.physical(ring.page + ring.index * TRB) | ring.cycle as u64);
+        self.input_reset(1 | 1 << dci);
+        self.input_drop(1 << dci);
+        self.slot_context_from(output, entries);
+        let at = INPUT + self.context * (1 + dci as usize);
+        self.dma.write32(at, first); self.dma.write32(at + 4, second); self.dma.write64(at + 8, dequeue); self.dma.write32(at + 16, last);
+        self.configure(slot).is_some()
+    }
+
     /// Starts polling IN endpoint `dci` (interrupt, or with `lossless` bulk) on its ring with `ARMED` transfers of up to a
     /// packet each.
     pub fn arm(&mut self, slot: u8, dci: u8, ring: Ring, packet: u16, lossless: bool) -> bool {
