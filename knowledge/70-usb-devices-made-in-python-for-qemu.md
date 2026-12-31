@@ -29,4 +29,4 @@ QEMU's devices never fail their setup, never stall a class request and never fal
 
 **A device silent from the start** had three tries of 5.5 s, one straight after the other: the pause between them was counted from the beginning of the scan. Another keyboard's key came after 16.8 s. With two short tries, and the pause counted from the scan's end, the slowest three keys take 5.5, 1.3 and 1.1 s.
 
-**What stays:** the 2 s of each try at an interface, and the 5.5 s of the last try at a device. Deferring the answer to a control request, as `usb_host` does for bulk transfers on xHCI (000-DRV-0101), would remove them.
+**What stays:** the 2 s of each try at an interface, and the 5.5 s of the last try at a device. Deferring the answer to a control request, as `usb_host` does for bulk transfers on xHCI (000-DRV-0101), would free the disks and cameras from the first of them. A keyboard would still wait, because `usb_hid` waits for its own request. The second is `usb_host`'s own set-up of the device, which would have to become steps of its loop.
