@@ -14212,6 +14212,121 @@ def write_box_check(args):
     print("PASS: a text box in write stands and looks as its dialog says (Insert, Text box), with the words at both its sides; a press goes into it, the mouse carries it by its edge; .docx and .odt files keep it at the same dots, a web page and a PDF file show it (000-APP-0383)", flush=True)
 
 
+def write_sheets_check(args):
+    """000-APP-0384: a part of a document of `write` on another paper: a table that is selected gets a sheet that lies on its side
+    by the dialog of the paper, between pages that stand. Each sheet is as wide and as high on the screen as it says, dot by dot.
+    `.docx` and `.odt` files keep the three parts, more is typed in one, and a PDF file has pages of both sizes."""
+    if not raw_tools():
+        print("SKIP: write's check of sheets of two sizes needs mkfs.fat and mtools", flush=True)
+        return
+    text = b"---\nwrite: 2 paper=A5 margins=15\n---\n\nBefore.\n\n| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n\nAfter.\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-sheets-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        left, right, down, copy, over = b"\x1b[D", b"\x1b[C", b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        view = b"\x1b[20~" + left * 2
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The pages as small as they get: all sheets are seen at once.
+        def small():
+            for _ in range(12):
+                if "ZOOM=25 " in seen.asked(view + down * 4 + b"\r", " ZOOM="): return
+            raise AssertionError("the pages do not get smaller")
+        # How wide and how high each sheet on the desk is, from the top down, without the line of a dot around it; each is in the middle.
+        def sheets():
+            time.sleep(.5)
+            ground, spans = b"\xc9\xcc\xd1", []
+            for row in seen.rows(0, 32, 1272, 704):
+                own = [at for at in range(1272) if row[at * 3:at * 3 + 3] != ground]
+                span = (own[0], own[-1] + 1) if own and own[-1] - own[0] < 1000 else None
+                if span and spans and spans[-1][0] == span: spans[-1][1] += 1
+                else: spans.append([span, 1])
+            found = [(span[1] - span[0] - 2, high - 2) for span, high in spans if span and high > 9]
+            assert all(abs(span[0] + span[1] - 1272) <= 2 for span, high in spans if span and high > 9), f"in the middle: {spans}"
+            return found
+        dots = lambda *sizes: [(wide / 25.4 * 24, high / 25.4 * 24) for wide, high in sizes]
+        def stand(wanted, where):
+            found = sheets()
+            assert len(found) == len(wanted) and all(abs(a - b) <= 1 for one, other in zip(found, wanted) for a, b in zip(one, other)), f"{where}: {found}, not {wanted}"
+        upright, side = (148, 210), (297, 210)
+        three = dots(upright, side, upright)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/8 ", timeout=40)
+            keys(down, "PARAGRAPH=2/8 ")
+            keys(b"\x1b[1;2B", "SELECTED=2:")
+            keys(view + down * 14 + b"\r", "DIALOG=FORM")
+            keys(left + down + b" " + down * 2 + over + b"20" + down + right + b"\r", "PART=2/3 PAPER=297x210 MARGINS=20,20,20,20 FILE=data/a.md SAID=The paper of what is selected: A4 on its side, ")
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            small()
+            vm.keep("write-sheets", vm.screenshot())
+            stand(three, "a table on its side")
+            # Taken back it is one page, and done again three.
+            seen.asked(b"\x15", "UNDO=0/1 ")
+            stand(dots(upright), "taken back")
+            seen.asked(b"\x19", " PART=2/3 ")
+            stand(three, "done again")
+            # The dialog is for the part the cursor is in, if nothing else is said: here for its margins alone.
+            keys(view + down * 14 + b"\r", "DIALOG=FORM")
+            keys(down * 3 + over + b"30, 20, 25, 20\r", "PART=2/3 PAPER=297x210 MARGINS=30,20,25,20 FILE=data/a.md SAID=The paper of this part: A4 on its side, ")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                if name == "a.html":
+                    # A browser has one size for all pages, which is told first.
+                    keys(over + name.encode() + b"\r", "DIALOG=LEFT")
+                    require("\n".join(screen_text(vm)), canon("sheets of other sizes: a browser prints all pages on the first"))
+                    vm.serial(enter=False)
+                    keys(b"\r", f"SAID=A copy in {name}: ")
+                else: keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/8 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/a.{kind}\n".encode(), " PART=1/3 PAPER=148x210 MARGINS=15,15,15,15 ", timeout=40)
+                small()
+                stand(three, f"in the .{kind} file")
+                # A word more in the part that lies on its side, and saved again.
+                keys(down, " PART=2/3 PAPER=297x210 MARGINS=30,20,25,20 ")
+                keys(b"more ", "UNDO=1/0 ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), " PART=1/3 PAPER=148x210 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-sheets.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        parts = [rb"Before\.\n\n\{(?=[^}]*\bpaper=A4-landscape\b)(?=[^}]*\bmargins=30,20,25,20\b)[^}]*\}\n\|", rb"\|\n\n\{paper=A5 margins=15\}\nAfter\.\n"]
+        for name in ("a.md", "docx.md", "odt.md"):
+            assert re.search(rb"^write: 2 paper=A5 margins=15$", raw(name), re.M) and all(re.search(part, raw(name)) for part in parts) and (b"more a" in raw(name)) == (name != "a.md"), (name, raw(name))
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        for name in ("a.docx", "b.docx"):
+            own = [(int(re.search(r'w:w="(\d+)"', tag)[1]), int(re.search(r'w:h="(\d+)"', tag)[1])) for tag in re.findall(r"<w:pgSz [^>]*>", part(name, "word/document.xml"))]
+            assert own == [(8391, 11906), (16838, 11906), (8391, 11906)], (name, own)
+        for name in ("a.odt", "b.odt"):
+            styles = part(name, "styles.xml")
+            kinds = dict(re.findall(r'<style:master-page style:name="([^"]+)" style:page-layout-name="([^"]+)"', styles))
+            wide = {kind for kind, layout in kinds.items() if 'print-orientation="landscape"' in re.search(rf'<style:page-layout style:name="{layout}".*?</style:page-layout>', styles, re.S)[0]}
+            assert len(kinds) == 2 and len(wide) == 1 and set(re.findall(r'style:master-page-name="([^"]+)"', part(name, "content.xml"))) == set(kinds), (name, kinds, wide)
+        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("a.pdf"), re.S))
+        boxes = [(round(float(wide)), round(float(high))) for wide, high in re.findall(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)]
+        # Pages that say no size have the first sheet's, which is said for all of them.
+        assert sorted(boxes) == [(420, 595), (842, 595)] and b"/Count 3/MediaBox[0 0 419.53 " in held, boxes
+        assert raw("a.html").count(b' data-paper="paper=') == 2, raw("a.html")[-2000:]
+    print("PASS: a table selected in write gets a sheet on its side by the paper's dialog, between pages that stand: each is as wide and as high on the screen as it says; its own margins, undo, .docx and .odt files opened, typed in and saved again, a web page and a PDF file with pages of both sizes", flush=True)
+
+
 def write_ruler_check(args):
     """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
     table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
@@ -40014,6 +40129,7 @@ def main():
             write_aside_check(args)
             write_site_check(args)
             write_box_check(args)
+            write_sheets_check(args)
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)

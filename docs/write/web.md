@@ -65,7 +65,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   through a page of Google's, and are led straight to where they go.
 - **A page that `write` made** is read again as the same document, but for what a page does not say. Its paper stands in the page's style sheet as
   `@page` (258-APP-0354), which a browser takes when it prints; pages of others are on A4 here, whatever their `@page` says.
-  A part on another paper (000-APP-0384) says it in `data-paper="paper=A4-landscape margins=20"`, for `write` alone: a browser begins a page there, and prints all pages on the first paper.
+  A part on another paper (000-APP-0384) says it in `data-paper="paper=A4-landscape margins=20"`, for `write` alone: a browser begins a page there, and prints all pages on the first paper. The list before the save says so.
   How its kinds of paragraphs look (258-APP-0355) is in the style sheet, for a browser, and in lines such as
   `<meta name="write-heading-1" content="color=#c00000" />`, for `write`. A copy of a `.docx` or `.odt` file has the looks of its styles there.
   Letters and sizes of words (258-APP-0357) are the `style` of their `span`. Of other programs' pages they are not read: they were made for a screen.
