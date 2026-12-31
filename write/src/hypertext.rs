@@ -2,6 +2,7 @@
 use crate::attributes::{self, Attributes};
 use crate::changes::clean;
 use crate::contents::{self, Contents};
+use crate::boxes::Boxed;
 use crate::doc::*;
 use crate::site::{Across, Site, Wrap};
 use crate::headings::Gap;
@@ -51,10 +52,10 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The boxes that were written. */ boxed: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), boxed: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -112,6 +113,7 @@ impl<'a> Html<'a> {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
                 self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
             }
+            Some(Thing::Box(one)) => self.out.push_str(&format!("<span {BOX}=\"{}\"></span>", escaped(&one.name))),
             Some(Thing::Nth { of, is }) => self.out.push_str(&format!("<span {NUMBER}=\"{}\">{}</span>", escaped(of), crate::series::shown(*is))),
             Some(Thing::Refer { to, by, is }) => match self.leads.and(self.places.get(to.as_str())).and_then(|nth| self.heads.get(nth)) {
                 Some(place) => { let to = format!("<a href=\"{}\" {REFER}=\"{to} {}\">{}</a>", address(&format!("#{place}")), refers::WAYS[*by as usize].3, escaped(is)); self.out.push_str(&to); }
@@ -139,6 +141,7 @@ impl<'a> Html<'a> {
                     if next.is_none() { self.out.push_str("</table>\n"); }
                 }
                 Frame::Note(_) => self.out.push_str("</li>\n"),
+                Frame::Box(_) => self.out.push_str("</aside>\n"),
                 Frame::End(_) => {}
             }
         }
@@ -166,12 +169,21 @@ impl<'a> Html<'a> {
                     self.out.push_str(&format!("<{}{align}{across}{down}>", if cell.head { "th" } else { "td" }));
                 }
                 Frame::Note(id) => { let nth = self.notes.iter().position(|note| note == id).unwrap_or(0) + 1; self.out.push_str(&format!("<li id=\"note-{nth}\">")); }
+                Frame::Box(id) => if let Some(Thing::Box(one)) = self.document.get(*id) { let said = beside(one); self.out.push_str(&said); },
                 Frame::End(_) => {}
             }
         }
     }
 
     fn paragraph(&mut self, nth: usize, paragraph: &Paragraph, alone: bool) {
+        // The boxes it calls stand before it, as what floats does.
+        let document = self.document;
+        for id in crate::boxes::called(document, core::slice::from_ref(paragraph)) {
+            if !crate::boxes::allowed(&paragraph.within) || self.boxed.contains(&id) { continue; }
+            self.boxed.push(id);
+            let own: Vec<Paragraph> = document.paragraphs.iter().filter(|p| crate::boxes::of(p) == Some(id)).cloned().collect();
+            self.row(document.paragraphs.len(), &own);
+        }
         let mut style = String::new();
         if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
@@ -247,7 +259,7 @@ impl<'a> Html<'a> {
         let document = self.document;
         if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return Page { text: self.out, left: self.left }; }
         let (mut from, count) = (0, document.paragraphs.len());
-        let note = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
+        let note = |paragraph: &Paragraph| paragraph.within.first().and_then(Frame::called);
         while from < count {
             let to = from + document.paragraphs[from..].iter().take_while(|p| note(p).is_none()).count();
             self.row(from, &document.paragraphs[from..to]);
@@ -308,6 +320,8 @@ pub fn styles(page: &str) -> Styles {
 pub const STANDS: &str = "data-write";
 /// The series that a number in a caption is of.
 pub const NUMBER: &str = "data-number";
+/// The box that a sign calls by its name, and the name of one.
+pub const BOX: &str = "data-box";
 /// What a reference leads to, by its name, and what it says of it.
 pub const REFER: &str = "data-reference";
 /// What stands around the number of a heading, which is made anew.
@@ -462,6 +476,14 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
+}
+
+// What a box begins with.
+fn beside(one: &Boxed) -> String {
+    let mut style = format!("box-sizing:border-box;width:{}mm", millimetres(one.wide as i16));
+    for said in walled(&one.walls) { style.push_str(&format!(";{said}")); }
+    style.push_str(&stood(&one.site));
+    format!("<aside {BOX}=\"{}\" {STANDS}=\"{}\" style=\"{style}\">\n", escaped(&one.name), attributes::boxing(one))
 }
 
 // Where a picture stands, as a page can say it: at the side it is nearer to with the words beside it, or by itself between them. How far down

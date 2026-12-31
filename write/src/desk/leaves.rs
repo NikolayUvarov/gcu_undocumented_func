@@ -20,7 +20,7 @@ const LONG: usize = 400;
 
 /// A page that was made: how things stood when it was begun, the notes that what came to it then names, the first place of
 /// the text on it or on one that a row goes on to, and the last paragraph that is on a page up to it.
-struct Begun { state: Option<Pager>, used: usize, told: usize, named: Vec<Id>, first: Place, last: usize, /** The headings that begin on it, by their places among those of lists of contents. */ heads: Vec<usize> }
+struct Begun { state: Option<Pager>, used: usize, told: usize, named: Vec<Id>, first: Place, last: usize, /** The paragraphs that begin on it. */ begins: Vec<paging::Begins> }
 
 /// Pages in a row from a paragraph on.
 pub struct Run { pub origin: usize, begun: Vec<Begun>, /** How things stand after the last of them. */ ahead: Pager, /** There are no more. */ pub complete: bool, /** How many there are, or were before the last change. */ pub total: Option<usize>, step: usize, leaves: BTreeMap<usize, Rc<Leaf>>, asked: usize, /** The pages of the headings, told once when all pages are made. */ pub leads: Option<Rc<[usize]>> }
@@ -44,13 +44,13 @@ impl Run {
         let (used, told, named) = (self.ahead.used(), self.ahead.told().len(), self.ahead.names());
         let state = self.holds(nth).then(|| self.ahead.clone());
         let Some(page) = self.ahead.next(set, fonts) else { self.completed(set); return false };
-        let heads = page.heads(set);
+        let begins = page.begins(set);
         let leaf = Leaf::new(set, page.dressed(set, self.total, fonts));
         let before = self.begun.last().map_or((Place { paragraph: self.origin, at: 0 }, self.origin), |begun| (begun.first, begun.last));
         let texts = || leaf.spots.iter().filter(|spot| spot.part == Part::Text);
         let first = texts().map(Spot::first).min().unwrap_or(before.0);
         if goes_on { for begun in self.begun.iter_mut().rev().take_while(|begun| begun.first > first) { begun.first = first; } }
-        self.begun.push(Begun { state, used, told, named, first, last: texts().map(|spot| spot.paragraph).max().unwrap_or(0).max(before.1), heads });
+        self.begun.push(Begun { state, used, told, named, first, last: texts().map(|spot| spot.paragraph).max().unwrap_or(0).max(before.1), begins });
         self.keep(nth, Rc::new(leaf));
         if self.begun.len() / self.step > STATES {
             self.step *= 2;
@@ -63,7 +63,7 @@ impl Run {
     fn completed(&mut self, set: &Setting) {
         let total = Some(self.begun.len());
         if core::mem::replace(&mut self.total, total) != total && set.ends.counts { self.leaves.clear(); }
-        if set.contents.paged() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| &begun.heads))); }
+        if set.contents.paged() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| &begun.begins))); }
         self.complete = true;
     }
     /// The heads and feet are others now, as high as they were, or the numbers among the words.
@@ -106,6 +106,13 @@ impl Run {
         let (from, to) = (self.begun.partition_point(|begun| begun.last < place.paragraph), self.begun.partition_point(|begun| begun.first <= place));
         (from..to).rev().find_map(|nth| Some((nth, self.leaf(nth, set, fonts)?.spot_of(place)?)))
     }
+    /// The same of a place in a box that this paragraph calls: it is on the page of one of its lines, mostly the first.
+    pub fn find_box(&mut self, id: Id, paragraph: usize, place: Place, set: &Setting, fonts: &mut Fonts) -> Option<(usize, usize)> {
+        let (first, end) = (Place { paragraph, at: 0 }, Place { paragraph, at: usize::MAX });
+        while !self.passed(first) { if !self.more(set, fonts) { break; } }
+        let (from, to) = (self.begun.partition_point(|begun| begun.last < paragraph), self.begun.partition_point(|begun| begun.first <= end));
+        (from..to).find_map(|nth| { let leaf = self.leaf(nth, set, fonts)?; if leaf.framed.iter().any(|one| one.thing == id) { leaf.spot_of(place).map(|spot| (nth, spot)) } else { None } })
+    }
     /// The page and the line, among those that are no text of its own, that a list of contents has for a heading; `line`: which of its lines.
     pub fn find_listed(&mut self, (paragraph, head, line): (usize, usize, usize), set: &Setting, fonts: &mut Fonts) -> Option<(usize, usize)> {
         let end = Place { paragraph, at: usize::MAX };
@@ -127,11 +134,11 @@ impl Run {
     }
 
     /// The document is another one from this paragraph on, and so are some notes: the pages before stay. `moved`: the other
-    /// notes are paragraphs of other numbers now.
+    /// notes, or the boxes, are paragraphs of other numbers now.
     pub fn changed(&mut self, first: usize, another: &dyn Fn(Id) -> bool, moved: bool, set: &Setting) {
         let notes = self.ahead.told().iter().position(|&id| another(id)).unwrap_or(usize::MAX);
         if moved {
-            self.leaves.retain(|_, leaf| leaf.page.notes.is_empty());
+            self.leaves.retain(|_, leaf| leaf.page.notes.is_empty() && leaf.framed.is_empty());
             for begun in &mut self.begun { if begun.state.as_ref().is_some_and(Pager::owes) { begun.state = None; } }
         }
         // Whether a paragraph is a table's last one is told by the one after it.

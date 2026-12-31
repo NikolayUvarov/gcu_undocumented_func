@@ -18,7 +18,7 @@ pub fn named(word: &str) -> Option<String> {
 }
 
 /// Whether numbers there are counted: those in notes, heads and feet say what the last one before them does.
-pub fn counted(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) }
+pub fn counted(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::Box(_) | Frame::End(_))) }
 
 /// Whether a document has any.
 pub fn any(document: &Document) -> bool { document.things.iter().any(|thing| matches!(thing, Thing::Nth { .. })) }

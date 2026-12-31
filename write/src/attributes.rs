@@ -1,5 +1,6 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50% align=left}` after a picture. Whatever is not known makes the braces text.
+use crate::boxes::{self, Boxed};
 use crate::doc::*;
 use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
@@ -244,6 +245,31 @@ pub fn written(attributes: &Attributes) -> String {
 impl Attributes {
     /// None of it is what only a picture can say.
     pub fn of_words(&self) -> bool { !self.site.any() && self.width <= 100 }
+}
+/// What stands after the sign of a box, `{from-left=60mm width=50mm wrap=left background=#fff2cc}`: where it stands and how it looks,
+/// and the bytes that says it. Its width says that it is one.
+pub fn boxed(text: &str, name: &str) -> Option<(Boxed, usize)> {
+    let (mut said, mut align, mut wide, mut walls) = (Said::default(), Align::Own, None, Told::default());
+    let used = told(text, |name, value| {
+        let value = value?;
+        match name {
+            "align" => align = [Align::Left, Align::Centre, Align::Right].into_iter().find(|align| ALIGNS.contains(&(value.as_str(), *align)))?,
+            "from-left" | "lower" | "from-top" | "wrap" => said.takes(name, &value)?,
+            "width" => wide = Some(tenths(value.strip_suffix("mm")?).and_then(|n| u16::try_from(n).ok()).filter(|n| boxes::WIDE.contains(n))?),
+            "background" if value == "head" => return None,
+            _ => walls.takes(name, &value)?,
+        }
+        Some(())
+    })?;
+    Some((Boxed { name: name.into(), site: said.site(align)??, wide: wide?, walls: walls.on(&Boxed::plain()) }.sound(), used))
+}
+/// What is said of a box, without the braces.
+pub fn boxing(of: &Boxed) -> String {
+    let mut words: Vec<String> = Vec::new();
+    of.site.words(&mut words);
+    words.push(format!("width={}mm", millimetres(of.wide as i16)));
+    Told::between(&Boxed::plain(), &of.walls).words(&mut words);
+    words.join(" ")
 }
 /// What is said of a picture, without the braces.
 pub fn pictured(width: u8, site: Option<&Site>) -> String {

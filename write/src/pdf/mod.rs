@@ -27,9 +27,9 @@ pub use crate::pictures::{Load, HEAD};
 
 // How many pages there are, and on which of them each heading is.
 fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
-    let (mut pager, mut heads) = (Pager::new(set), Vec::new());
-    while let Some(page) = pager.next(set, fonts) { heads.push(page.heads(set)); }
-    (heads.len(), leads(set, heads.iter()))
+    let (mut pager, mut begins) = (Pager::new(set), Vec::new());
+    while let Some(page) = pager.next(set, fonts) { begins.push(page.begins(set)); }
+    (begins.len(), leads(set, begins.iter()))
 }
 
 /// On which page each heading of a document with a list of contents is, and what references say the page of, as it is shown and in a file made here: its changes accepted.

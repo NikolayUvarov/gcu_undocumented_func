@@ -368,7 +368,7 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
         }
         _ => if document.alone(paragraph).is_none() {
             paragraph.rich = rich(document, &paragraph.rich, told);
-            if told.to == Format::Docx && paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) {
+            if told.to == Format::Docx && paragraph.within.iter().any(|frame| frame.cages()) {
                 let at = paragraph.rich.text.len().saturating_sub(OBJECT.len_utf8());
                 if paragraph.rich.runs.last().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == "section")) { paragraph.rich = without(&paragraph.rich, at); leave(&mut told.left, "sections that end in tables or notes"); }
             }

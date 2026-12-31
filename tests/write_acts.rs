@@ -29,7 +29,12 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
         27 => { let _ = e.indent(true); return "outdent"; }
         28 => { let _ = e.quote(); return "quote"; }
         29 => { let _ = e.tick(); return "tick"; }
-        30 => { let _ = e.note(); return "note"; }
+        30 => match dice.roll(6) {
+            0 | 1 => { let _ = e.note(); return "note"; }
+            2 | 3 => { let one = crate::random::one_box(dice); let _ = e.put_box(one); return "box"; }
+            4 => { let one = crate::random::one_box(dice); let _ = e.set_box(one); return "other box"; }
+            _ => { let _ = e.drop_box(); return "box out"; }
+        },
         31 => { e.follow_note(); return "follow"; }
         32 => { let _ = e.insert_table(1 + dice.roll(3), 1 + dice.roll(3), dice.roll(2) == 0); return "table"; }
         33 | 34 => { let what = *dice.one(&[Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head]); let _ = e.change_table(what); return ["above", "below", "before", "after", "rows out", "columns out", "table out", "join", "part", "head"][what as usize]; }

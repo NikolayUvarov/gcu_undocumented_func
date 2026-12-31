@@ -327,7 +327,44 @@ pub fn any(seed: u64) -> Document {
     if own && seed % 9 == 2 { document.styles.step = [100, 127, 200, 333][dice.roll(4)]; }
     if own { for paragraph in document.paragraphs.iter_mut().filter(|p| stops::takes(p)) { if dice.roll(5) == 0 { paragraph.stops = stopped(&mut dice); } } }
     if own && seed % 2 == 0 { boxed(&mut Dice(seed.wrapping_mul(0x9FB2_1C65_1E98_DF25) | 1), &mut document); }
+    if own && seed % 5 == 2 { beside(&mut Dice(seed.wrapping_mul(0x8A5C_D789_635D_2DFF) | 1), &mut document); }
     document
+}
+
+/// Whether each box is called and has words: a document that has lost a box's sign is no smaller case of a fault.
+pub fn called(document: &Document) -> bool {
+    let shown = crate::boxes::shown(document);
+    document.paragraphs.iter().filter_map(crate::boxes::of).all(|id| shown.contains_key(&id)) && crate::boxes::called(document, &document.paragraphs).iter().all(|id| shown.contains_key(id))
+}
+/// A box of dice, without a name.
+pub fn one_box(dice: &mut Dice) -> crate::boxes::Boxed {
+    let walls = if dice.roll(3) == 0 { crate::boxes::Boxed::plain() } else { look(dice) };
+    let site = Site {
+        across: [Across::Left, Across::Middle, Across::Right, Across::At(300), Across::At(-120), Across::At(900)][dice.roll(6)],
+        down: [Down::Lower(0), Down::Lower(60), Down::Lower(-45), Down::Sheet(700)][dice.roll(4)],
+        wrap: [Wrap::Both, Wrap::Both, Wrap::Left, Wrap::Right, Wrap::Apart, Wrap::Over, Wrap::Behind][dice.roll(7)],
+    };
+    crate::boxes::Boxed { name: String::new(), site, wide: [150, 300, 455, 600, 1200][dice.roll(5)], walls }
+}
+/// Boxes of dice beside the text, with words of their own (000-APP-0383).
+pub fn beside(dice: &mut Dice, document: &mut Document) {
+    let open = |document: &Document| (0..document.paragraphs.len()).filter(|&nth| { let p = &document.paragraphs[nth]; !p.raw() && p.kind != Kind::Rule && document.alone(p).is_none() && crate::boxes::allowed(&p.within) }).collect::<Vec<_>>();
+    for _ in 0..1 + dice.roll(3) {
+        let there = open(document);
+        if there.is_empty() { return; }
+        let nth = *dice.one(&there);
+        let rich = &document.paragraphs[nth].rich;
+        let at = dice.roll(rich.text.len() + 1);
+        if !rich.text.is_char_boundary(at) { continue; }
+        let look = if at < rich.text.len() { rich.look(at) } else { Look::default() };
+        let one = crate::boxes::Boxed { name: crate::boxes::unused(document), ..one_box(dice) }.sound();
+        let id = document.thing(Thing::Box(one));
+        let mut sign = Rich::default();
+        sign.push("\u{FFFC}", Look { object: id, marks: look.marks & (STRONG | EMPHASIS), change: 0, said: if at > 0 { look.said } else { 0 }, ..Look::default() });
+        document.paragraphs[nth].rich.replace(at..at, &sign);
+        document.paragraphs[nth].origin = None;
+        grown(dice, document, &[Frame::Box(id)], true, &[], 2);
+    }
 }
 
 /// Heads and feet of dice, and numbers of pages in them and in the text.
@@ -422,7 +459,7 @@ pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rou
 /// A paragraph in a few words.
 pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
-    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::End(end) => end.name().to_string(), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}{}", c.row, c.column, c.table, c.down, c.across, c.head, c.align, document.spread(c.spread).map_or(String::new(), |spread| format!(" {}", crate::attributes::written(&crate::attributes::Attributes::of_table(spread)))) + &if c.walls == 0 { String::new() } else { let mut words = Vec::new(); crate::walls::Told::between(&Walls::default(), &document.walls(c.walls)).words(&mut words); format!(" {}", words.join(" ")) }) }).collect();
+    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Box(id) => format!("box {id}"), Frame::End(end) => end.name().to_string(), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}{}", c.row, c.column, c.table, c.down, c.across, c.head, c.align, document.spread(c.spread).map_or(String::new(), |spread| format!(" {}", crate::attributes::written(&crate::attributes::Attributes::of_table(spread)))) + &if c.walls == 0 { String::new() } else { let mut words = Vec::new(); crate::walls::Told::between(&Walls::default(), &document.walls(c.walls)).words(&mut words); format!(" {}", words.join(" ")) }) }).collect();
     let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}{}", &p.rich.text[range], done(document, look.change), if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
     let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, stops: p.stops.clone(), walls: crate::walls::Told::between(&crate::walls::PLAIN, &document.boxed(p.walls)), ..Default::default() });
     format!("{:?} {:?}{} page {} [{}] {}{}", p.kind, p.align, if own.is_empty() { own } else { format!(" {own}") }, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
@@ -442,7 +479,7 @@ pub fn least(mut document: Document, bad: impl Fn(&Document) -> bool) -> Documen
         let firsts = crate::tables::firsts(&less.paragraphs);
         less.paragraphs = crate::tables::filled(less.paragraphs, 0);
         crate::tables::narrowed(&mut less, &firsts);
-        if less.paragraphs.len() < document.paragraphs.len() && !less.paragraphs.is_empty() && bad(&less) { document = less; } else { nth += 1; }
+        if less.paragraphs.len() < document.paragraphs.len() && !less.paragraphs.is_empty() && called(&less) && bad(&less) { document = less; } else { nth += 1; }
     }
     document
 }

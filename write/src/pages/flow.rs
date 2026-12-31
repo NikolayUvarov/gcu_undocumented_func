@@ -78,13 +78,18 @@ impl Piece {
     /// Room, and nothing that is seen on its own.
     pub fn bare(&self) -> bool { matches!(self.what, What::Space | What::Edge(_)) }
     /// The pictures that begin with it and are none of the words, those in its cells too; where it stands, and to `each` where they do.
-    pub fn floats(&self, left: i32, y: i32, each: &mut dyn FnMut(&Shown, i32, i32)) {
+    pub fn floats(&self, left: i32, y: i32, each: &mut dyn FnMut(&Text, &Shown, i32, i32)) {
         match &self.what {
-            What::Line { text, nth: 0, x } => for picture in text.pictures.iter().filter(|picture| picture.aside()) { each(picture, left + x + picture.x, picture.top(y)); },
+            What::Line { text, nth: 0, x } => for picture in text.pictures.iter().filter(|picture| picture.aside()) { each(text, picture, left + x + picture.x, picture.top(y)); },
             What::Rows(band) => for cell in &band.cells { let (down, _) = band.span(cell); for (own, piece) in cell.placed() { piece.floats(left, y + down + own, each); } },
             _ => {}
         }
     }
+    fn some(&self, what: &dyn Fn(&Text) -> bool) -> bool { match &self.what { What::Line { text, .. } => what(text), What::Rows(band) => band.cells.iter().flat_map(|cell| &cell.pieces).chain(band.heads.iter().flat_map(|heads| heads.iter())).any(|piece| piece.some(what)), _ => false } }
+    /// Whether some of its words are numbers that only the pages tell.
+    pub fn counted(&self) -> bool { self.some(&Text::counted) }
+    /// Whether boxes stand beside its words.
+    pub fn boxes(&self) -> bool { self.some(&|text| !text.inside.is_empty()) }
     /// What must have room below it on its page: the line that closes its frame.
     pub fn closes(&self) -> i32 { match &self.round { Some(round) if !matches!(self.what, What::Edge(false)) => round.below(), _ => 0 } }
     /// The notes its words name.
@@ -95,7 +100,7 @@ impl Piece {
 #[derive(Clone, Debug)]
 pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wide: i32, pub small: bool, /** How lines stand that do not say it themselves. */ pub align: Align }
 
-impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::End(_)))) } }
+impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::Box(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
 pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, /** The frame the last paragraph stands in, and the bars beside it. */ round: Option<(Rc<Round>, Vec<Side>)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32, /** How far below the sheet's upper edge the next piece will stand, if that is known. */ pub far: Option<i32>, /** Nothing stands on its page yet. */ pub bare: bool }
@@ -145,7 +150,7 @@ fn within(set: &Setting, nth: usize, place: &Place, most: usize) -> Inner {
             }
             Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, room: NOTE, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id), way }); } NOTE }
             Frame::Cell(_) => { inner.cell = Some(depth); break; }
-            Frame::End(_) => 0,
+            Frame::Box(_) | Frame::End(_) => 0,
         };
         // In a narrow place the words are left what they need at the least, or half of it.
         let step = step.min((inner.wide - 12 * POINT).max(inner.wide / 2));
@@ -183,6 +188,8 @@ fn set_in(set: &Setting, paragraph: &Paragraph) -> [i32; 3] {
 impl Flow {
     pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, round: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0, far: None, bare: false } }
 
+    /// Whether boxes stand beside what is made and was not given yet.
+    pub fn boxes(&self) -> bool { self.ready.iter().any(Piece::boxes) || self.table.as_ref().is_some_and(Table::boxes) }
     /// What it has taken of the document: the paragraphs before this one.
     pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
 
@@ -330,7 +337,7 @@ impl Flow {
         let close = match (list(a), list(b)) {
             (Some(a), Some(b)) => a.list == b.list && !a.loose,
             // Within one item, or a list that begins in one.
-            _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) | Frame::End(_) => Some(false), _ => None }).unwrap_or(false),
+            _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) | Frame::Box(_) | Frame::End(_) => Some(false), _ => None }).unwrap_or(false),
         };
         // What the two say themselves is so there as well.
         let says = |nth: usize| allowed(&set.document.paragraphs[nth], set.document.paragraphs[nth].own);
@@ -346,8 +353,8 @@ impl Flow {
     fn paragraph(&mut self, set: &Setting, fonts: &mut Fonts) {
         let nth = self.at;
         let paragraph = &set.document.paragraphs[nth];
-        // Notes stand at the foot of the page they are named on, heads and feet in the margins.
-        if self.place.depth == 0 && (ends::of(paragraph).is_some() || !self.place.small && set.is_note(nth)) { self.at += 1; return; }
+        // Notes stand at the foot of the page they are named on, boxes beside what calls them, heads and feet in the margins.
+        if self.place.depth == 0 && if self.place.small { ends::of(paragraph).is_some() } else { set.is_apart(nth) } { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
         let own = inner.signs.len();
         let round = (paragraph.walls != 0 && inner.cell.is_none() && walls::takes(paragraph)).then(|| Rc::new(round(set, paragraph, &inner)));
@@ -411,7 +418,8 @@ impl Flow {
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);
         text.stand = stand;
-        let held = paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_)));
+        text.boxed(set, fonts);
+        let held = paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::Box(_)));
         self.hangs(&mut text, around, left + first, set.high(), held);
         let (notches, [bars, own_signs]) = self.notches(set, nth, (left, room), stand.left);
         text.notches = notches;
@@ -460,7 +468,9 @@ impl Flow {
         for (nth, line) in text.lines.iter().enumerate() {
             // Neither the first line nor the last one stands alone on a page.
             let holds = heading || line.joined || count > 1 && (nth == 0 || nth + 2 == count);
-            let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
+            let mut notes: Vec<Id> = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
+            // Those of the words in its boxes too.
+            if nth == 0 { for (_, piece) in &text.inside { notes.extend(piece.named()); } }
             self.ready.push_back(Piece { high: if line.joined { 0 } else { line.up + line.down }, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.iter().enumerate().map(|(nth, side)| Side { x: side.x + if nth < bars { 0 } else { line.over }, ..*side }).collect(), signs: core::mem::take(&mut signs), holds, notes, round: round.clone() });
         }
     }

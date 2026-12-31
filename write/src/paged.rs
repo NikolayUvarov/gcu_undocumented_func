@@ -1,5 +1,6 @@
 //! `write`'s screen while the document is seen as its pages (258-APP-0344): the desk is drawn into dots that the program
 //! gives, under the menus and the dialogs, which stay cells. No system calls: tested on the host by tests/write_screen_host.rs.
+use crate::boxes::Boxed;
 use crate::desk::drawing::{Paper, DAY, NIGHT};
 use crate::desk::ruler::{Grip, Moved, Pull, HIGH};
 use crate::desk::{Chosen, Desk, Talks, Zoom};
@@ -24,8 +25,8 @@ pub fn clear(cell: Cell) -> bool { cell.ch == ' ' && cell.style.fg == MARK }
 
 /// What the mouse holds, and where it took it.
 pub(crate) enum Held {
-    /** A picture's handle: whether it is one at its left. */ Picture { chosen: Chosen, left: bool, from: i32, width: u8 },
-    /** A picture that is none of the words: where it was taken, where it would stand, and whether that press selected it. */ Moved { chosen: Chosen, from: (i32, i32), site: Option<Site>, fresh: bool },
+    /** A handle of a picture or a box: whether it is one at its left, and how wide it is made, as `Desk::sized` has it. */ Picture { chosen: Chosen, left: bool, from: i32, width: u16 },
+    /** A picture that is none of the words, or a box: where it was taken, where it would stand, and whether that press selected it. */ Moved { chosen: Chosen, from: (i32, i32), site: Option<Site>, fresh: bool },
     /** What is moved across the page, taken at a dot of the pages or, with none, on the ruler; whether it went anywhere, and what it makes of the document. */ Pull { pull: Pull, from: i32, page: Option<(i32, i32)>, went: bool, moved: Option<Moved> },
 }
 /// So many dots from the ruler what is held is no longer on it.
@@ -186,8 +187,8 @@ impl Screen {
     /// The place under the mouse.
     pub(crate) fn sheet_place(&mut self, selects: bool) -> Option<Place> { let (x, y) = self.on_sheets(); let from = selects.then(|| self.editor.anchor()); self.desk.as_mut()?.place(&self.editor, x, y, from) }
 
-    /// A press on something else than the text: the ruler, a handle of a picture, an item's box, a picture, or a line between a
-    /// table's columns.
+    /// A press on something else than the text: the ruler, a handle of a picture or a box, an item's box to tick, a picture, the edge of
+    /// a box, or a line between a table's columns.
     pub(crate) fn press_sheet(&mut self) -> Option<Outcome> {
         let (x, y) = self.on_sheets();
         let ruler = self.ruler() as i32;
@@ -217,10 +218,13 @@ impl Screen {
         if fresh { self.editor.select(place, end); }
         // One that stands anywhere goes with the hand.
         if let Some(chosen) = self.desk.as_mut().and_then(|desk| desk.chosen(&self.editor)).filter(|chosen| chosen.site.is_some()) { self.held = Some(Held::Moved { chosen, from: (x, y), site: None, fresh }); }
-        else if !fresh { return Some(self.ask(Asked::Image)); }
+        else if !fresh { return Some(self.asks_chosen()); }
         self.follows(false);
         Some(Outcome::Redraw)
     }
+
+    // What the picture or the box that is selected is to be.
+    fn asks_chosen(&mut self) -> Outcome { self.ask(if self.editor.box_here().is_some() { Asked::Box } else { Asked::Image }) }
 
     /// The mouse goes on with what is held.
     pub(crate) fn draws_handle(&mut self) -> Outcome {
@@ -234,8 +238,8 @@ impl Screen {
                 let now = desk.sized(chosen, x - *from, *left);
                 if now == *width { return Outcome::Ignored; }
                 *width = now;
-                desk.sizing = Some(desk.wide_of(now));
-                alloc::format!("{now}% of the text's width")
+                desk.sizing = Some(desk.wide_of(chosen, now));
+                if chosen.boxed { alloc::format!("{} mm wide", crate::paper::millimetres(now)) } else { alloc::format!("{now}% of the text's width") }
             }
             Held::Moved { chosen, from, site, .. } => {
                 let by = (x - from.0, y - from.1);
@@ -266,18 +270,24 @@ impl Screen {
             _ if !takes => Some(Outcome::Redraw),
             Held::Picture { chosen, width, .. } => {
                 if sized.is_none() { return Some(Outcome::Redraw); }
-                let Some(Thing::Image { from, words, title, site, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
-                let done = self.editor.set_image(Thing::Image { from, words, title, width, site });
+                let done = match self.editor.document.get(chosen.thing).cloned() {
+                    Some(Thing::Image { from, words, title, site, .. }) => self.editor.set_image(Thing::Image { from, words, title, width: width.min(255) as u8, site }),
+                    Some(Thing::Box(own)) => self.editor.set_box(Boxed { wide: width, ..own }),
+                    _ => return Some(Outcome::Redraw),
+                };
                 Some(self.told(done))
             }
             Held::Moved { chosen, site: Some(now), .. } => {
-                let Some(Thing::Image { from, words, title, width, site }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
-                if site == Some(now) { return Some(Outcome::Redraw); }
-                let done = self.editor.set_image(Thing::Image { from, words, title, width, site: Some(now) });
+                if chosen.site == Some(now) { return Some(Outcome::Redraw); }
+                let done = match self.editor.document.get(chosen.thing).cloned() {
+                    Some(Thing::Image { from, words, title, width, .. }) => self.editor.set_image(Thing::Image { from, words, title, width, site: Some(now) }),
+                    Some(Thing::Box(own)) => self.editor.set_box(Boxed { site: now, ..own }),
+                    _ => return Some(Outcome::Redraw),
+                };
                 Some(self.told(done))
             }
             // A press alone on one that was selected.
-            Held::Moved { fresh: false, .. } => Some(self.ask(Asked::Image)),
+            Held::Moved { fresh: false, .. } => Some(self.asks_chosen()),
             Held::Moved { .. } => Some(Outcome::Redraw),
             Held::Pull { moved: Some(moved), pull, .. } => {
                 let words = pull.told(Some(&moved));

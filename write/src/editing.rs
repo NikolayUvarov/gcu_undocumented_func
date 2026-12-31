@@ -71,6 +71,13 @@ pub struct Editor {
 /// What paragraphs are to have around them: a line at some of the four sides, a colour or nothing behind them, and room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Around { pub lines: Option<([bool; 4], walls::Stroke)>, pub ground: Option<Option<[u8; 3]>>, pub room: Option<[u16; 4]> }
+impl Around {
+    pub fn on(&self, own: &mut walls::Walls) {
+        if let Some((sides, line)) = self.lines { for (side, own) in own.lines.iter_mut().enumerate() { if sides[side] { *own = line; } } }
+        if let Some(ink) = self.ground { own.ground = ink.map_or(walls::Ground::Bare, walls::Ground::Ink); }
+        if let Some(room) = self.room { own.room = room; }
+    }
+}
 
 /// A paragraph's text that nobody types into: it is kept as it is.
 pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
@@ -240,9 +247,10 @@ impl Editor {
     }
     // The cursor is where the step leaves it.
     fn finish(&mut self) {
-        // A note that is gone takes its marks along.
+        // A note that is gone takes its marks along, and the sign of a box its words.
         for id in core::mem::take(&mut self.gone) {
-            if self.document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id))) { continue; }
+            if matches!(self.document.get(id), Some(Thing::Box(_))) && !self.document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id)) { self.unboxed(id); continue; }
+            if self.document.paragraphs.iter().any(|p| p.within.first().and_then(Frame::called) == Some(id)) { continue; }
             for nth in 0..self.document.paragraphs.len() {
                 if !self.document.paragraphs[nth].rich.runs.iter().any(|run| run.look.object == id) { continue; }
                 let (mut other, mut rich, mut selected) = (self.document.paragraphs[nth].clone(), Rich::default(), self.selected);
@@ -255,12 +263,12 @@ impl Editor {
                 self.selected = selected;
             }
         }
-        // Heads and feet alone are no document.
-        if ends::alone(&self.document.paragraphs) {
-            let (at, mut selected) = (usize::from(self.document.paragraphs[0].kind == Kind::Matter), self.selected);
+        // Heads and feet alone are no document, and neither is nothing, as a box leaves it whose sign went with all the text.
+        if self.document.paragraphs.is_empty() || ends::alone(&self.document.paragraphs) {
+            let (at, mut selected) = (usize::from(self.document.paragraphs.first().is_some_and(|p| p.kind == Kind::Matter)), self.selected);
             self.lay(at..at, alloc::vec![Paragraph::default()]);
             for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { place.paragraph += usize::from(place.paragraph >= at); }
-            self.selected = selected;
+            self.selected = if self.document.paragraphs.len() == 1 { Selected::default() } else { selected };
         }
         self.renumber();
         self.left = self.selected;
@@ -296,7 +304,9 @@ impl Editor {
         let (now, first) = (by.len(), range.start);
         let state = self.version + 1;
         let was: Vec<Paragraph> = self.document.paragraphs.splice(range.clone(), by).collect();
-        for paragraph in &was { if let Some(Frame::Note(id)) = paragraph.within.first() { if self.gone.last() != Some(id) { self.gone.push(*id); } } }
+        for paragraph in &was { if let Some(id) = paragraph.within.first().and_then(Frame::called) { if self.gone.last() != Some(&id) { self.gone.push(id); } } }
+        let now_called = crate::boxes::called(&self.document, &self.document.paragraphs[range.start..range.start + now]);
+        for id in crate::boxes::called(&self.document, &was) { if !now_called.contains(&id) { self.gone.push(id); } }
         (self.version, self.undone) = (state, Vec::new());
         self.notes_change(state, first, range.len(), now);
         let states = (self.state, state);
@@ -404,7 +414,7 @@ impl Editor {
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
                     thing(&mut paragraph.walls);
-                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) => thing(id), Frame::End(_) => {} } }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) | Frame::Box(id) => thing(id), Frame::End(_) => {} } }
                 }
             }
             document.own |= own;
@@ -630,7 +640,7 @@ impl Editor {
             self.put_cursor(first, from.at);
             return;
         }
-        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).collect::<Vec<_>>();
+        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| frame.cages()).collect::<Vec<_>>();
         let (a, b) = (cages(&paragraphs[first]), cages(&paragraphs[last]));
         let tail = paragraphs[last].rich.part(to.at..paragraphs[last].text().len());
         if a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.1.joins(&b.1)) {
@@ -730,12 +740,12 @@ impl Editor {
 
     // Whether two paragraphs stand in the same cell or note, or both in none.
     fn together(&self, a: usize, b: usize) -> bool {
-        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |depth| depth + 1);
+        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| frame.cages()).map_or(0, |depth| depth + 1);
         let (one, other) = (cage(a), cage(b));
         one == other && shared(&self.document.paragraphs[a].within, &self.document.paragraphs[b].within) >= one
     }
     // Whether a paragraph can go without a cell or a note being left with none.
-    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) && self.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).nth(1).is_some() && nth < self.document.paragraphs.len() }
+    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| frame.cages()) && self.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).nth(1).is_some() && nth < self.document.paragraphs.len() }
 
     // The paragraph after this one is joined to it; `back`: from there.
     fn next_joined(&mut self, nth: usize, back: bool) -> Done {
@@ -883,9 +893,7 @@ impl Editor {
             let mut known = walls::Known::default();
             for paragraph in by.iter_mut().filter(|p| walls::takes(p)) {
                 let mut own = editor.document.boxed(paragraph.walls);
-                if let Some((sides, line)) = wish.lines { for (side, own) in own.lines.iter_mut().enumerate() { if sides[side] { *own = line; } } }
-                if let Some(ink) = wish.ground { own.ground = ink.map_or(walls::Ground::Bare, walls::Ground::Ink); }
-                if let Some(room) = wish.room { own.room = room; }
+                wish.on(&mut own);
                 if own != editor.document.boxed(paragraph.walls) { paragraph.walls = known.boxed(&mut editor.document, own); }
             }
             let selected = editor.selected;

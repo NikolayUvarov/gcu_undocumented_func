@@ -8,6 +8,7 @@ pub mod pictures;
 pub mod ruler;
 pub mod spots;
 
+use crate::boxes;
 use crate::comments::{self, Extent};
 use crate::doc::*;
 use crate::editing::{Editor, Place};
@@ -61,9 +62,9 @@ impl Scale {
 /// So near to an edge of the text a picture that is moved is at it: two millimetres.
 const SNAP: i32 = long(20);
 
-/// A picture that is selected, with the box it is in on its page.
+/// A picture or a box (`boxed`) that is selected, and where it is on its page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chosen { pub thing: Id, pub place: Place, page: usize, pub frame: [i32; 4], /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32 }
+pub struct Chosen { pub thing: Id, pub boxed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32 }
 
 pub struct Desk {
     pub zoom: Zoom,
@@ -183,6 +184,10 @@ impl Desk {
         let known = self.known.again(document);
         let changed = editor.changed_since(self.version).unwrap_or(0..document.paragraphs.len());
         let mut first = changed.start;
+        // What stands in a box is laid with the paragraph that calls it.
+        for (id, own) in known.boxes.iter() {
+            if own.range.start <= changed.end && changed.start <= own.range.end || self.known.boxes.get(id).is_none_or(|old| old.paragraph != own.paragraph) { first = first.min(own.paragraph); }
+        }
         self.version = editor.version;
         // A list whose numbers have more figures now is set anew from its beginning.
         let wider = self.known.numbers.otherwise(&known.numbers);
@@ -196,7 +201,7 @@ impl Desk {
         let old = core::mem::replace(&mut self.known, known);
         let notes = self.known.notes.clone();
         // The notes that are another one now, and those that name them.
-        let moved = notes.iter().any(|(id, new)| old.notes.get(id).is_some_and(|old| old.1 != new.1));
+        let moved = notes.iter().any(|(id, new)| old.notes.get(id).is_some_and(|old| old.1 != new.1)) || self.known.boxes.iter().any(|(id, new)| old.boxes.get(id).is_some_and(|old| old.range != new.range));
         let mut others: BTreeSet<Id> = old.notes.keys().chain(notes.keys()).copied().filter(|id| match (old.notes.get(id), notes.get(id)) { (Some(old), Some(new)) => old.0 != new.0 || new.1.is_empty() != old.1.is_empty() || !new.1.is_empty() && new.1.start <= changed.end && changed.start <= new.1.end, _ => true }).collect();
         while !others.is_empty() {
             let named = |range: &Range<usize>| document.paragraphs[range.clone()].iter().flat_map(|p| &p.rich.runs).any(|run| others.contains(&run.look.object));
@@ -260,7 +265,9 @@ impl Desk {
     pub(crate) fn reach(&mut self, set: &Setting, place: Place) -> Option<(usize, usize)> {
         if ends::of(&set.document.paragraphs[place.paragraph]).is_some() { return self.reach_end(set, place); }
         let named = if set.is_note(place.paragraph) { Some(Self::named(set, place)?) } else { None };
-        let at = named.map_or(place, |named| named.1);
+        // A box stands beside the first line of the paragraph that calls it.
+        let boxed = match boxes::of(&set.document.paragraphs[place.paragraph]) { Some(id) => Some((id, set.boxes.get(&id)?.paragraph)), None => None };
+        let at = named.map(|named| named.1).or(boxed.map(|(_, paragraph)| Place { paragraph, at: 0 })).unwrap_or(place);
         // Pages begun near it have it or come to it soon.
         let near = self.near.as_ref().is_some_and(|near| near.origin <= at.paragraph && (near.passed(at) || set.document.paragraphs[near.origin..at.paragraph].iter().map(|p| p.text().len()).sum::<usize>() < 4 * BEFORE));
         if !near { for _ in 0..AHEAD { if self.main.passed(at) || !self.main.more(set, &mut self.fonts) { break; } } }
@@ -270,7 +277,11 @@ impl Desk {
             self.near = Some(Run::new(set, Self::begins(set, at.paragraph)));
         }
         let run = self.near.as_mut().unwrap_or(&mut self.main);
-        match named { Some((id, named)) => run.find_note(id, named, place, set, &mut self.fonts), None => run.find(place, set, &mut self.fonts) }
+        match (named, boxed) {
+            (Some((id, named)), _) => run.find_note(id, named, place, set, &mut self.fonts),
+            (_, Some((id, paragraph))) => run.find_box(id, paragraph, place, set, &mut self.fonts),
+            _ => run.find(at, set, &mut self.fonts),
+        }
     }
     // A place in a head or a foot is on every page that has it: seen on the one where the cursor was, or on one near what is seen.
     fn reach_end(&mut self, set: &Setting, place: Place) -> Option<(usize, usize)> {
@@ -475,7 +486,7 @@ impl Desk {
         let all = self.main.complete.then(|| self.main.count());
         if self.near.is_some() { return (None, all); }
         let place = Self::seen_place(&editor.document, editor.cursor());
-        (self.on(editor, |desk, set| if desk.near.is_none() && !set.is_note(place.paragraph) && ends::of(&set.document.paragraphs[place.paragraph]).is_none() && !desk.main.passed(place) { None } else { desk.reach(set, place) }).map(|(page, _)| page + 1), all)
+        (self.on(editor, |desk, set| if desk.near.is_none() && !set.is_apart(place.paragraph) && !desk.main.passed(place) { None } else { desk.reach(set, place) }).map(|(page, _)| page + 1), all)
     }
 
     /// Makes one more of the pages that are not asked for yet; none: there are no more. Whether what is seen is another one now.
@@ -512,6 +523,8 @@ impl Desk {
             let next = match next {
                 Some(next) => next,
                 None => {
+                    // A box is left by a press of the mouse or by its sign.
+                    if spot.part.boxed() { return None; }
                     // So many pages away; of the words of a picture that is not there whole pages may be.
                     let ways = match (spot.part, down) {
                         (Part::Text, true) => [(Part::Text, 1..LONG), (Part::Note, 0..LONG), (Part::Note, 0..0)],
@@ -544,7 +557,8 @@ impl Desk {
             let spot = &leaf.spots[*nth];
             if spot.part != part || !spot.held() { return false; }
             let Some(own) = own else { return true };
-            (if down { spot.y >= own.y + own.high / 2 } else { spot.y + spot.high <= own.y + own.high / 2 }) && !level(own.paragraph, spot.paragraph)
+            // A line of no height, that of a list of contents without a title, is where the next one begins.
+            (if down { spot.y >= own.y + own.high / 2 } else { spot.y + spot.high <= own.y + own.high / 2 }) && (own.high > 0 || (Some(*nth) > from) == down && Some(*nth) != from) && !level(own.paragraph, spot.paragraph)
         };
         let far = |spot: &spots::Spot| if x < spot.from { spot.from - x } else { (x - spot.to).max(0) };
         // As far as the nearest one: beside it for half of the lower of the two.
@@ -579,7 +593,7 @@ impl Desk {
                 return place.map(|place| (place, x, true));
             }
             let left = desk.left();
-            let Some((place, _)) = desk.at(set, left + desk.scale.px(x), y, &|spot| !spot.part.end()) else { return Some((cursor, x, false)) };
+            let Some((place, _)) = desk.at(set, left + desk.scale.px(x), y, &|spot| matches!(spot.part, Part::Text | Part::Note)) else { return Some((cursor, x, false)) };
             // A cursor is not as high beside every letter of a line: the lines tell which of the places is below.
             let (there, here) = (desk.line_of(set, place)?, desk.line_of(set, Self::seen_place(set.document, cursor))?);
             Some((place, x, if down { there > here } else { there < here }))
@@ -608,7 +622,7 @@ impl Desk {
     fn at(&mut self, set: &Setting, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<(Place, bool)> {
         let (seen, x, y, on) = self.point(set, x, y)?;
         // A line of a list of contents is a part of its title.
-        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text }));
+        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text, left: 0 }));
         if let Some(paragraph) = title { return Some((Place { paragraph, at: set.document.paragraphs[paragraph].text().len() }, on)); }
         let spot = seen.leaf.spot_at(x, y, among)?;
         self.ended = (seen.nth, self.run().first(seen.nth));
@@ -622,25 +636,28 @@ impl Desk {
         let (x, y) = (self.scale.back(x - seen.x), self.scale.back(y - seen.y));
         Some((seen, x, y, on))
     }
-    /// The place at a point of the screen. What is selected from a place on stays in the text, or in the head or the foot it
-    /// began in.
+    /// The place at a point of the screen. What is selected from a place on stays in the text, or in the box, the head or the
+    /// foot it began in.
     pub fn place(&mut self, editor: &Editor, x: i32, y: i32, from: Option<Place>) -> Option<Place> {
-        let end = |paragraph: usize| ends::of(&editor.document.paragraphs[paragraph]);
-        self.on(editor, |desk, set| desk.at(set, x, y, &|spot| from.is_none_or(|from| end(from.paragraph) == end(spot.paragraph))).map(|at| at.0))
+        let stands = |paragraph: usize| { let own = &editor.document.paragraphs[paragraph]; (ends::of(own), boxes::of(own)) };
+        self.on(editor, |desk, set| desk.at(set, x, y, &|spot| from.is_none_or(|from| stands(from.paragraph) == stands(spot.paragraph))).map(|at| at.0))
     }
     /// The heading that a line of a list of contents at a point is of.
     pub fn listed_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.listed_at(x, y).and_then(|one| set.contents.heads.get(one.head)).map(|head| head.paragraph) }) }
     /// The item whose box is at a point.
     pub fn box_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.box_at(x, y) }) }
-    /// The picture at a point: where it is in the text.
+    /// The picture at a point: where it is in the text. A box is taken at its edge, as it has words within.
     pub fn picture_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<Place> {
         self.on(editor, |desk, set| {
             let (seen, x, y, _) = desk.point(set, x, y)?;
+            let near = desk.scale.back(HANDLE / 2);
+            if let Some(one) = seen.leaf.framed.iter().filter(|one| one.edged(x, y, near)).max_by_key(|one| one.depth) { return Some(one.place); }
+            let inside = seen.leaf.framed_at(x, y).map(|one| Part::Box(one.thing));
             // What lies over the words comes first, and what is behind them only where there are none.
             let mut found: Option<(u8, Place)> = None;
-            for spot in &seen.leaf.spots {
+            for spot in seen.leaf.spots.iter().filter(|spot| if inside.is_some() { Some(spot.part) == inside } else { !spot.part.boxed() }) {
                 for (shown, at, [left, top, wide, high]) in spot.pictures(&mut desk.fonts) {
-                    if !(left..left + wide).contains(&x) || !(top..top + high).contains(&y) { continue; }
+                    if seen.leaf.framed.iter().any(|one| one.thing == shown.thing) || !(left..left + wide).contains(&x) || !(top..top + high).contains(&y) { continue; }
                     let depth = if shown.over() { 2 } else { u8::from(!shown.behind()) };
                     if found.is_none_or(|(most, _)| depth >= most) { found = Some((depth, Place { paragraph: spot.paragraph, at })); }
                 }
@@ -660,7 +677,7 @@ impl Desk {
                 let leaf = desk.leaf(page, set)?;
                 let spot = &leaf.spots[spot];
                 let (shown, _, frame) = spot.pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
-                Some(Chosen { thing, place: from, page, frame, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y })
+                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), place: from, page, frame, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y })
             })
         })
     }
@@ -675,12 +692,17 @@ impl Desk {
         ends.iter().any(|&end| near(y, end)).then_some((chosen, side == 0))
     }
     fn corner(&mut self, editor: &Editor, page: usize) -> Option<(i32, i32)> { self.on(editor, |desk, set| desk.seen(set).into_iter().find(|seen| seen.nth == page).map(|seen| (seen.x, seen.y))) }
-    /// How wide a picture is that takes so many hundredths of the text's width.
-    pub fn wide_of(&self, hundredths: u8) -> i32 { (self.sheet.wide() as i64 * hundredths as i64 / 100) as i32 }
-    /// How wide the picture is whose handle was drawn so many dots to the right, in hundredths of the text's width.
-    pub fn sized(&self, chosen: &Chosen, by: i32, left: bool) -> u8 {
+    /// How wide it is that `sized` says is so wide.
+    pub fn wide_of(&self, chosen: &Chosen, sized: u16) -> i32 { if chosen.boxed { long(sized.into()) } else { (self.sheet.wide() as i64 * sized as i64 / 100) as i32 } }
+    /// How wide it is whose handle was drawn so many dots to the right: a picture in hundredths of the text's width, a box in tenths of a
+    /// millimetre, whole ones if the hand moved it.
+    pub fn sized(&self, chosen: &Chosen, by: i32, left: bool) -> u16 {
         let wide = chosen.frame[2] + self.scale.back(if left { -by } else { by });
-        ((wide as i64 * 100 + self.sheet.wide() as i64 / 2) / self.sheet.wide() as i64).clamp(1, if chosen.site.is_some() { WIDEST.into() } else { 100 }) as u8
+        if chosen.boxed {
+            let tenths = (wide as i64 * 254 + 36 * i64::from(POINT)) / (72 * i64::from(POINT));
+            return (if by == 0 { tenths } else { (tenths + 5) / 10 * 10 }).clamp((*boxes::WIDE.start()).into(), (*boxes::WIDE.end()).into()) as u16;
+        }
+        ((wide as i64 * 100 + self.sheet.wide() as i64 / 2) / self.sheet.wide() as i64).clamp(1, if chosen.site.is_some() { WIDEST.into() } else { 100 }) as u16
     }
     /// Where a picture would stand that was drawn so many dots to the right and down, but no farther than its sheet goes. Near an edge of the
     /// text, or its middle, it is there; `fine`: only where the hand is.
@@ -740,11 +762,11 @@ impl Desk {
                 for over in [false, true] { for &(_, Extent { from, to }, _) in talks.tints.iter().filter(|tint| tint.2 == over) {
                     for spot in seen.leaf.spots.iter().filter(|spot| spot.has(from, to)) {
                         if comments::spot(&editor.document, editor.document.paragraphs[from.paragraph].rich.look(from.at).object).is_some() && to.paragraph == from.paragraph && to.at == from.at + OBJECT.len_utf8() { spots.push(spot.caret(from.at, &mut desk.fonts)); continue; }
-                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], if over { paper.saying } else { paper.said })); }
+                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], if over { paper.saying } else { paper.said }, spot.part)); }
                     }
                 } }
                 if let (Some((from, to)), None) = (selection, chosen) {
-                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], paper.selected)); } }
+                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], paper.selected, spot.part)); } }
                 }
                 let mut wrong = Vec::new();
                 if let Some(words) = &mut words {
@@ -755,15 +777,16 @@ impl Desk {
                         wrong.extend(words.marked(editor, spot.paragraph, held.start, held.end).iter().filter_map(|word| spot.under(word, &mut desk.fonts)));
                     }
                 }
-                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None };
-                easel.page(&seen.leaf.page, &grounds, &wrong, numbered);
+                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None, grounds: &grounds, wrong: &wrong };
+                easel.page(&seen.leaf.page, numbered);
                 for spot in spots { easel.spot(spot); }
                 if let Some((y, colour)) = talks.thread.filter(|&(y, _)| (seen.y..seen.y + desk.scale.px(desk.sheet.height)).contains(&(y as i32))) { easel.thread(y as i32, colour); }
                 if let Some((_, caret)) = caret.filter(|(page, _)| *page == seen.nth) { easel.cursor(caret); }
                 if let Some(chosen) = chosen.filter(|chosen| chosen.page == seen.nth) {
                     let [x, y, wide, high] = chosen.frame;
                     let [x, y] = desk.moving.unwrap_or([x, y]);
-                    let now = desk.sizing.map_or([x, y, wide, high], |now| [x, y, now, (high as i64 * now as i64 / wide.max(1) as i64) as i32]);
+                    // How high a box is its words tell, once it is let go.
+                    let now = desk.sizing.map_or([x, y, wide, high], |now| [x, y, now, if chosen.boxed { high } else { (high as i64 * now as i64 / wide.max(1) as i64) as i32 }]);
                     easel.handles(now);
                 }
             }

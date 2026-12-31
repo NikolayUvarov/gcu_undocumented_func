@@ -121,25 +121,36 @@ impl Tree {
         self.open(&mut all, String::from("Document"), file);
         let whole = all[0].number;
         let mut frames: Vec<(Frame, usize)> = Vec::new();
-        // What stands in the margins is no part of the text.
-        for (nth, paragraph) in document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()) {
+        // What stands in the margins is no part of the text; a box is read before the paragraph that calls it, among what that stands in.
+        let mut boxes: BTreeMap<usize, Vec<core::ops::Range<usize>>> = BTreeMap::new();
+        let mut shown: Vec<_> = crate::boxes::shown(document).into_values().collect();
+        shown.sort_by_key(|own| own.at);
+        for own in shown { boxes.entry(own.paragraph).or_default().push(own.range); }
+        let paragraphs = &document.paragraphs;
+        let order = paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none() && crate::boxes::of(p).is_none()).flat_map(|(nth, p)| {
+            let own = boxes.get(&nth).into_iter().flatten().flat_map(|range| range.clone()).map(|of| (of, [&p.within[..], &paragraphs[of].within[..]].concat()));
+            own.chain(core::iter::once((nth, p.within.clone()))).collect::<Vec<(usize, Vec<Frame>)>>()
+        });
+        for (nth, within) in order {
+            let paragraph = &paragraphs[nth];
             let before: Vec<Frame> = frames.iter().map(|frame| frame.0).collect();
-            let same = shared(&before, &paragraph.within);
+            let same = shared(&before, &within);
             while frames.len() > same {
                 let Some((frame, mut count)) = frames.pop() else { break };
                 // A list or a table goes on with another item or cell.
-                let next = paragraph.within.get(same).filter(|next| frames.len() == same && next.akin(&frame));
+                let next = within.get(same).filter(|next| frames.len() == same && next.akin(&frame));
                 let stays = match (frame, next) { (Frame::Item(_), Some(_)) => 1, (Frame::Cell(a), Some(Frame::Cell(b))) => 1 + usize::from(a.row == b.row), _ => 0 };
                 while count > stays { self.close(&mut all, file)?; count -= 1; }
                 if stays > 0 { frames.push((frame, stays)); break; }
             }
-            for depth in same..paragraph.within.len() {
-                let frame = paragraph.within[depth];
+            for depth in same..within.len() {
+                let frame = within[depth];
                 let open = frames.get(depth).map_or(0, |frame| frame.1);
                 frames.truncate(depth);
                 let first = all.len() - open;
                 match frame {
                     Frame::Quote(_) => self.open(&mut all, String::from("BlockQuote"), file),
+                    Frame::Box(_) => self.open(&mut all, String::from("Div"), file),
                     Frame::End(_) => {}
                     Frame::Note(id) => { self.open(&mut all, String::from("Note"), file); self.labelled(&mut all, Of::Note(id), file)?; }
                     Frame::Item(item) => {

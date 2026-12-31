@@ -53,6 +53,7 @@ pub mod tables;
 pub mod view;
 pub mod walling;
 pub mod walls;
+pub mod boxes;
 pub mod web;
 pub mod wire;
 pub mod writing;

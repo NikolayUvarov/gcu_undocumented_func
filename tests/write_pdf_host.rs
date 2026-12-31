@@ -119,6 +119,8 @@ mod settled;
 mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -181,7 +183,11 @@ fn words_of(document: &Document, load: printed::Load) -> String {
     let mut out = String::new();
     // A note that no words name is on no page.
     let there = |nth: usize| !set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth));
-    for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && there(nth)) {
+    // The words of a box are read before the paragraph that calls it.
+    let mut shown: Vec<_> = boxes::shown(document).into_values().collect();
+    shown.sort_by_key(|own| (own.paragraph, own.at));
+    let order = (0..document.paragraphs.len()).filter(|&nth| boxes::of(&document.paragraphs[nth]).is_none()).flat_map(|nth| shown.iter().filter(move |own| own.paragraph == nth).flat_map(|own| own.range.clone()).chain([nth]));
+    for nth in order.filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && there(nth)) {
         let mut text = pages::text::Text::new(&set, nth, false, 1 << 19);
         for (at, count) in core::mem::take(&mut text.counts) { match count { pages::Told::Count(count) => text.chars[at] = COUNTS[count as usize], pages::Told::Refer(id) if refers::place(document, id).is_some_and(there) => text.chars[at] = COUNTS[0], _ => {} } }
         out.extend(text.chars.iter().filter(|&&c| c != OBJECT));
@@ -417,6 +423,8 @@ fn unlike(document: &Document) -> Option<String> {
     let deep = point(sheet.width - sheet.left - sheet.right) < 100.0 || document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     // A table by itself may stand out into the margins, up to half a centimetre from the paper's edge.
     let out = document.paragraphs.iter().any(|p| matches!(p.within.iter().find(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))), Some(Frame::Cell(cell)) if document.spread(cell.spread).is_some()));
+    // A box may stand anywhere, beyond the sheet as well.
+    let anywhere = !boxes::shown(document).is_empty();
     // And one letter may be larger than all the room there is, once it is chosen to be.
     let big = (0..styles::SORTS.len()).map(|sort| f32::from(document.styles.of(sort).size) / 20.0).fold(0.0, f32::max);
     let big = if big > 30.0 { big } else { 0.0 };
@@ -427,7 +435,7 @@ fn unlike(document: &Document) -> Option<String> {
             let (left, right) = if out { (left.min(14.0), right.max(point(sheet.width) - 14.0)) } else { (left, right) };
             // A letter at a line's end stands a little nearer to the space after it than its width says; that of a mark over a
             // letter is not its own.
-            if !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 || y > lower + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
+            if !anywhere && !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 || y > lower + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
         }
     }
     None

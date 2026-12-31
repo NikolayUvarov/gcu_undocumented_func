@@ -32,7 +32,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
         let sort = match frame {
             None => match first.kind { Kind::Body | Kind::Title | Kind::Caption | Kind::Contents(_) => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
             Some(Frame::Quote(_)) => Sort::Quote,
-            Some(Frame::Note(_) | Frame::End(_)) => Sort::Note,
+            Some(Frame::Note(_) | Frame::Box(_) | Frame::End(_)) => Sort::Note,
             Some(Frame::Cell(_)) => Sort::Table,
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
@@ -91,7 +91,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { site: Some(_), .. } | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { site: Some(_), .. } | Thing::Box(_) | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
     paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if (cell.spread, cell.walls) != (0, 0))) || !p.name.is_empty() || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || p.walls != 0 || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
@@ -175,7 +175,7 @@ pub fn settled(document: &Document) -> Document {
     other.own = document.own || own(&other);
     // There the name of a note may be that of a head or a foot of pages.
     if other.own {
-        let notes = |other: &Document| other.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(crate::inline::folded(name)), _ => None }).collect::<alloc::collections::BTreeSet<_>>();
+        let notes = |other: &Document| other.things.iter().filter_map(|thing| match thing { Thing::Note(name) | Thing::Box(crate::boxes::Boxed { name, .. }) => Some(crate::inline::folded(name)), _ => None }).collect::<alloc::collections::BTreeSet<_>>();
         for nth in 0..other.things.len() {
             let Thing::Note(name) = &other.things[nth] else { continue };
             if crate::ends::End::named(name).is_none() { continue; }

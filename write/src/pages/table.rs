@@ -181,6 +181,25 @@ impl Piece {
     }
 }
 
+/// What stands in a box, from its own left edge on: a cell by itself.
+pub fn boxed(set: &Setting, range: Range<usize>, walls: &Walls, wide: i32, fonts: &mut Fonts) -> Piece {
+    let [over, beside, under, before] = room(walls);
+    // Of a narrow one no more than five of six parts is room.
+    let most = wide / 6 * 5;
+    let (before, beside) = if before + beside > most { (most * (before / 64) / ((before + beside) / 64).max(1), most * (beside / 64) / ((before + beside) / 64).max(1)) } else { (before, beside) };
+    let columns = Rc::new(Columns { first: range.start, depth: 0, edges: Vec::from([0, wide]), x: 0, room: [0, wide] });
+    let cell = Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 };
+    let place = Place { range, depth: 1, x: before, wide: (wide - before - beside).max(POINT), small: false, align: Align::Own };
+    let behind = walls.behind(false).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+    let least = match walls.high { High::Own => (0, false), High::Least(high) => (long(high.into()), false), High::Exact(high) => (long(high.into()), true) };
+    let mut lines = Ruled::new(&[(cell, walls.clone())]).of(0..1);
+    lines.sort_by_key(|rule| rule.line.weight());
+    let cell = Boxed { cell, row: 0, down: 1, x: 0, wide, pieces: Flow::whole(set, place, fonts), behind, room: [over, under], stand: walls.stand, top: over, edges: [walls.lines[walls::ABOVE], walls.lines[walls::BELOW]] };
+    let mut band = Band { rows: Vec::from([0]), cells: Vec::from([cell]), columns, head: false, heads: None, least: Vec::from([least]), lines: Some(lines) };
+    band.settle();
+    Piece { high: band.high(), what: What::Rows(Box::new(band)), ..Piece::space(0, Vec::new(), false) }
+}
+
 /// A table that is set row by row.
 #[derive(Clone)]
 pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, columns: Rc<Columns>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize, /** Its lines, if some cell looks otherwise than usual. */ ruled: Option<Rc<Ruled>> }
@@ -255,6 +274,8 @@ impl Table {
         Self { ruled, cells: cells.into(), at: 0, columns: Rc::new(Columns { first, depth, edges, x: begins, room: [from, to] }), sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
     pub fn end(&self) -> usize { self.end }
+    /// Whether boxes stand beside the words of its head.
+    pub fn boxes(&self) -> bool { self.begun.iter().chain(self.heads.iter().flat_map(|heads| heads.iter())).any(Piece::boxes) }
 
     /// Where the table ends in a document, and what it needs within a cell.
     pub fn widths(set: &Setting, range: Range<usize>, depth: usize, wide: i32, small: bool, fonts: &mut Fonts) -> (usize, (i32, i32)) {
