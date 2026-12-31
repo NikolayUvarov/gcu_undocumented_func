@@ -20785,7 +20785,8 @@ def small_store(args, temp, volume, newer, server, kept, certificates, size, cpu
                              "[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH"):
                     require(log, line)
                 time.sleep(65)  # the store's first minute
-                require(vm.command("update fetch", raw=True, timeout=1500), "UPDATE: VERSION 9 STAGED IN THE OTHER SLOT")
+                # Named, so that the shell asks nothing (351-APP-0201).
+                require(vm.command("update fetch 9", raw=True, timeout=1500), "UPDATE: VERSION 9 STAGED IN THE OTHER SLOT")
                 log = updater_log(vm, "[UPDATER] STORE KEEPS VERSIONS 8\n", 60)
                 order = [log.index(line) for line in ("[UPDATER] STORE: VERSION 5 LET GO (PIN", "[UPDATER] STORE: VERSION 8 KEPT AS PIN", "[UPDATER] FETCH: VERSION 9 INTO SLOT A",
                                                       "[UPDATER] FETCH: VERSION 9 STAGED", "[UPDATER] STORE: VERSION 9 NOT KEPT: STORE FULL")]
