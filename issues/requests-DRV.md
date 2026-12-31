@@ -390,3 +390,10 @@ card state and first subsequent request when CMD25 times out before
 completion. Check a stuck active write and a late completion on the
 host model. Keep uncertain writes failed and verify the medium before
 further traffic. A152 predates DRV-0162.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please agree the output-only audio_gw binding, bounded PCM queue,
+stop/mute and failure reporting with MOB. MOB owns the phone chips.
+The [board record](../docs/boards/poco-c40-audio.md) describes the route.

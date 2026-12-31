@@ -275,6 +275,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | B154 shows live charge, rotation checks remain | H / 100005 |
 | [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) | POCO C40 low-charge warnings and controlled shutdown | `MOB` | P1 | Live B154 gauge and supervisor, low-charge shutdown pending | H / 100002, 100005 |
 | [100005-MOB-0100](100005-MOB-0100-phone-release.md) | Reproducible phone preview, five touch application checks and daily-use criteria | `MOB` | P1 | Installation trials after MOB-0079 and MOB-0099 | H / 100005, G / 100003 |
+| [100005-MOB-0103](100005-MOB-0103-poco-audio.md) | POCO C40 speaker, DSP and audio gateway | `MOB` | P1 | B156 silent, OEM route inspection, playback pending | H / 100005 |
 | [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | B30 confirmed, ten pages measured, placement pending | H / 100005 |
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
 | [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | A155 wrote B156, fallback verified, cold start and fault recovery pending | H / 100005 |
