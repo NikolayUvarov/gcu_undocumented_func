@@ -38,7 +38,7 @@ A tile of `gallery`'s grid was always 168 × 128 pixels. On a phone's screen (72
 
 **Known limits:**
 - A thumbnail is 160 × 120 pixels at most, so there is no tile larger than 168.
-- On a phone's screen `wm`'s two icons lie over the last line of the buttons (100005-APP-0401).
+- On a phone's screen `wm`'s two icons lay over the last line of the buttons; mended by [100005-APP-0401](100005-APP-0401-windows-end-above-the-icons-of-touch-mode.done).
 - A button takes 64 pixels of the screen's height at 200 %, `wm`'s own targets 72.
 
 ## Related

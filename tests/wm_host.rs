@@ -4630,10 +4630,12 @@ fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
     // The POCO's 720 x 1650 at 100 %, touch mode on: the shell's window fills the area, in front; another lies low.
     let mut wm = Wm::new(90, 103);
     (wm.scale, wm.touch) = (100, true);
+    wm.sync_keyboard();
     wm.desk.add(text(2, "fm"));
     wm.desk.place(2, Rect::new(10, 60, 40, 30));
     wm.desk.add(text(1, "shell"));
     wm.desk.place(1, wm.desk.area());
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 96), "above the icons (100005-APP-0401)");
     wm.desk.take_changed();
     let tap = |wm: &mut Wm, x: usize, y: usize| { let a = wm.pointer(x, y, 1, 0); assert_eq!(a, Action::Redraw); wm.pointer(x, y, 0, 0) };
     // The keyboard's icon beside the launcher's opens it: no click reaches a window, the focus stays.
@@ -4680,7 +4682,7 @@ fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
     let (x, y) = key_middle(&wm.keyboard, panel, Cap::Hide);
     assert_eq!(tap(&mut wm, x, y), Action::Redraw);
     assert!(wm.keyboard_panel().is_none() && !wm.status().contains("KEYBOARD"), "{}", wm.status());
-    assert_eq!((rect(&wm.desk, 1), rect(&wm.desk, 2), wm.desk.focus()), ((0, 1, 90, 101), (10, 60, 40, 30), Some(1)));
+    assert_eq!((rect(&wm.desk, 1), rect(&wm.desk, 2), wm.desk.focus()), ((0, 1, 90, 96), (10, 60, 40, 30), Some(1)));
     // A window moved while the keys show stays where it was put.
     tap(&mut wm, icon.x + 1, icon.y + 1);
     wm.desk.place(2, Rect::new(5, 20, 40, 30));
@@ -4720,7 +4722,7 @@ fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
     assert!(wm.keyboard_panel().is_some());
     wm.key(key(KEY_ESC));
     assert!(wm.keyboard_panel().is_none() && wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
-    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 101));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 96));
 }
 
 #[test]
@@ -5071,6 +5073,60 @@ fn grant_buttons(wm: &Wm) -> ((usize, usize), (usize, usize)) {
     if let Some(p) = wm.keyboard_panel().filter(|p| p.y > view.y && view.contains(p.x, p.y)) { view.h = (p.y - view.y).min(view.h); }
     let (_, allow, refuse) = desk::grant_rects(view.w, view.h);
     ((view.x + allow.x + 1, view.y + allow.y), (view.x + refuse.x + 1, view.y + refuse.y))
+}
+
+#[test]
+fn windows_end_above_the_icons_of_touch_mode() {
+    for (w, h) in [(720, 1650), (1650, 720), (1280, 800), (1279, 799), (640, 480), (320, 240)] {
+        for scale in [100u16, 150, 200] {
+            for safe in [None, Some([80, 0, 48, 0, 40])] {
+                let layout = || screens::from_pixels((w, h), &[screens::Placed { x: 0, y: 0, width: w, height: h, first: true }], scale::cell(scale));
+                let case = format!("{}x{} at {} %, safe area {:?}", w, h, scale, safe);
+                let first = layout();
+                let mut wm = Wm::new(first.cols, first.rows);
+                wm.relayout(first, scale);
+                wm.set_safe(safe);
+                let bars = wm.desk.area();
+                for (id, name) in [(1, "whole"), (2, "own"), (3, "half")] { wm.desk.add(text(id, name)); }
+                wm.desk.place(1, bars);
+                wm.desk.place(2, Rect::new(bars.x + 1, bars.bottom() - 6, 12, 6));
+                let own = wm.desk.get(2).unwrap().rect;
+                wm.desk.take_changed();
+                // Touch mode on: the window that fills the area ends above the icons, one with a frame of its own stays.
+                wm.touch = true;
+                wm.sync_keyboard();
+                let icon = wm.icon().unwrap();
+                assert_eq!(icon.bottom(), bars.bottom(), "{}", case);
+                let filled = wm.desk.area();
+                let low = bars.h < 3 * icon.h;
+                assert_eq!(filled, Rect::new(bars.x, bars.y, bars.w, if low { bars.h } else { bars.h - icon.h }), "{}", case);
+                assert_eq!((wm.desk.get(1).unwrap().rect, wm.desk.get(2).unwrap().rect), (filled, own), "{}", case);
+                assert_eq!(wm.desk.take_changed(), if low { vec![] } else { vec![1] }, "{}", case);
+                // Snapped, maximized or new there, it does too; a full screen is full.
+                wm.desk.half(3, 3);
+                assert!(low || wm.desk.get(3).unwrap().rect.bottom() <= icon.y, "{}", case);
+                wm.desk.maximize(3);
+                assert_eq!(wm.desk.get(3).unwrap().rect, filled, "{}", case);
+                wm.desk.toggle_full(3);
+                assert_eq!(wm.desk.content(3), wm.desk.screens.screens[0], "{}", case);
+                wm.desk.toggle_full(3);
+                // The keyboard has more rows than the icons; hidden, it gives the frames back.
+                wm.show_keyboard(false);
+                let keys = wm.keyboard_panel().unwrap();
+                assert_eq!(wm.desk.get(1).unwrap().rect.bottom(), keys.y.min(filled.bottom()).max(bars.y + 1), "{}", case);
+                wm.hide_keyboard();
+                assert_eq!((wm.desk.get(1).unwrap().rect, wm.icon()), (filled, Some(icon)), "{}", case);
+                // Laid out anew, it fills what there is then, and with touch mode off all between the bars.
+                wm.relayout(layout(), scale);
+                assert_eq!(wm.desk.get(1).unwrap().rect, filled, "{}", case);
+                // Off while the keys show: they go, and so do the icons.
+                wm.show_keyboard(false);
+                wm.touch = false;
+                wm.sync_keyboard();
+                assert_eq!((wm.desk.area(), wm.desk.get(1).unwrap().rect, wm.icon()), (bars, bars, None), "{}", case);
+            }
+        }
+    }
 }
 
 #[test]
