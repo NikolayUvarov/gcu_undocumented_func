@@ -6,7 +6,8 @@
 //! 40 KiB. The suite reads them on the host. It writes nothing if `vfs_server` lets it close the volumes to changes
 //! (`settle`), which is init's alone. Started with a file named `check.bin` it also reads back the file it wrote eight files before,
 //! after each, and writes one more file over in place (500-ASR-0004: the disk's driver is killed meanwhile); it ends at the
-//! first byte that is not its own.
+//! first byte that is not its own. An error it says once and tries the same again until it works, LATE_MS at most: a driver that
+//! comes back later than vfs_server waits for it (000-KRN-0253) costs an error, and the suite looks at how late it was.
 //! Never packaged into the normal OS.
 use core::fmt::Write;
 use mind::abi::{BootInfo, SLOT_FILE};
@@ -63,15 +64,36 @@ fn check(dir: &str, n: u32, buffer: &mut [u8; CHUNK]) -> Result<Result<(), usize
 }
 
 const REGIONS: usize = 4;
+const LATE_MS: usize = 120_000;
+
+/// `work` until it gives no error; one tried again is told so (its region or file may be half written). Ends the program after LATE_MS.
+fn until_it_works<T>(what: &str, n: u32, checked: bool, code: u32, mut work: impl FnMut(bool) -> Result<T, Error>) -> T {
+    let began = mind::time::uptime_ms();
+    let mut again = false;
+    loop {
+        match work(again) {
+            Ok(done) => {
+                if again { mind::println!("WRITES: {} {}: WORKS AGAIN AFTER {} MS", what, n, mind::time::uptime_ms() - began); }
+                return done;
+            }
+            Err(error) => {
+                if !again || !checked { mind::println!("WRITES: {} {}: {:?}", what, n, error); }
+                if !checked || mind::time::uptime_ms() - began >= LATE_MS { mind::process::exit_with(code) }
+                again = true;
+                mind::time::sleep(250);
+            }
+        }
+    }
+}
 
 fn in_place(n: u32, i: usize) -> u8 { ((i * 31 + n as usize * 7) % 251) as u8 }
 
 /// `place.dat` in `dir`, four regions of CHUNK written over in turn: a few bytes of the region are read first, so that
 /// vfs_server keeps copies of its sectors, then the whole region is written and read back. Ok(false): not what was written.
-fn overwrite(place: &mut File, n: u32, buffer: &mut [u8; CHUNK]) -> Result<bool, Error> {
+fn overwrite(place: &mut File, n: u32, again: bool, buffer: &mut [u8; CHUNK]) -> Result<bool, Error> {
     let at = n as usize % REGIONS * CHUNK;
     let mut few = [0; 100];
-    if n as usize >= REGIONS {
+    if n as usize >= REGIONS && !again {
         place.read_at(at + 1, &mut few)?;
         if few.iter().enumerate().any(|(i, &byte)| byte != in_place(n - REGIONS as u32, i + 1)) { return Ok(false); }
     }
@@ -100,20 +122,17 @@ fn main(_info: &'static BootInfo) {
     for n in 0u32.. {
         if let Some(place) = place.as_mut() {
             for _ in 0..8 {
-                match overwrite(place, turn, buffer) {
-                    Ok(true) => turn += 1,
-                    Ok(false) => { mind::println!("WRITES: PLACE.DAT, TURN {}, IS NOT ITS OWN", turn); mind::process::exit_with(7) }
-                    Err(error) => { mind::println!("WRITES: PLACE.DAT, TURN {}: {:?}", turn, error); mind::process::exit_with(8) }
-                }
+                if until_it_works("PLACE.DAT, TURN", turn, true, 8, |again| overwrite(place, turn, again, buffer)) { turn += 1; continue; }
+                mind::println!("WRITES: PLACE.DAT, TURN {}, IS NOT ITS OWN", turn);
+                mind::process::exit_with(7)
             }
         }
-        if let Err(error) = file(dir, n, buffer) { mind::println!("WRITES: FILE {}: {:?}", n, error); mind::process::exit_with(1) }
+        until_it_works("FILE", n, rest == "check.bin", 1, |_| file(dir, n, buffer));
         if n == 31 { mind::println!("WRITES: 32 FILES CLOSED"); }
         if rest == "check.bin" && n >= 8 {
-            match check(dir, n - 8, buffer) {
-                Ok(Ok(())) => {}
-                Ok(Err(at)) => { mind::println!("WRITES: FILE {} IS NOT ITS OWN AT BYTE {}", n - 8, at); mind::process::exit_with(4) }
-                Err(error) => { mind::println!("WRITES: FILE {} NOT READ BACK: {:?}", n - 8, error); mind::process::exit_with(5) }
+            if let Err(at) = until_it_works("READING BACK FILE", n - 8, true, 5, |_| check(dir, n - 8, buffer)) {
+                mind::println!("WRITES: FILE {} IS NOT ITS OWN AT BYTE {}", n - 8, at);
+                mind::process::exit_with(4)
             }
         }
     }

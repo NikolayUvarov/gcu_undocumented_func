@@ -57,6 +57,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
 from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
 ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
+# The emulator's own word on a stick whose driver died in the middle of a command: it lands anywhere in the guest's output, the prompt included.
+QEMU_SAYS = re.compile(r"qemu-system-\w+: usb-msd: Bad signature [0-9a-f]+\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
@@ -321,7 +323,7 @@ class VM:
         clean = ""
         while time.monotonic() < deadline:
             self.collect()
-            clean = to_ordinal(ANSI.sub("", self.output).replace("\r", ""))
+            clean = to_ordinal(ANSI.sub("", QEMU_SAYS.sub("", self.output)).replace("\r", ""))
             if "KERNEL EXCEPTION" in clean or "KERNEL PANIC" in clean:
                 raise AssertionError(clean)
             if found := sorted((clean.index(text), text) for text in texts if text in clean):
@@ -338,7 +340,7 @@ class VM:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.collect()
-            clean = to_ordinal(ANSI.sub("", self.output).replace("\r", ""))
+            clean = to_ordinal(ANSI.sub("", QEMU_SAYS.sub("", self.output)).replace("\r", ""))
             if "KERNEL EXCEPTION" in clean or "KERNEL PANIC" in clean:
                 raise AssertionError(clean)
             if text in (clean if after is None else clean.partition(after)[2]):
@@ -39787,12 +39789,27 @@ KILLED_DISKS = {"x86_64": {"ata": {}, "ahci": {"ahci": True}, "nvme": {"disk": "
                 "aarch64": {"virtio_blk": {}, "nvme": {"disk": "nvme"}, "usb_storage": {"usb": True}, "usb_host": {"usb": True, "stops": 3}}}
 
 
+def longest_return(log):
+    """The longest time in vfs_server's log from a driver's first answer as a fresh instance to its medium found the same, in
+    seconds of the guest's clock; infinite for a drive said not to answer."""
+    since, longest = None, 0.
+    for at, what in re.findall(r"^\[ *(\d+\.\d+)\].*(ANSWERED NOT FOUND|ANSWERS AGAIN|DOES NOT ANSWER)", log, re.M):
+        if what == "DOES NOT ANSWER":
+            return float("inf")
+        if what == "ANSWERED NOT FOUND":
+            since = since or float(at)
+        elif since:
+            since, longest = None, max(longest, float(at) - since)
+    return longest
+
+
 def killed_driver_check(args):
     """500-ASR-0004 (MC-6.3, MC-6.6): the driver of the boot disk is stopped at random moments in the middle of its work,
     by `kill` and by `svc restart`, while a program writes files without a pause and reads each back eight files later.
     The disk is slowed down, so that a request is in the drive at nearly every stop. After each stop the program goes on:
     vfs_server finds the same medium behind the next driver and asks again what was not answered. The program must meet no
-    error and no byte that is not its own, a stopped driver's memory comes back, the volume is clean on the host and every
+    error, but where the driver came back later than a request waits for it (2 s, 000-KRN-0253), and then the same call must work
+    again; no byte that is not its own; a stopped driver's memory comes back, the volume is clean on the host and every
     file whole. MIND_FUZZ_SEED changes the moments; what the disk is doing at them is not repeated by the seed."""
     if not raw_tools():
         print("SKIP: drvkill needs mkfs.fat and mtools", flush=True)
@@ -39810,7 +39827,7 @@ def killed_driver_check(args):
             image, start, fs_sectors = raw_fat_image(Path(temp), {"writes.elf": args.writes_elf})
             vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, drive=",throttling.bps-total=6000000",
                     **{k: v for k, v in how.items() if k not in ("disk", "stops")})
-            vm.wait = WRITE_WAIT  # the shell's own file calls stand in line behind the program's
+            vm.wait = 4 * WRITE_WAIT  # the shell's own file calls stand in line behind the program's, and a driver may be late
 
             def pid():
                 row = re.search(rf"^(\d+) {driver} ", vm.command("ps", raw=True), re.M)
@@ -39824,7 +39841,7 @@ def killed_driver_check(args):
                 started = vm.command("run writes data/kill/check.bin &")
                 require(started, "NAME=writes")
                 program = re.search(r"PID=(\d+)", started)[1]
-                deadline = time.monotonic() + 120
+                deadline = time.monotonic() + 600  # four emulators on one host CPU took over 120 s
                 while "17 FILES" not in vm.command("ls data/kill"):
                     assert time.monotonic() < deadline, (vm.command(f"logs {program}"), vm.log[-3000:])
                 stops, before = how.get("stops", 12), pid()
@@ -39847,9 +39864,17 @@ def killed_driver_check(args):
                         vm.command("ls data/kill")  # the directory's sectors, and by read-ahead the files' after them
                     assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, turn, vm.command(f"logs {program}")[-800:], vm.command("dmesg -s vfs_server", raw=True)[-3000:])
                 time.sleep(3)
-                assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, vm.command(f"logs {program}")[-800:])
-                log = vm.command("dmesg -s vfs_server", raw=True)
+                # `dmesg` is read from the same disk: a driver that came back late leaves it silent for up to 10 s.
+                deadline = time.monotonic() + 120
+                while "[VFS]" not in (log := vm.command("dmesg -s vfs_server", raw=True)) or (wrote := vm.command(f"logs {program}", raw=True)).count(": Io") > wrote.count("WORKS AGAIN"):
+                    assert time.monotonic() < deadline, (driver, log[-2000:], vm.command(f"logs {program}")[-800:])
+                    time.sleep(1)
+                assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, wrote[-800:])
                 assert "ANOTHER MEDIUM" not in log, log[-3000:]
+                # A request waits RETURN_WAIT_MS for a driver started again and then fails (000-KRN-0253): an error is right after a
+                # longer return, as a loaded machine has it, and wrong without one.
+                errors, longest = wrote.count("WORKS AGAIN"), longest_return(log)
+                assert not errors or longest >= 2.0, (driver, errors, longest, wrote[-800:], log[-3000:])
                 lost = memory - free()
                 assert lost < 256 << 10, (driver, lost)  # after up to eleven more: a driver's memory is a few hundred KiB
                 same = log.count("ANSWERS AGAIN WITH THE SAME MEDIUM")
@@ -39862,9 +39887,9 @@ def killed_driver_check(args):
                 (Path(tempfile.gettempdir()) / f"mind-core-drvkill-{driver}-{args.cpus}cpu.log").write_text(vm.log)
             fsck_volume(image, start, fs_sectors)
             whole, newest, cut = written_files(image, start, "kill", Path(temp) / "kill")
-            told.append(f"{driver}: {stops} stops, the medium found again {same} times, {newest + 1} files written")
+            told.append(f"{driver}: {stops} stops, the medium found again {same} times, the longest return {longest:.1f} s, {errors} errors after a return past 2 s, {newest + 1} files written")
     print(f"PASS: drvkill: the boot disk's driver stopped in the middle of its work while a program writes and reads back (500-ASR-0004, seed {seed}): "
-          f"{'; '.join(told)}; no error, no foreign byte, the drivers' memory back, the volume clean and every file whole on the host", flush=True)
+          f"{'; '.join(told)}; no other error, no foreign byte, the drivers' memory back, the volume clean and every file whole on the host", flush=True)
 
 
 STREAM_PIECE = 1 << 20  # a connection of tests/streams_stub: PIECE there
