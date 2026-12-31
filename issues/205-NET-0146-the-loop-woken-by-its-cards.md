@@ -21,7 +21,19 @@ A frame that comes while the machine is idle waits for a look, twice for a FullM
 | Its first form, the radio's bus at 50 MHz (RI10 and RI11, 205-DRV-0193) | 2.0 | 5.6, 5.3, 7.7; 5.8, 5.9, 5.5 | 12.2, 9.8; 12.5 |
 | This change, `netstack` keeping the thread while busy (RI13) | 2.0 | 7.5, 4.9, 4.8 | 12.9 |
 
-Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 and the later ones have 000-KRN-0484 as well. The air over 5 GHz was another in each run: RI8 is slower than RI4, on a faster bus. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
+These means say less than they seem to: the air over 5 GHz differs from run to run. RI14 is RI13's image with an hour of traffic, and in its first ten minutes a ping took 10.5 to 14.4 ms. From RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 and the later ones have 000-KRN-0484 as well.
+
+**The quickest of 50 pings** depends far less on the air. The median over the rounds whose times the logs show, in ms:
+
+| Image | Wired | 5 GHz |
+|---|---|---|
+| No wake, as in `main` (RI7: the form of this change that never woke anything) | 5.5 | 11.4 |
+| Both look every 1 ms (RI2) | 2.0 | 3.7 |
+| The prototype, the radio's bus at 6 MHz (RI4) | 1.6 | 4.0 |
+| This change at 25 MHz (RI8) | 1.4 | 3.2 |
+| This change at 50 MHz (RI10, RI11, RI12, RI13) | 1.3 to 1.4 | 2.8 to 2.9 |
+
+Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
 
 ## Plan
 
@@ -33,7 +45,7 @@ NET's conditions are in the message named above.
    - A random word instead would have left a machine without a random source with no wakes.
 3. **When it is answered.** `netstack` answers after the card's next visit. A card passed over because its budget is spent keeps its thread in the call. `wlan` answers after it asked the radio, and not while the stack's queue is full.
 4. **No spinning.** A `wait` that fails is followed by 10 ms of sleep, and so are four wakes in a row that brought nothing. A card out of use, or a radio that is gone, has its thread parked on a word.
-5. **A busy `netstack` keeps the thread.** While its clients ask without a pause, the loop reads its cards at each request, and a wake only costs. So a wake that comes within a millisecond of the loop's last turn, after two or more requests since the wake before it, is not answered yet. The loop then waits a millisecond at most for its next request. The first such wait in which none comes ends it, and the thread is let go. `wlan` does not do so: with it the A733's answers over 5 GHz took 7.8 to 8.9 ms (RI12), more than in the runs before and after.
+5. **A busy `netstack` keeps the thread.** While its clients ask without a pause, the loop reads its cards at each request, and a wake only costs. So a wake that comes within a millisecond of the loop's last turn, after two or more requests since the wake before it, is not answered yet. The loop then waits a millisecond at most for its next request. The first such wait in which none comes ends it, and the thread is let go. `wlan` does not do so: it has nothing to gain from it that was measured (RI12 had it: the quickest answers were the same as without, and the mean, 7.8 to 8.9 ms, is within what the air does).
 6. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
 7. The look every 10 ms stays, for drivers whose `wait` does not answer. A longer look for the others is a task of its own.
 
@@ -44,7 +56,7 @@ NET's conditions are in the message named above.
 - [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
 - [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
 - [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 34300 at 5 GHz, one of 9500 at 2.4 GHz.
-- [ ] How often each service wakes with no traffic, before and after.
+- [x] What an idle machine spends, before and after (below).
 
 ## What it costs a busy loop
 
@@ -57,6 +69,17 @@ NET's conditions are in the message named above.
 | This change | 6920, 11992, 1644 | 4866, 8857, 1320 |
 
 The first form made a download 55 % slower on one CPU. That is why a busy loop keeps the thread. With it a download is 13 to 20 % quicker than before. An upload is 11 % slower on one CPU and 5 % quicker on four. Runs of one build differ by a third, so the small differences say little.
+
+## What it costs an idle machine
+
+QEMU x86-64 on LEG9 (TCG), one virtio card with its address, a minute without traffic, the switches of every CPU a second:
+
+| Build | 4 CPUs | 1 CPU |
+|---|---|---|
+| Before | 672, 653 | 565, 571 |
+| This change | 653, 652 | 566 |
+
+So the held calls add nothing to an idle machine. They do not make it quieter either: the look every 10 ms stays (plan, 7).
 
 ## Open
 
