@@ -333,9 +333,10 @@ def recorded(work):
 
 def paces(work):
     """{machine: factor}: how long each takes for a group beside the median of all, over the groups that it and another
-    have passed in the gates' records; PACE where fewer than PACE_GROUPS tell it (000-KRN-0483)."""
+    have passed in the last PACE_GATES gates' records; PACE where fewer than PACE_GROUPS tell it (000-KRN-0483). Not all
+    records: the suites grow, so a machine with new ones alone would look slow (000-KRN-0485)."""
     times, builds = {}, {b for names in BUILDS.values() for b in names}
-    for _, results in recorded(work):
+    for _, results in recorded(work)[-PACE_GATES:]:
         for r in results:
             if r["group"] not in builds and r["seconds"] >= PACE_SECONDS:
                 times.setdefault(r["group"], {}).setdefault(r["lane"].split("-")[0], []).append(r["seconds"])
@@ -376,7 +377,7 @@ FIRST = ("network driver without legacy", "NRL checks", "models (TLC)")
 # How long a machine takes for a group beside the others, until the gates' records say it (`paces`, 000-KRN-0483): PCU's
 # 4 CPUs.
 PACE = {"pcu": 1.6}
-PACE_GROUPS, PACE_SECONDS = 5, 60  # a pace needs this many groups, each at least so long
+PACE_GATES, PACE_GROUPS, PACE_SECONDS = 8, 5, 60  # a pace needs this many groups of the last gates, each at least so long
 LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
 # Groups a machine does not take in the pool (000-KRN-0227): the network, TLS and Effector suites, one group then, failed on x32-128 beside

@@ -252,6 +252,13 @@ def test_a_pool_goes_by_each_machines_pace():
         record.write_text(json.dumps({"expected": ["a"], "results": [*results, row("build (x86)", "acc1", 3), row("build (x86 test programs)", "acc1", 200), row("build (x86)", "pcu", 900)]}))
         assert land.build_times(temp) == {"acc1": {"x86": 5200}, "pcu": {}}, land.build_times(temp)
         assert land.estimates(temp, ["a"])["x86: 1"] == 700 and "x86: 1" not in land.estimates(temp, ["b"])
+    # The suites have grown since the oldest gate: a machine that joined later is measured by the last gates alone (000-KRN-0485).
+    with tempfile.TemporaryDirectory() as temp:
+        for gate in range(land.PACE_GATES + 1):
+            record = pathlib.Path(temp) / f"gate-{gate}.json"
+            record.write_text(json.dumps({"expected": ["a"], "results": [row(f"x86: {n}", lane, s) for n in range(5) for lane, s in ([("acc1", 100)] * 9 if gate == 0 else [("acc1", 200), ("i9", 200)])]}))
+            os.utime(record, (1e9 + gate, 1e9 + gate))
+        assert land.paces(temp)["i9"] == 1, land.paces(temp)
 
 
 def test_a_slow_lane_takes_what_a_lost_faster_one_leaves():
