@@ -201,7 +201,7 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    // nvt_ts, unred, msgd, a733_npu, then aic8800 follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
+    // nvt_ts, unred, msgd, a733_npu, aic8800, then i2c_hid follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
@@ -215,6 +215,17 @@ fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
     assert!(at(&units, "shell") > at(&units, "nvt_ts"));
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts"));
+}
+
+#[test]
+fn the_touch_screen_on_i2c_starts_last_before_the_shell_and_can_be_turned_off() {
+    // 100006-KRN-0417: i2c_hid after a733_npu (aic8800 starts before wlan), the shell right after it; long after the
+    // compositor, whose pointer it moves.
+    let units = units();
+    assert_eq!(at(&units, "i2c_hid"), at(&units, "a733_npu") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "i2c_hid") + 1);
+    assert!(at(&units, "i2c_hid") > at(&units, "compositor"));
+    assert!(configurable("i2c_hid"));
 }
 
 #[test]
@@ -245,11 +256,11 @@ fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_tu
 }
 
 #[test]
-fn the_a733s_npu_starts_last_before_the_shell_and_can_be_turned_off() {
-    // 178-KRN-0341 part B: a733_npu after msgd, the shell right after it, as aic8800 starts before wlan; configurable, and it needs no other service.
+fn the_a733s_npu_starts_after_msgd_and_can_be_turned_off() {
+    // 178-KRN-0341 part B: a733_npu after msgd, as aic8800 starts before wlan; configurable, and it needs no other service.
     let units = units();
     assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
+    assert!(at(&units, "shell") > at(&units, "a733_npu"));
     assert!(configurable("a733_npu"));
     assert!(!NEEDS.iter().any(|(name, _)| *name == "a733_npu"));
 }
