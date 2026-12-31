@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** So the boxes, which come before the notes, and how each stands and looks. */ pub boxes: BTreeMap<Id, core::ops::Range<usize>>, pub looks: BTreeMap<Id, Boxed>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Option<Site>)> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** So the boxes, which come before the notes, and how each stands and looks. */ pub boxes: BTreeMap<Id, core::ops::Range<usize>>, pub looks: BTreeMap<Id, Boxed>, /** What a `.docx` file says of its sections. */ pub sections: crate::docx::parts::Settled, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Option<Site>)> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -117,16 +117,19 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
     // Among other margins a picture has another part of the text's width than its file says.
-    let turned = ours && document.paper.text() != document.source.paper.text();
+    let (first, things) = (crate::sheets::first(document), crate::sheets::things(document));
+    let turned = |other: &Document, id: Id| ours && matches!(other.get(id), Some(Thing::Image { .. })) && other.originals.get(&id).is_some_and(|raw| document.source.paper_of(raw).text() != things.get(&id).unwrap_or(&first).text());
     let intact = |other: &Document| {
         let mut all = intact(&other.paragraphs, &document.source.blocks, to);
-        if turned { for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| matches!(other.get(run.look.object), Some(Thing::Image { .. }))) { all.remove(&origin.block()); } } } }
+        for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| turned(other, run.look.object)) { all.remove(&origin.block()); } } }
         all
     };
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block(), origin.nth()))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
     let untouched = whole && document.paper == document.source.paper && document.styles.numbers == document.source.styles.numbers;
     let refers = super::refers::fit(document, &mut other, to, untouched, &mut told.left, &paged);
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
+    let parted = if to == Format::Docx { crate::docx::parts::settle(document, &mut other) } else { Default::default() };
+    if parted.flat { leave(&mut told.left, "sheets of other sizes, among sections that the file has in no order"); }
     let mut intact = if ours { intact(&other) } else { BTreeSet::new() };
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
@@ -186,7 +189,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(boxes.values().cloned()).chain(notes.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, refers, body: count, notes, boxes, looks: told.looks, ends, lists, stands: told.stands }
+    Fitted { document: other, told: said, to, left: told.left, intact, refers, body: count, notes, boxes, looks: told.looks, sections: parted, ends, lists, stands: told.stands }
 }
 
 /// A heading in a list has none but the list's signs there.
@@ -294,15 +297,17 @@ fn pages(document: &mut Document) {
         let Some((at, _)) = ending(document, &here.rich) else { continue };
         let rich = without(&here.rich, at);
         (document.paragraphs[pair[0]].rich, document.paragraphs[pair[0]].origin) = (rich, None);
-        (document.paragraphs[pair[1]].page, document.paragraphs[pair[1]].origin) = (true, None);
+        let next = &mut document.paragraphs[pair[1]];
+        if !next.page.on() { next.page = Opens::page(); }
+        next.origin = None;
     }
     for at in body {
         let here = &document.paragraphs[at];
-        if here.page || here.within.iter().any(|frame| matches!(frame, Frame::Cell(_))) || ending(document, &here.rich).is_some() { continue; }
+        if here.page.on() || here.within.iter().any(|frame| matches!(frame, Frame::Cell(_))) || ending(document, &here.rich).is_some() { continue; }
         let Some(from) = beginning(document, &here.rich) else { continue };
         let rich = without(&here.rich, from);
         let here = &mut document.paragraphs[at];
-        (here.rich, here.page, here.origin) = (rich, true, None);
+        (here.rich, here.page, here.origin) = (rich, Opens::page(), None);
     }
 }
 
@@ -635,10 +640,10 @@ const LEVELS: usize = 9;
 /// have no sign.
 fn spoken_for(paragraphs: Vec<Paragraph>, kept: &impl Fn(&Paragraph) -> bool) -> Vec<Paragraph> {
     let mut all: Vec<Paragraph> = Vec::with_capacity(paragraphs.len());
-    for paragraph in paragraphs {
+    for mut paragraph in paragraphs {
         if !kept(&paragraph) {
             for depth in all.last().map_or(0, |before| shared(&before.within, &paragraph.within))..paragraph.within.len().saturating_sub(1) {
-                if let [Frame::Item(_), Frame::Item(_)] = paragraph.within[depth..depth + 2] { all.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() }); }
+                if let [Frame::Item(_), Frame::Item(_)] = paragraph.within[depth..depth + 2] { all.push(Paragraph { within: paragraph.within[..=depth].to_vec(), page: core::mem::take(&mut paragraph.page), ..Paragraph::default() }); }
             }
         }
         all.push(paragraph);
@@ -653,16 +658,16 @@ fn signed(paragraphs: Vec<Paragraph>, kept: &impl Fn(&Paragraph) -> bool) -> Vec
     let empty = |within: &[Frame]| Paragraph { within: within.to_vec(), ..Paragraph::default() };
     let cells = |p: &Paragraph| p.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_)));
     let mut rest = paragraphs.into_iter().peekable();
-    while let Some(paragraph) = rest.next() {
+    while let Some(mut paragraph) = rest.next() {
         let anew = !kept(&paragraph);
         let common = all.last().map_or(0, |before| shared(&before.within, &paragraph.within));
         // Two tables beside each other.
         if let (Some(Frame::Cell(old)), Some(Frame::Cell(new))) = (all.last().and_then(|before| before.within.get(common)), paragraph.within.get(common)) { if old.table != new.table && (anew || !all.last().is_some_and(kept)) { let within = paragraph.within[..common].to_vec(); all.push(empty(&within)); } }
-        // An item's sign stands before words that are its own.
+        // An item's sign stands before words that are its own; a page begins with the first.
         for depth in common..paragraph.within.len() {
             if !matches!(paragraph.within[depth], Frame::Item(_)) { continue; }
             let own = paragraph.within.len() == depth + 1 || matches!(paragraph.within[depth + 1..], [Frame::Quote(_)]);
-            if anew && !(own && matches!(paragraph.kind, Kind::Body | Kind::Code)) { all.push(empty(&paragraph.within[..=depth])); }
+            if anew && !(own && matches!(paragraph.kind, Kind::Body | Kind::Code)) { all.push(Paragraph { page: core::mem::take(&mut paragraph.page), ..empty(&paragraph.within[..=depth]) }); }
         }
         // A cell ends with a paragraph of its own, and so does a box.
         let last = cells(&paragraph).filter(|&depth| depth > 0 && anew);

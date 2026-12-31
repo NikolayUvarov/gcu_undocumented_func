@@ -120,6 +120,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -474,9 +476,11 @@ fn files_of_other_programs() {
     assert_eq!(begin(&(columns + "<w:sectPr><w:cols w:num=\"2\"/></w:sectPr>")), [false, false, false, true]);
     // When the paragraph with the last columns goes, a break that stays is that of a page.
     let mut two = opened(&holding(&["<w:p>", &run("a"), "</w:p><w:p>", &page.replace("page", "column"), &run("b"), "</w:p><w:p><w:pPr><w:sectPr><w:cols w:num=\"2\"/></w:sectPr></w:pPr>", &run("c"), "</w:p><w:p>", &run("d"), "</w:p>"].concat())).unwrap();
-    assert!(two.paragraphs.iter().all(|p| !p.page));
+    let pages = |document: &Document| document.paragraphs.iter().map(|p| p.page.on()).collect::<Vec<_>>();
+    // The section after it begins one, as it says nothing else.
+    assert_eq!(pages(&two), [false, false, false, true]);
     two.paragraphs.remove(2);
-    assert_eq!(opened(&kept(&two).unwrap()).unwrap().paragraphs.iter().map(|p| p.page).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(pages(&opened(&kept(&two).unwrap()).unwrap()), [false, true, true]);
     // One whose style begins a page may say that it does not, and one may begin a page by a style that is not its kind's.
     let styles = part(&holding(""), "word/styles.xml").replace("</w:styles>", "<w:style w:type=\"paragraph\" w:styleId=\"New\"><w:name w:val=\"New\"/><w:pPr><w:pageBreakBefore/><w:outlineLvl w:val=\"0\"/></w:pPr></w:style></w:styles>");
     let of = |more: &str, words: &str| format!("<w:p><w:pPr>{more}</w:pPr>{}</w:p>", run(words));

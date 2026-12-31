@@ -295,9 +295,10 @@ impl Sheet<'_> {
             signs.truncate(width);
             rows.push(Row::default().shifted(&signs));
         }
-        if paragraph.page {
+        if paragraph.page.on() {
             let mut row = blank('·', self.inks.signs, width);
-            for (cell, ch) in row.cells[(width / 2).saturating_sub(5)..].iter_mut().zip(" new page ".chars()) { cell.ch = ch; }
+            let words = paragraph.page.sheet().filter(|_| crate::sheets::takes(&self.document.paragraphs, nth)).map_or_else(|| String::from(" new page "), |paper| format!(" new page: {} ", paper.told()));
+            for (cell, ch) in row.cells[(width / 2).saturating_sub(words.chars().count() / 2)..].iter_mut().zip(words.chars()) { cell.ch = ch; }
             rows.push(row);
         }
         let (range, body) = match cell {

@@ -67,6 +67,11 @@ impl Paper {
         let ends = if self.ends == ENDS { String::new() } else { format!(" ends={}", self.ends.map(millimetres).join(",")) };
         format!("paper={size} margins={}{ends}", if self.margins == [self.margins[0]; 4] { millimetres(self.margins[0]) } else { self.sides(",") })
     }
+    /// One of these words.
+    pub fn takes(&mut self, name: &str, value: &str) -> Option<()> {
+        match name { "paper" => (self.wide, self.high) = Self::sized(value)?, "margins" => self.margins = Self::margined(value)?, "ends" => self.ends = ended(value)?, _ => return None }
+        Some(())
+    }
     /// The size in such a word.
     pub fn sized(word: &str) -> Option<(u16, u16)> {
         let (name, lies) = match word.strip_suffix("-landscape") { Some(name) => (name, true), None => (word, false) };

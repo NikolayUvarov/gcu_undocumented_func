@@ -55,8 +55,8 @@ const BOX: i32 = 14 * POINT;
 impl Leaf {
     pub fn new(set: &Setting, page: Page) -> Self {
         let mut leaf = Self { page: Page::default(), spots: Vec::new(), listed: Vec::new(), boxes: Vec::new(), borders: Vec::new(), framed: Vec::new() };
-        let (left, top) = (set.sheet.left, page.top);
-        let room = (left, set.sheet.width - set.sheet.right);
+        let (left, top) = (page.sheet.left, page.top);
+        let room = (left, page.sheet.width - page.sheet.right);
         for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, Part::Text); }
         for (y, piece) in &page.notes { leaf.add(piece, left, top + y, room, Part::Note); }
         // Where the pieces of the foot begin is told by the paragraphs.

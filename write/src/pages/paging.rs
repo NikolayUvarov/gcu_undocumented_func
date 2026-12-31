@@ -12,7 +12,7 @@ const APART: i32 = 12 * POINT;
 /// A page: what stands on it, each piece with how far it is below the top of the text's room; `again`: how many of the first
 /// ones are the head of a table, or the line of a frame, that began on an earlier page.
 #[derive(Default)]
-pub struct Page { pub number: usize, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
+pub struct Page { pub number: usize, /** Which part of the document it is of, and the sheet that has. */ pub part: usize, pub sheet: Sheet, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
 
 impl Page {
     /// All that stands on it, from the sheet's upper edge on.
@@ -48,7 +48,7 @@ pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<Begins>>) ->
 }
 
 #[derive(Clone)]
-pub struct Pager { flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** It began with the document. */ sure: bool }
+pub struct Pager { /** The part of the document that is set. */ part: usize, flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** It began with the document. */ sure: bool }
 
 fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
 fn foot(notes: &[Piece]) -> i32 { if notes.is_empty() { 0 } else { high(notes) + APART } }
@@ -57,9 +57,11 @@ impl Pager {
     pub fn new(set: &Setting) -> Self { Self::from(set, 0) }
     /// One that begins with this paragraph, as if there were none before it.
     pub fn from(set: &Setting, first: usize) -> Self {
-        let place = Place { range: first..set.document.paragraphs.len(), depth: 0, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
-        Self { flow: Flow::new(place), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0, sure: first == 0 }
+        let part = set.part_of(first);
+        Self { part, flow: Self::flow(set, part, first), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0, sure: first == 0 }
     }
+
+    fn flow(set: &Setting, part: usize, first: usize) -> Flow { Flow::new(Place { range: first..set.part_ends(part), depth: 0, x: 0, wide: set.parts[part].sheet.wide(), small: false, align: Align::Own }) }
 
     /// What it has taken of the document but for the notes: the paragraphs before this one.
     pub fn used(&self) -> usize { self.flow.used() }
@@ -99,11 +101,20 @@ impl Pager {
 
     /// The next page.
     pub fn next(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Page> {
+        // Of a part with nothing that is seen there is none.
+        loop {
+            self.flow.ends(set.part_ends(self.part));
+            let page = if set.parts.len() > 1 { self.page(&set.part(self.part), fonts) } else { self.page(set, fonts) };
+            if page.is_some() || self.part + 1 >= set.parts.len() { return page; }
+            self.part += 1;
+            self.flow = Self::flow(set, self.part, set.parts[self.part].first);
+        }
+    }
+    fn page(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Page> {
         let number = self.number + 1;
         let (top, bottom) = set.rooms.margins(&set.sheet, &set.ends, self.sure.then_some(number));
         let room = (set.sheet.height - top - bottom).max(POINT * 36);
-        self.flow.ends(set.document.paragraphs.len());
-        let mut page = Page { number, sure: self.sure, top, high: room, ..Page::default() };
+        let mut page = Page { number, part: self.part, sheet: set.sheet, sure: self.sure, top, high: room, ..Page::default() };
         let mut over = false;
         // Notes that go on take half of the page at most while there is text, but for a row that needs more.
         let first = self.pull(set, (top, 0), fonts);
@@ -227,7 +238,7 @@ impl Pager {
         }
         while pieces.last().is_some_and(|piece| matches!(piece.what, What::Space)) { pieces.pop(); }
         // A document without a word is one page.
-        if pieces.is_empty() && notes.is_empty() && self.number > 0 { return None; }
+        if pieces.is_empty() && notes.is_empty() && (self.number > 0 || self.part + 1 < set.parts.len()) { return None; }
         let mut y = 0;
         page.pieces = pieces.into_iter().map(|piece| { let own = y; y += piece.high; (own, piece) }).collect();
         if !notes.is_empty() {

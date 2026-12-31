@@ -2,6 +2,7 @@
 //! `[words]{.underline color=#c00000}` in a text, `{width=50% align=left}` after a picture. Whatever is not known makes the braces text.
 use crate::boxes::{self, Boxed};
 use crate::doc::*;
+use crate::paper::Paper;
 use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
@@ -11,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -48,14 +49,16 @@ pub fn walls(words: &str) -> Walls { read(&format!("{{{words}}}")).map_or(Walls:
 pub fn read(text: &str) -> Option<(Attributes, usize)> {
     let end = text.strip_prefix('{')?.bytes().take(LONGEST).position(|byte| matches!(byte, b'}' | b'{')).filter(|&end| text.as_bytes()[end + 1] == b'}')? + 1;
     let mut found = Attributes::default();
-    let (mut any, mut levels) = (false, None);
+    let (mut any, mut levels, mut paper) = (false, None, None);
     for word in text[1..end].split_ascii_whitespace() {
         any = true;
         if let Some(name) = word.strip_prefix('#') { found.name = Some(name).filter(|name| found.name.is_empty() && crate::refers::sound(name))?.into(); continue; }
         if let Some((_, mark)) = MARKS.iter().find(|(name, _)| *name == word) { found.marks |= mark; continue; }
-        match word { ".title" => { found.title = true; continue; } ".caption" => { found.caption = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = true; continue; } _ => {} }
+        match word { ".title" => { found.title = true; continue; } ".caption" => { found.caption = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = Opens::page(); continue; } _ => {} }
         let (name, value) = word.split_once('=')?;
         match name {
+            "paper" => paper.insert(Paper::default()).takes(name, value)?,
+            "margins" | "ends" => paper.as_mut()?.takes(name, value)?,
             "levels" => levels = Some(value.parse().ok().filter(|levels| (1..=6).contains(levels))?),
             "align" => found.align = ALIGNS.iter().find(|(name, _)| *name == value)?.1,
             "color" => found.colour = Some(colour(value)?),
@@ -82,6 +85,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             _ => return None,
         }
     }
+    if let Some(paper) = paper { found.page = paper.sound()?.into(); }
     if let Some(levels) = levels { if found.contents == 0 { return None; } found.contents = levels; }
     (any && found.own.sound()).then_some((found, end + 1))
 }
@@ -238,7 +242,7 @@ pub fn written(attributes: &Attributes) -> String {
     if !attributes.columns.is_empty() { words.push(format!("columns={}{}", attributes.columns.iter().map(|&wide| millimetres(wide as i16)).collect::<Vec<_>>().join(","), if attributes.part { "%" } else { "mm" })); }
     if attributes.indent != 0 { words.push(format!("indent={}mm", millimetres(attributes.indent))); }
     attributes.walls.words(&mut words);
-    if attributes.page { words.push("page-break".into()); }
+    if attributes.page.on() { words.push(attributes.page.sheet().map_or("page-break".into(), Paper::said)); }
     words.join(" ")
 }
 

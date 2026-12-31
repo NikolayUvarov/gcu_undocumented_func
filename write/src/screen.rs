@@ -15,6 +15,7 @@ use crate::headings;
 use crate::rows::{self, INKS, NOWHERE};
 use crate::series::{self, Of};
 use crate::settled;
+use crate::sheets::{self, For};
 use crate::site::WIDEST;
 use crate::tables::Cells;
 use crate::view::View;
@@ -232,6 +233,15 @@ pub(crate) fn colours(colour: Option<[u8; 3]>, none: &str) -> (Vec<String>, usiz
 fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() || c == HARD { ' ' } else { c }).collect() }
 fn letters(mut column: usize) -> String { let mut name = String::new(); loop { name.insert(0, (b'A' + (column % 26) as u8) as char); if column < 26 { return name; } column = column / 26 - 1; } }
 
+/// What another paper can be for at the cursor, the usual first.
+fn papered_for(editor: &Editor) -> Vec<(&'static str, For)> {
+    let papers = sheets::papers(&editor.document);
+    let mut all = alloc::vec![("the whole document", For::All)];
+    if papers.len() > 1 { all.insert(0, ("this part", For::Part(sheets::part(&papers, sheets::home(&editor.document, editor.cursor().paragraph))))); }
+    all.push(if editor.selection().is_some() { ("what is selected", For::Selected) } else { ("from here on", For::Rest) });
+    all
+}
+
 impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
@@ -277,7 +287,7 @@ impl Screen {
         let mut around = Vec::new();
         self.editor.document.said_box(paragraph).words(&mut around);
         if !around.is_empty() { words += &format!(", {}", around.join(" ")); }
-        if paragraph.page { words += ", begins a page"; }
+        if paragraph.page.on() { words += ", begins a page"; }
         for (depth, frame) in paragraph.within.iter().enumerate().rev() {
             match frame {
                 Frame::Quote(_) => words += ", in a quote",
@@ -334,8 +344,12 @@ impl Screen {
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
         out += &page;
         out += &self.talks_in_words();
-        if self.editor.document.paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", self.editor.document.paper.size("x"), self.editor.document.paper.sides(",")); }
-        if self.editor.document.paper.ends != crate::paper::ENDS { out += &format!(" ENDS={}", self.editor.document.paper.ends.map(millimetres).join(",")); }
+        let papers = sheets::papers(&self.editor.document);
+        let part = sheets::part(&papers, sheets::home(&self.editor.document, cursor.paragraph));
+        let paper = papers[part].1;
+        if papers.len() > 1 { out += &format!(" PART={}/{}", part + 1, papers.len()); }
+        if paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", paper.size("x"), paper.sides(",")); }
+        if paper.ends != crate::paper::ENDS { out += &format!(" ENDS={}", paper.ends.map(millimetres).join(",")); }
         let changed = self.editor.document.styles.changed().count();
         if changed > 0 { out += &format!(" STYLES={changed}"); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
@@ -380,7 +394,7 @@ impl Screen {
         // Into a program's text or one word after another it goes as it is.
         let unseen = self.unseen_beside(None, false).or_else(|| self.takes_talks(None, false));
         let done = self.editor.paste(&clip);
-        if done.is_ok() && self.editor.document.recording && clip.paragraphs.iter().any(|p| p.page) { self.say(true, "Not recorded as a change: where a page begins"); }
+        if done.is_ok() && self.editor.document.recording && clip.paragraphs.iter().any(|p| p.page.on()) { self.say(true, "Not recorded as a change: where a page begins"); }
         if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
@@ -562,7 +576,7 @@ impl Screen {
             (6, 14) => return self.ask(Asked::Sheet),
             (6, 15) => { self.setting(|settings| settings.ruler = !settings.ruler); return Outcome::Redraw; }
             (7, item) => return self.review(item),
-            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
+            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", sheets::at(&self.editor.document, self.editor.cursor().paragraph).told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
     }
@@ -629,13 +643,13 @@ impl Screen {
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Paper => Form::new("A copy as PDF").text("The file, .pdf:", &own(".pdf")),
             Asked::Sheet => {
-                let paper = editor.document.paper;
+                let paper = sheets::at(&editor.document, editor.cursor().paragraph);
                 let names: Vec<String> = NAMED.iter().map(|(name, wide, high)| format!("{name}  {} x {}", millimetres(*wide), millimetres(*high))).chain([String::from("another one")]).collect();
                 let at = paper.name().and_then(|(name, _)| NAMED.iter().position(|(other, ..)| *other == name)).unwrap_or(NAMED.len());
-                Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", "))
+                Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", ")).pick("For", papered_for(editor).iter().map(|(name, _)| String::from(*name)).collect(), 0)
             }
             Asked::Ends => {
-                let (ends, [head, foot]) = (Ends::new(&editor.document), editor.document.paper.ends);
+                let (ends, [head, foot]) = (Ends::new(&editor.document), sheets::first(&editor.document).ends);
                 Form::new("Heads and feet of the pages").tick("The first page has its own", ends.has(On::First)).tick("Even pages have their own", ends.has(On::Even)).text("The head from the paper's upper edge, mm:", &millimetres(head)).text("The foot from its lower edge, mm:", &millimetres(foot))
             }
             Asked::Contents => {
@@ -780,7 +794,7 @@ impl Screen {
                 done
             }
             Asked::Sheet => {
-                let was = self.editor.document.paper;
+                let was = sheets::at(&self.editor.document, self.editor.cursor().paragraph);
                 let mut paper = was;
                 if form.typed(2).trim() != was.size(" x ") {
                     let Some(&[wide, high]) = numbers(form.typed(2)).as_deref() else { wrong!("a size is two numbers, as 210 x 297") };
@@ -794,12 +808,14 @@ impl Screen {
                 paper.margins = margins;
                 paper.ends = paper.ends.map(|end| end.min(paper.high / 2));
                 let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
-                let done = self.papered(paper);
-                if paper != was { self.say(true, format!("The paper: {}", paper.told())); }
+                let Some(&(name, what)) = papered_for(&self.editor).get(form.picked(4)) else { return Outcome::Redraw };
+                let version = self.editor.version;
+                let done = self.editor.papered(paper, what);
+                if self.editor.version != version { self.say(true, format!("The paper{}: {}", if what == For::All { String::new() } else { format!(" for {name}") }, paper.told())); }
                 done
             }
             Asked::Ends => {
-                let was = self.editor.document.paper;
+                let was = sheets::first(&self.editor.document);
                 let (Some(head), Some(foot)) = (number(form.typed(2).trim()), number(form.typed(3).trim())) else { wrong!("how far they stand from the edges is a number each") };
                 let Some(paper) = (Paper { ends: [head, foot], ..was }).sound() else { wrong!("no farther than the middle of the page") };
                 let (own, ends) = ([form.ticked(0), form.ticked(1)], Ends::new(&self.editor.document));
@@ -821,12 +837,6 @@ impl Screen {
             }
         };
         self.told(done)
-    }
-
-    /// Another paper for the document, and for the sections of a file that had the one before.
-    pub(crate) fn papered(&mut self, paper: Paper) -> Done {
-        let (was, docx) = (self.editor.document.paper, self.editor.document.source.format == Format::Docx);
-        self.editor.turned(paper, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &paper) } else { None })
     }
 
     // --- Files ---

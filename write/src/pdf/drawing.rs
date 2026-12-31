@@ -39,7 +39,10 @@ fn ink(colour: u32, [grey, own]: [&str; 2]) -> String {
 pub struct Pictures<'a> { pub known: BTreeMap<&'a str, Picture>, pub load: &'a dyn Fn(&str) -> Option<Vec<u8>> }
 
 /// A place that links and the list of headings lead to.
-pub struct Spot { pub page: u32, pub y: i32 }
+pub struct Spot { pub page: u32, /** How far above the sheet's lower edge. */ pub up: i32 }
+
+/// A length as the file says it, in points.
+pub fn side(n: i32) -> String { decimal((n as i64 * 100 + POINT as i64 / 2) / POINT as i64, 2) }
 
 /// What letters are set in: a font, or a font of shapes with how wide its cell is made, and how high if it joins those above
 /// and below it.
@@ -140,7 +143,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     }
 
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
-        let sheet = self.set.sheet;
+        let sheet = page.sheet;
         let mut to = Canvas::new(self.file.number(), sheet.height);
         for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
@@ -168,8 +171,10 @@ impl<'a, 'f> Drawing<'a, 'f> {
             let list = self.file.new_object(&format!("[{}]", all.trim_end()))?;
             entries.push_str(&format!("/StructParents {}", self.tree.parent(list)));
         }
+        // The other sheets are as the list of all pages says.
+        if sheet != self.set.sheet { more.push_str(">>/MediaBox[0 0 "); more.push_str(&format!("{} {}]", side(sheet.width), side(sheet.height))); } else { more.push_str(">>"); }
         let holder = self.holders.last().copied().unwrap_or(0);
-        self.file.object(to.number, &format!("<</Type/Page/Parent {holder} 0 R/Resources<</Font {} 0 R{more}>>/Contents {contents} 0 R{entries}>>", self.list))?;
+        self.file.object(to.number, &format!("<</Type/Page/Parent {holder} 0 R/Resources<</Font {} 0 R{more}/Contents {contents} 0 R{entries}>>", self.list))?;
         self.pages.push(to.number);
         Ok(())
     }
@@ -182,7 +187,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             What::Space | What::Edge(_) | What::Page => {}
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
-                if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, y: (y - POINT * 6).max(0) }); }
+                if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, up: to.high - (y - POINT * 6).max(0) }); }
                 if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) {
                     // One over the words, or behind them, is drawn apart from them.
                     let depth = if picture.over() { 1 } else if picture.behind() { -1 } else { 0 };

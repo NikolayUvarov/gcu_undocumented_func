@@ -120,6 +120,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -309,7 +311,7 @@ fn pages_begin_as_styles_and_paragraphs_say() {
         assert_eq!(begins(&files::read(&bytes).unwrap().0), [true, false, true, true, false, false]);
     }
     let mut other = document.clone();
-    for (nth, own, page) in [(0, Some(false), false), (1, None, false), (2, None, false), (4, None, true)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].page, other.paragraphs[nth].origin) = (own, page, None); }
+    for (nth, own, page) in [(0, Some(false), false), (1, None, false), (2, None, false), (4, None, true)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].page, other.paragraphs[nth].origin) = (own, page.into(), None); }
     let bytes = kept(&other).unwrap();
     assert_eq!(begins(&opened(&bytes).unwrap()), [false, true, false, true, true, false]);
     // What it says no more is that of its style with a name.
@@ -881,7 +883,7 @@ fn shown() {
     let path = std::env::var("MIND_FILE").unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let document = if path.ends_with(".odt") { opened(&bytes).unwrap() } else { blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap() };
-    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block(), o.nth())), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
+    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={:?} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block(), o.nth())), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
     println!("beside {:?}\nfragile {:?}", document.source.beside, document.source.fragile);
     if let Ok(to) = std::env::var("MIND_TO") {
         let written = odt::write(&document, None, NONE, NOWHERE).unwrap();

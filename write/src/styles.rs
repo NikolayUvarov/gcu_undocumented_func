@@ -87,7 +87,7 @@ pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
     let (aside, empty) = (|n: Option<i16>| n.filter(|_| !placed), paragraph.text().is_empty());
     let not = |on: Option<bool>| on.filter(|on| !on && !empty);
     let number = says.number.filter(|on| !on && matches!(paragraph.kind, Kind::Heading(_)) && crate::series::counted(&paragraph.within));
-    let page = says.page.filter(|on| !on && !paragraph.page && !paragraph.within.iter().any(|frame| frame.cages()));
+    let page = says.page.filter(|on| !on && !paragraph.page.on() && !paragraph.within.iter().any(|frame| frame.cages()));
     Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), page, number, ..Says::default() }
 }
 

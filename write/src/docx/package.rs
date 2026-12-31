@@ -138,6 +138,8 @@ impl Texts {
         for (name, one) in names.ends.iter_mut().zip(&found.shown) { if let Shown::Part(part) = one { *name = part.clone(); } }
         Ok(found)
     }
+    /// Where the text leads to.
+    pub fn leads(&self) -> Relations { relations(&self.relations[0], self.names.text(0)) }
     /// The part that a section means by the name of a relation, if that can be read.
     pub fn end(&self, leads: &Relations, id: &str) -> Option<String> { headed(leads, id).filter(|name| self.all.contains(name) && !self.ends.broken.contains(name)) }
     /// What a new file has.

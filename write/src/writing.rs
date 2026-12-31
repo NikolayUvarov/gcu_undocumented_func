@@ -224,7 +224,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { name: paragraph.name.text(), title: paragraph.kind == Kind::Title, caption: paragraph.kind == Kind::Caption, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), walls: self.of.said_box(paragraph), ..Attributes::default() });
+        let words = attributes::written(&Attributes { name: paragraph.name.text(), title: paragraph.kind == Kind::Title, caption: paragraph.kind == Kind::Caption, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page.clone(), align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), walls: self.of.said_box(paragraph), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -240,7 +240,7 @@ impl<'a> Writer<'a> {
                 let depth = paragraph.within.len();
                 let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, &paragraph.within) == depth);
                 let alone = depth > 0 && !with(at.checked_sub(1).and_then(|at| of.paragraphs.get(at))) && !with(of.paragraphs.get(at + 1));
-                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own && paragraph.own == Says::default() && paragraph.stops.is_none() && paragraph.walls == 0 && paragraph.name.is_empty()) { text.push_str("&nbsp;"); }
+                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page.on() && paragraph.align == Align::Own && paragraph.own == Says::default() && paragraph.stops.is_none() && paragraph.walls == 0 && paragraph.name.is_empty()) { text.push_str("&nbsp;"); }
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }
@@ -272,7 +272,7 @@ impl<'a> Writer<'a> {
         let usual = of.walls(crate::walls::most(range.clone().map(|at| cell(at).walls)));
         said.walls = Told::between(&Walls::default(), &usual);
         if simple(of, &of.paragraphs, range.clone(), depth) {
-            said.page = of.paragraphs[range.start].page;
+            said.page = of.paragraphs[range.start].page.clone();
             let braces = attributes::written(&said);
             if !braces.is_empty() { self.line(&format!("{{{braces}}}")); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();
