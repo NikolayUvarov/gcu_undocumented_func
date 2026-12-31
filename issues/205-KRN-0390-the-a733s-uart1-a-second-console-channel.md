@@ -47,13 +47,15 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
   2. What the firmware left: the system log has each register as it reads, with the mask and the value, before it is written (`SECOND UART: 0x… READS …`), on the H5 too.
   3. A UART that never gets ready: `second_rate` waits for the transmitter only while the other end takes bytes (CTS up), 25 ms at most, and asks for the divisor up to 100 times, emptying both FIFOs between the tries. Then the channel is refused with `ERR_IO`, and `init` gives `bt_hci` a USB controller. The emptying came from the first run below.
   4. The first console while the second is set up: the kernel's log went on without a gap in each run. The first UART's own wire was not watched, as no cable is on this board.
-  5. The board's log: `SECOND UART:` has the five registers. 0x2000380 read 0xFF222222, 0x2000384 0x0FFFFFFF, 0x20003B0 0x00000555, and 0x2002E04 0 and then 0x00010000.
+  5. The board's log: `SECOND UART:` has the five registers. 0x2000380 read 0xFF222222, 0x2000384 0x0FFFFFFF, 0x20003B0 0x00000555, and 0x2002E04 0 and then 0x00010000. These lines are the evidence for point 2 on the A733; the last run's log is `BT4-1.txt`, SHA-256 `0749719e993e…`.
 
 **2026-12-31, on the board** ([205-BLT-0017](205-BLT-0017-the-a733s-aic8800-bluetooth-over-uart1.md) has the runs, BT to BT4):
 - The channel opens at 1 500 000 baud with AFCE at `bt_hci`'s first start, 5.0 s after the boot, and an HCI Reset is answered once the radio's chip is loaded and its wake pin has risen. Version, features, an inquiry and an LE scan came over it.
 - **A line whose other end takes nothing** keeps the bytes in its transmitter, and a DesignWare UART takes no divisor while it is busy. In the first run a second start of `bt_hci` was refused for that. So the FIFOs are emptied when the divisor is refused (`FCR` 0x87), shown in the second run. This is in `second_rate`, which the H5 uses too; the H5 was not run with it.
 - `bt_hci` was started three times in the last run, and each start had its rate and its answer.
-- **Left:** the aarch64 groups, KRN's review, and a run of the H5's Bluetooth with this `second_rate`.
+- **A bound of this call (MC-5.4):** `second_rate` may wait 25 ms for the transmitter with the scheduler's lock held, and the other CPUs wait for it. It waits only while the other end takes bytes, and only the channel's holder makes the call.
+- **KRN's review:** accepted at 85faf7964b (`BLT/2026-12-31T1610Z-KRN-0390-accepted.md`). The one `second_rate` stays for both boards.
+- **Left:** the aarch64 groups. The H5 was not run with this `second_rate`; MOB runs its Bluetooth with the next H5 image.
 
 ## Related
 
