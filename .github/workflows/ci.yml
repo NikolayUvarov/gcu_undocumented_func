@@ -82,7 +82,7 @@ jobs:
           - name: services, storage, audio
             args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes
           - name: scheduling, isolation, heap
-            args: --suites busy,smp,isolation,heap,ladybird_kernel
+            args: --suites busy,smp,isolation,heap,ladybird_kernel,svckill
           - name: keys, shell, tools
             args: --suites keys,shell,tools,bench,windows,tablet,usb,ehci,nnd,cameras
           - name: the window manager
@@ -197,7 +197,7 @@ jobs:
           - group: files and the block store
             suites: vfs,store,storefaults,drvkill
           - group: network, TLS and Effector
-            suites: net,tls,effector
+            suites: net,tls,effector,svckill
           - group: the communication clients and the agents
             suites: msg,mail,tgtxt,www,mast,ask,agent
           - group: a developer's release through the Effector agent

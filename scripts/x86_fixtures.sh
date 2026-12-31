@@ -18,6 +18,7 @@ done
 (cd tests/updread_stub && cargo build --release --target-dir "$OUT/mind-updread-target") # the updater's reading client lent to a program (100003-APP-0151)
 (cd tests/latewin_stub && cargo build --release --target-dir "$OUT/mind-latewin-target") # a window whose program says its size late (000-APP-0302)
 (cd tests/writes_stub && cargo build --release --target-dir "$OUT/mind-writes-target") # files written without a pause while the machine restarts (100005-KRN-0459)
+(cd tests/streams_stub && cargo build --release --target-dir "$OUT/mind-streams-target") # a client that never stops asking a service being stopped (500-ASR-0020)
 (cd tests/levels_stub && cargo build --release --target-dir "$OUT/mind-levels-target") # the audio levels through a plain client (000-DRV-0057)
 (cd tests/video_stub && cargo build --release --target-dir "$OUT/mind-video-target") # two cameras at once through the video gateway (158-DRV-0082)
 (cd tests/audio_stub && cargo build --release --target-dir "$OUT/mind-audio-target") # capture and playback together through audio_gw (000-DRV-0093)

@@ -6,7 +6,7 @@
 
 `netstack` keeps the grants of `netpolicy` in its own memory. When it was started again, the broker told it the preferred card and the resolver, but no grant. So every program that was already running was refused each new connection (`denied`) for the rest of its run. For a boot service that meant no network until the next boot.
 
-`docs/network/policy.md` said so, from the code. 500-ASR-0020's suite `svckill`, on its own branch, showed it: no connection in 60 s.
+`docs/network/policy.md` said so, from the code. [500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.md)'s suite `svckill` showed it: no connection in 60 s.
 
 ## What is done
 
@@ -64,4 +64,4 @@ In `svckill`'s runs of 33 stops, 6 of them `netstack`'s, the next whole connecti
 
 ## Related
 
-500-ASR-0020 (the suite `svckill`: services stopped under their clients); [750-NET-0014](../issues-done/750-NET-0014-the-bounds-of-a-flow.done); [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done); [264-NET-0117](../issues-done/264-NET-0117-resolve-under-a-browse-grant.done) and [264-LBD-0003](../issues-done/264-LBD-0003-ladybird-in-wm-and-requestserver.done) (a grant tied to a process or a helper).
+[500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.md) (the suite `svckill`); [750-NET-0014](../issues-done/750-NET-0014-the-bounds-of-a-flow.done); [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done); [264-NET-0117](../issues-done/264-NET-0117-resolve-under-a-browse-grant.done) and [264-LBD-0003](../issues-done/264-LBD-0003-ladybird-in-wm-and-requestserver.done) (a grant tied to a process or a helper).

@@ -30,19 +30,19 @@ At the end the suite looks at five things:
 
 ## Found
 
-**The boot disk closed for good.** The driver died while a program wrote over a place it had just read. `vfs_server` compared its unchanged copies of those sectors with the disk, met the new data that had already reached it, and took the disk for another one: `CAME BACK WITH ANOTHER MEDIUM: ITS VOLUMES ARE CLOSED`. No file could be read and no program started until the machine was restarted. On the system before the mend this came at the 2nd stop on AHCI and at the 8th on IDE; NVMe got through its twelve. Told to KRN on 2026-12-31 with a mend in `vfs_server/src/disk.rs`; `tests/vfs_cache_host.rs` has the case, and one more: the same copies were read as the file's data after a request that failed halfway.
+**The boot disk closed for good.** The driver died while a program wrote over a place it had just read. `vfs_server` compared its unchanged copies of those sectors with the disk, met the new data that had already reached it, and took the disk for another one: `CAME BACK WITH ANOTHER MEDIUM: ITS VOLUMES ARE CLOSED`. No file could be read and no program started until the machine was restarted. On the system before the mend this came at the 2nd stop on AHCI and at the 8th on IDE; NVMe got through its twelve. Mended in `vfs_server/src/disk.rs` as [000-KRN-0486](000-KRN-0486-a-disk-whose-driver-died-in-a-write.md), the number the kernel track gave; `tests/vfs_cache_host.rs` has the case, and one more: the same copies were read as the file's data after a request that failed halfway.
 
 ## Acceptance criteria
 
 - [x] The boot disk's driver is stopped in the middle of its work on every kind of disk the tests can start from, on x86-64 and aarch64.
 - [x] The program meets no error and no byte that is not its own; the volume is clean and every file whole on the host.
 - [x] A stopped driver's memory comes back.
-- [ ] The mend in `vfs_server` is reviewed by KRN.
+- [ ] The mend in `vfs_server` (000-KRN-0486) is reviewed by KRN.
 - [ ] The suite passes in the gate's groups "x86: files and block writes" and "aarch64: files and the block store".
 
 ## Not covered
 
-A stop of `vfs_server` itself (its clients' open files end with it), the drivers of the network, of sound and of the cameras, and a drive that finishes an old request after the next driver has started (000-DRV-0174, 0175 and 0180 hold that for the drivers' own tests).
+A stop of `vfs_server` itself (its clients' open files end with it), the services of the network, of sound and of the cameras ([500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.md)), and a drive that finishes an old request after the next driver has started (000-DRV-0174, 0175 and 0180 hold that for the drivers' own tests).
 
 ## Related
 
