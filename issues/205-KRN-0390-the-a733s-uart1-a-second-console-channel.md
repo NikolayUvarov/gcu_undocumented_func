@@ -53,7 +53,7 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 - The channel opens at 1 500 000 baud with AFCE at `bt_hci`'s first start, 5.0 s after the boot, and an HCI Reset is answered once the radio's chip is loaded and its wake pin has risen. Version, features, an inquiry and an LE scan came over it.
 - **A line whose other end takes nothing** keeps the bytes in its transmitter, and a DesignWare UART takes no divisor while it is busy. In the first run a second start of `bt_hci` was refused for that. So the FIFOs are emptied when the divisor is refused (`FCR` 0x87), shown in the second run. This is in `second_rate`, which the H5 uses too; the H5 was not run with it.
 - `bt_hci` was started three times in the last run, and each start had its rate and its answer.
-- **A bound of this call (MC-5.4):** `second_rate` may wait 25 ms for the transmitter with the scheduler's lock held, and the other CPUs wait for it. It waits only while the other end takes bytes, and only the channel's holder makes the call.
+- **A bound of this call (MC-5.4):** `second_rate` may wait 25 ms for the transmitter with the scheduler's lock held, and the other CPUs wait for it. It waits only while the other end takes bytes, and only the channel's holder makes the call. `tests/console16550_host.rs` holds both: 25 ms by the test's own clock when the transmitter never empties, no wait when the other end takes nothing.
 - **KRN's review:** accepted at 85faf7964b (`BLT/2026-12-31T1610Z-KRN-0390-accepted.md`). The one `second_rate` stays for both boards.
 - **Left:** the aarch64 groups. The H5 was not run with this `second_rate`; MOB runs its Bluetooth with the next H5 image.
 
