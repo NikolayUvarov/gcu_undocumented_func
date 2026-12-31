@@ -242,15 +242,19 @@ fn page(ends: Option<usize>) -> Page { Page { regs: [(0xe0, 0x00d3_3310), (0xe4,
 #[test]
 fn the_engine_is_stopped_through_the_page_alone_and_never_reset_under_a_picture() {
     // In work for a while, stuck, ended already, and with no engine selected, as the service leaves it between pictures.
-    for (ends, status, select, waits) in [(Some(18), 0, 0, 20), (Some(99), 0, 0, 101), (None, 0, 0, 102), (None, 5, 0, 2), (None, 0, 7, 2)] {
+    use ve::Picture::{Ended, Stuck};
+    for (ends, status, select, waits, tells) in [(Some(18), 0, 0, 20, Some(Ended(18))), (Some(99), 0, 0, 101, Some(Ended(99))), (None, 0, 0, 102, Some(Stuck)), (None, 5, 0, 2, None), (None, 0, 7, 2, None)] {
         let set = |p: &mut Page| { *p.regs.get_mut(&0x11c).unwrap() |= status; *p.regs.get_mut(&0).unwrap() |= select; };
         let mut p = page(ends); set(&mut p);
-        assert!(ve::halt(&mut p), "{ends:?} {status} {select}");
+        // What it found is told before the reset.
+        let mut told = None;
+        assert!(ve::halt(&mut p, |found| { assert!(told.is_none()); told = Some(found); }), "{ends:?} {status} {select}");
+        assert_eq!(told, tells);
         assert_eq!((p.regs[&0], p.regs[&4], p.resets, p.waits), (0xc013_0407, 0x300, 1, waits));
         if select == 0 { assert_eq!((p.regs[&0x114], p.regs[&0x11c]), (0, 0xc000)); }
-        for at in 0..p.writes { let mut p = page(ends); set(&mut p); p.refuse = Some(at); assert!(!ve::halt(&mut p), "write {at}"); }
+        for at in 0..p.writes { let mut p = page(ends); set(&mut p); p.refuse = Some(at); assert!(!ve::halt(&mut p, |_| ()), "write {at}"); }
         let mut p = page(ends); set(&mut p); p.deaf = true;
-        assert_eq!(ve::halt(&mut p), select == 7, "a page that does not take its select");
+        assert_eq!(ve::halt(&mut p, |_| ()), select == 7, "a page that does not take its select");
     }
-    let mut p = page(None); p.regs.insert(0xe4, 0); assert!(!ve::halt(&mut p)); assert_eq!(p.writes, 0, "nothing is written to another engine");
+    let mut p = page(None); p.regs.insert(0xe4, 0); assert!(!ve::halt(&mut p, |_| ())); assert_eq!(p.writes, 0, "nothing is written to another engine");
 }

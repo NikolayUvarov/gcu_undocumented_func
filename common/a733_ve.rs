@@ -133,15 +133,21 @@ const NO_ENGINE: u32 = 0xc013_0407;
 /// The version words of the A733's engine.
 pub const IDENTITY: [(usize, u32); 2] = [(0x0e0, 0x00d3_3310), (0x0e4, 0x00e2_1320)];
 
+/// What the stop found of the picture in work: its end after so many milliseconds, or none in 100, told before the reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture { Ended(u32), Stuck }
+
 /// Stops the engine through its retained page alone, as init holds no platform privilege after READY (MC-3.12): the picture
 /// in work is waited for, since a reset under it hung the whole A733 (hwdocs/a733-ve.md), and one of more than 100 ms is
 /// stuck; then none selected and the engines reset. Its clocks stay on.
-pub fn halt(regs: &mut impl crate::dwc3_platform::Registers) -> bool {
+pub fn halt(regs: &mut impl crate::dwc3_platform::Registers, mut told: impl FnMut(Picture)) -> bool {
     if IDENTITY.iter().any(|&(offset, want)| regs.read(offset) != Some(want)) { return false; }
     let Some(selected) = regs.read(SELECT) else { return false };
     // With no engine selected the status is not there to read.
     if selected & 0xf == 0 {
-        for _ in 0..100 { if regs.read(STATUS).is_none_or(|v| v & 7 != 0) { break; } regs.wait(); }
+        let mut waited = 0;
+        while waited < 100 && regs.read(STATUS).is_some_and(|v| v & 7 == 0) { regs.wait(); waited += 1; }
+        if waited == 100 { told(Picture::Stuck); } else if waited > 0 { told(Picture::Ended(waited)); }
         if !regs.write(CONTROL, 0) || !regs.write(STATUS, 0xf) || regs.read(STATUS).is_none_or(|v| v & 0xf != 0) { return false; }
     }
     if !regs.write(SELECT, NO_ENGINE) { return false; }

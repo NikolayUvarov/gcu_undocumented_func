@@ -535,7 +535,12 @@ pub fn halt_a733_npu(slot: usize) -> bool {
 }
 
 pub fn halt_a733_ve(slot: usize) -> bool {
-    Mapping::new(slot).is_ok_and(|map| crate::a733_ve::halt(&mut UsbRegisters(map)))
+    use crate::a733_ve::Picture;
+    // Said before the reset: should it hang the machine, the log ends with its cause.
+    Mapping::new(slot).is_ok_and(|map| crate::a733_ve::halt(&mut UsbRegisters(map), |picture| match picture {
+        Picture::Ended(ms) => mind::println!("[INIT] A733 VIDEO ENGINE: THE PICTURE IN WORK ENDED AFTER {ms} MS"),
+        Picture::Stuck => mind::println!("[INIT] A733 VIDEO ENGINE: A PICTURE IN WORK FOR 100 MS, TAKEN FOR STUCK: RESET"),
+    }))
 }
 
 /// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.
