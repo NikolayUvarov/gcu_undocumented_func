@@ -6,7 +6,7 @@
 //!   Back, Forward, Reload buttons, HTTPS/HTTP security badge, editable address bar with caret, status bar,
 //!   and scrollable ARGB32/BGRA32 page pixel viewport.
 //! - Spawns `requestserver.elf`, `imagedecoder.elf`, and `webcontent.elf` strictly as attenuated
-//!   `MIND-APP-MANIFEST 2` package helpers (`loader.wit` 1.13.0 `begin-helper`, `MC-3.1`, `MC-3.4`):
+//!   `MIND-APP-MANIFEST 3` package helpers (`loader.wit` 1.13.0 `begin-helper`, `MC-3.1`, `MC-3.4`):
 //!   - `requestserver.elf` receives `SLOT_NETWORK` + `SLOT_TLS` + `LBD_SLOT_CMD_EP` + `LBD_SLOT_SHM`;
 //!   - `Hub` drops its own `SLOT_NETWORK` and `SLOT_TLS` capabilities immediately after lending them;
 //!   - `webcontent.elf` and `imagedecoder.elf` receive **zero** network, **zero** TLS, and **zero** filesystem

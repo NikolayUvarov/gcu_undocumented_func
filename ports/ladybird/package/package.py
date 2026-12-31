@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Packages Ladybird (`ladybird.elf` + `requestserver.elf` + `webcontent.elf` + `imagedecoder.elf`)
-as a signed `MIND-APP-MANIFEST 2` Effector `.zip` bundle (`264-LBD-0003`, `264-UPD-0058`).
+as a signed `MIND-APP-MANIFEST 3` Effector `.zip` bundle (`264-LBD-0003`, `264-UPD-0058`).
 
 Verifies `MANIFEST` and `MANIFEST.SIG` with `scripts/app_package.py` (`helper imagedecoder.elf`,
 `helper requestserver.elf`, `helper webcontent.elf`) and writes a `mind-package-1` `.zip` archive
@@ -137,7 +137,7 @@ def main(argv=None) -> int:
         compress=args.compress,
     )
     print(
-        f"[ladybird-package:{info['arch']}] SIGNED MIND-APP-MANIFEST 2 -> {info['zip_path']} "
+        f"[ladybird-package:{info['arch']}] SIGNED MIND-APP-MANIFEST 3 -> {info['zip_path']} "
         f"({info['zip_bytes']} bytes, {info['files']} files, helpers={','.join(info['helpers'])}, "
         f"sha256={info['zip_sha256'][:16]}...)"
     )

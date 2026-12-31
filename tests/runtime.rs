@@ -513,6 +513,34 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
 }
 
 #[test]
+fn a_linux_programs_interpreter_is_named_and_no_header_outside_the_image_is_followed() {
+    let image = |kind: u32, at: u64, len: u64, name: &[u8]| {
+        let mut b = vec![0u8; 120];
+        b[..5].copy_from_slice(b"\x7fELF\x02");
+        b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        b[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        b[64..68].copy_from_slice(&kind.to_le_bytes());
+        b[72..80].copy_from_slice(&at.to_le_bytes());
+        b[96..104].copy_from_slice(&len.to_le_bytes());
+        b.extend_from_slice(name);
+        b
+    };
+    let path = b"/lib/ld-linux-aarch64.so.1\0";
+    let linux = image(3, 120, path.len() as u64, path);
+    assert_eq!(elf_note::elf_interpreter(&linux), Some("/lib/ld-linux-aarch64.so.1"));
+    assert_eq!(elf_note::elf_interpreter(&image(4, 120, path.len() as u64, path)), None);
+    for (at, len) in [(u64::MAX, 27), (120, u64::MAX), (120, 28), (121, 27), (120, 0)] {
+        assert_eq!(elf_note::elf_interpreter(&image(3, at, len, path)), None, "{at} {len}");
+    }
+    assert_eq!(elf_note::elf_interpreter(&image(3, 120, 5, b"/a\x1bb\0")), None); // no control byte reaches the log
+    for cut in 0..linux.len() { assert_eq!(elf_note::elf_interpreter(&linux[..cut]), None, "{cut}"); }
+    let mut far = linux.clone();
+    far[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(elf_note::elf_interpreter(&far), None);
+}
+
+#[test]
 fn elf_pt_note_requests_and_streaming_sections_scale_past_64_sections_and_refuse_malformed() {
     // 262-KRN-0356: PT_NOTE `.mind_request` works with > 64 section headers and > 4 KiB `.shstrtab`, while malformed or legacy notes fail.
     fn slice_reader(buf: &[u8]) -> impl FnMut(usize, &mut [u8]) -> usize + '_ {

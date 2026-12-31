@@ -5259,7 +5259,7 @@ def ended_waits_check(vm):
 
 def package_helpers_check(vm):
     """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
-    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    signed `MIND-APP-MANIFEST 3` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
     read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
     helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
     without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
@@ -9856,17 +9856,19 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
-    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says in either word of its note, one with the older `MINDREQ1` note (100005-KRN-0416), an
+    earlier manifest format by its name, and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
-    and a longer one the shell refuses. Not shown: an install by the gateway."""
+    and a longer one the shell refuses. One whose line lists a flag of the second word runs with it: `more::WORKER`, a
+    worker of its own (205-UPD-0069). Not shown: an install by the gateway."""
     import app_package
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
     # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
-    # f: more requests; g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416);
-    # i: obsolete MIND-APP-MANIFEST 1 refused by name before key lookup (264-UPD-0058; KEYS_MAX = 8).
+    # f: more requests than its line, m in the first word and s in the second; g: more::WORKER, which its line lists
+    # (205-UPD-0069); h: the older note, MINDREQ1 (100005-KRN-0416); i, j: the earlier formats 1 and 2, refused by name
+    # before the key lookup (KEYS_MAX = 8).
     lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
@@ -9877,7 +9879,7 @@ def installed_apps_check(args):
             if change in ("more", "old"):
                 at = data.index(b"MINDREQ2")
                 if change == "more":
-                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                    data[at + 16:at + 20] = (4).to_bytes(4, "little")  # more::WORKER
                 else:
                     data[at:at + 8] = b"MINDREQ1"
             (where / "m").write_bytes(bytes(data))
@@ -9885,16 +9887,21 @@ def installed_apps_check(args):
             if name == "a":
                 (where / "w").write_bytes(program)
                 helpers = ("w",)
+            if change == "requests":
+                second = bytearray(program)
+                at = second.index(b"MINDREQ2") + 16
+                second[at:at + 4] = (4).to_bytes(4, "little")
+                (where / "s").write_bytes(second)
             text = app_package.manifest(where, name, version, arch, 0, public, helpers=helpers)
             prefix = app_package.PREFIX
-            if change == "v1":
-                text = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
-                prefix = b"MIND application package 1\0"
-            if change == "requests":  # one request fewer on its line than the program makes, signed so
-                flags, memory = sign_manifest.requests(program)
-                line = f"{flags:08x} {memory}\n".encode()
-                assert flags & 0x20 and text.count(line) == 1, (flags, text)
-                text = text.replace(line, f"{flags & ~0x20:08x} {memory}\n".encode())
+            if change in ("v1", "v2"):
+                text = text.replace(b"MIND-APP-MANIFEST 3\n", f"MIND-APP-MANIFEST {change[1]}\n".encode(), 1)
+                prefix = f"MIND application package {change[1]}\0".encode()
+            if change == "requests":  # one request fewer on each line than its program makes, signed so
+                flags, more, memory = sign_manifest.request_words(program)
+                for asked, listed in ((f"{flags:08x} {more:08x} {memory}\n", f"{flags & ~0x20:08x} {more:08x} {memory}\n"), (f"{flags:08x} {more | 4:08x} {memory}\n", f"{flags:08x} {more:08x} {memory}\n")):
+                    assert flags & 0x20 and not more & 4 and text.count(asked.encode()) == 1, (flags, more, text)
+                    text = text.replace(asked.encode(), listed.encode())
             (where / "MANIFEST").write_bytes(text)
             (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, prefix + text))
             if change == "byte":
@@ -9906,7 +9913,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1"), ("j", "v2")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9918,9 +9925,13 @@ def installed_apps_check(args):
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
                         "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
-                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/f/s": "ASKS FOR MORE THAN ITS MANIFEST LINE",
                         "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN",
-                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
+                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1", "data/apps/j/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 2"}
+            started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/g/m workers 2 &"))
+            assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+            workers = vm.program_logs(int(started[1]), "[MEMTEST] WORKERS ", tries=60)
+            require_all(workers, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9936,8 +9947,9 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
-          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line in either word, the older "
+          "MINDREQ1 note (100005-KRN-0416), manifest formats 1 and 2, another version: not run, the loader's log saying why; one "
+          "whose line lists more::WORKER started one worker and was refused a second (205-UPD-0069); the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -24270,7 +24282,7 @@ def posix_check(args, disk):
         shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
 
     # 650-DEV-0018: >12.5 MiB piecewise C++23 ELF (`bigcxx.elf`, >70 sections, PT_TLS, PT_NOTE .mind_request) +
-    # signed `MIND-APP-MANIFEST 2` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
+    # signed `MIND-APP-MANIFEST 3` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
     with tempfile.TemporaryDirectory(prefix="mind-bigcxx-") as big_tmp:
         big_dir = Path(big_tmp)
         blob_path = big_dir / "big_rodata.bin"
@@ -28727,7 +28739,7 @@ def effector_suite(args, disk):
 
 def effector_large_package_check(args):
     """264-UPD-0058: a signed application package larger than 16 MiB (exceeding effector_gw's 16 MiB heap quota), with
-    MIND-APP-MANIFEST 2 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
+    MIND-APP-MANIFEST 3 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
     data volume (`apps:`) without reading the archive or payload whole into memory, and runs from `apps:` and `data/apps/`;
     a format 1 (`MIND-APP-MANIFEST 1`) archive is refused explicitly naming `MIND-APP-MANIFEST 1`."""
     sys.path.insert(0, str(ROOT / "tests"))
@@ -28770,7 +28782,7 @@ def effector_large_package_check(args):
             f"effector-policy 1\nagent on\nmax-bytes 67108864\npackages on\npackage-key bigapp {public.hex()}\n"
         )
 
-        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 2 and `helper worker.elf`.
+        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 3 and `helper worker.elf`.
         pkg_dir = temp / "bigpkg"
         pkg_dir.mkdir()
         (pkg_dir / "m.elf").write_bytes(program)
@@ -28846,7 +28858,7 @@ def effector_large_package_check(args):
             until_line(f"EFFECTOR: ACK {cmd_v1} ", 60)
             require(vm.command("dmesg -s effector_gw", raw=True), "MIND-APP-MANIFEST 1")
 
-            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 2 package onto apps: without reading it whole.
+            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 3 package onto apps: without reading it whole.
             server.publish(archive_bytes, package_id="bigapp-1.zip", bundle=True)
             cmd = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-1.zip:{len(archive_bytes)}:{hashlib.sha256(archive_bytes).hexdigest()}")
             out = until_line(f"EFFECTOR: DEPLOY {cmd} install bigapp-1.zip: ", 300)
@@ -28861,13 +28873,180 @@ def effector_large_package_check(args):
                 assert started, (run_path, vm.command("dmesg -s loader", raw=True)[-1500:])
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             assert "PANIC" not in vm.log, vm.log[-2000:]
-            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 2 archive "
+            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 3 archive "
                   "(with helper worker.elf) streamed through effector_gw (16 MiB heap) onto apps: (MIND APPS FAT32 volume), "
                   "verified and run from apps: and data/apps/; MIND-APP-MANIFEST 1 refused naming it", flush=True)
         finally:
             vm.close()
             server.close()
             (Path(tempfile.gettempdir()) / f"mind-core-effector-large-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def outside_package(where, card, arch):
+    """docs/api/outside-package.md followed word for word: every `sh` block of the page, in order, in the empty directory
+    `where`, the clone replaced by this tree and `card` where the page mounts the disk. For x86-64 the page's own line."""
+    page = (ROOT / "docs/api/outside-package.md").read_text()
+    script = "\n".join(re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S))
+    line = "ARCH=aarch64 TARGET=aarch64-unknown-none-softfloat"
+    assert script.count(line) == 1 and "ARCH=x86_64 TARGET=x86_64-unknown-none" in page and script.count("git clone ") == 1, script
+    if arch == "x86_64":
+        script = script.replace(line, "ARCH=x86_64 TARGET=x86_64-unknown-none")
+    clone = f'git() {{ [ "$1 $3" = "clone mind" ] && ln -s {ROOT} mind; }}\n'
+    env = {k: v for k, v in os.environ.items() if k not in ("MIND_APP_KEY", "CARGO_TARGET_DIR")} | {"CARD": str(card), "PYTHONDONTWRITEBYTECODE": "1"}
+    run = subprocess.run(["bash", "-euo", "pipefail", "-c", clone + script], cwd=where, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, (run.stdout[-1500:], run.stderr[-3000:])
+    return run.stdout
+
+
+def outside_package_suite(args):
+    """205-UPD-0068: a program built outside this tree by the page for outside developers, laid onto the disk by hand,
+    started, stopped and started again; what it asks for and is not lent named by it and by the shell; version 2 through
+    the Effector server's `deploy`; an archive changed after its signature, one under another key and one for the other
+    architecture refused before `current` changes, version 2 still running; the older version refused, then back in place
+    once the newer one is removed. A Linux program is not signed by the tool; signed by another, it is not run."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import app_package
+    import effector_server
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    other = "x86_64" if arch == "aarch64" else "aarch64"
+    agent, token = "mind-outside", "mind-effector-outside-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    with tempfile.TemporaryDirectory(prefix="smoke-outside-", dir=ROOT / IMAGE) as boot_temp, tempfile.TemporaryDirectory(prefix="mind-outside-") as work_temp:
+        disk, work = Path(boot_temp), Path(work_temp)
+        (disk / "EFI/BOOT").mkdir(parents=True)
+        for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+            shutil.copyfile(ROOT / IMAGE / name, disk / name)
+        shutil.copytree(ROOT / IMAGE / "voice", disk / "voice")
+        if (ROOT / IMAGE / "tlsroots.pem").exists():
+            shutil.copyfile(ROOT / IMAGE / "tlsroots.pem", disk / "tlsroots.pem")
+        sign_manifest.sign_volume(disk)
+        said = outside_package(work, disk, arch)
+        assert "(THE TEST KEY)" not in said and f"PACKED recorder-2.zip: recorder 2 {arch}, " in said, said
+        seed = bytes.fromhex((work / "recorder.key").read_text().strip())
+        public = sign_manifest.public_key(seed)
+        print(f"PASS: docs/api/outside-package.md followed word for word outside this tree: {arch} program built, signed with a new "
+              "key, two versions packed, the first laid onto the disk", flush=True)
+
+        # What the tool refuses to sign, signed all the same: a Linux program in place of the application's.
+        linux = bytearray((work / "package/recorder.elf").read_bytes())
+        count, at = int.from_bytes(linux[56:58], "little"), int.from_bytes(linux[32:40], "little")
+        note = next(at + i * 56 for i in range(count) if linux[at + i * 56:at + i * 56 + 4] == b"\4\0\0\0")
+        interpreter = b"/lib/ld-linux-aarch64.so.1\0"
+        linux[note:note + 4] = b"\3\0\0\0"  # its note's header made the interpreter's
+        linux[note + 8:note + 16], linux[note + 32:note + 40] = len(linux).to_bytes(8, "little"), len(interpreter).to_bytes(8, "little")
+        linux += interpreter
+        foreign = work / "foreign"
+        foreign.mkdir()
+        (foreign / "recorder.elf").write_bytes(bytes(linux))
+        build = subprocess.run([sys.executable, str(ROOT / "scripts/app_package.py"), "build", str(foreign), "recorder", "3", arch, "0"], capture_output=True, text=True)
+        assert build.returncode == 1 and "asks for /lib/ld-linux-aarch64.so.1" in build.stderr, build
+
+        def archive(directory, version, key=seed, built_for=arch):
+            """An archive of `directory` as an outsider with another tool could make it."""
+            copy = work / f"copy-{len(list(work.glob('copy-*')))}"
+            shutil.copytree(directory, copy)
+            app_package.build(copy, "recorder", version, built_for, 0, key)
+            app_package.archive(copy.with_suffix(".zip"), [copy], sign_manifest.public_key(key))
+            return copy.with_suffix(".zip").read_bytes()
+
+        first, second = ((work / f"recorder-{n}.zip").read_bytes() for n in (1, 2))
+        changed = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(second)) as old, zipfile.ZipFile(changed, "w", zipfile.ZIP_DEFLATED) as new:
+            for entry in old.namelist():
+                new.writestr(entry, old.read(entry) + (b"!" if entry.endswith("news.txt") else b""))
+
+        (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n")
+        (disk / "data/mode.conf").write_text("development\n")
+        (disk / "data/effector/effector.conf").write_text(f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\n")
+        (disk / "data/effector/token").write_text(token + "\n")
+        (disk / "data/effector/agent_id").write_text(agent + "\n")
+        with (disk / "data/effector/policy").open("a") as policy:  # after the page's lines
+            policy.write("agent on\n")
+        entropy_cpu = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", entropy_cpu])
+
+        def until(line, seconds=180):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                out = vm.command("dmesg -s effector", raw=True)
+                if line in out:
+                    return out
+                time.sleep(1)
+            raise AssertionError((line, out[-3000:], vm.command("dmesg -s effector_gw", raw=True)[-2000:]))
+
+        def deploy(operation, data, package_id):
+            server.publish(data, package_id=package_id)
+            command = server.queue(agent, "deploy", f"mind-package-1:{operation}:{package_id}:{len(data)}:{hashlib.sha256(data).hexdigest()}")
+            out = until(f"EFFECTOR: DEPLOY {command} {operation} {package_id}: ")
+            until(f"EFFECTOR: ACK {command} ", 60)
+            return re.search(rf"EFFECTOR: DEPLOY {command} {operation} {re.escape(package_id)}: ([^\r\n]*)", out)[1]
+
+        def start(path="data/apps/recorder/recorder.elf"):
+            output = vm.command(f"run {path} 600 &")
+            started = re.search(r"STARTED PID=(\d+)", output)
+            assert started, (path, output, vm.command("dmesg -s loader", raw=True)[-1500:])
+            return int(started[1]), output
+
+        def runs(pid):  # in `ps`, which shows the PID as it is (BASE); by its name too, as a PID that ended is given again
+            return re.search(rf"^{pid + BASE} recorder ", vm.command("ps", raw=True), re.M) is not None
+
+        def ended(pid):
+            deadline = time.monotonic() + 30
+            while runs(pid):
+                assert time.monotonic() < deadline, vm.command("ps")
+                time.sleep(1)
+
+        try:
+            # By hand: started, its grants named, stopped, started again.
+            pid, output = start()
+            require(output, "NETWORK FOR recorder/recorder: NoPolicy")
+            lines = vm.program_logs(pid, "SKELETON: TICK 1 OF 600", tries=60)
+            for line in ("SKELETON: SYSINFO LENT", "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)"):
+                require(lines, line)
+            assert runs(pid), vm.command("ps")
+            vm.command(f"kill {pid}")
+            ended(pid)
+            pid, _ = start()
+            vm.command(f"kill {pid}")
+            ended(pid)
+            until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 90)
+            line = deploy("reinstall", second, "recorder-2.zip")
+            assert line.startswith(f"installed recorder 2 {arch} 2 "), line
+            require(vm.command("cat data/apps/recorder/2/news.txt"), "what is new in version 2")
+            pid, _ = start("data/apps/recorder/2/recorder.elf")  # the version is the one that runs, or the loader refuses the path
+            wrong = {"digest": changed.getvalue(), "signature": archive(work / "package", 3, key=hashlib.sha256(b"another key").digest()),
+                     "arch": archive(work / "package", 3, built_for=other), "older": first}
+            for code, data in wrong.items():
+                line = deploy("reinstall", data, f"recorder-{code}.zip")
+                assert line.startswith(f"refused {code}: "), (code, line, vm.command("dmesg -s effector_gw", raw=True)[-1500:])
+                assert re.search(r"^2\r?$", vm.command("cat data/apps/recorder/current"), re.M), vm.command("cat data/apps/recorder/current")
+                assert runs(pid), (code, vm.command("ps"))
+            again, _ = start("data/apps/recorder/2/recorder.elf")
+            for each in (pid, again):
+                vm.command(f"kill {each}")
+                ended(each)
+            print("PASS: a package from outside (205-UPD-0068): version 1, laid onto the disk by hand, started, stopped and started again, "
+                  "the network it asked for and was not lent named by the shell and by itself; version 2 through deploy; an archive "
+                  "changed after its signature, one under another key, one for the other architecture and the older version refused "
+                  "as digest, signature, arch and older, version 2 running through all four and started again after them", flush=True)
+            line = deploy("reinstall", archive(foreign, 3), "recorder-linux.zip")
+            assert line.startswith(f"installed recorder 3 {arch} 1 "), line  # the gateway checks who signed it, not what it is
+            output = vm.command("run data/apps/recorder/recorder.elf 600 &")
+            require(output, "ERROR: NOT A PROGRAM FILE")
+            require(vm.command("dmesg -s loader", raw=True), "[LOADER] data/apps/recorder/recorder.elf: NOT RUN: A PROGRAM FOR ANOTHER SYSTEM, WHICH ASKS FOR /lib/ld-linux-aarch64.so.1")
+            line = deploy("deinstall", archive(foreign, 3), "recorder-linux-off.zip")
+            assert line == "removed recorder 3", line
+            line = deploy("install", first, "recorder-1.zip")
+            assert line.startswith(f"installed recorder 1 {arch} 1 "), line
+            pid, _ = start("data/apps/recorder/1/recorder.elf")
+            vm.command(f"kill {pid}")
+            print("PASS: a package from outside, stepped back (205-UPD-0068): a Linux program signed by another tool installed as version 3 "
+                  "and not run, the loader naming the interpreter it asks for; removed, version 1 installed and running again", flush=True)
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            server.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-outside-package-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def effector_update_suite(args):
@@ -37934,6 +38113,9 @@ def main():
             continue
         if suite == "effector-update":
             effector_update_suite(args)
+            continue
+        if suite == "package":
+            outside_package_suite(args)
             continue
         if suite == "effector-packages":
             effector_large_package_check(args)
