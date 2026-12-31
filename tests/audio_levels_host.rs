@@ -2,6 +2,8 @@
 // amplifier capabilities and the scaled samples' factors.
 #[path = "../audio_gw/src/levels.rs"]
 mod levels;
+#[path = "../audio_gw/src/dry.rs"]
+mod dry;
 
 use levels::*;
 
@@ -91,4 +93,27 @@ fn a_second_amplifier_follows_in_db() {
     assert_eq!(matching(0x4A - 3, qemu, cirrus), 0x73 - 6, "-3 dB");
     assert_eq!(matching(0, cirrus, qemu), 0x4A - 58, "-57.5 dB rounds to -58");
     assert_eq!(matching(0, qemu, cirrus), 0, "below the other's bottom: its bottom");
+}
+
+#[test]
+fn a_ring_that_ran_dry_within_a_sound_is_told_once() {
+    use dry::{Dry, Told};
+    let mut d = Dry::default();
+    // Nothing played: nothing to tell, however long it waits.
+    for now in [0, 5_000, 50_000] { assert_eq!(d.played(now, 0, 0), None); }
+    // Buffers of 21 ms, never empty until the end: no gap.
+    for k in 0..40u64 { d.queued(100_000 + k * 20); assert_eq!(d.played(100_010 + k * 20, 1, 3), None); }
+    assert_eq!(d.played(100_900, 3, 0), None);
+    assert_eq!(d.played(101_899, 0, 0), None, "not over yet");
+    assert_eq!(d.played(101_900, 0, 0), Some(Told { buffers: 43, gaps: 0, longest_ms: 0 }));
+    assert_eq!(d.played(110_000, 0, 0), None, "told once");
+    // Empty twice within a sound, for 30 and 120 ms; then a pause of 500 ms, which is the sound's own.
+    let mut now = 200_000;
+    for pause in [30, 120, 500] {
+        d.queued(now); assert_eq!(d.played(now + 20, 1, 0), None);
+        now += 20 + pause;
+        assert_eq!(d.played(now, 0, 0), None);
+    }
+    d.queued(now); assert_eq!(d.played(now + 20, 1, 0), None);
+    assert_eq!(d.played(now + 1_020, 0, 0), Some(Told { buffers: 4, gaps: 2, longest_ms: 120 }));
 }

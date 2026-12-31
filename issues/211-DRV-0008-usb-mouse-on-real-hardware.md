@@ -60,6 +60,16 @@ A second device there, 1A81:1006 (a low-speed keyboard and mouse), fails its req
 - 2026-10-12, the MacBook Pro, `fast-test` 7281472 (the length from the configuration's HID descriptor, `log:boot0001.log`): `10C4:8105 REPORT DESCRIPTOR: 64 BYTES`, dumped whole. `usb_hid` reads it as `MOUSE: ID 0, X AT BIT 8 (16 BITS), Y AT BIT 24 (16 BITS), REPORT PROTOCOL`, and a report `[00, 00, 00, FF, FF, 00]` is a move of −1 in Y. The maintainer: "the new mouse works normally".
 - **Where the criteria stand** (2026-10-12): the Logitech receiver's mouse and 10C4:8105 move the pointer, and 10C4:8105's descriptor is in the boot log; the QEMU `usb` suite passes on x86 and aarch64 (the gates of 5876cdb). **Left:** a device whose interface fails its setup, to see that the log is not flooded and the others work. The low-speed 1A81:1006 that failed before was not plugged in for these runs, and no QEMU device fails its setup.
 
+- **2026-12-31, a device made for the case.** QEMU has no device whose interface fails its setup, so `tests/usbredir_stub.py` makes one over `usb-redir`: a keyboard and mouse in one device, whose mouse interface refuses every request of its setup, or never answers them.
+  - **Refused, all was well:** the first try and five more, two lines in the log, and the other devices worked.
+  - **Never answered, the other devices did not work.** `usb_host` waited 5 s for each request and served nobody else meanwhile. A try made three such requests, and the next one followed at once, because the 5 s of pause were counted from the try's beginning. The hub's keyboard answered each key only after 16 s, for 100 s (six keys pressed one after another, 15.8 to 16.1 s each), on xHCI. On EHCI and OHCI the first key took 16.1 s.
+  - **Now** `usb_host` waits about 1 s for a request to a HID interface, on all four kinds of controller. USB 2.0 gives a device 50 ms for a request without data and 500 ms for one with data (9.2.6.4, and 9.2.6.5 for class requests). Any other request keeps its 5 s (9.2.6.1). `usb_hid` ends a try after two requests without an answer, and counts the pause from the try's end.
+  - **What is left of it:** such a device still holds `usb_host` for about 2 s in every try, six times within 40 s. To serve disks and cameras in that time as well, `usb_host` would have to defer control requests as it does bulk ones (000-DRV-0101). The keyboards would still wait: `usb_hid` itself waits for the answer to its request.
+  - **Measured with it** (LEG9, QEMU 8.2.2, x86_64, TCG): no key waited longer than 1.8 s, on xHCI, EHCI and OHCI. The interface that never answers is given up after 39 s, the one that refuses after 26 s.
+  - DWC2 has the same limit in its code. No test has a device that is silent on it.
+  - A device that answers nothing at all, from the moment it is plugged in, was a case of its own: [000-DRV-0185](000-DRV-0185-a-device-silent-from-the-start.md).
+  - The `usb` suite has the check, `refused_interface_check`: xHCI with a refusal and with no answer to the end, EHCI and OHCI for the first try.
+
 ## Related
 
 [211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done), [211-DRV-0004](211-DRV-0004-ehci.md), issue 164.

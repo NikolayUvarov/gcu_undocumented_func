@@ -8,6 +8,8 @@
 pub trait Descriptors {
     fn active(&self, k: usize) -> bool;
     fn collect(&mut self, k: usize);
+    /// The controller ran frames without an iTD between the one collected last and the one collected next.
+    fn lost(&mut self) {}
     fn arm(&mut self, k: usize);
 }
 
@@ -15,7 +17,7 @@ pub const MAX_FRAMES: usize = 64;
 const LIST: u64 = 1024; // frame list entries: FRINDEX's frame wraps here
 
 /// `late` counts the runs the controller found an iTD unarmed (frames lost) since the first arming.
-pub struct Ring { pub frames: usize, pub armed: u64, pub late: u64, now: u64, last: usize, due: [u64; MAX_FRAMES] }
+pub struct Ring { pub frames: usize, pub armed: u64, pub late: u64, now: u64, last: usize, due: [u64; MAX_FRAMES], next: Option<u64> }
 
 impl Ring {
     /// A ring of `frames` iTDs (a power of two up to 64, dividing 1024), the controller in frame list entry `frame`.
@@ -24,7 +26,7 @@ impl Ring {
         let (n, now) = (frames as u64, frame as u64 + LIST);
         let mut due = [0; MAX_FRAMES];
         for (k, d) in due.iter_mut().enumerate().take(frames) { let ahead = (k as u64 + n - now % n) % n; *d = now + ahead - if ahead < 2 { 0 } else { n }; }
-        Self { frames, armed: 0, late: 0, now, last: frame, due }
+        Self { frames, armed: 0, late: 0, now, last: frame, due, next: None }
     }
 
     /// One look, the controller in frame list entry `frame` (looks come less than 1024 frames apart).
@@ -36,13 +38,18 @@ impl Ring {
         let mut count = 0;
         for k in (0..self.frames).filter(|&k| self.armed & 1 << k != 0 && !itds.active(k)) { done[count] = k; count += 1; }
         done[..count].sort_unstable_by_key(|&k| self.due[k]);
-        for &k in &done[..count] { itds.collect(k); self.armed &= !(1 << k); }
+        for &k in &done[..count] {
+            if self.next.is_some_and(|next| next != self.due[k]) { itds.lost(); }
+            self.next = Some(self.due[k] + 1);
+            itds.collect(k); self.armed &= !(1 << k);
+        }
         // Every free one two frames ahead or more, for the next frame it runs in.
         let n = self.frames as u64;
         for k in 0..self.frames {
             let ahead = (k as u64 + n - self.now % n) % n;
             if self.armed & 1 << k != 0 || ahead < 2 { continue; }
-            let due = self.now + ahead;
+            // `now` was read before the look: one that ran since then runs again a ring later (205-DRV-0170).
+            let due = (self.now + ahead).max(self.due[k] + n);
             self.late += (due - self.due[k]) / n - 1;
             self.due[k] = due;
             itds.arm(k);

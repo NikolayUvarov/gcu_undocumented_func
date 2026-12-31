@@ -1,6 +1,6 @@
 # 551-DRV-0010 — Intel HD Audio in `audio_gw`: controller, codecs, playback and capture
 
-**Type:** driver · **Owner:** `DRV` (made by the kernel session for 551; it stays with that session until done, TRACKS 1.5) · **Priority:** P1 · **Status:** in progress (done in QEMU; the MacBook Pro's speakers heard, 2026-11-13; the critique's items of 2026-10-14 left) · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-1.5, MC-6.3, MC-11.4
+**Type:** driver · **Owner:** `DRV` (made by the kernel session for 551; it stays with that session until done, TRACKS 1.5) · **Priority:** P1 · **Status:** in progress (done in QEMU; the MacBook Pro's speakers heard, 2026-11-13; the count of the ring's gaps on that machine left) · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-1.5, MC-6.3, MC-11.4
 
 ## Problem
 
@@ -102,6 +102,15 @@ Left: the MacBook Pro (its CS4206 found and logged, the speaker amplifier and th
 - **Left and right** (a `beep` with one channel zeroed): clearly told apart. Pin 0xA alone gives the stereo pair.
 - **The codec's dump** (with 551-DRV-0056's `audio_gw`) is in 551-DRV-0056's progress; it shows a second speaker pin, 0xB (DAC 0x4), left off.
 - **Left here:** the critique's items of 2026-10-14 above (a late response, the table of vendor settings, the `unwrap`s, the run scripts' `MIND_AUDIO_HW`); none is in `audio_gw` yet. The microphone is 551's next step.
+
+**2026-12-31: the critique's items of 2026-10-14 done, and the MacBook Pro's log read again.**
+- **A late response** and **the settings in a table** came with 551-DRV-0056 (2026-11-13): before each verb what is left in the RIRB is passed over; `codec::apple_amplifiers` and `cirrus_digital_microphone` are tables by codec and subsystem.
+- **The CORB's write pointer is compared with CORBRP** now: a full ring, whose controller reads no commands, gives no answer instead of overwriting one.
+- **The `unwrap`s in `configure`** are gone since then. The two left in `verb` turn four bytes of the ring into a number and cannot fail.
+- **The run scripts:** `MIND_AUDIO_HW=hda` gives QEMU an `intel-hda` with a duplex codec, `ac97` (the default) the old card, anything else is refused. `03_run_qemu.sh` run with each on 2026-12-31: `audio_gw` found the card, and `beep` came out in QEMU's wav file (peaks 8191 and 6104).
+- **Found beside it:** `MIND_NET=none` did not leave the network card out. Without any `-nic` QEMU adds a card of its own. The three scripts say `-nic none` now.
+- **The MacBook Pro** (a bench release of `main`, 2026-12-30): `HDA: VERSION 1.0, 4 INPUT AND 4 OUTPUT STREAMS, CODECS 0b0001`, `CODEC 0 1013:4206 REVISION 00100302`, the output from pin 0xA, the input from pin 0xE. The second criterion is met.
+- **The clicks of October: the ring's part can be counted now** (`audio_gw/src/dry.rs`). Two seconds after a sound at most the log says `[AUDIO] HDA: PLAYED n MS, THE RING RAN DRY k TIMES (THE LONGEST m MS)`. A gap of less than 200 ms counts as within a sound. Left: that line on the Mac.
 
 ## Related
 

@@ -12,8 +12,9 @@ extern crate alloc;
 
 #[path = "../usb_host/src/classes.rs"] mod classes;
 #[path = "../usb_host/src/ohci.rs"] mod ohci;
+#[path = "../usb_host/src/revive.rs"] mod revive;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -46,6 +47,7 @@ pub mod idl {
         pub fn attach(_: Endpoint, _: usize) -> Result<()> { unreachable!() }
         pub fn claim(_: Endpoint) -> Result<u32> { unreachable!() }
         pub fn release(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
+        pub fn reset(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
         pub fn control(_: Endpoint, _: u32, _: u8, _: u8, _: u16, _: u16, _: u16) -> Result<u16> { unreachable!() }
         pub fn bulk(_: Endpoint, _: u32, _: u8, _: u32, _: u32) -> Result<u32> { unreachable!() }
         pub fn reports(_: Endpoint, _: u32, _: u8) -> Result<u16> { unreachable!() }
@@ -72,6 +74,7 @@ pub mod time {
 
 // usb_host's waits (xhci.rs): 20 ms of polling, then a look every 10 ms.
 mod xhci {
+    pub fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
     pub fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool {
         for _ in 0..20 { if done() { return true; } crate::run(1); }
         for _ in 0..attempts.saturating_sub(1_000) { if done() { return true; } crate::run(10); }
@@ -266,6 +269,9 @@ struct Model {
     control: u32, command: u32, status: u32, enable: u32, hcca: u32, control_head: u32, control_current: u32, bulk_head: u32, bulk_current: u32,
     fm_interval: u32, fm_number: u32, periodic_start: u32, ls_threshold: u32, smm: bool,
     now: u64, reset_at: Option<u64>, done: u32, links: Vec<(u32, u32)>, started: HashSet<u32>, lose: u32, lists_off: u32, wrong: Vec<String>,
+    // A device pulled out at this time, from this port; and a controller that never ends a TD to a device that is gone, as
+    // QEMU's (211-DRV-0021).
+    pull: Option<(u64, usize)>, silent: bool,
 }
 
 impl Model {
@@ -277,7 +283,7 @@ impl Model {
         let model = Self { mem: at, len, base, ports: (0..ports).map(|_| Port::default()).collect(), nps, ppcm: ((2u32 << ports) - 1) & !3, reset_since_firmware: false, on_lists: Default::default(),
             control: OPERATIONAL | PLE | IE | 3, command: 0, status: 0, enable: 0, hcca: 0, control_head: 0, control_current: 0, bulk_head: 0, bulk_current: 0,
             fm_interval: 0x2778_2EDF, fm_number: 0, periodic_start: 0x2A2F, ls_threshold: 0x628, smm: false,
-            now: 0, reset_at: None, done: 0, links: Vec::new(), started: HashSet::new(), lose: 0, lists_off: 0, wrong: Vec::new() };
+            now: 0, reset_at: None, done: 0, links: Vec::new(), started: HashSet::new(), lose: 0, lists_off: 0, wrong: Vec::new(), pull: None, silent: false };
         (model, dev::Dma { at, len, physical: base })
     }
     fn running(&self) -> bool { self.control & HCFS == OPERATIONAL }
@@ -393,6 +399,7 @@ impl Model {
     // the control and bulk lists while they are filled.
     fn frame(&mut self) {
         self.now += 1;
+        if let Some((_, port)) = self.pull.filter(|p| p.0 <= self.now) { self.pull = None; self.unplug(port); }
         for p in &mut self.ports {
             if p.resetting > 0 { p.resetting -= 1; if p.resetting == 0 { p.prsc = true; p.enabled = p.device.is_some(); } }
         }
@@ -485,7 +492,7 @@ impl Model {
         if cbp != 0 && ((be & !0xFFF).wrapping_sub(cbp & !0xFFF) > 0x1000 || be < cbp) { self.wrong.push(format!("TD {:#X}: a buffer {:#X}..{:#X} past two pages", td, cbp, be)); }
         // A TD the driver queued is NotAccessed until the controller begins it.
         if self.started.insert(td) && word >> 28 < 0xE { self.wrong.push(format!("TD {:#X} queued with condition code {} (not NotAccessed)", td, word >> 28)); }
-        let Some(speed) = self.device_at(address).map(|d| d.speed) else { return self.error(ed, td, word, 5) };
+        let Some(speed) = self.device_at(address).map(|d| d.speed) else { return if self.silent { Step::Wait } else { self.error(ed, td, word, 5) } };
         if (speed == Speed::Low) != low { self.wrong.push(format!("ED {:#X}: speed bit {} for a {:?}-speed device", ed, low as u8, speed)); }
         if self.lose > 0 { self.lose -= 1; return self.error(ed, td, word, 1); }
         match pid {
@@ -683,6 +690,64 @@ fn a_keyboard_is_set_up_and_its_reports_come_in_order() {
     nothing_wrong();
 }
 
+// 000-DRV-0177: a polled endpoint that failed is polled again once its interface is claimed anew, as on xHCI (213-DRV-0131).
+#[test]
+fn a_polled_endpoint_that_failed_is_polled_again_for_its_next_owner() {
+    for before in 0..3u8 {
+        for stall in [false, true] {
+            let mut bus = bus(1);
+            plug_one(Device::keyboard(Speed::Full));
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            assert!(bus.hc.arm(pipe, 8, None));
+            let armed = bus.hc.armed(pipe).unwrap();
+            let press = |keys: std::ops::Range<u8>| on_first(|d| for k in keys { d.reports.push_back(vec![0, 0, k, 0, 0, 0, 0, 0]); });
+            let collect = |bus: &mut ohci::Bus| { let mut got = Vec::new(); for _ in 0..8 { run(4); bus.hc.pump(); if bus.hc.take_reports(armed, |r| got.push(r[2])).is_err() { return (got, false); } } (got, true) };
+            // Nothing failed: nothing is done and nothing said, though a claim asks.
+            bus.revive(index, 0x81);
+            press(0..before);
+            assert_eq!(collect(&mut bus), ((0..before).collect(), true));
+            assert!(!said("POLLED AGAIN"));
+            if stall { on_first(|d| { d.stalled.insert(0x81); }); } else { with(|m| m.lose = 3); }
+            press(10..11);
+            assert_eq!(collect(&mut bus), (vec![], false), "the polls end with the failure");
+            press(11..14);
+            assert_eq!(collect(&mut bus), (vec![], false), "and nothing but the next claim starts them again");
+            let asked = on_first(|d| d.requests.len());
+            bus.hc.forget(pipe);
+            bus.revive(index, 0x81);
+            assert_eq!(on_first(|d| d.requests[asked..].to_vec()), if stall { vec![[0x02, 1, 0, 0, 0x81, 0, 0, 0]] } else { vec![] }, "the device's halt is cleared after a stall alone");
+            assert_eq!(collect(&mut bus), ((10..14).collect(), true), "every report comes, in order, none twice");
+            assert!(said(if stall { "AFTER COMPLETION 6 (ITS HALT CLEARED ON THE DEVICE), 1 TIMES" } else { "AFTER COMPLETION 4 (ITS TOGGLE KEPT), 1 TIMES" }), "{:#?}", logged());
+            // A hundred more: no descriptor is lost to them, and the log does not fill.
+            for k in 0..100u8 {
+                with(|m| m.lose = 3);
+                press(k..k + 1);
+                assert_eq!(collect(&mut bus), (vec![], false));
+                bus.revive(index, 0x81);
+                assert_eq!(collect(&mut bus), (vec![k], true));
+            }
+            assert!(logged().iter().filter(|l| l.contains("POLLED AGAIN")).count() < 12 && logged().iter().filter(|l| l.contains("FAILED")).count() < 12, "{:#?}", logged());
+            nothing_wrong();
+            // Taken out while failed: gone as ever, and the next device is set up.
+            with(|m| m.lose = 3);
+            press(1..2);
+            assert_eq!(collect(&mut bus), (vec![], false));
+            with(|m| m.lose = 0); unplug(1);
+            bus.scan();
+            assert!(bus.hc.armed(pipe).is_none());
+            bus.revive(index, 0x81);
+            plug_one(Device::keyboard(Speed::Full));
+            bus.scan();
+            assert_eq!(index_of(&bus, 1), index);
+            nothing_wrong();
+        }
+    }
+}
+fn plug_one(device: Device) { plug(1, device); }
+fn on_first<R>(f: impl FnOnce(&mut Device) -> R) -> R { on_port(1, f) }
+
 #[test]
 fn a_low_speed_mouse_with_short_reports() {
     let mut bus = bus(1);
@@ -701,6 +766,35 @@ fn a_low_speed_mouse_with_short_reports() {
     assert_eq!(bus.hc.take_reports(armed, |r| got.push(r.to_vec())), Ok(5));
     assert_eq!(got, (0..5u8).map(|k| vec![k, 1, 0xFF, 0]).collect::<Vec<_>>());
     nothing_wrong();
+}
+
+#[test]
+fn a_transfer_ends_with_its_device() {
+    // 211-DRV-0021, as the EHCI's test: a stick pulled out while a transfer waits for it.
+    for silent in [false, true] {
+        for control in [false, true] {
+            let mut bus = bus_with(1, Device::stick());
+            let index = index_of(&bus, 1);
+            let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+            with(|m| { m.silent = silent; m.pull = Some((m.now + 700, 1)); });
+            let from = with(|m| m.now);
+            if control { on_port(1, |d| d.nak_control = true); }
+            let end = if control { bus.control(index, 0x80, 6, 0x0100, 0, 18).unwrap_err() } else { bus.bulk(index, bulk_in, true, 2048).unwrap_err() };
+            let took = with(|m| m.now) - from;
+            assert!((700..760).contains(&took), "{took} ms, silent {silent}, control {control}");
+            assert!(end == classes::GONE || !silent && end == 4, "{end}"); // whichever is seen first
+            if control { bus.scan(); } // a bulk transfer's end has the port asked at once
+            assert!(said("DEVICE 1 GONE") && bus.pipe_of(index, 0x81).is_none());
+            with(|m| m.silent = false);
+            plug(1, Device::stick());
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            on_port(1, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(640)));
+            assert_eq!(bus.bulk(index, pipe, true, 640), Ok(640));
+            nothing_wrong();
+        }
+    }
 }
 
 #[test]
@@ -755,6 +849,54 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     nothing_wrong();
 }
 
+// 000-DRV-0181: a new owner of a stick clears both endpoints before its first command, with no stall before it. The
+// device's toggles begin again at that request, wherever they stood, and the controller's have to as well.
+#[test]
+fn clearing_an_endpoint_that_did_not_stall_starts_both_toggles_again() {
+    let mut bus = bus(1);
+    plug(1, Device::stick());
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let (bulk_in, bulk_out) = (bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap());
+    // A command left in the middle: one packet each way, so the next of both is DATA1.
+    bus.hc.data(31).fill(1);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    on_port(1, |d| d.bulk_in.extend([2u8; 64]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(64));
+    assert!(on_port(1, |d| d.toggle(0x81) && d.toggle(0x02)));
+    for address in [0x81, 0x02] { assert_eq!(bus.control(index, 0x02, 1, 0, address, 0), Ok(0)); }
+    assert!(on_port(1, |d| { d.bulk_out.clear(); !d.toggle(0x81) && !d.toggle(0x02) }));
+    bus.hc.data(31).fill(3);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    assert_eq!(on_port(1, |d| d.bulk_out.clone()), [3; 31], "the command reached the device, not taken for a repeat");
+    on_port(1, |d| d.bulk_in.extend([4u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    assert_eq!(bus.hc.data(13), [4; 13]);
+    nothing_wrong();
+}
+
+// 000-DRV-0181: a device its client asks to be set up anew: its port reset once, every handle of the old one ended.
+#[test]
+fn a_device_set_up_anew_is_reset_on_its_port() {
+    let mut bus = bus(1);
+    plug(1, Device::stick());
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let (generation, resets) = (bus.devices[index].unwrap().generation, on_port(1, |d| d.resets));
+    bus.reset(index);
+    assert!(bus.devices.iter().all(Option::is_none));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    assert_eq!(on_port(1, |d| (d.resets, d.configured)), (resets + 1, 1));
+    assert_ne!(bus.devices[index].unwrap().generation, generation);
+    let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+    on_port(1, |d| d.bulk_in.extend([2u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    bus.scan();
+    assert_eq!(on_port(1, |d| d.resets), resets + 1);
+    nothing_wrong();
+}
+
 #[test]
 fn lost_packets_are_tried_again() {
     let mut bus = bus(1);
@@ -767,9 +909,17 @@ fn lost_packets_are_tried_again() {
     bus.hc.data(100).fill(7);
     assert_eq!(bus.hc.bulk(bulk_out, false, 100), Ok(100));
     assert_eq!(on_port(1, |d| d.bulk_out.len()), 100);
+    bus.hc.data(64).fill(7);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 64), Ok(64)); // one packet, so that the next is DATA1
     // Three: the controller retires the TD with the CRC error and halts the ED, and the driver says a transaction error.
     with(|m| m.lose = 3);
     assert_eq!(bus.hc.bulk(bulk_out, false, 100), Err(4));
+    nothing_wrong();
+    // The device was told of nothing and keeps its toggle (DATA1 here): the next transfer begins with it (000-DRV-0175).
+    assert!(on_port(1, |d| { d.bulk_out.clear(); d.toggle(0x02) }));
+    bus.hc.data(100).fill(8);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 100), Ok(100));
+    assert!(on_port(1, |d| d.bulk_out.clone()) == [8; 100], "a packet taken for a repeat");
     nothing_wrong();
     // A lost report on an interrupt endpoint: its TD stays queued with an error count, and the report still comes.
     let mut keyboard = bus_with(1, Device::keyboard(Speed::Full));
@@ -788,6 +938,28 @@ fn lost_packets_are_tried_again() {
 }
 
 #[test]
+fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
+    // 000-DRV-0185: usb_host serves nobody else in a try, so only the last has USB 2.0 9.2.6.1's 5 s. Then it is left alone.
+    let mut bus = bus(1);
+    plug(1, Device::stick()); on_port(1, |d| d.nak_control = true);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let from = with(|m| m.now);
+        bus.scan();
+        took.push((with(|m| m.now) - from));
+    }
+    assert!(took[..2].iter().all(|ms| (1_000..1_500).contains(ms)) && (5_000..5_500).contains(&took[2]) && took[3..].iter().all(|&ms| ms < 100), "{took:?}");
+    assert!(said("TRY 3 OF 3") && !said("TRY 4 OF 3") && !bus.hc.brief);
+    // Plugged in again, it answers and is set up.
+    unplug(1);
+    bus.scan();
+    plug(1, Device::stick());
+    bus.scan();
+    index_of(&bus, 1);
+    nothing_wrong();
+}
+
+#[test]
 fn a_gone_device_fails_and_a_control_request_without_an_answer_ends() {
     let mut bus = bus_with(1, Device::stick());
     let index = index_of(&bus, 1);
@@ -798,6 +970,18 @@ fn a_gone_device_fails_and_a_control_request_without_an_answer_ends() {
     on_port(1, |d| d.nak_control = false);
     assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
     assert_eq!(bus.hc.small(2), &[18, 1]);
+    nothing_wrong();
+    // A HID interface's request is waited for a second, not five (211-DRV-0008).
+    on_port(1, |d| d.nak_control = true);
+    for (brief, ms) in [(true, 1_000..1_100), (false, 5_000..5_100)] {
+        bus.hc.brief = brief;
+        let from = with(|m| m.now);
+        assert_eq!(bus.control(index, 0x81, 6, 0x2200, 0, 52), Err(0));
+        let took = with(|m| m.now) - from;
+        assert!(ms.contains(&took), "{took} ms, brief {brief}");
+    }
+    on_port(1, |d| d.nak_control = false);
+    assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
     nothing_wrong();
     // A device gone while asked: no answer three times, and its control request fails the same way.
     let device = unplug(1).unwrap();
