@@ -87,14 +87,13 @@ Then:
 |---|---|---|
 | 2.4 GHz, channel 8, about -62 dBm | 5349 of 5350, 17 ms | 2750 of 2750, 37 ms |
 | 5 GHz, channel 44 | 5498 of 5500, 17 ms | 5199 of 5200, 18 ms |
-| another 5 GHz access point | 4850 of 4850, 8 ms | 4400 of 4400, 8 ms |
 | 2.4 GHz, channel 9, about -75 dBm | 55 of 150 | 0 of 100 |
 
 - On 5 GHz a listening round changes nothing that was measured. On 2.4 GHz, where both share the air, nothing is lost and an answer takes twice as long.
 - **The weak network is not Bluetooth's doing.** Under Ubuntu on the same board it lost as much: 57 and 8 of 60 pings came back with Bluetooth switched off, 56 and 41 with it idle, 28 and 34 while it listened. On channel 8 Ubuntu lost 2 of 360 in all, with a mean of 19 to 42 ms with Bluetooth off and 28 to 42 ms while it listened. Ubuntu sent five a second, so its times do not compare with the table's.
 - The time each is not the air's: `aic8800` asked its chip every 10 ms (205-DRV-0192).
 - Logs: BT5 `1d55768a07f2…`, BT6 `dfc472e03c65…`, BT7 `30194ab43b16…`.
-- Not measured: a Bluetooth connection or sound beside Wi-Fi, and throughput.
+- Not measured: a second 5 GHz access point (BT6 did not hear it in three scans), a Bluetooth connection or sound beside Wi-Fi, and throughput.
 
 ## Acceptance criteria
 
