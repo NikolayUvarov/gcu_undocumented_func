@@ -23,11 +23,11 @@ The MAC has a line: SPI 172, `macirq`, the first of the node's four. `init` alre
 - [ ] The board, before and after in one evening: the wakes and the CPU time of an idle machine; the gateway's answers; no ping lost that polling did not lose; no `RANG … FOR NOTHING`.
 - [ ] Sustained traffic both ways, as 205-DRV-0140 had it.
 - [ ] The driver restarted under traffic, and its line working afterwards.
-- [ ] KRN's word on `init`.
+- [x] KRN's word on `init`: accepted on 2026-12-31 (`DRV/2026-12-31T2131Z-KRN-0196-the-macs-line-yes.md` on `internal-dev-messages`).
 
 ## The board, 2026-12-31
 
-Two bench images one after the other: RI16 polls, RI17 listens to the line (its first form, without point 6). The link is 100 Mbit/s here.
+Two bench images one after the other: RI16 polls, RI17 listens to the line (its first form, without point 6). The link is 100 Mbit/s here. The comparison is one evening on one board.
 
 | | RI16, polled | RI17, by the line |
 |---|---|---|
