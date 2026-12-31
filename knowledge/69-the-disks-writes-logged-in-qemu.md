@@ -1,4 +1,4 @@
-# 68 — The boot disk's writes logged in QEMU, to rebuild it as a power cut leaves it
+# 69 — The boot disk's writes logged in QEMU, to rebuild it as a power cut leaves it
 
 **Revision:** 2026-12-31, on `main` 61057e781a. **Track:** `ASR`. **Why:** 351-ASR-0005 asks what an update leaves when the power goes at any moment. Killing QEMU at chosen moments shows a few of them; a log of every write shows all. [docs/assurance/update-power-loss.md](../docs/assurance/update-power-loss.md) says what is tested with it; this file, how the tool behaves and what the log showed about others.
 
@@ -17,10 +17,10 @@
 
 ## 2. What the log showed
 
-- **OVMF sends no flush to a SATA disk; to an NVMe disk it does.** MIND Core's loader writes the count of a trial's tries with `EFI_FILE_PROTOCOL.Write` and then calls `Flush`, which returned no error. In the log the first flush after that write is the kernel's, nine entries later (entry 18446, next flush 18455). So on this firmware a cut early in a trial may lose the count, and the trial then gets its try again. Nothing else rests on it: the kernel's flush comes before the confirmation. With the same image on `-device nvme` the flush is the next entry after the write (18389, 18390). Other firmware was not looked at.
+- **OVMF sends no flush to a SATA disk; to an NVMe disk it does.** MIND Core's loader writes the count of a trial's tries with `EFI_FILE_PROTOCOL.Write` and then calls `Flush`, which returned no error. In the log the first flush after that write is the kernel's, nine entries later (entry 18446, next flush 18455). So on this firmware a cut early in a trial may lose the count, and the trial then gets its try again. Nothing else rests on it: the kernel's flush comes before the confirmation. With the same image on `-device nvme` the flush is the next entry after the write (18389, 18390). Other firmware was not looked at. What else OVMF writes to the volume, and in which pages, is in [68](68-errors-injected-into-a-qemu-disk.md).
 - **OVMF given with `-bios` writes to the volume at every boot.** It keeps its variables in a file `NvVars` there. It writes both allocation tables and the root directory back in blocks of 64 KiB, with the bytes they had, and sets the archive bit and the times of a directory entry it passes through. A check that compares whole sectors therefore finds changes where nothing a file needs has changed; the names, first clusters, sizes and the directory and volume bits are what to compare. Firmware in flash (`-drive if=pflash`) was not tried.
 - **The record of 512 bytes is written by OVMF inside a block of 64 KiB,** so "a cut in the middle of the record" is computed from the record's place in the write, not from the write's half.
-- **A cut between the two copies of the allocation table leaves the second behind for good.** `vfs_server` changes each copy's own sector, so later changes there do not mend it. After a cut at a third of the staging, 2 and 3 entries differed at the end (NVMe, AHCI), all of one file of the new slot. The first copy, the only one read, was right. Told to KRN on 2026-12-31.
+- **A cut between the two copies of the allocation table leaves the second behind for good.** `vfs_server` changes each copy's own sector, so later changes there do not mend it. After a cut at a third of the staging, 2 and 3 entries differed at the end (NVMe, AHCI), all of one file of the new slot. The first copy, the only one read, was right. It was the same on aarch64's VirtIO disk (2 entries). 000-KRN-0474 brings the second copy up at the next mount.
 
 ## 3. What did not work
 

@@ -42,6 +42,6 @@ Every listed point leaves a machine that boots to the shell on a verified slot, 
 
 **Found on the way:** a cut between the two copies of the FAT left the second behind for good. MIND Core reads the first alone, so nothing was harmed; the kernel track mends it as 000-KRN-0474. Until that is in `main` the suite accepts the difference and counts it; then it is to ask for equal copies.
 
-**Knowledge:** [68](../knowledge/68-the-disks-writes-logged-in-qemu.md): the log's format, what the firmware writes by itself, and what did not work.
+**Knowledge:** [69](../knowledge/69-the-disks-writes-logged-in-qemu.md): the log's format, what the firmware writes by itself, and what did not work.
 
 This is evidence for those configurations, not a proof (MC-12.1, MC-12.2). No machine has had its power cut for it.
