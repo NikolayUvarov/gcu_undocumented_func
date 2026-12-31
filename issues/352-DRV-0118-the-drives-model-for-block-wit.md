@@ -1,6 +1,6 @@
 # 352-DRV-0118 — The drive's model as it names itself, kept by each block driver for `block.wit` 2.1
 
-**Type:** drivers (`ata`, `ahci`, `nvme`, `usb_storage`) · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (2026-11-28) · **Blocked by:** `KRN`'s `block.wit` 2.1 (the call, and `mind::block::serve`'s `Driver` method; KRN's request of 2026-11-21 in [requests-DRV.md](requests-DRV.md), answered on 2026-11-28) · **Main task:** [352](352-installable-media-for-pcs-and-arm-devices.md) · **Constitution:** MC-12.3, MC-12.4
+**Type:** drivers (`ata`, `ahci`, `nvme`, `usb_storage`) · **Owner:** `DRV` · **Priority:** P3 · **Status:** in progress (2026-12-31: made, shown on the host and in QEMU; the full suites and a machine with two drives of one size left) · **Blocked by:** — (`block.wit` 2.1 is in `main` since round 185, [352-KRN-0294](../issues-done/352-KRN-0294-block-wit-2-1-the-drives-model.done)) · **Main task:** [352](352-installable-media-for-pcs-and-arm-devices.md) · **Constitution:** MC-12.3, MC-12.4
 
 ## Problem
 
@@ -24,13 +24,26 @@ KRN's split, as proposed on 2026-11-21:
 
 ## Acceptance criteria
 
-- [ ] Host cases for each driver's decoding:
+- [x] Host cases for each driver's decoding:
   - ATA's swapped words;
   - NVMe's MN padded with spaces and with NULs;
   - INQUIRY's vendor and product;
   - a refused INQUIRY.
-- [ ] QEMU: `install`'s disk list shows the models QEMU's emulated drives give: an IDE and an AHCI disk, an NVMe disk, and a USB stick.
+- [x] QEMU, x86: `install`'s disk list shows the models QEMU's emulated drives give: an IDE and an AHCI disk, an NVMe disk, and a USB stick.
+- [ ] The `iso` suite on both architectures, the groups that use the four drivers, and all host tests.
 - [ ] On a machine with two drives of one size (MC-12.1): the models tell them apart.
+
+## Progress
+
+**2026-12-31, on `claude/352-DRV-0118-the-drives-model`** (it stands on [000-DRV-0179](000-DRV-0179-the-disk-the-system-was-started-from-is-the-one-served.md) with 0180, and on [000-DRV-0174](000-DRV-0174-a-late-answer-is-never-the-next-commands.md), which change the same drivers):
+- **`ata`, `ahci`:** `ahci/src/model.rs`, shared by both, takes IDENTIFY words 27 to 46, each word's high byte first.
+- **`nvme`:** Identify Controller's bytes 24 to 63, kept from the answer the log line is made of.
+- **`usb_storage`:** a standard INQUIRY (36 bytes) once, to the disk it took, before MODE SENSE (`usb_storage/src/inquiry.rs`). Vendor and product are joined by one space, and one of the two alone stands without it. A refused INQUIRY, one not answered and one cut before the product's end leave the model empty; the first two are said in the log, with the sense.
+- **`sunxi_mmc`** already gives its card's model. `virtio_blk` still gives none.
+- **Host test:** `tests/drive_model_host.rs`, four cases, each through `shown_model` as `mind::block::serve` shows it.
+- **QEMU:** `drive_models_check` in the `iso` suite: the live system with two blank disks of 512 MiB, the PC's IDE one and one on AHCI, NVMe or USB in turn. Run alone on x86 it passes: `ATA QEMU HARDDISK`, `AHCI MIND TEST SATA DISK` (the name QEMU was given), `NVME QEMU NVMe Ctrl`, `USB QEMU QEMU HARDDISK`.
+
+**Found by that check, not the drivers':** with all four disks at once only the first two were listed. `init` gives `vfs_server` at most three whole disks (`BLOCK_DEVICES`), the live volume in memory is one, and a driver that runs with no disk takes one as well. On QEMU's `q35` (a SATA controller with no disk), started from a USB stick with one blank NVMe disk, `install` says `THE INSTALLER LISTS NO DISK`: `ata` and `ahci`, both without a disk, had the two places. Told to KRN on 2026-12-31 on `internal-dev-messages`.
 
 ## Related
 

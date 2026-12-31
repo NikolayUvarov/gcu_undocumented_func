@@ -178,6 +178,15 @@ pub fn candidate(partition: &Partition, first: &[u8; SECTOR], named: Option<Id>)
 /// Whether `table` holds the volume the loader booted from: a partition at `start`, `sectors` long (307-KRN-0377).
 pub fn holds_volume(table: &Table, start: u64, sectors: u64) -> bool { sectors != 0 && table.partitions().any(|p| p.first == start && p.count == sectors) }
 
+/// Whether `table` is of the disk the loader booted from (000-DRV-0179): a partition at `start`, `sectors` long, with the
+/// firmware's `signature` for it: GPT's unique GUID, or in the first 4 bytes the MBR disk's.
+pub fn boot_disk(table: &Table, start: u64, sectors: u64, signature: &[u8; 16]) -> bool {
+    sectors != 0 && table.partitions().any(|p| p.first == start && p.count == sectors && match p.id {
+        Id::Gpt(guid) => guid == *signature,
+        Id::Mbr { signature: disk, .. } => disk.to_le_bytes() == signature[..4],
+    })
+}
+
 /// Which of the store's candidates is taken, given whether each is on a disk that holds the boot volume and how many
 /// disks hold it (307-KRN-0377): the only one; else the only one on the boot volume's disk, when one disk alone holds
 /// that volume. None otherwise: with two on that disk, none on it, or the boot disk not known, the store takes none.

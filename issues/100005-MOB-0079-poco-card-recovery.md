@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** card recovered, five host faults isolated, physical cause open (2026-12-26) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A155 confirmed over USB and restarted, full write by A155 pending (2026-12-30 UTC) · **Blocked by:** second-card comparison, full staging under DRV-0176, cold start and [100005-UPD-0070](100005-UPD-0070-a-store-that-went-silent-is-waited-for.md) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -89,6 +89,32 @@ of five injected failures, a fresh mount recovered all 64 previous records
 and acknowledgements. Only a failed second dirty mark left the FATs
 different, by one bit. This leaves the earlier 22,918 differences
 unexplained. The second card and cold restart checks are still open.
+
+## Boot 206 on A152, 2026-12-30
+
+[Reader and controller evidence](../docs/boards/poco-c40-cmd25.md).
+A complete B154 bundle arrived over Wi-Fi. A CMD25 timeout interrupted
+file installation. Both FATs remained valid. The reader completed
+the inactive slot with the confirmed fallback intact. Check the
+cold start and the next native update separately. This result does
+not explain the earlier unequal FATs.
+
+[DRV-0176 on the SD56 branch](../docs/boards/poco-c40-cmd25.md#slow-write-model-2026-12-30-utc)
+waits longer and asks how many sectors the card reports. Keep this
+issue open until the native run and a check after the next cold boot.
+Distinguish the driver installing the next slot from the one in that
+slot. B154 uses the shorter deadline.
+
+## Boots 207 to 210, 2026-12-30 UTC
+
+[Handset results](../docs/boards/poco-c40-cmd25.md#a155-on-the-poco-2026-12-30-utc).
+B154 confirmed and subsequently installed A155 through Effector over
+USB. A155 verified B154, retained the two latest releases and booted
+again on a separate Effector reboot. Both health checks passed. The
+old block store damage counts persist. No long write or journal failure
+was observed with the new driver during these checks. Repeat full slot
+staging under DRV-0176 and check after a cold power cycle. Keep recovery
+after a real storage fault separate from a successful normal boot.
 
 ## Related
 

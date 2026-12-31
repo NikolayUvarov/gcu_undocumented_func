@@ -124,7 +124,7 @@ def task_states_text(page):
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, other=None):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -135,6 +135,7 @@ class VM:
         # Esc answers it (later) unless `passphrase`, which leaves the question to the test.
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
+        # `other`: with `usb` or `ahci`, a raw image on the port before the boot disk's (000-DRV-0179).
         # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
@@ -159,6 +160,11 @@ class VM:
                                 "-device", "ahci,id=ahci", "-device", "ide-hd,drive=sata,bus=ahci.0"]
                    if ahci or getattr(args, "disk", None) == "ahci" else ["-drive", f"{source},if=none,id=nvm", "-device", "nvme,serial=mind,drive=nvm"]
                    if getattr(args, "disk", None) == "nvme" else ["-drive", source])
+        if other:
+            device = "usb-storage,drive=other,bus=boot.0,port=1" if usb else "ide-hd,drive=other,bus=ahci.0"
+            storage = ["-drive", f"format=raw,file={other.replace(',', ',,')},if=none,id=other", *storage[:3],
+                       *(["qemu-xhci,id=boot", "-device", device, "-device", "usb-storage,drive=usbdisk,bus=boot.0,port=2,bootindex=1,id=usbstick"] if usb
+                         else ["ahci,id=ahci", "-device", device, "-device", "ide-hd,drive=sata,bus=ahci.1,bootindex=1"])]
         if decoy:
             storage = ["-drive", f"format=raw,file=fat:{decoy.replace(',', ',,')}", *storage]
         self.arch = getattr(args, "arch", "x86_64")  # usb_image_smoke.py passes no architecture
@@ -5585,6 +5591,7 @@ def iso_suite(args):
                     live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
+        drive_models_check(args, temp, cdrom)
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
         # x86 it is moved to AHCI, as a PC's disk: init looks for the store on no legacy IDE disk (STORE_DRIVERS).
         vm = VM(args, blank.relative_to(ROOT).as_posix(), raw=True, ahci=args.arch == "x86_64")
@@ -5753,6 +5760,32 @@ def iso_suite(args):
           "typed back, and it then boots alone, the store on its partition 3; the ISO unchanged", flush=True)
 
 
+def drive_models_check(args, temp, cdrom):
+    """352-DRV-0118: the live system with two blank disks of one size: the PC's IDE one (aarch64: virtio_blk, which names no
+    model) and one on AHCI, NVMe or USB in turn; `install` lists each under the model it names itself by, which tells them
+    apart. Two at a time: vfs_server is given three whole disks, the live volume in memory one of them (BLOCK_DEVICES)."""
+    legacy = "ATA QEMU HARDDISK" if args.arch == "x86_64" else "VIRTIO"
+    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model,bus=models.0,model=MIND TEST SATA DISK"),
+              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model"),
+              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=models", "-device", "usb-storage,drive=model,bus=models.0")}
+    first, second = temp / "model1.img", temp / "model2.img"
+    for path in (first, second):
+        with path.open("wb") as f:
+            f.truncate(512 << 20)
+    drive = ("-drive", f"file={second.relative_to(ROOT).as_posix().replace(',', ',,')},format=raw,if=none,id=model")
+    for name, device in others.items():
+        vm = VM(args, first.relative_to(ROOT).as_posix(), raw=True, extra=(*cdrom, *drive, *device))
+        try:
+            listed = vm.command("install")
+            found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
+            assert found == [legacy, name], (found, listed)
+        finally:
+            vm.close()
+    for path in (first, second):
+        path.unlink()
+    print(f"PASS: install lists two blank disks of one size by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
+
+
 def install_check(vm, args):
     """352-UPD-0048 with APP's 352-APP-0157: the shell's `install` lists the blank disk, takes its words typed back at the
     console, and writes MIND Core onto it from the live volume; the ESP's entry last, at 1 MiB."""
@@ -5770,7 +5803,12 @@ def ahci_suite(vm):
     services = vm.services()
     assert "ahci" in services and "usb_storage" not in services, services
     require(vm.service_logs("ata", "[ATA] NO DISK"), "[ATA] NO DISK")
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    def chosen():
+        # 000-DRV-0179: another disk of the same layout is on port 0; the driver goes by the partition the loader read from.
+        log = vm.service_logs("ahci", "[AHCI] PORT 1: ")
+        found = re.search(r"\[AHCI\] PORT 0: (\d+) SECTORS, NOT THE DISK THE SYSTEM WAS STARTED FROM\n.*\[AHCI\] PORT 1: (\d+) SECTORS, THE DISK THE SYSTEM WAS STARTED FROM\n", log.replace("\r", ""), re.S)
+        assert found and found[1] == found[2], log
+    chosen()
     require(vm.service_logs("vfs_server", "[VFS] MOUNTED FAT16 FROM AHCI"), "[VFS] MOUNTED FAT16 FROM AHCI")
     require(vm.command("run files &"), "PID=1 NAME=files BACKGROUND")
     files_check(vm, 1)
@@ -5781,11 +5819,12 @@ def ahci_suite(vm):
     require(vm.command(f"kill {services['ahci']}", raw=True), "KILLED PID=")
     log = vm.service_logs("init", "ahci RESTARTED")
     assert log.index("ahci DEVICE QUIESCED") < log.index("ahci RESTARTED"), log
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    chosen()
     files = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])  # the restart took a PID
     files_check(vm, files)
     vm.command(f"kill {files}")
-    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce", flush=True)
+    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce; "
+          "of two disks of one layout it serves the one the system was started from, on the later port, before and after the restart (000-DRV-0179)", flush=True)
 
 
 def reader_badges_check(vm):
@@ -14985,6 +15024,8 @@ def block_suite(args, block_elf):
     print("PASS: block write: ATA, AHCI and USB drivers each give the test's vfs_server windows of the disk's two partitions and no client of the whole disk; "
           "it writes, flushes and reads back in the blank one, is refused past each window's end; the raw image holds the sectors; the file system is intact", flush=True)
     flush_check(args, block_elf)
+    late_answer_check(args, block_elf)
+    killed_in_a_command_check(args)
 
 
 # QEMU's trace events that show a flush, and a write, reach an emulated device (307-DRV-0055): IDE and AHCI commands, the
@@ -15098,6 +15139,126 @@ def flush_check(args, block_elf):
           f"caches on, each device got its flush (QEMU's trace from the kernel's start: {on}) and each driver said once it was done; caches off, "
           f"none reached a device ({off}) and each driver said once it had no cache to empty, the flush answered done; every flush failed by the host, "
           f"each driver answered it failed, never done, and said so once; the images hold the sectors (QEMU's emulated devices only)", flush=True)
+
+
+# How QEMU's trace shows a read of each driver's disk (late_answer_check). Not ahci: QEMU 8.2.2 ends with SIGSEGV when a port
+# is stopped in the middle of a held-back READ DMA EXT, which is what AHCI asks for (6.2.2). Not usb_storage: its command has
+# 30 s, and is tried again.
+# With each, the bytes QEMU reads at a time: IDE's PIO a sector.
+LATE_READS = {"ata": (r"ide_bus_exec_cmd .*; cmd 0x20\b", 512), "virtio_blk": (r"virtio_blk_handle_read ", 4096), "nvme": (r"pci_nvme_read ", 4096)}
+LATE_HELD = 14  # s a read is held back: past every driver's deadline for one, 10 s
+
+
+def late_answer_check(args, block_elf, names=tuple(LATE_READS)):
+    """000-DRV-0174: a read the host holds back past its driver's deadline (QEMU's throttling of that disk's reads, set and
+    lifted through QMP) is answered failed, and its answer, which comes later, is never taken for a later command's: every
+    read answered done after it holds the sectors that were asked for. The test's vfs_server reads a disk of each block
+    driver by turns, one disk after another; each sector holds its own number. QEMU's devices, not a machine's."""
+    import copy
+    one = copy.copy(args)
+    one.disk = "default"
+    first, count = 2048, (16 << 11) - 2048
+    with tempfile.TemporaryDirectory(prefix="smoke-late-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        boot, _, _ = raw_fat_image(temp, {"vfs_server.elf": block_elf})
+        trace, extra = temp / "trace", []
+        for name in names:
+            _, drive, devices, _ = FLUSH_DRIVERS[name]
+            with (temp / f"{name}.img").open("wb") as f:
+                mbr = bytearray(512)
+                mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", first, count)
+                mbr[510:512] = b"\x55\xaa"
+                f.write(mbr)
+                f.seek(first * 512)
+                f.write(b"MINDLATE".ljust(512, b"\0") + b"".join(struct.pack("<Q", s) * 64 for s in range(1, count)))
+            extra += ["-drive", f"format=raw,file={temp / name}.img,if=none,id={drive}", *devices]
+        # The prompt comes when the stand-in, in vfs_server's place, has read every disk: the reads are watched in QEMU's trace till then.
+        vm = VM(one, str(boot), raw=True, snapshot=False, prompt=False, drive=",if=none,id=fboot",
+                extra=["-nic", "none", "-D", str(trace), "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0", *extra])
+
+        def reads(name, bps):
+            vm.qmp("block_set_io_throttle", device=FLUSH_DRIVERS[name][1], bps=0, bps_rd=bps, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+        try:
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            for event in ("ide_bus_exec_cmd", "virtio_blk_handle_read", "pci_nvme_read"):
+                vm.qmp("trace-event-set-state", name=event, enable=True)
+            left, deadline = set(names), time.monotonic() + 60
+            while left:
+                seen = trace.read_text(errors="replace")
+                name = next((n for n in left if len(re.findall(LATE_READS[n][0], seen)) >= 200), None)
+                if name is None:
+                    assert time.monotonic() < deadline, (left, vm.output[-1500:])
+                    time.sleep(.05)
+                    continue
+                # One read in LATE_HELD: a rate, not a stop, as QEMU's IDE waits for the read it holds when it is reset.
+                reads(name, LATE_READS[name][1] // LATE_HELD)
+                time.sleep(LATE_HELD)
+                reads(name, 0)
+                left.remove(name)
+                deadline = time.monotonic() + 60
+            vm.expect("MIND> ", timeout=200)
+            output = vm.service_logs("vfs_server", "[BLOCKTEST] DONE")
+            logs = {name: vm.service_logs(name) for name in names}
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-late-{args.cpus}cpu.log").write_text(vm.log)
+        lines = re.findall(r"^\[BLOCKTEST\] LATE: KIND=(\d+) (\d+) FAILED, (\d+) RIGHT, (\d+) OF ANOTHER SECTOR, (\d+) DONE AFTER THE FIRST FAILURE$", output, re.M)
+        found = {next(name for name in names if FLUSH_DRIVERS[name][0] == int(kind)): tuple(map(int, rest)) for kind, *rest in lines}
+        assert sorted(found) == sorted(names), output[-2000:]
+        for name, (failed, right, wrong, after) in found.items():
+            assert failed >= 1 and wrong == 0 and after == 64, (name, found, logs[name][-1500:])
+    print(f"PASS: a late answer (000-DRV-0174): a read the host held back for {LATE_HELD} s was answered failed by {', '.join(names)}, and the 64 reads done after it "
+          f"each held the sectors asked for (failed, right, of another sector, after the first failure: {found}; QEMU's devices)", flush=True)
+
+
+# Requests a second for a disk held slow: `ata` moves a sector a request, the others many.
+KILLED_IN_A_COMMAND = {"ata": ("ide0-hd0", 60, ""), "nvme": ("nvm", 3, ""), "virtio_blk": ("vboot", 3, ",if=none,id=vboot")}
+
+
+def killed_in_a_command_check(args):
+    """000-DRV-0174: a disk driver killed while its disk is in the middle of a command (the disk is held slow as the
+    system's log is saved to it) finds the disk again, three times: a file written before is read back. The disk is the one
+    the system was started from. AHCI is left out: QEMU 8.2.2 itself ends when its port is stopped in a held-back read."""
+    import copy
+    with tempfile.TemporaryDirectory(prefix="smoke-killed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp))
+        # A second volume on the disk, which vfs_server keeps the system's log on.
+        log_start, log_sectors = image.stat().st_size // 512, 32 << 11
+        with image.open("r+b") as f:
+            f.truncate((log_start + log_sectors) * 512)
+            f.seek(462)
+            f.write(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0E, b"\xfe\xff\xff", log_start, log_sectors))
+        subprocess.run(["mkfs.fat", "-F", "16", "-n", "MIND LOG", "--offset", str(log_start), "-h", str(log_start), str(image), str(log_sectors // 2)], check=True, capture_output=True)
+        for driver, (drive, rate, option) in KILLED_IN_A_COMMAND.items():
+            one = copy.copy(args)
+            one.disk = "nvme" if driver == "nvme" else "default"
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, drive=option,
+                    extra=["-nic", "none", *(["-device", "virtio-blk-pci,drive=vboot,bootindex=0"] if option else [])])
+
+            def held(iops):
+                vm.qmp("block_set_io_throttle", device=drive, bps=0, bps_rd=0, bps_wr=0, iops=iops, iops_rd=0, iops_wr=0)
+            try:
+                require(vm.service_logs("vfs_server", "GOES TO LOG:"), "GOES TO LOG:")
+                require(vm.command("write log:kept.txt KEPT-ACROSS-THE-KILLS"), "WROTE")
+                require(vm.command("sync"), "OK")
+                for _ in range(3):  # init's budget for a service: 3 restarts in 60 s
+                    held(rate)
+                    require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                    time.sleep(2.5)  # the log is saved every 2 s in a boot's first two minutes
+                    require(vm.command(f"kill {vm.services()[driver]}", raw=True), "KILLED PID=")
+                    time.sleep(1)
+                    held(0)
+                    require(vm.service_logs("init", f"{driver} RESTARTED"), f"{driver} RESTARTED")
+                    for _ in range(20):  # vfs_server asks a drive that did not answer in time again after 10 s
+                        if "KEPT-ACROSS-THE-KILLS" in (read := vm.command("cat log:kept.txt", raw=True, timeout=30)):
+                            break
+                        time.sleep(1)
+                    assert "KEPT-ACROSS-THE-KILLS" in read, (driver, read, vm.service_logs(driver))
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-killed-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: {', '.join(KILLED_IN_A_COMMAND)} killed in the middle of a command, three times each: the disk the system runs from is found again and a file on it read (000-DRV-0174; QEMU's devices)", flush=True)
 
 
 def updater_suite(args, updater_elf):
@@ -35550,6 +35711,18 @@ GPT_BASIC_DATA = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"  # Microsoft basic data:
 GPT_LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"  # Linux filesystem data: another system's
 
 
+def other_disk(disk, path):
+    """Another disk with the table of `disk` under another signature and nothing in its partitions, as a second stick or a
+    second system's disk is (000-DRV-0179). Returns its path."""
+    with Path(disk).open("rb") as f:
+        table = bytearray(f.read(512))
+    table[440:444] = bytes(b ^ 0x5A for b in table[440:444])
+    with Path(path).open("wb") as f:
+        f.write(table)
+        f.truncate(Path(disk).stat().st_size)
+    return Path(path)
+
+
 def partitioned_image(path, sectors, scheme, parts, seed):
     """A raw disk of `sectors` with an MBR or a GPT (primary and backup) of `parts`, each (kind, first, count): an MBR type
     byte or a GPT type GUID. Every partition holds seeded random bytes, but one of the store's type, which holds the
@@ -35641,6 +35814,8 @@ def store_partition_disk_check(args, disk):
                 require(init, f"[INIT] THE BLOCK STORE'S PARTITION: {bus} PARTITION 2 (ITS TYPE AND SUPERBLOCK), {count} SECTORS FROM {store_first}, WINDOW 1")
                 require(ready, f"/{count} ")
                 require(ready, "DURABILITY=FLUSHED")
+                # The system was started from another bus: the controller's first disk is served, and the log says so.
+                require(vm.command("dmesg -s ahci", raw=True), " SECTORS, THE FIRST: NO DISK OF THIS CONTROLLER IS THE ONE THE SYSTEM WAS STARTED FROM")
 
             try:
                 mounted()
@@ -35680,6 +35855,76 @@ def store_partition_disk_check(args, disk):
 
 
 GPT_ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"  # EFI system partition: another system's
+
+
+def nvme_order(trace, since=0):
+    """What a trace of QEMU's NVMe controller and PCI configuration shows after byte `since`, in its order: `master` and
+    `no master` for each write of the controller's Command register, `stopped` for CC.EN 0 taken, `ready` for its start."""
+    events = []
+    for line in trace.read_text(errors="replace")[since:].splitlines():
+        if "pci_nvme_mmio_stopped" in line:
+            events.append("stopped")
+        elif "pci_nvme_mmio_start_success" in line:
+            events.append("ready")
+        elif command := re.search(r"pci_cfg_write nvme \S+ @0x4 <- (0x[0-9a-f]+)", line):
+            events.append("master" if int(command[1], 16) & 4 else "no master")
+    return events
+
+
+def nvme_restart_check(args):
+    """205-KRN-0449: `nvme` started again with the boot volume on its disk: restarted by `svc` twice, then killed, which
+    init answers by itself. After each the disk is read and written again with no restart of the machine. QEMU's trace of
+    the controller and of its Command register shows the order at the first start and at each later one: the controller
+    is stopped before it may master, and is made ready after that; it never masters with the queues of the driver before."""
+    if not raw_tools():
+        print("SKIP: nvmeagain needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    one = copy.copy(args)
+    one.disk = "nvme"
+    # A real FAT volume: a disk QEMU makes of a directory may read otherwise after a restart, and is then another medium (205-DRV-0163).
+    with tempfile.TemporaryDirectory(prefix="smoke-nvme-again-", dir=ROOT / IMAGE) as temp:
+        trace = Path(temp) / "trace"
+        image, _, _ = raw_fat_image(Path(temp), extra={"data/again.txt": b"written before\n"})
+        vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-D", str(trace), "-trace", "pci_cfg_write", "-trace", "pci_nvme_mmio_stopped", "-trace", "pci_nvme_mmio_start_success"])
+
+        def checked(events, what, running):
+            """One start: init's `no master`, and after it no `master` while the controller runs, then `ready`. `running`:
+            the controller before `events`. Firmware may drive it first and may leave it stopped (AAVMF) or not (OVMF)."""
+            at = len(events) - 1 - events[::-1].index("no master")
+            for i, event in enumerate(events):
+                assert not (i > at and event == "master" and running), (what, events)
+                running = {"ready": True, "stopped": False}.get(event, running)
+            assert events[-2:] == ["master", "ready"], (what, events)
+
+        def driver():
+            row = re.search(r"^(\d+) nvme ", vm.command("ps", raw=True), re.M)
+            return int(row[1]) if row else None
+
+        try:
+            require(vm.service_logs("nvme", "NAMESPACE 1:"), "[NVME] NAMESPACE 1: ")
+            checked(nvme_order(trace), "the first start", running=False)
+            for turn, how in enumerate(("svc restart", "svc restart", "kill"), 1):
+                pid, since = driver(), len(trace.read_text(errors="replace"))
+                if how == "kill":
+                    vm.command(f"kill {pid}", raw=True)
+                    deadline = time.monotonic() + 60
+                    while driver() in (None, pid):
+                        assert time.monotonic() < deadline, vm.command("dmesg -s init", raw=True)[-1500:]
+                        time.sleep(.5)
+                else:
+                    require(vm.command("svc restart nvme", timeout=60), "nvme restarted: PID")
+                require(vm.command("cat data/again.txt", timeout=60), "written before" if turn == 1 else f"written after {turn - 1}")
+                require(vm.command(f"write data/again.txt written after {turn}", timeout=60), "WROTE 16 BYTES")
+                require(vm.command("cat data/again.txt", timeout=60), f"written after {turn}")
+                checked(nvme_order(trace, since), f"{how}, turn {turn}", running=True)
+            log = vm.command("dmesg -s nvme", raw=True)
+            assert "DID NOT STOP" not in log and "DID NOT LET" not in log, log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-nvme-again-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: nvme started again (205-KRN-0449): restarted twice by svc and once by init after a kill, the boot volume on its disk "
+          "read and written after each; at every start the controller was let master only once it had stopped, then made ready", flush=True)
 
 
 def second_nvme_check(args, disk):
@@ -37266,6 +37511,9 @@ def main():
             if suite == "agent":  # `agent` TUI, wm window, headless and session loop against tests/llm_stub.py (260-AGT-0003)
                 agent_check(args, disk)
                 continue
+            if suite == "nvmeagain":  # the driver of the boot disk started again (205-KRN-0449)
+                nvme_restart_check(args)
+                continue
             if suite == "nvme2":  # two NVMe disks, the second another system's, read-only (213-DRV-0060, 213-KRN-0282)
                 second_nvme_check(args, disk)
                 read_only_word_nvme_check(args)  # the first read-only by init's word, as on the A733 (205-DRV-0137)
@@ -37432,7 +37680,9 @@ def main():
                     print("SKIP: ahci suite needs mkfs.fat and mtools", flush=True)
                     continue
                 image = Path(tempfile.mkdtemp(prefix="smoke-ahci-", dir=ROOT / IMAGE))
-            vm = VM(args, (raw_fat_image(image)[0] if image else disk).relative_to(ROOT).as_posix(), raw=image is not None,
+            boot_disk = raw_fat_image(image)[0] if image else disk
+            vm = VM(args, boot_disk.relative_to(ROOT).as_posix(), raw=image is not None,
+                    other=other_disk(boot_disk, image / "other.img").relative_to(ROOT).as_posix() if image else None,
                     rtc="2026-09-19T19:35:05" if suite == "dzen" else "localtime", audio=wav, ahci=suite == "ahci",
                     extra=["-nic", "user,model=virtio-net-pci"] if suite == "listen" else ["-gdb", f"tcp:127.0.0.1:{GDB_PORT}"] if suite == "storefaults"
                     else ["-drive", f"if=none,id=models,format=raw,readonly=on,file={models}", "-device", "virtio-blk-pci,drive=models"] if models else (),
