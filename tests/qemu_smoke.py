@@ -18491,7 +18491,7 @@ def trial_confirmed_late(args, image, extra):
     sector = whole.index(data) // 512
     assert whole.index(data) % 512 == 0 and abs(sector - whole.index(other) // 512) > 1024 and whole.count(data, sector * 512 + 1) == 0, (file, record, sector)
     rules = copy.with_name("late.conf")
-    rules.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{sector}"\nonce = "on"\n\n' * 2)
+    rules.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{sector}"\niotype = "write"\nonce = "on"\n\n' * 2)  # without iotype a read takes a refusal
     vm = VM(args, f"blkdebug:{rules}:{copy}", raw=True, snapshot=False, reboot=True, ahci=args.arch == "x86_64", extra=[*extra, "-nic", "none"])
     try:
         log = updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT", 180)
