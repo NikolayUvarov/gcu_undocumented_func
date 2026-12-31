@@ -27,7 +27,7 @@ KRN's and UPD's decisions of 2026-12-30:
 
 - [x] Part 1, in QEMU on x86 and aarch64: a program writes and closes files in a loop while the machine restarts, by `init` and by the shell's `reboot`. The boot volume reads clean afterwards, and every closed file is whole.
 - [x] Host tests of `init`'s check: an old sample, one above the threshold, an external supply, no battery service, a caller without the badge. Each is refused with no change.
-- [ ] A restart asked for while the updater copies a release: the running slot and the records are as before, and the copy goes through afterwards.
+- [x] A restart asked for while the updater copies a release: the running slot and the records are as before, and the copy goes through afterwards (`restart_while_copying` in the `updater` suite, x86-64; aarch64 below).
 - [ ] On the POCO C40, with a raised test threshold (100005-MOB-0099).
 
 ## Progress
@@ -35,5 +35,7 @@ KRN's and UPD's decisions of 2026-12-30:
 - **2026-12-30:** KRN, PRT and UPD reviewed MOB's branch with parts 2 and 3 twice: 2cb431f87 went back with two defects, 4074913d4 has them corrected and is accepted for landing. Before it lands: its groups in QEMU and part 1 in `main` or in the same round. DRV has no objection to `off.rs` and asks for four small changes.
 - **2026-12-30:** part 1 is on `claude/000-KRN-0457-a-move-cut-short-keeps-one-name`; it runs on x86 in QEMU. aarch64 and the host tests are to come.
 - **2026-12-30:** the [host matrix](../docs/boards/poco-c40-gauge.md#calling-init-with-a-low-sample) at 01c9b2daf and the paired 3f893ee4d exercised the actual admission and sample checks with mock IPC, including the missing battery service and a client without the badge. The POCO hardware check is still pending.
+
+- **2026-12-31:** the third criterion has its check, `restart_while_copying`, on `claude/100005-KRN-0459-a-restart-while-a-release-is-copied` (a test, no change to a program). The shell's `reboot` comes while the largest boot file of release 6 is on its way into slot B. QEMU 8.2.2, x86-64, TCG, 4 CPUs, this session's container, an image of 7f975cb427: 131,072 of the 1,197,368 bytes of `tls.elf` were in slot B. Both boot records and slot A were as before, `fsck.fat` found no error and no dirty mark, and the next boot copied the release again, every file as its manifest lists it. aarch64 is to come.
 
 **Part 1 landed in round 263** (`main` bbab095c0296, 2026-12-31). `restart_while_writing` passed there on x86-64 and aarch64.
