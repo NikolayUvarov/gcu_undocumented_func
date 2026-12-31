@@ -19,9 +19,22 @@ pub enum Queue { Admin, Io }
 // init's word that keeps an instance from writing (205-DRV-0137), the first too, which stays the first: "read-only" or "0 read-only".
 pub const READ_ONLY: &str = "read-only";
 
-// The instance init's argument names, its word `read-only` aside: none (the first) or a decimal number; None for other text.
+// init's word for its device's PCI index (205-DRV-0163): `pci=<index>`, after the others. With it the controller masters only once it is disabled.
+pub const PCI: &str = "pci=";
+
+// The index the word gives; None without the word, Err for one with no decimal index or for two.
+pub fn pci(args: &str) -> Result<Option<usize>, ()> {
+    let mut words = args.split_ascii_whitespace().filter_map(|word| word.strip_prefix(PCI));
+    match (words.next(), words.next()) {
+        (None, _) => Ok(None),
+        (Some(index), None) if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => index.parse().map(Some).map_err(|_| ()),
+        _ => Err(()),
+    }
+}
+
+// The instance init's argument names, its words `read-only` and `pci=` aside: none (the first) or a decimal number; None for other text.
 pub fn instance(args: &str) -> Option<u32> {
-    let mut words = args.split_ascii_whitespace().filter(|&word| word != READ_ONLY);
+    let mut words = args.split_ascii_whitespace().filter(|&word| word != READ_ONLY && !word.starts_with(PCI));
     let word = match (words.next(), words.next()) { (None, _) => return Some(0), (Some(word), None) => word, _ => return None };
     if !word.bytes().all(|b| b.is_ascii_digit()) { return None; }
     word.parse().ok()

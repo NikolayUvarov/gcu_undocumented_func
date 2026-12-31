@@ -50,6 +50,22 @@ fn inits_word_makes_the_first_instance_read_only_and_keeps_it_the_first() {
     assert!(!guard::mode("0 read-only 1").writes());
 }
 
+// 205-DRV-0163: init's word for the device's index, which changes neither the instance nor who writes.
+#[test]
+fn the_pci_word_names_the_device_and_changes_nothing_else() {
+    for (args, instance, mode) in [("", Some(0), Mode::Writes), ("0", Some(0), Mode::Writes), ("1", Some(1), Mode::Testing), ("read-only", Some(0), Mode::Word), ("0 read-only", Some(0), Mode::Word), ("x", None, Mode::Testing)] {
+        assert_eq!(guard::pci(args), Ok(None), "{args:?}: without the word the driver does as before");
+        let told = format!("{args} pci=12");
+        assert_eq!((guard::instance(&told), guard::mode(&told), guard::pci(&told)), (instance, mode, Ok(Some(12))), "{told:?}");
+    }
+    assert_eq!(guard::pci("pci=0"), Ok(Some(0)));
+    // A word that names no one device: the controller is left alone.
+    for args in ["pci=", "pci=x", "pci=-1", "pci=+1", "pci=0x1", "pci=1 pci=2", "pci=1 pci=1", "pci=99999999999999999999999"] {
+        assert_eq!(guard::pci(args), Err(()), "{args:?}");
+    }
+    assert_eq!((guard::instance("PCI=1"), guard::instance("pci 1")), (None, None), "another spelling is not the word");
+}
+
 #[test]
 fn a_refusal_names_the_mode() {
     assert_eq!(Mode::Word.why(), "READ-ONLY BY init's WORD");
