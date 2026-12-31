@@ -294,7 +294,7 @@ SECONDS = {
     "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
     "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
     "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1213,
-    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network, TLS and Effector": 2306,
+    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network": 1491, "x86: TLS and Effector": 1637,
     "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
     "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
     "x86: the cable with no words": 899, "x86: the updater and an update through the link": 1696,
@@ -307,7 +307,7 @@ SECONDS = {
     "aarch64: a release that loses the server, rolled back": 734, "aarch64: an update from the previous release": 92,
     "aarch64: an update through the link": 825, "aarch64: boot and fault containment": 165,
     "aarch64: files and the block store": 1023, "aarch64: network above 4 GiB": 779,
-    "aarch64: network, TLS and Effector": 1690, "aarch64: programs, shell and four CPUs": 526,
+    "aarch64: network": 1000, "aarch64: TLS and Effector": 1400, "aarch64: programs, shell and four CPUs": 526,
     "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
     "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
     "aarch64: the communication clients and the agents": 476,
@@ -378,7 +378,7 @@ PACE = {"pcu": 1.6}
 PACE_GROUPS, PACE_SECONDS = 5, 60  # a pace needs this many groups, each at least so long
 LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
-# Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
+# Groups a machine does not take in the pool (000-KRN-0227): the network, TLS and Effector suites, one group then, failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
@@ -387,7 +387,7 @@ LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks a
 # minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
 # and held round 260's pool for 18 minutes (000-KRN-0452). play reads its large cover there for longer than the
 # sound it plays (000-KRN-0439).
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
+KEPT_OFF = {"x86: network": {"x32", "i9"}, "x86: TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
             "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"},
             "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu"}}
 

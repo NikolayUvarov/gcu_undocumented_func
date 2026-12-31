@@ -184,10 +184,10 @@ def test_a_pool_takes_the_longest_first():
     assert land.pick(quick, "acc1", {"x86"}, times) == ("x86", "x86: a")  # no host part there
     assert land.pick(queue, "acc2", set(), {"a": 900, "b": 1}, broken={"x86"}) == ("aarch64", "b")
     # 000-KRN-0227: a group kept off a machine goes to another lane, whichever is longest there.
-    kept = [("x86", "x86: network, TLS and Effector"), ("x86", "short")]
-    times = {"x86: network, TLS and Effector": 900, "short": 10}
+    kept = [("x86", "x86: network"), ("x86", "short")]
+    times = {"x86: network": 900, "short": 10}
     assert land.pick(kept, "x32", {"x86"}, times) == ("x86", "short") == land.pick(kept, "x32-2", {"x86"}, times)
-    assert land.pick(kept, "acc1", {"x86"}, times) == ("x86", "x86: network, TLS and Effector")
+    assert land.pick(kept, "acc1", {"x86"}, times) == ("x86", "x86: network")
     # 000-KRN-0296: i9's raw TSC is not WSL2's clock, so neither group that holds the guest's clock to the host's goes there.
     assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "short")
     assert land.pick([("x86", "x86: TSC measured again"), ("x86", "short")], "i9", {"x86"}, {"x86: TSC measured again": 60, "short": 10}) == ("x86", "short")
