@@ -112,6 +112,7 @@ python3 tests/boot_slots_test.py # the suites' images with slots hold their file
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
 python3 tests/mcopy_test.py # every mcopy out of an image passes -n, so none asks on a terminal (000-KRN-0384)
 python3 tests/qemu_stuck_test.py # a wait that ran out keeps the CPUs' registers (000-KRN-0214)
+python3 tests/qemu_firmware_test.py # an aarch64 machine whose firmware stopped is started once more (000-KRN-0479)
 python3 tests/app_package_test.py
 python3 tests/test_usb_writer.py
 python3 tests/boot_switch_test.py
