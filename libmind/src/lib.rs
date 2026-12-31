@@ -50,6 +50,7 @@ pub mod heap;
 pub mod hostname;
 pub mod hid;
 pub mod trackpad_conf; // the trackpad's settings' file read by usb_hid and bt_hci (700-BLT-0014)
+pub mod flow;
 pub mod http;
 pub mod http_serve;
 pub mod multipart;
@@ -77,6 +78,7 @@ pub mod netring;
 pub mod output;
 pub mod platform;
 pub mod platform_power;
+pub mod proxy;
 pub mod process;
 pub mod request_note;
 mod arch;

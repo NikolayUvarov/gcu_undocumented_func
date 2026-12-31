@@ -4,7 +4,7 @@
 
 ## Problem
 
-On 2026-10-21, on the MacBook Pro joined to CoolNet2, the radio received no good OFDM frame in 70 s, against hundreds of good CCK frames ([550-DRV-0036](../issues/550-DRV-0036-the-radios-traffic-in-the-log.md)).
+On 2026-10-21, on the MacBook Pro joined to CoolNet2, the radio received no good OFDM frame in 70 s, against hundreds of good CCK frames ([550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done)).
 - **What the station offered:** 802.11g, because `bcm_wifi` reports `BAND_2GHZ_OFDM` ([550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md)).
 - **What follows:** the access point sends to it at OFDM rates, and those frames are lost until it retries them at CCK rates.
 - **What the maintainer saw:** pings answer 2 of 3, and DHCP takes 50 s.
@@ -59,4 +59,4 @@ Evidence for this machine and network only (MC-12.1). 802.11b's rates bound the 
 
 ## Related
 
-[550-DRV-0036](../issues/550-DRV-0036-the-radios-traffic-in-the-log.md), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-NET-0028](550-NET-0028-rates-the-radio-has.done).
+[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-NET-0028](550-NET-0028-rates-the-radio-has.done).

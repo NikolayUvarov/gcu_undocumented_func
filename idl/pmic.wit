@@ -4,7 +4,7 @@
 /// address), a range of registers, read or write, and the values it may write. The service refuses by the badge, never by
 /// what the request says; a client without a badge may do nothing. The badges and their ranges are
 /// `common/jr510_pmic.rs`'s and `axp_pmic`'s.
-package mind:pmic@1.1.0;
+package mind:pmic@1.2.0;
 
 interface pmic {
     /// Why a request failed: `denied` (the badge does not allow it), `no-channel` (the arbiter maps no channel to the
@@ -13,11 +13,14 @@ interface pmic {
     /// What a badge allows: `length` registers of `slave` from `base`; `write` when it may write them too.
     record range { slave: u8, base: u16, length: u16, write: bool }
 
-    /// The ranges the caller's badge allows (none: it may do nothing).
+    /// Raw register ranges the caller's badge allows. A prepare-only badge has none.
     ranges: func() -> list<range, 4>;
     /// Reads register `address` of `slave` (on SPMI the peripheral in bits 15:8 and the offset in 7:0; on I2C the
     /// register in 7:0).
     read: func(slave: u8, address: u16) -> result<u8, error>;
     /// Writes `value` to register `address` of `slave`, if the badge allows that register and that value.
     write: func(slave: u8, address: u16, value: u8) -> result<_, error>;
+    /// Init alone on frost, with a dedicated badge. Wait for Power release and verify PM6125 shutdown.
+    /// Grants no register access. Other power controllers deny the request (1.2, 100005-MOB-0072).
+    prepare-off: func() -> result<_, error>;
 }

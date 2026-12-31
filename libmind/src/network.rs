@@ -256,3 +256,11 @@ pub fn browse_line(line: &str) -> Option<(&str, [u16; BROWSE_PORTS], usize, Opti
     if words.next().is_some() { return None; }
     Some((program, ports, count, seconds, bytes))
 }
+
+/// Whether a connection on `card` to `remote` would leave through another card if it were made now (550-NET-0127): the
+/// default card is another one, and `remote` is not on the network of its own. `networks` gives each card's address and
+/// prefix. False without a default card, and for loopback, which no card carries.
+pub fn moved(card: u8, remote: u32, default: Option<u8>, mut networks: impl Iterator<Item = (u8, u32, u8)>) -> bool {
+    let holds = |address: u32, prefix: u8| (1..=32).contains(&prefix) && (address ^ remote) >> (32 - prefix) == 0;
+    default.is_some_and(|d| d != card) && remote >> 24 != 127 && !networks.any(|(c, address, prefix)| c == card && holds(address, prefix))
+}

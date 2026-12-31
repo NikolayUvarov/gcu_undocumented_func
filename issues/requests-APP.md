@@ -1,5 +1,7 @@
 # Requests for the tools track (APP), not numbered yet
 
+**Owner:** tools track · **Status:** open (numbered on 2026-12-30: `SUP`'s MIND Hub request #1 web UI redesign and the maintainer's 30-minute sign-in/pairing code lifetime and host `improve --ca`/`--proxy` became [100003-APP-0400](../issues-done/100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.done); Stage V3 `.mapp` launch convenience in `shell`/`wm` and `MindApp` `.ma` syntax highlighting in `edit` requested by `AGT`/`MVM`, 2026-12-29, for 105000; POCO touch launcher, shortcuts, aquarium pause and improve form requested 2026-12-16; numbered on 2026-12-16: the POCO C40's touch mode, safe areas, rotation, SMS screen, update consent and `improve` on a live boot became 100005-APP-0197 to 100003-APP-0202; the maintainer's A733 recorder requests became 205-APP-0193 to 205-APP-0196; MOB's Ryzen desktop resize became 177-APP-0192 and aquarium spacing 000-APP-0191; numbered on 2026-12-13: the A733 Showcase frame time, softer pools and first-person optics became 000-APP-0188 to 000-APP-0190; MOB's aquarium palettes, controls and light on the sand, 2026-12-12; MOB's foreground wait in link-console msh, 2026-12-12; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; numbered on 2026-12-12: KRN's paged program list for the shell's `list`, `wm` and `console`, for 000-KRN-0339 and 000-APP-0170, became [000-APP-0250](../issues-done/000-APP-0250-shell-wm-and-console-paged-program-list.done); MOB's first-person and Showcase aquarium request became [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md) on 2026-12-10; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+
 **Owner:** tools track · **Status:** open (numbered on 2026-12-30: `.mapp` packages and `.ma` texts as 105000-APP-0370, the POCO's low charge as 100005-APP-0369; POCO touch launcher, shortcuts, aquarium pause and improve form requested 2026-12-16; numbered on 2026-12-16: the POCO C40's touch mode, safe areas, rotation, SMS screen, update consent and `improve` on a live boot became 100005-APP-0197 to 100003-APP-0202; the maintainer's A733 recorder requests became 205-APP-0193 to 205-APP-0196; MOB's Ryzen desktop resize became 177-APP-0192 and aquarium spacing 000-APP-0191; numbered on 2026-12-13: the A733 Showcase frame time, softer pools and first-person optics became 000-APP-0188 to 000-APP-0190; MOB's aquarium palettes, controls and light on the sand, 2026-12-12; MOB's foreground wait in link-console msh, 2026-12-12; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; numbered on 2026-12-12: KRN's paged program list for the shell's `list`, `wm` and `console`, for 000-KRN-0339 and 000-APP-0170, became [000-APP-0250](../issues-done/000-APP-0250-shell-wm-and-console-paged-program-list.done); MOB's first-person and Showcase aquarium request became [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md) on 2026-12-10; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
@@ -16,7 +18,7 @@ Numbered on 2026-10-20:
 - `files` reading the kernel from the slot that booted, for 351-UPD-0016: [351-APP-0088](../issues-done/351-APP-0088-files-reads-the-booted-slots-kernel.done);
 - screenshots and recordings for the project's page, for 000-KRN-0093: [000-APP-0089](000-APP-0089-screenshots-and-recordings-for-the-page.md);
 - horizontal scrolling from a trackpad, for 211-DRV-0018: [211-APP-0090](../issues-done/211-APP-0090-horizontal-scrolling.done), done 2026-10-28 on the across field of 211-KRN-0150;
-- `wm`'s moving background drawn by rows, with 000-KRN-0081: [000-APP-0091](000-APP-0091-wms-background-by-rows.md);
+- `wm`'s moving background drawn by rows, with 000-KRN-0081: [000-APP-0091](../issues-done/000-APP-0091-wms-background-by-rows.done);
 - `svc boot`, `enable`, `disable`, `after`, `reset`, for 173: [173-APP-0092](../issues-done/173-APP-0092-svc-boot.done), done 2026-10-29;
 - the shell's `effector` command, for 750: [750-APP-0093](750-APP-0093-the-shells-effector-command.md), waiting for 750-EFF-0003 and 750-EFF-0006;
 - display output over several monitors, for 177: [177-APP-0094](177-APP-0094-wm-over-several-monitors.md), waiting for 177's steps 0–1.
@@ -532,24 +534,64 @@ same geometry for other inset displays in
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
 
+## `update` says why the updater refused an apply (UPD, 2026-12-25)
+
+For [310-UPD-0066](310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md), MC-12.3. The updater now answers
+`denied` to an apply of a release that reads another store layout, and its state's `failure` says why and what to do.
+The shell prints "INIT REFUSED THE RESTART" for every `denied` (`shell/src/updates.rs`, code 13), which is wrong there.
+Please print the state's `failure` after a refused apply, or word code 13 so that it sends the user to `update`.
+Not urgent: `update` shows the failure already.
+
 ## MIND Hub sign-in and pairing codes valid for 30 minutes (maintainer's request via `SUP`, 2026-12-29)
-
 **For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/`, `improve/`, `docs/hub/`) · **Priority:** P1 (requested by the maintainer, 2026-12-29) · **Constitution:** MC-10.3, MC-12.3, MC-12.4
-
 1. **Extend one-time pairing and admin sign-in code lifetime from 10 minutes to 30 minutes:**
    - Raise `pub const CODE_MS: u64 = 10 * 60_000;` to `30 * 60_000` in `tools/mindhub/src/hub.rs` (covering both `POST /hub/v1/devices/pair` user/browser pairing codes and `POST /hub/admin/v1/sign-in-code` admin codes).
    - Update the matching user-facing messages, web sign-in copy, tests, and bilingual docs (`tools/mindhub/src/{hub,main,pages}.rs`, `tools/mindhub/tests/hub.rs`, `improve/app/src/main.rs`, `docs/hub/{README,improve,server}.md`) so every place states `30 minutes` accurately (`MC-12.3`).
    - Note: once landed, the deployed `mindhub` binary on `https://mindcore-hub.qublo.org` will need a rebuild/restart for live codes to carry the 30-minute `until_ms`.
 2. **Related host `improve` observation on `mindcore-hub.qublo.org` (`100003-APP-0160`):**
    - `https://mindcore-hub.qublo.org` terminates TLS with an RSA certificate chain, so `mindhub call --ca /etc/ssl/certs/ca-certificates.crt` connects cleanly while host `improve` (`improve/host/`, which currently exposes only `--pin` with `ED25519`/`ECDSA_NISTP256_SHA256` handshake schemes) fails with `HandshakeFailure`. Allowing `--ca BUNDLE.pem` (or RSA TLS 1.3 handshake verification under `--pin`) in `improve/host/` would let `improve` connect directly on Linux workstations as `mindhub` already does.
-
 ## MIND Hub web sign-in and new-request interface redesign (MIND Hub request #1, from `SUP`, 2026-12-29)
-
 **Asked by:** support intake (`SUP`, `agy/SUP-support`), 2026-12-29 · **Source:** MIND Hub request #1 (`improvement`) · **For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/src/pages.rs`) · **Roadmap:** track G / 100003 · **Constitution:** MC-10.3, MC-11.5, MC-12.3
-
 - **Configuration reported:** MIND Hub web interface (`https://mindcore-hub.qublo.org`, `hub-api 3`).
 - **Problem:** The web sign-in page and new-request entry interface are visually sparse and hard to scan, with unstyled form inputs and minimal guidance on code entry, request categories, character bounds, and visibility options.
-- **Numbered:** Taken directly as [100003-APP-0400](100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.md) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
+- **Numbered:** Taken directly as [100003-APP-0400](../issues-done/100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.done) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
+## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit` (from `AGT` and `MVM`, 2026-12-29, for [105000](105000-portable-application-bytecode-and-language.md) Stage V3)
+**For:** [105000](105000-portable-application-bytecode-and-language.md) Stage V3 (`RFC 002 §6` step 4) and [105000-AGT-0009](../issues-done/105000-AGT-0009-on-device-mindapp-tool-synthesis.done) · **Roadmap:** E, G / 105000 · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-11.1, MC-12.4
+With native `mindvm.elf` (`105000-MVM-0003`) and on-target `mindc.elf` (`105000-MVM-0005`) built on both `x86_64` and `aarch64`, `MVM` and `AGT` request two additive UX hooks in `APP`'s tools (`shell/`, `wm/`, `fm/`, `edit/`):
+1. **Direct `.mapp` launch convenience in `shell` and `wm` / `fm` (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-12.4`):**
+   - When the user invokes `run <path>.mapp [flags...]` (or `<path>.mapp`) in `shell`, or opens a `.mapp` v1 package (`"MIND-APP\0"` magic) from `wm` / `fm`, delegate execution to `mindvm.elf` (`mindvm run <path>.mapp ...`) under **explicit attenuated capability grants only — never ambient authority (`MC-3.1`)**:
+     - Pass only explicitly named VFS directory scopes (`--dir <alias>=<path>:ro` or `:rw`, narrowed via `Dir::scope` per `MC-3.4` and `MC-3.8`), an optional isolated `blockstore` checkpoint name/domain (`--store <name>`), UI presentation (`--tui` on text consoles or pixel/window surface in `wm`), and bounded `--fuel` / `--mem-pages` quotas;
+     - Lend `mindvm.elf` **no** `SLOT_NETWORK` or `SLOT_TLS` unless the user explicitly grants an outbound network flow for the package (`MC-3.1`, `MC-3.8`), and preserve `mindvm`'s explicit `(MC-12.4)` refusal message on unknown `.mapp` major/minor versions.
+2. **`MindApp` (`.ma`) syntax highlighting in `edit`:**
+   - Recognize `.ma` source files in `edit` (`RFC 002 §4`, `105000-MVM-0005`):
+     - Line comments (`// ...`), string and byte-string literals (`"..."`, `b"..."`), and `@state` attribute annotations;
+     - Keywords: `app`, `version`, `title`, `fuel`, `memory_pages`, `state_schema`, `import`, `require`, `console`, `files`, `ro`, `rw`, `store`, `ui`, `net`, `clock`, `const`, `struct`, `fn`, `let`, `mut`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `return`, `as`, `true`, `false`;
+     - Primitive and capability handle types: `bool`, `i32`, `i64`, `f32`, `f64`, `str`, `bytes`, `u8`, `AppCaps`, `FsRead`, `FsWrite`, `Store`, `Window`, `NetFlow`;
+     - Standard library module prefixes: `std::console`, `std::fs`, `std::ckp`, `std::ui`, `std::net`, `std::fmt`, `std::math`, `std::clock`.
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md), follow
+the APP decision in 25b6d8a1e. Use the live sample to warn at 10, 5
+and 3 percent, clear on external power, recovery or loss of the reading.
+The supervisor logs its own countdown. Do not infer a second clock in
+wm. Preserve the cutout and compositor marks. No shutdown authority in
+wm. The compact preview lives only on the SD56 test branch.
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please review
+the warning and countdown placement on the compact desktop when a live
+source becomes available. Show low (10%), very low (5%) and a cancellable
+shutdown countdown (3%). Clear it on power, recovery or unknown status.
+Preserve the camera cutout and compositor marks. No shutdown authority in wm.
+
+## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
+
+**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
+
+In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
+
+- **`get` and `webcheck`:** where it connects with `socket::tcp_connect(STACK, address, url.port, …)`, take the address and port from `mind::proxy::way(STACK, &mut url, address)`. It gives the proxy's when the flow has one, and marks the URL, so that `mind::http` names it whole in the request. Without a proxy nothing changes. `download/src/main.rs` shows it.
+- **`telnet` and `sshc`** have no way out in the mode. A word on it to the user would help, instead of `Denied`: `mind::idl::socket::grant_proxy` tells whether the flow has a proxy.
+
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
@@ -558,3 +600,13 @@ Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-
 ## POCO C40 low charge
 
 Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-wm.md). `wm` warns at 10, 5 and 3 % and shows no countdown, as it is not told of the turning off. Kept as a heading because [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) links to it.
+
+## `play` underruns while it reads a large cover on a slow machine (from `KRN`, 2026-12-31)
+
+**For:** 268-APP-0264 · **Priority:** P3
+
+`play covers` on PCU (4 CPUs, QEMU under TCG, x86-64) read the PNG cover of 1500 by 1500 dots in 1480 to 1497 ms and had one underrun in the second of sound that played meanwhile. The group failed so twice, on fdba2b5afe. On x32 the same tree took 328 ms and had none.
+
+`show_cover` calls `between` while it decodes, so either the call comes too seldom (inflating the whole picture before the first row?), or 1.5 s of work does not fit beside the decoding of the sound there. The machine is slower than our boards may be, so a board of the H5's kind may be heard to stop as well. I did not try one.
+
+"x86: services, storage, audio" is kept off PCU in the gate for this, so your suite stays as it is.

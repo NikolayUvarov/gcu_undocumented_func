@@ -77,6 +77,9 @@
 //! `<package>/<helper>` identity a helper grant was issued for (`policy-program`); on first direct use or `grant-admit`
 //! (`tls::attach`), the stack checks `loader::program-of(pid)` so the package's entry hub and other helpers are refused
 //! (`denied`) without poisoning the latch, and only the matching helper task latches its PID (`MC-3.1`, `MC-3.8`).
+//! 2.18 (104000-NET-0123): in the proxy-only mode `resolve` with the configured server answers address 0 to a grant that
+//! has a proxy, at once and with nothing sent: the proxy looks the name up, and the client gives the name on (`tls`,
+//! tls.wit 2.2; `mind::http`). Before, it was `denied`. `grant-proxy` answers a service on a flow lent to it (`tls`) too.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -86,7 +89,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 17, 0);
+pub const VERSION: (u8, u8, u8) = (2, 18, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -333,7 +336,8 @@ pub fn ping_with(endpoint: Endpoint, address: u32, timeout_ms: u32, size: u16, p
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Echo as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// IPv4 address of `name` from DNS server `server` (0: the configured one) on `port` (0: 53).
+/// IPv4 address of `name` from DNS server `server` (0: the configured one) on `port` (0: 53). 0: the grant's proxy
+/// looks the name up (2.18).
 pub fn resolve(endpoint: Endpoint, name: &str, server: u32, port: u16, timeout_ms: u32) -> Result<core::result::Result<u32, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {

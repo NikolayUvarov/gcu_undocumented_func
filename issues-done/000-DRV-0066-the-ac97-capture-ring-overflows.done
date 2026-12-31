@@ -20,7 +20,7 @@ Numbered from the tools track's request of 2026-10-30 in `requests-DRV.md`.
 
 ## Acceptance criteria
 
-- ~~The `listen` suite passes 20 runs in a row on x86 TCG, with 4 CPUs, beside a build.~~ Narrowed on 2026-11-10 to the recording (APP's answer, `DRV/2026-11-10T0622Z-APP-…`): the recording overflows in none of 20 runs beside a build. The rest of the suite's 20 runs is [000-APP-0131](../issues/000-APP-0131-the-listen-suite-holds-beside-a-load.md)'s criterion.
+- ~~The `listen` suite passes 20 runs in a row on x86 TCG, with 4 CPUs, beside a build.~~ Narrowed on 2026-11-10 to the recording (APP's answer, `DRV/2026-11-10T0622Z-APP-…`): the recording overflows in none of 20 runs beside a build. The rest of the suite's 20 runs is [000-APP-0131](000-APP-0131-the-listen-suite-holds-beside-a-load.done)'s criterion.
 - The check's requirement, `OVERFLOWS 0`, is unchanged.
 
 No real machine is needed.
@@ -66,7 +66,7 @@ So "the `listen` suite passes 20 runs in a row beside a build" is met for the re
 - a read gives the oldest kept;
 - an overflow is logged with how long since the gateway and its reader last took from the ring.
 
-**The evidence** (x86 QEMU, TCG, 4 CPUs, beside a build loop at load 63 to 76 on 24 host CPUs): no overflow in 20 runs of the recording, against 4 in 10 before. The suite's later checks failed in 11 of those runs, as they did with the old gateway, and are APP's [000-APP-0131](../issues/000-APP-0131-the-listen-suite-holds-beside-a-load.md). The criterion was narrowed to the recording in APP's answer of 2026-11-10; the maintainer may decide otherwise.
+**The evidence** (x86 QEMU, TCG, 4 CPUs, beside a build loop at load 63 to 76 on 24 host CPUs): no overflow in 20 runs of the recording, against 4 in 10 before. The suite's later checks failed in 11 of those runs, as they did with the old gateway, and are APP's [000-APP-0131](000-APP-0131-the-listen-suite-holds-beside-a-load.done). The criterion was narrowed to the recording in APP's answer of 2026-11-10; the maintainer may decide otherwise.
 
 ## Related
 

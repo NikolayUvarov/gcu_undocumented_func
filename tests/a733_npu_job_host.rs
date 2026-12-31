@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 #[path = "../a733_npu/src/fe.rs"] mod fe;
 #[path = "../a733_npu/src/job.rs"] mod job;
+#[path = "../a733_npu/src/mmu.rs"] #[allow(dead_code)] mod mmu;
 use job::{Conv, Quant, A733};
 
 // Made by tools/npu_mesa_golden/golden.sh from Mesa 5ebfd870's etnaviv_ml_nn_v8.c and create_nn_config, for these inputs.
@@ -275,6 +276,44 @@ fn the_shapes_encode_as_mesas_bytes() {
         for i in 0..job::DESCRIPTOR_WORDS { if i != 8 && i != 16 { assert_eq!(ours[i], d[i], "{name}: word {i}"); } }
         assert_eq!((ours[8] >> 16, ours[16] >> 16), (c.out_width() * c.out_height(), c.width * c.height), "{name}");
     }
+}
+
+// main.c's layers of real size, as in SHAPES.
+const LARGE: [(&str, u32, u32, u32, u32, u32, bool, bool, bool); 6] = [
+    ("k3s1-same-32-64-relu", 64, 32, 64, 3, 1, true, true, false), ("k1-64-64", 64, 64, 64, 1, 1, false, false, false),
+    ("dw3-same-64", 64, 64, 64, 3, 1, true, false, true), ("k3s2-same-16-64", 64, 16, 64, 3, 2, true, true, false),
+    ("k5s1-same-16-32", 64, 16, 32, 5, 1, true, false, false), ("k3s1-valid-3-64", 64, 3, 64, 3, 1, false, false, false)];
+
+#[test]
+fn layers_of_real_size_encode_as_mesas_bytes() {
+    let fnv = |b: &[u8]| format!("{} {:016x}", b.len(), b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &v| (h ^ v as u64).wrapping_mul(0x100_0000_01b3)));
+    let text = include_str!("data/a733_npu_mesa_large.txt");
+    let mut shapes = text.split("shape ").skip(1);
+    for (name, side, ic, oc, k, stride, pad, relu, depthwise) in LARGE {
+        let golden = shapes.next().unwrap();
+        assert_eq!(golden.lines().next().unwrap(), name);
+        let field = |key: &str| golden.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_else(|| panic!("{name}: {key}")).trim().to_string();
+        let weights = if depthwise {
+            let (k, oc) = (k as usize, oc as usize);
+            (0..oc * k * k).map(|j| { let (o, yx) = (j / (k * k), j % (k * k)); let n = yx * oc + o; ((n * 29 + o * 7 + 3) % 251) as u8 }).collect()
+        } else { shape_weights(ic, oc, k) };
+        let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise, fc: false,
+            input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
+        let mut lowered = vec![0u8; 4 * weights.len()];
+        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
+        assert_eq!(format!("{} {} {} {} {}", c.width, c.in_ch, c.kernel, c.out_width(), c.out_ch), field("lowered"), "{name}: lowered sizes");
+        assert_eq!(fnv(c.weights), field("weights"), "{name}: weights as Mesa orders them");
+        let (tx, ty, sb) = job::tiling(&A733, &c);
+        assert_eq!(format!("{tx} {ty} superblocks {sb}"), field("tiling"), "{name}");
+        let mut coef = vec![0u8; job::coefficient_room(&A733, &c)];
+        let cache = job::coefficients(&A733, &c, &mut coef).unwrap();
+        assert_eq!(fnv(&coef[..cache]), field("coefficients"), "{name}: coefficients");
+        let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
+        let d: Vec<u8> = job::descriptor(&MESA_A733, &c, &at, cache as u32).unwrap().iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(fnv(&d), field("descriptor"), "{name}: descriptor");
+    }
+    assert!(shapes.next().is_none());
 }
 
 #[test]

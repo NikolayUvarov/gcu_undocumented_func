@@ -33,7 +33,7 @@ The program keeps three things apart, and a port should too:
 2. **The view** (`View`) is a pixel window opened with `mind::windowed::Window::open` on the broker client in `SLOT_WINDOW`.
    - It is opened with room for the whole screen (`BootInfo`'s width and height), so the manager can give it any size up to that. If the broker has no memory for that, it is opened at the source's size.
    - A size the manager asks for (`Surface::wanted`) is taken with `Surface::set_size`, and the frame is fitted to it again: scaled whole, its aspect kept, in the middle.
-   - Keys and the pointer come as `common/abi.rs` event words from `Window::event`. A pointer event's position (`pointer_absolute_fields`) is a pixel of the view's content, whatever `wm`'s scale: `wm` maps the pointer's pixel of its grid through its cell size and the content's place in the window (`window.wit` 2.0, [205-KRN-0394](../../issues/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md)). A text window's events name a cell instead.
+   - Keys and the pointer come as `common/abi.rs` event words from `Window::event`. A pointer event's position (`pointer_absolute_fields`) is a pixel of the view's content, whatever `wm`'s scale: `wm` maps the pointer's pixel of its grid through its cell size and the content's place in the window (`window.wit` 2.0, [205-KRN-0394](../../issues-done/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.done)). A text window's events name a cell instead.
    - `pixwin` gives the broker an endpoint of its own (`window.wit`'s `wake`), and the manager sends a short message on it when it queues input. A wait listens on it in slices of 50 ms, so a wake missed while the program was busy costs at most that much.
 3. **The pace** (`Pace` in `view.rs`) draws the view only after something changed (a new frame while not paused, the marker, a new size, a new view), and no sooner than 1/`-r` of a second after the last draw. A window the manager hides (no manager attached) is not drawn until it is shown again.
 
@@ -76,5 +76,5 @@ These are QEMU and host results, on the configurations those runs name (MC-12.1)
 
 ## What it does not do yet
 
-- **The camera path is not checked in QEMU.** The camera path is the same `video.wit` reading that `camera` does, and `camera` is checked against the gateway's synthetic source. Whether a second client can read the same camera without opening it again is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s question.
+- **The camera path is not checked in QEMU.** The camera path is the same `video.wit` reading that `camera` does, and `camera` is checked against the gateway's synthetic source. A second client reads the same camera without opening it again through `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)); the check with two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
 - **No damage rectangles.** Every refresh redraws the whole view and says so (`Surface::changed(None)`). A port that moves only a small part of the picture can name the rectangle instead.

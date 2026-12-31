@@ -2,11 +2,12 @@
 /// gives it when the ACPI tables name an embedded controller (ECDT) with an SMBus host controller in it (ACPI0001's
 /// `_EC`). Through that host it reads the Smart Battery System (Smart Battery Data 1.1): the battery at SMBus address
 /// 0x0B, the manager at 0x0A and the charger at 0x09. It only reads, and any client may ask.
-package mind:battery@1.0.0;
+/// On frost the service owns only I2C6 and a read-only cable-present client.
+package mind:battery@1.1.0;
 
 interface battery {
     /// `no-battery`: no Smart Battery answers; `unavailable`: the controller did not answer the last reading.
-    enum error { no-battery, unavailable }
+    enum error { no-battery, unavailable, sample-only }
 
     /// The battery as last read (every 5 s, at once after a change of the power source).
     /// - `on-ac`: the machine runs from the mains: the charger's AC_PRESENT where it answers, else the battery is not
@@ -24,5 +25,13 @@ interface battery {
         tens-of-mwh: bool, cycles: u16, age-ms: u32,
     }
 
+    enum supply { unknown, battery, external }
+    enum filling { unknown, no, yes }
+    /// Uptime identifies the measurement. Reading it again does not advance its timestamp.
+    record sample-data { sampled-ms: u64, percent: u8, millivolts: u16, supply: supply, filling: filling }
+
+    /// Smart Batteries only.
     status: func() -> result<status, error>;
+    /// No cached success after a failed poll or expiry.
+    sample: func() -> result<sample-data, error>;
 }

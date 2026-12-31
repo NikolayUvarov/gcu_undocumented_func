@@ -44,5 +44,5 @@ rustls's unbuffered connections, which `tls` uses, have no public exporter: only
 ## Related
 
 - [111](../issues/111-network-time.md): the main task, stage 2.
-- [110-NET-0069](../issues/110-NET-0069-the-tls-services-server-role.md): `tls.wit` 1.3, the server role.
+- [110-NET-0069](110-NET-0069-the-tls-services-server-role.done): `tls.wit` 1.3, the server role.
 - [111-NET-0074](111-NET-0074-a-grants-host-names.done), [111-NET-0075](111-NET-0075-timed-with-nts.done): the rest of stage 2.

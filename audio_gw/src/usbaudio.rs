@@ -373,6 +373,7 @@ impl Usb {
         }
     }
     pub fn record_stop(&mut self) {
+        (self.kept, self.lost) = (0, false); // what is left goes to no later reader
         if !self.capturing { return; }
         self.capturing = false;
         if let Some((handle, _)) = self.attached.as_ref().and_then(|a| a.capture) { let _ = self.host.select(handle, 0); }

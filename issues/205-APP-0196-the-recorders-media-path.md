@@ -39,7 +39,7 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 **2026-12-16, step 2, the recording and the repair in `camera`** ([docs/tools/README.md](../docs/tools/README.md), section 4.12):
 
 - `camera -t seconds -a file.avi` records the microphone's sound beside the frames, through `mind::audio`'s capture (16-bit PCM, two channels, at the gateway's rate). The microphone is read three times a frame (after the frame comes, after it is shown, after it is encoded), and what it gave is written as a chunk. `camera/src/sound.rs` keeps whole blocks only.
-- Samples the gateway drops (its capture holds about 340 ms on HD Audio) come back as silence where they were lost, as many as the monotonic clock says are missing, so the sound after them keeps its time. A longer capture is asked of DRV ([requests-DRV.md](requests-DRV.md), "A longer capture buffer for a recorder").
+- Samples the gateway drops (its capture holds about 340 ms on HD Audio) come back as silence where they were lost, as many as the monotonic clock says are missing, so the sound after them keeps its time. A longer capture is asked of DRV ([205-DRV-0164](205-DRV-0164-a-capture-waits-for-its-reader.md)).
 - One clock: the frames' times are the video gateway's monotonic ones, and the capture's start is read from the same clock. Samples from before the first frame's time are dropped, silence fills the time from the first frame to the capture's start, and the sound is cut to the frames' length. At the end `camera` reads for up to a second more what the microphone still holds; what is missing is said (`SHORT BY`).
 - The summary line gives the samples, the chunks, the gateway's overflows and the time lost in them, the microphone's start against the first frame, and the drift: the samples read and lost against the monotonic time over the recording. A negative drift is sound still in the gateway's buffers or a slow device; the line measures it and corrects nothing.
 - Esc or `q` ends a recording early, its file whole.
@@ -59,7 +59,7 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
   - **the maintainer's i9 through Effector, at f0bf88d2a,** before the read fix: 3 segments of 10 frames and 48 000 samples each; the picture at 1.5 s; the export; a list repaired after a kill; a recording killed and repaired to 27 frames. The host there has no FFmpeg, so the tone was not measured.
   - **this session's container, at b6fca1e5c,** with the tone: in `data/sound.avi` 499.3 Hz and 999.7 Hz heard over 1.50 s and 1495.9 ms silent, the gateway having lost 2609.5 ms in 5 overflows, filled with silence; in the killed recording, repaired to 13 frames, 500.0 Hz and 1000.0 Hz over 1.31 s; in the segments 48 000 samples each and the tone heard for 1.69 s in all; the picture at 1.5 s within 0.25 of 255 of FFmpeg's decoding of the same JPEG.
 
-  QEMU's figures, not a board's (MC-12.1). The overflows are TCG's slow encoder against the gateway's capture of about 340 ms ([requests-DRV.md](requests-DRV.md), "A longer capture buffer for a recorder").
+  QEMU's figures, not a board's (MC-12.1). The overflows are TCG's slow encoder against the gateway's capture of about 340 ms ([205-DRV-0164](205-DRV-0164-a-capture-waits-for-its-reader.md)).
 - Not yet: a request and a mark for the microphone as the camera has; step 3's check on a Linux host with the drift between sound and picture; aarch64 (the suite's sound is x86's HD Audio).
 
 **2026-12-17, the drift KRN's gate returned** (round 245: +1163.0 ms on a loaded x32, over the check's 500 ms):
@@ -92,7 +92,7 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 **2026-12-21, the microphone's grant and mark asked for.**
 - **The gap:** every program holds `audio_gw`'s client (the loader's standard grant), and `audio.wit` 1.3 lets any client capture, with no mark on the screen.
 - **Asked:**
-  - of DRV, a capture badge in a new `audio.wit` and the mark's heartbeat ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196));
+  - of DRV, a capture badge in a new `audio.wit` and the mark's heartbeat ([205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md));
   - of KRN, a request flag, the badged client given to the shell, and a `display.wit` microphone mark ([requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196)).
 - **APP's part waits for both:** the shell lends the client, and `camera`, `listen` and `wm`'s meter ask for it.
 

@@ -51,4 +51,4 @@
 
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md); 100004-KRN-0313 (the framebuffer mapped non-cacheable on aarch64); DRV's 100004-DRV-0125 (the flip at vblank on the H5's DE2); [000-APP-0091](000-APP-0091-wms-background-by-rows.md) (the background's frame time).
+[100004](100004-two-allwinner-boards-before-the-phone.md); 100004-KRN-0313 (the framebuffer mapped non-cacheable on aarch64); DRV's 100004-DRV-0125 (the flip at vblank on the H5's DE2); [000-APP-0091](../issues-done/000-APP-0091-wms-background-by-rows.done) (the background's frame time).

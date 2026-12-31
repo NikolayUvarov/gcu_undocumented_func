@@ -1,0 +1,41 @@
+# 801-LNK-0047 — The link's files fail when its converter came long after boot — done
+
+**Type:** link (`link`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [801](../issues/801-the-bench-stays-manageable.md) · **Constitution:** MC-6.4, MC-12.1
+
+## Problem
+
+**On the Ryzen, 2026-11-14** (`fast-test` 8c067849, a disk written that day), the RS-485 converter was plugged in about 34 min after boot:
+```
+   0.925 vfs_server: [VFS] SCOPE 0x100 FOR :/link (WRITABLE)
+   0.935 link: [LINK] WAITING FOR A SERIAL CONVERTER
+2044.318 link: [LINK] SERVING data/link/ AND THE LOG AT 460800 BIT/S
+3270.236 link: [LINK] REFUSED CHANNEL 2 KIND 13: CODE 3
+```
+- **What failed:** every file operation over the cable (`list`, `get`, `mkdir`) was refused with "the other end's storage failed". The log, keys, typed lines and `reboot` worked.
+- **What the files were:** they were there. The shell had written them into `data/link/` meanwhile.
+- **After a restart** with the converter in from the start, the same files were listed and read at once.
+
+So `link`'s file client or scope went bad while it waited for a converter, and nothing opened it again. Under 801 (S6) the cable must work whenever it is plugged in.
+
+## Plan
+
+1. **Find what goes bad.** Reproduce in QEMU: boot with no converter, wait (or force what the long wait does: vfs scopes ending, `vfs_server` restarting, an idle timeout), plug the emulated converter in, then `list`.
+2. **`link` reopens what it needs.** A storage failure on a file operation reopens its file client or scope from `init` and retries once, logging it.
+3. **A check in the `link` suite:** the converter added after the boot; then `list`, `put`, `get`.
+
+## Acceptance criteria
+
+- **QEMU:** with the converter added after a wait, the cable's file operations work.
+- **The bench:** the same, on one machine.
+
+## Related
+
+[801](../issues/801-the-bench-stays-manageable.md), [801-LNK-0044](../issues/801-LNK-0044-the-cable-updates-everything-with-no-permission-words.md).
+
+## Resolution
+
+**What went bad.** `init` makes `link`'s scope of `data/link/` at its start, and `vfs_server` ended every scope that nobody had used for 60 s as soon as another scope was made. A `link` that waits for its converter uses nothing, so its files were gone when the converter came. DRV met the same end without a late converter (boot 104 of the Ryzen, 2026-11-26), and [000-KRN-0287](../issues/000-KRN-0287-init-adopts-the-scopes-it-gives-a-service.md) mended it for every service: `init` names the service's PID for each scope it gives (`adopt`). Plan step 2, a client that `link` opens again, is not needed and was not made.
+
+**QEMU, 2026-12-30** (LEG9, both architectures): the `link` suite starts the machine without a converter, waits until it is up 75 s, has the loader make a scope elsewhere, checks that `link` still waits and that neither of its scopes ended, plugs the emulated FT232 in (`device_add`), and then does its `hello`, `put`, `get`, `ls` and the rest. x86-64 and aarch64: `PASS: link` on 000-LNK-0069's build. Without the mend the scope ends in this place: 000-KRN-0287's own check run showed that (c1dc73f70f).
+
+**A bench machine, 2026-12-30:** the MacBook Pro, release 202612130732 (e1dca7872, which has the mend), had been up for 17 days when the maintainer moved the cable to it, between 08:25 and 08:52 UTC. At 08:54 UTC directories were made and files put and fetched over it (the runs of `DEV/2026-12-30T0903Z-LNK-…` on `internal-dev-messages`). `link`'s own line of the converter's coming had left the log's ring by then. For that release only (MC-12.1).

@@ -1,6 +1,6 @@
 # 300-APP-0038 — The block store as a panel of `fm`: the volume `store:` — done
 
-**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-10-09) · **Blocked by:** — · **Main task:** [300](../issues/300-checksummed-block-store.md) · **Roadmap:** track B · **Constitution:** MC-4.2, MC-4.3, MC-4.7
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-10-09) · **Blocked by:** — · **Main task:** [300](300-checksummed-block-store.done) · **Roadmap:** track B · **Constitution:** MC-4.2, MC-4.3, MC-4.7
 
 _Numbered 300-APP-0019 in the tools branch's commits until the storage session's 351-APP-0019 (2026-10-09); renumbered at the merge into fast-test._
 
@@ -53,4 +53,4 @@ The block store runs at boot ([300-KRN-0001](300-KRN-0001-blockstore-at-boot.don
 
 ## Related
 
-[300](../issues/300-checksummed-block-store.md), [300-STO-0003](300-STO-0003-blocks-tool-and-store-suite.done) (`blocks`), [300-KRN-0001](300-KRN-0001-blockstore-at-boot.done), [063](063-file-manager-read-only.done), [068](068-fm-write-df-fsck.done).
+[300](300-checksummed-block-store.done), [300-STO-0003](300-STO-0003-blocks-tool-and-store-suite.done) (`blocks`), [300-KRN-0001](300-KRN-0001-blockstore-at-boot.done), [063](063-file-manager-read-only.done), [068](068-fm-write-df-fsck.done).

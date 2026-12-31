@@ -348,7 +348,7 @@ Main task [100003](../issues/100003-mind-hub-requests-conversation-check-and-upd
   - one key for intake (`SUP`), one per track that will take requests, one for the integrator;
   - each public half goes into `hub/hub.conf` as `admin maintainer <key>` or `agent <TRK> intake|track|integrator <key>`;
   - the private files go to the agents the way the Effector key does, never into the repository or a message.
-- [x] **Which track handles incoming requests:** `SUP`, opened on 2026-11-26 («заводи трек SUP для приёма заявок»; main task [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md)). Its key's line is `agent SUP intake <key>`; the key goes to the session that takes `SUP`.
+- [x] **Which track handles incoming requests:** `SUP`, opened on 2026-11-26 («заводи трек SUP для приёма заявок»; main task [102000](../issues-done/102000-incoming-requests-read-sorted-and-answered.done)). Its key's line is `agent SUP intake <key>`; the key goes to the session that takes `SUP`.
 - [ ] **The cloud environment:** add the hub's name to the environment's allowed hosts. The kernel session can propose that change once the name exists; you approve it.
 - [ ] **Backups** of the hub's directory (`journal.jsonl`, `attachments/`).
 

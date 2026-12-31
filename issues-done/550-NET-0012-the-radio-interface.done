@@ -6,7 +6,7 @@ From the drivers track's request in requests-NET.md ("The raw-frame interface be
 
 ## Problem
 
-`bcm_wifi` receives 802.11 frames on the MacBook Pro and will transmit them ([550-DRV-0026](../issues/550-DRV-0026-bcm4331-transmits.md)). The station service `wlan` will run the MAC layer above it. The drivers track builds the driver's side only once the network track agrees the interface between them ([550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), step 4).
+`bcm_wifi` receives 802.11 frames on the MacBook Pro and will transmit them ([550-DRV-0026](550-DRV-0026-bcm4331-transmits.done)). The station service `wlan` will run the MAC layer above it. The drivers track builds the driver's side only once the network track agrees the interface between them ([550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), step 4).
 
 ## Plan
 

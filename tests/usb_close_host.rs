@@ -2,7 +2,7 @@
 //! endpoints' command, when a select reads the descriptor, and what a TD that ends in a close counts as.
 #[path = "../usb_host/src/close.rs"]
 mod close;
-use close::{counted, order, reads_descriptor, Counted, Order};
+use close::{counted, device_first, order, reads_descriptor, Counted, Order};
 
 #[test]
 fn a_close_tells_the_device_before_its_endpoints_are_dropped() {
@@ -13,6 +13,17 @@ fn a_close_tells_the_device_before_its_endpoints_are_dropped() {
     assert_eq!(order(true, true), Order::EndpointsFirst);
     // Neither: the request alone, no command.
     assert_eq!(order(false, false), Order::Request);
+}
+
+#[test]
+fn only_a_stream_that_plays_is_closed_by_telling_the_device_first() {
+    let dci = |address: u32| 1u32 << (2 * (address & 15) + (address >> 7));
+    assert!(!device_first(dci(0x81))); // a camera
+    assert!(!device_first(dci(0x8F) | dci(0x82)));
+    assert!(device_first(dci(0x01)));
+    assert!(device_first(dci(0x0F)));
+    assert!(device_first(dci(0x01) | dci(0x81))); // a speaker with its feedback
+    assert!(!device_first(0));
 }
 
 #[test]

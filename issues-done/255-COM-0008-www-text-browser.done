@@ -30,7 +30,7 @@ MIND Core has one-shot download tools (`get`, `fetch`), but no interactive or sc
 
 ## Resolution (2026-12-19)
 
-- **Isolated parser (`MC-11.11`, `MC-12.4`, [261-NET-0119](../issues/261-NET-0119-mime-html-and-imap-in-the-parser-session.md) HTML slice):**
+- **Isolated parser (`MC-11.11`, `MC-12.4`, [261-NET-0119](261-NET-0119-mime-html-and-imap-in-the-parser-session.done) HTML slice):**
   - Bumped `idl/parse.wit` to `package mind:parse@5.2.0;`, regenerated `libmind/src/idl/parse.rs` (`python3 scripts/mind_idl.py --check`), and added wire fuzzing for all 8 new types in `tests/idl_fuzz_host.rs`.
   - Implemented zero-`alloc` streaming WHATWG HTML5 tokenizer, all 2,231 WHATWG §13.5 named character references (`libmind/src/html_entities.rs`), and WHATWG tree builder (`libmind/src/html_whatwg.rs`) inside `parse/src/main.rs` (`MaybeUninit::zeroed()` `NOLOAD` `.bss` arena: 16,384 nodes, 16,384 attributes, 1 MiB string pool; `parse.elf` is 428 KiB on disk).
   - Updated `www/src/{cli,cookie,view,main}.rs` so `www` parses 100% of HTTP response heads (up to 32 KiB via `head_with_extras` + `HeadPrefetchTransport`) and raw HTML documents + `bookmarks.html` (`parse_html`) strictly inside its isolated `parse --session` helper (`STAT CAPS=1`), storing `ParsedDom` in `LoadedDoc` for local resize/form re-layout without raw HTML parsing in `www`.
@@ -50,4 +50,4 @@ MIND Core has one-shot download tools (`get`, `fetch`), but no interactive or sc
 
 ## Related
 
-[255](255-text-web-browser.done), [256](../issues/256-graphical-web-browser-current-standards-only.md), [261-NET-0119](../issues/261-NET-0119-mime-html-and-imap-in-the-parser-session.md), [261-COM-0004](261-COM-0004-mail-and-mime-protocol-modules.done), [000-KRN-0170](000-KRN-0170-a-programs-own-data-directory.done), [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done), [000-NET-0046](../issues/000-NET-0046-public-root-certificates.md), [000-NET-0049](000-NET-0049-a-flow-grant-asked-at-run-time.done), [109-NET-0010](109-NET-0010-a-parser-per-session.done), [100003-APP-0163](100003-APP-0163-improve-in-a-window-of-its-own.done).
+[255](255-text-web-browser.done), [256](../issues/256-graphical-web-browser-current-standards-only.md), [261-NET-0119](261-NET-0119-mime-html-and-imap-in-the-parser-session.done), [261-COM-0004](261-COM-0004-mail-and-mime-protocol-modules.done), [000-KRN-0170](000-KRN-0170-a-programs-own-data-directory.done), [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done), [000-NET-0046](../issues/000-NET-0046-public-root-certificates.md), [000-NET-0049](000-NET-0049-a-flow-grant-asked-at-run-time.done), [109-NET-0010](109-NET-0010-a-parser-per-session.done), [100003-APP-0163](100003-APP-0163-improve-in-a-window-of-its-own.done).

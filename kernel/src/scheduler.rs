@@ -21,6 +21,10 @@ const RECEIVE_MASK: usize = (1 << IPC_TIMEOUT_SHIFT) - 1; // arg2 of IPC: the re
 // A console read within this long pushes back on its writer (LOG takes only what fits); an application counts as read from its start.
 // A reader still waiting for the CPU after it, with less than this much of its own run time since, pushes back too (000-KRN-0277).
 const CONSOLE_READER_NS: u64 = 1_000_000_000;
+// The time since a read is counted in ticks (10 ms) at which no CPU with a task to run was behind: a host that holds the machine
+// or one of its CPUs back holds back the reader too, or a service it waits for, while the clock runs on (000-KRN-0277).
+static FAIR_TICKS: AtomicU64 = AtomicU64::new(1);
+const BEHIND_TICKS: u8 = 3; // a CPU that runs a task, or was woken for one, and took none of more than so many of the last ticks is held back
 const EXITED_KEPT: usize = 4; // ended tasks whose unread console output is kept (205-KRN-0414: faces' owner and its two faces)
 // The longest a task is held for the compositor's copy (000-KRN-0086): a bound for a compositor that neither releases
 // nor waits. A hold also ends when the compositor waits or ends, so a loaded machine that stops the compositor's CPU
@@ -65,7 +69,7 @@ struct Orphan { region: Region, owner: Option<(usize, u64)> }
 struct Flushing { _region: Option<Region>, _held: Option<crate::user_heap::Held>, bytes: usize, owner: Option<(usize, u64)> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8) }
+pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8), Node(usize) }
 
 // Task name (for ps and spawn requests); application images are not indexed by a kernel table.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +150,7 @@ struct Task {
     space: paging::Space, heap: crate::user_heap::Heap, context: Region, _exit: Region,
     // due_ms: the end of a timed wait that ended and has not run since; found_ms: when the tick saw it (000-KRN-0276).
     runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Pieces, shared_image: Option<ImageKey>, ro_charged: usize, _stack: Region, screen: Option<Region>, abi: Region,
-    input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read_ns: u64, console_reader: (usize, u64, u64),
+    input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read: u64, console_reader: (usize, u64, u64),
     text: Option<alloc::boxed::Box<Text, Frames>>, // its text input, if it was started with one (SPAWN_TEXT)
     // Capability table, grown on demand up to CAP_SLOTS_MAX (issue 171); the generation of each kernel-allocated slot.
     cspace: Vec<Option<Capability>, Frames>, generations: Vec<u32, Frames>,
@@ -222,7 +226,7 @@ const LATE_MS: u64 = 2;
 const WAKE_RESEND_MS: u64 = 10;
 
 struct Scheduler {
-    boot: BootInfo, tasks: Table<TaskBox>, current: [usize; cpu::MAX], idle_sp: [usize; cpu::MAX],
+    boot: BootInfo, tasks: Table<TaskBox>, behind: [(u64, u8); cpu::MAX], current: [usize; cpu::MAX], idle_sp: [usize; cpu::MAX],
     faults: [Option<FaultInfo>; 16], fault_cursor: usize, next_pid: u64,
     foreground: usize, // focused task: its screen is shown and it receives input
     focus_owner: usize, // holder of process control that set the focus; focus returns to it
@@ -330,7 +334,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), flushing: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), behind: [(0, 0); cpu::MAX], current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), flushing: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -581,6 +585,10 @@ impl Scheduler {
     // 171); `every`, at a time slice's end, also finds the tasks whose budget period ended.
     fn timers(&mut self, cpu: usize, every: bool) {
         let (now, ns) = (interrupts::milliseconds(), crate::clock::now_ns());
+        if every {
+            for (i, b) in self.behind.iter_mut().enumerate().skip(1) { let ticks = cpu::TICKS[i].load(Ordering::Relaxed); *b = (ticks, if (self.current[i] != 0 || self.woken[i]) && b.0 == ticks { b.1.saturating_add(1) } else { 0 }); }
+            if self.behind.iter().all(|b| b.1 <= BEHIND_TICKS) { FAIR_TICKS.fetch_add(1, Ordering::Relaxed); }
+        }
         if ns >= self.next_wake {
             self.next_wake = u64::MAX;
             for slot in 1..self.tasks.len() {
@@ -1231,6 +1239,7 @@ impl Scheduler {
                 Self::copy_out(unsafe { core::slice::from_raw_parts(at as *const u8, word(4) as usize) })
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
+            PLATFORM_NODE => crate::platform_nodes::table().get(a).map(|_| Capability::Node(a)).ok_or(ERR_NOT_FOUND),
             PLATFORM_NODE_IRQ => {
                 let line = platform::node_line(crate::platform_nodes::table().line(a, b).ok_or(ERR_NOT_FOUND)?).ok_or(ERR_NOT_FOUND)?;
                 if self.console.is_some() && platform::console_line() == Some(line as usize) { return Err(ERR_BUSY); }
@@ -1486,7 +1495,7 @@ impl Scheduler {
         let nodes = table;
         let shared_image = (ro_total != 0).then_some(key);
         let payer = charged.or(parent);
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap, context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap, context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read: if service { 0 } else { FAIR_TICKS.load(Ordering::Relaxed) }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
         // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the payer (MC-3.13, 262-KRN-0356, 264-KRN-0358).
         task.kernel = kernel_bytes(&task);
         let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
@@ -1974,7 +1983,7 @@ impl Scheduler {
                 let console = request.syscall_num == SYSCALL_CONSOLE_READ;
                 let reader = self.tasks[slot].as_ref().map_or((0, 0, 0), |t| (slot, t.pid, t.run_ns));
                 let queue = match self.find(request.arg1 as u64) {
-                    Some(target) => { let t = self.tasks[target].as_mut().unwrap(); if console { t.console_read_ns = crate::clock::now_ns(); t.console_reader = reader; &mut t.console } else { &mut t.log } }
+                    Some(target) => { let t = self.tasks[target].as_mut().unwrap(); if console { t.console_read = FAIR_TICKS.load(Ordering::Relaxed); t.console_reader = reader; &mut t.console } else { &mut t.log } }
                     // One of the last focused or screenless programs that exited: its unread output (for TASK_LOGS too, so a
                     // background console program's output can be read after it ended).
                     None => match self.exited.iter_mut().find(|(pid, _)| *pid == request.arg1 as u64) { Some((_, queue)) => queue, None => return Err(ERR_NOT_FOUND) },
@@ -2110,7 +2119,7 @@ impl Scheduler {
             heap: crate::user_heap::Heap::with_limit(0), context, _exit: Region::empty(),
             runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(),
             _image: Vec::new_in(Frames), shared_image: None, ro_charged: 0, _stack: Region::empty(), screen: None, abi,
-            input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: 0, console_reader: (0, 0, 0), text: None,
+            input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read: 0, console_reader: (0, 0, 0), text: None,
             cspace: Vec::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
             kernel: kbytes, ran_out: true, home: target_cpu, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0,
             reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
@@ -2254,7 +2263,7 @@ impl Scheduler {
                 // So does one whose reader is ready but has had under a second of the CPU since (000-KRN-0277): slow, not gone.
                 let (at, pid, ran) = task.console_reader;
                 let waiting = at != slot && (*(*tasks).ptr(at)).as_ref().is_some_and(|r| r.pid == pid && r.state == State::Ready && r.run_ns.saturating_sub(ran) < CONSOLE_READER_NS);
-                let reader = task.console_read_ns != 0 && (crate::clock::now_ns().saturating_sub(task.console_read_ns) < CONSOLE_READER_NS || waiting);
+                let reader = task.console_read != 0 && ((FAIR_TICKS.load(Ordering::Relaxed) - task.console_read) * 10_000_000 < CONSOLE_READER_NS || waiting);
                 let length = if reader { request.arg2.min(4096).min(task.console.room()) } else { request.arg2.min(4096) };
                 if !task.space.validate_read(request.arg1, length) { Err(ERR_INVALID) } else {
                     // Until a task takes the screen, logs also go there in chunks (211-KRN-0017): a machine without COM1
@@ -2455,7 +2464,7 @@ impl Scheduler {
                     }
                 }
             }
-            SYSCALL_NODE_UPDATE => if !self.holds(leader, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
+            SYSCALL_NODE_UPDATE => if !self.holds(leader, Capability::Platform) && !self.holds(leader, Capability::Node(request.arg1)) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
             SYSCALL_BOOT_CONFIRM => if self.holds(leader, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
             SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(leader, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(leader, ptr, &request) },
             SYSCALL_MEMORY_RESERVE => {
@@ -2725,7 +2734,7 @@ impl Scheduler {
                     Some(Capability::Restart) => (CAP_KIND_RESTART, 0, 0),
                     Some(Capability::Observe) => (CAP_KIND_OBSERVE, 0, 0),
                     Some(Capability::Firmware) => (CAP_KIND_FIRMWARE, 0, 0),
-                    Some(Capability::Console(index)) => (CAP_KIND_CONSOLE, index as usize, 0),
+                    Some(Capability::Console(index)) => (CAP_KIND_CONSOLE, index as usize, 0), Some(Capability::Node(index)) => (CAP_KIND_NODE, index, 0),
                     Some(Capability::Text(_, pid)) => (CAP_KIND_TEXT, pid as usize, 0),
                     Some(Capability::Escrow(kind)) => (CAP_KIND_ESCROW, kind as usize, 0),
                 };

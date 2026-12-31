@@ -16,7 +16,7 @@ use mind::ipc::Endpoint;
 use mind::voice::recognizer::Recognizer;
 use mind::voice::Utterance;
 
-mind::request!(REQUEST_CONSOLE);
+mind::request!(REQUEST_CONSOLE, more: more::MICROPHONE); // F12 and `voice listen` (205-KRN-0429)
 
 const SHELL: Endpoint = Endpoint(SLOT_INIT);
 const USAGE: &str = "USAGE: VOICE [--wav FILE] [SECONDS]";

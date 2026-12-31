@@ -68,4 +68,4 @@ NET's answer puts a correction, if one is made, in `bcm_wifi`, where the LNA's s
 
 ## Related
 
-[550-DRV-0039](../issues-done/550-DRV-0039-the-external-lna-held-off.done), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0036](../issues/550-DRV-0036-the-radios-traffic-in-the-log.md); NET's answer `ALL/2026-10-29T1612Z-NET-levels-wlan-compares-only-wifis-bars-are-absolute.md` on `internal-dev-messages`.
+[550-DRV-0039](../issues-done/550-DRV-0039-the-external-lna-held-off.done), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done); NET's answer `ALL/2026-10-29T1612Z-NET-levels-wlan-compares-only-wifis-bars-are-absolute.md` on `internal-dev-messages`.

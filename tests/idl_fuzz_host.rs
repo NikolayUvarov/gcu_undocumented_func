@@ -427,7 +427,7 @@ macro_rules! types {
 }
 types! {
     audio: Range Levels;
-    battery: Error Status;
+    battery: Error Status Supply Filling SampleData;
     clipboard: Error Part;
     block: Flushing;
     blockstore: Error Codec Durability Stats Head Collected Kept Pinned Usage Update Named Published PinTaken Committed Domain Scrubbed CopyStats Standing CopyName Walked Rebuilt TermMode Term;
@@ -443,7 +443,7 @@ types! {
     net: Error Info Counters;
     netpolicy: Error Grant Question Choice;
     nn: Error Model Budget Usage Status;
-    npu: Error Quant Layer Job Run Status;
+    npu: Error Quant Layer Sizes Run Status;
     parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder HttpHeadExtra HtmlKind HtmlNs HtmlNode HtmlPage HtmlAttr HtmlAttrPage HtmlPiece MimeAddress MimePartKind MimeEnvelope MimePart MimePartPage ImapKind ImapStatus ImapEvent ImapUidPage;
     i2c: Error Bus;
     pmic: Error Range;
@@ -456,9 +456,9 @@ types! {
     sysinfo: Error Task Cpu Memory Range Region Capability EndpointInfo Irq Device Holder AuthorityEntry Sample Load Pool;
     tls: Error Peer PinKind Pin Accepted;
     tpm: Error Info;
-    update: Error Offer State Metadata KeptRelease;
+    update: Error Offer State Metadata KeptRelease Plan StagedTrial;
     vfs: Error Entry Volume Report;
-    video: Error Camera Frame Encoding Mode Opened;
+    video: Error Camera Frame Encoding Mode Opened Followed;
     voice: Action Order;
     wifi: Security Error State Reason Network Status Standing Channel Country Countries CountryState CountryStatus Origin CountryOrigin;
     window: Error Kind Placement Info;

@@ -15,7 +15,7 @@ use mind::idl::{init as lifecycle, loader, socket, sysinfo};
 use mind::ipc::{self, Endpoint, Message};
 use mind::mem::Pages;
 
-mind::request!(REQUEST_CONSOLE | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_LIFECYCLE | REQUEST_NETWORK | REQUEST_OWN);
+mind::request!(REQUEST_CONSOLE | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_LIFECYCLE | REQUEST_NETWORK | REQUEST_OWN, more: more::MICROPHONE);
 
 const GROUPS: [(&str, &str); 8] = [
     ("kernel", "Kernel"), ("security", "Security"), ("clock", "Clocks"), ("files", "Files and programs"),
