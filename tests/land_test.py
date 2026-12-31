@@ -343,16 +343,16 @@ def test_a_failed_group_runs_again_alone_and_a_second_failure_stops_the_gate():
     threading = __import__("threading")
     class Effector:
         def __init__(self, fails):
-            self.fails, self.commands, self.lock, self.running, self.alone = fails, [], threading.Lock(), 0, []
+            self.fails, self.commands, self.lock, self.running, self.alone = fails, [], threading.Lock(), {}, []
         def run(self, machine, command, timeout, reason, key, queue_ttl=None):
             group = command.split('--group "')[1].split('"')[0][1:]
             lane = reason.split(" on ")[-1]
             with self.lock:
-                self.running += 1; self.commands.append((lane, group))
+                agent = machine["agent"]; self.running[agent] = self.running.get(agent, 0) + 1; self.commands.append((lane, group))
                 runs = sum(1 for _, g in self.commands if g == group)
-                if group == "x86: bad" and runs > 1: self.alone.append(self.running)
-            __import__("time").sleep(0.05)
-            with self.lock: self.running -= 1
+                if group == "x86: bad" and runs > 1: self.alone.append(self.running[agent])
+            __import__("time").sleep(1 if group == "x86: long" else 0.05)
+            with self.lock: self.running[agent] -= 1; self.commands.append((lane, f"end of {group}"))
             failed = group == "x86: bad" and runs <= self.fails
             return "completed", 0, f"{'FAIL' if failed else 'PASS'}   5s       {group}\n"
     part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", **{f"x86: {c}": "x86" for c in "abcdefgh"}, "x86: bad": "x86"}
@@ -367,13 +367,26 @@ def test_a_failed_group_runs_again_alone_and_a_second_failure_stops_the_gate():
             assert gate.red == red, (fails, gate.red, gate.results)
             states = [r["state"] for r in gate.results if r["group"] == "x86: bad"]
             assert states == (["FAIL", "PASS"] if red is None else ["FAIL", "FAIL"]), states
-            assert gate.effector.alone and set(gate.effector.alone) == {1}, gate.effector.alone  # nothing beside it
-            assert ("acc2", "x86: bad") in gate.effector.commands[1:], gate.effector.commands
+            assert gate.effector.alone and set(gate.effector.alone) == {1}, gate.effector.alone  # nothing beside it on its machine
             green, problems = land.verdict(expected, gate.results)
             if red is None:
                 assert green, problems
             else:
                 assert not green and any("not run" in p for p in problems), problems
+        # 000-KRN-0487: it does not wait for the other machines' groups, and a machine with two lanes is quiet only when both are.
+        for lanes, long_on, where in ((["acc1", "acc2"], "acc2", "acc1"), (["x32", "x32-2", "acc1"], "x32", "acc1")):
+            gate = land.Gate("a" * 40, "t", Effector(1), pathlib.Path(os.devnull), exact=True)
+            gate.trees.update(lanes); gate.rerun_lane = lanes[1]
+            gate.ready.update({lane: {"x86"} for lane in lanes})
+            taken = pathlib.Path(temp) / f"taken-long-{len(lanes)}.json"
+            bad_on = next(lane for lane in reversed(lanes) if lane not in (long_on, where)) if len(lanes) > 2 else where
+            taken.write_text(json.dumps({long_on: ["x86: long"], bad_on: ["x86: bad"]}))
+            parts = {**part_of, "x86: long": "x86"}
+            gate.pool(lanes, [("x86", "x86: long"), *queue], parts, {**times, "x86: long": 2000}, taken)
+            said = gate.effector.commands
+            again = [n for n, (_, g) in enumerate(said) if g == "x86: bad"][1]
+            assert gate.red is None and said[again][0] == where and again < said.index((long_on, "end of x86: long")), said
+            assert not any(g.startswith("x86: ") and g != "x86: bad" for _, g in said[said.index((bad_on, "end of x86: bad")) + 1:again]), said
 
 
 def test_a_lane_sends_its_work_under_a_reservation_it_renews_and_releases():

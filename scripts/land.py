@@ -641,11 +641,13 @@ class Gate:
         # {lane: (session, PIN)}: the queue each lane holds, kept in `leases_path` (mode 0600) so that a gate started again
         # renews it; renewed every RENEW_SECONDS until `stopped` (000-KRN-0419).
         self.leases, self.leases_path, self.stopped, self.fresh = {}, None, threading.Event(), set()
-        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; once no group runs it runs
-        # again alone, and a second failure ends the gate red. `busy` counts the operations running, `failed` the groups
-        # waiting for their run alone, `ready` each lane's images built.
+        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; it runs again on a machine where
+        # nothing else runs, as soon as there is one (000-KRN-0487), and a second failure ends the gate red. `busy` counts the
+        # operations running, `running` those of each machine, `failed` the groups waiting for their run alone, `ready`
+        # each lane's images built.
         self.held = threading.Condition(self.lock)
         self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
+        self.running = {}
         self.rerun_lane = None
         self.treeless = set()  # the pool's lanes that took groups in an earlier run and have no tree yet (000-KRN-0455)
         # {machine: factor} and {lane: when it is free}, for `pick` (000-KRN-0483).
@@ -788,12 +790,12 @@ class Gate:
                 self.held.wait_for(lambda: not self.hold or self.red)
                 if self.red:
                     return None
-            self.busy += 1
+            self.busy += 1; self.running[name.split("-")[0]] = self.running.get(name.split("-")[0], 0) + 1
         try:
             status, code, output = self.submit(machine, command, GRACE, f"{TRACK} landing gate {self.tag}: {group} on {name}", key, lane=name)
         finally:
             with self.held:
-                self.busy -= 1
+                self.busy -= 1; self.running[name.split("-")[0]] -= 1
                 self.held.notify_all()
         rows = parse_summary(output)
         if not rows:
@@ -871,35 +873,49 @@ class Gate:
             return others[0] if others else ran
         return self.rerun_lane if self.rerun_lane in self.trees and able(self.rerun_lane) else ran
 
+    def quiet_lane(self, lanes):
+        """Where the first failed group can run again now with nothing beside it: `again_lane` once no operation runs; before
+        that a lane whose machine runs nothing, the rerun lane first and the one it failed on last. None while there is
+        none. A build waits for the whole pool, as before."""
+        part, group, ran = self.failed[0]
+        if self.busy == 0:
+            return self.again_lane(part, group, ran, lanes)
+        if any(group in names for names in BUILDS.values()):
+            return None
+        fits = lambda lane: (lane in self.trees and not self.running.get(lane.split("-")[0]) and part in POOL_PARTS[lane.split("-")[0]]
+                             and lane.split("-")[0] not in KEPT_OFF.get(group, ()) and lane.split("-")[0] not in SLOW)
+        return next((lane for lane in [self.rerun_lane, *(lane for lane in lanes if lane != ran), ran] if lane and fits(lane)), None)
+
     def confirm(self, lanes, part_of):
-        """While the pool runs: once no operation runs, each failed group runs again, alone; a second failure ends the
-        gate red, so that a round's red costs minutes, not the rest of the gate (the maintainer, 2026-12-19)."""
+        """While the pool runs: each failed group runs again, alone on its machine (`quiet_lane`), and no other group starts
+        until it has; a second failure ends the gate red, so that a round's red costs minutes, not the rest of the gate (the
+        maintainer, 2026-12-19). What runs elsewhere meanwhile goes on to its end."""
         while True:
             with self.held:
-                self.held.wait_for(lambda: self.done or (self.failed and self.busy == 0))
+                self.held.wait_for(lambda: self.quiet_lane(lanes) if self.failed else self.done)
                 if not self.failed:
                     return
-                failed, self.failed = self.failed, []
+                lane = self.quiet_lane(lanes)
+                part, group, ran = self.failed.pop(0)
             red = None
-            for part, group, ran in failed:
-                lane = self.again_lane(part, group, ran, lanes)
-                built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
-                arch = next((a for a, names in BUILDS.items() if group in names), None)
-                entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
-                self.log(f"{lane}: {group} runs again, alone")
-                self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
-                last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
-                if not last or last[-1] != "PASS":
-                    red = group
-                    break
-                if arch:
-                    self.ready.setdefault(lane, set()).add(arch)
+            built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
+            arch = next((a for a, names in BUILDS.items() if group in names), None)
+            entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
+            self.log(f"{lane}: {group} runs again, alone")
+            self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
+            last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
+            if not last or last[-1] != "PASS":
+                red = group
+            elif arch:
+                self.ready.setdefault(lane, set()).add(arch)
             with self.held:
                 if red:
                     self.red = red
-                else:
+                elif not self.failed:
                     self.hold = False
                 self.held.notify_all()
+                if not red and self.failed:
+                    continue
             self.log(f"{red} failed again: the gate stops red (000-KRN-0419)" if red else "the failed groups passed alone; the pool goes on")
             if red:
                 return
