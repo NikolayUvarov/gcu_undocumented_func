@@ -560,7 +560,10 @@ impl Bus {
             if !connected || self.root_failed & 1 << port != 0 { continue; }
             // A new connection settles before its reset.
             if changed { mind::time::sleep(DEBOUNCE_MS); self.hc.acknowledge(port); connected = self.hc.connected(port); if !connected { continue; } }
-            let set_up = self.hc.enable_port(port).and_then(|speed| self.enumerate(port as u8, 0, speed, None));
+            let speed = self.hc.enable_port(port);
+            self.hc.brief = self.root_tries[port] + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+            let set_up = speed.and_then(|speed| self.enumerate(port as u8, 0, speed, None));
+            self.hc.brief = false;
             self.hc.acknowledge(port);
             if set_up.is_none() {
                 self.root_tries[port] += 1;

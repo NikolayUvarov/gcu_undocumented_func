@@ -67,6 +67,7 @@ A second device there, 1A81:1006 (a low-speed keyboard and mouse), fails its req
   - **What is left of it:** such a device still holds `usb_host` for about 2 s in every try, six times within 40 s. To serve the others in that time as well, control requests would have to be deferred as bulk ones are (000-DRV-0101).
   - **Measured with it** (LEG9, QEMU 8.2.2, x86_64, TCG): no key waited longer than 1.8 s, on xHCI, EHCI and OHCI. The interface that never answers is given up after 39 s, the one that refuses after 26 s.
   - DWC2 has the same limit in its code. No test has a device that is silent on it.
+  - A device that answers nothing at all, from the moment it is plugged in, was a case of its own: [000-DRV-0185](000-DRV-0185-a-device-silent-from-the-start.md).
   - The `usb` suite has the check, `refused_interface_check`: xHCI with a refusal and with no answer to the end, EHCI and OHCI for the first try.
 
 ## Related

@@ -1365,6 +1365,28 @@ fn without_a_companion_a_full_speed_device_is_tried_and_left() {
 }
 
 #[test]
+fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
+    // 000-DRV-0185: usb_host serves nobody else in a try, so only the last has USB 2.0 9.2.6.1's 5 s. Then it is left alone.
+    let mut bus = bus(2, 0);
+    plug(1, Device::stick(Speed::High)); on_port(1, |d| d.deaf = true);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let from = with(|m| m.now);
+        bus.scan();
+        took.push((with(|m| m.now) - from));
+    }
+    assert!(took[..2].iter().all(|ms| (1_000..1_500).contains(ms)) && (5_000..5_500).contains(&took[2]) && took[3..].iter().all(|&ms| ms < 100), "{took:?}");
+    assert!(said("TRY 3 OF 3") && !said("TRY 4 OF 3") && !bus.hc.brief);
+    // Plugged in again, it answers and is set up.
+    unplug(1);
+    bus.scan();
+    plug(1, Device::stick(Speed::High));
+    bus.scan();
+    index_of(&bus, 1);
+    nothing_wrong();
+}
+
+#[test]
 fn a_region_the_controller_cannot_reach_is_refused() {
     // A 32-bit controller (the Allwinner SoCs' and QEMU's) and a region above 4 GiB: refused, never programmed.
     assert_eq!(controller(1, 1, false, 0x1_2000_0000).err(), Some("DMA REGION ABOVE 4 GIB FOR A 32-BIT CONTROLLER"));

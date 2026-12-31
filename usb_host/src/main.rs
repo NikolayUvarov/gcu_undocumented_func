@@ -429,7 +429,10 @@ impl Controller {
             let (again, before) = (self.root_tries[port - 1] > 0, self.xhci.port_status(port));
             let enabled = self.xhci.enable_port(port, again);
             if again { mind::println!("[USB] {}PORT {}: RESET FOR ANOTHER TRY (PORTSC {:08X}, THEN {:08X})", Tag(self.xhci.number), port, before, self.xhci.port_status(port)); }
+            // All but the last try wait a second for an answer: a silent device stops every other one (000-DRV-0185).
+            self.xhci.brief = self.root_tries[port - 1] + 1 < ROOT_TRIES;
             let set_up = enabled.and_then(|speed| self.enumerate(port as u8, 0, 0, speed, None, again));
+            self.xhci.brief = false;
             if self.xhci.stuck { self.add_suspect(port as u8, 0, format_args!("{}", port)); return; }
             self.xhci.acknowledge(port); // the reset's own change bits are not a new connection
             // The step that failed, the controller's completion code and the port's status (211-PRT-0004: a Mac's ports).
@@ -1729,7 +1732,8 @@ fn main(_info: &'static BootInfo) {
             for bus in host.ehci.iter_mut().flatten() { bus.scan(); }
             for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
             if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
-            host.scanned = now;
+            // From the scan's end: a try at a silent device takes seconds, and the clients are served before the next one.
+            host.scanned = mind::time::uptime_ms() as u64;
         }
         let Ok(request) = received else { continue };
         match usb::decode(&request, RECEIVED_CAP) {

@@ -857,7 +857,12 @@ impl Bus {
             let root = self.hc.enable_port(port, self.root_tries[port] > 0);
             let speed = match root { Root::Full => "FULL", _ => "LOW" };
             let set_up = match root {
-                Root::High => self.enumerate(port as u8, 0, 3, None),
+                Root::High => {
+                    self.hc.brief = self.root_tries[port] + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+                    let index = self.enumerate(port as u8, 0, 3, None);
+                    self.hc.brief = false;
+                    index
+                }
                 Root::Full | Root::Low if self.hc.companions > 0 => {
                     self.hc.hand_over(port);
                     self.hc.acknowledge(port);

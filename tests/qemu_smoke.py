@@ -34032,6 +34032,50 @@ def refused_interface_check(args, disk):
     print("PASS: an interface that cannot be set up (211-DRV-0008): " + "; ".join(said), flush=True)
 
 
+def silent_device_check(args, disk):
+    """000-DRV-0185: a device that answers nothing from the moment it is plugged in (tests/usbredir_stub.py), on an xHCI, an
+    EHCI and an OHCI. Its port is tried three times, twice for a second and then for USB's 5 s, and left alone. The hub's
+    keyboard types between the tries: one key at most waits for the last of them."""
+    import usbredir_stub
+    said = []
+    for name, speed in (("xHCI", "LOW"), ("EHCI", "HIGH"), ("OHCI", "LOW")):
+        with tempfile.TemporaryDirectory(prefix="mind-mute-") as short:
+            path, whole = Path(short) / "usb.sock", name == "xHCI"
+            mute = usbredir_stub.SilentKeyboard(path, True, getattr(usbredir_stub, speed))
+            mute.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=mute,path={path}", *([] if whole else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                vm.send("run keys\n")
+                vm.expect("[KEYS] READY")
+                time.sleep(.2)
+                vm.qmp("device_add", driver="usb-redir", chardev="mute", id="mute", **({"bus": "xhci.0", "port": "3"} if whole else {"bus": "other.0"}))
+                began, waits, last = time.monotonic(), [], None
+                # Until 8 s after the third request: a fourth try would come within them.
+                while time.monotonic() < (last or began + 55) + 8:
+                    start, pressed = len(vm.log), time.monotonic()
+                    vm.hmp("sendkey b")
+                    require(logged(vm, start, "char=b", timeout=60), "char=b")
+                    waits.append(time.monotonic() - pressed)
+                    if mute.asked >= 3 and last is None:
+                        last = time.monotonic()
+                    time.sleep(.1)
+                assert mute.asked == 3, (mute.asked, mute.error)
+                vm.send_bytes(b"\x1b")
+                vm.expect("EXITED. SHELL RESUMED.")
+                log = vm.command("dmesg -s usb_host", raw=True)
+                tries = re.findall(r"NOT SET UP[^\r\n]*TRY (\d) OF 3\)", log)
+                assert tries == ["1", "2", "3"], log[-2500:]
+                slow = sorted(waits)[-3:]
+                assert slow[-1] < 8 and slow[-2] < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}: {len(waits)} keys, the slowest after " + ", ".join(f"{wait:.1f}" for wait in reversed(slow)) + " s")
+            finally:
+                vm.close()
+                mute.close()
+    print("PASS: a device that never answers (000-DRV-0185): " + "; ".join(said), flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -37720,8 +37764,9 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
-            if suite == "usb":  # two machines of its own first (211-DRV-0008)
+            if suite == "usb":  # seven machines of its own first (211-DRV-0008)
                 refused_interface_check(args, disk)
+                silent_device_check(args, disk)  # 000-DRV-0185
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)

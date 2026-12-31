@@ -586,7 +586,10 @@ impl Bus {
             let speed = match root { Root::High => 3, Root::Full => 1, Root::Low => 2, Root::Nothing => 0 };
             let set_up = if speed == 0 { None } else {
                 mind::println!("[USB] DWC2 PORT: A {}-SPEED DEVICE (HPRT0 {:08X})", speed_name(speed), self.hc.port_status());
-                self.enumerate(0, speed, None)
+                self.hc.brief = self.root_tries + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+                let index = self.enumerate(0, speed, None);
+                self.hc.brief = false;
+                index
             };
             if set_up.is_none() {
                 self.root_tries += 1;

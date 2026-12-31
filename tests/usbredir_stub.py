@@ -251,3 +251,9 @@ class HalfKeyboard(Device):
         if self.reports and self.listening:
             self.send(INTERRUPT, struct.pack("<BBH", KEYS_ENDPOINT, SUCCESS, 8) + self.reports.pop(0))
             time.sleep(.02)
+
+
+class SilentKeyboard(HalfKeyboard):
+    """The same device, which answers no request at all, not even for its device descriptor. `asked`: how many came."""
+    def control(self, body, ident):
+        self.asked += 1

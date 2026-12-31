@@ -119,6 +119,7 @@ struct Device {
     reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
+    deaf: bool, // NAKs every IN of a request
 }
 
 /// A hub's downstream port (USB 2.0, 11.24.2.7): its device, power, enable, and the connection and reset changes.
@@ -150,7 +151,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), deaf: false, hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -214,6 +215,7 @@ impl Device {
         let packet = self.packets.get(&address).copied().unwrap_or(0).max(if endpoint == 0 { 8 } else { 0 });
         if endpoint == 0 {
             let toggle = self.toggle(0x80);
+            if self.deaf { return In::Nak; }
             let Some(input) = self.control.as_ref().map(|c| c.setup[0] & 0x80 != 0) else { return In::Stall };
             if input {
                 let c = self.control.as_mut().unwrap();
@@ -859,6 +861,28 @@ fn a_device_that_never_answers_times_out_and_the_channel_is_halted() {
     // The next transfer runs.
     on_root(|d| d.bulk_in.extend([9; 10]));
     assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(10));
+    nothing_wrong();
+}
+
+#[test]
+fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
+    // 000-DRV-0185: usb_host serves nobody else in a try, so only the last has USB 2.0 9.2.6.1's 5 s. Then it is left alone.
+    let mut bus = bus();
+    plug(Device::full_stick()); on_root(|d| d.deaf = true);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let from = with(|m| m.ns);
+        bus.scan();
+        took.push((with(|m| m.ns) - from) / 1_000_000);
+    }
+    assert!(took[..2].iter().all(|ms| (1_000..1_500).contains(ms)) && (5_000..5_500).contains(&took[2]) && took[3..].iter().all(|&ms| ms < 100), "{took:?}");
+    assert!(said("TRY 3 OF 3") && !said("TRY 4 OF 3") && !bus.hc.brief);
+    // Plugged in again, it answers and is set up.
+    unplug();
+    bus.scan();
+    plug(Device::full_stick());
+    bus.scan();
+    index_of(&bus, 1);
     nothing_wrong();
 }
 

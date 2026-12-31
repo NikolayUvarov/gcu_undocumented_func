@@ -1,10 +1,10 @@
 # USB devices made in Python for QEMU, and how long a request may take
 
-Learned in 205-DRV-0170 and [211-DRV-0008](../issues/211-DRV-0008-usb-mouse-on-real-hardware.md), 2026-12-30 and 2026-12-31. Everything measured here was measured on LEG9 with QEMU 8.2.2, x86_64 under TCG, 4 CPUs (MC-12.1). It says nothing of a real device.
+Learned in 205-DRV-0170, [211-DRV-0008](../issues/211-DRV-0008-usb-mouse-on-real-hardware.md) and 000-DRV-0185, 2026-12-30 and 2026-12-31. Everything measured here was measured on LEG9 with QEMU 8.2.2, x86_64 under TCG, 4 CPUs (MC-12.1). It says nothing of a real device.
 
 ## A device of our own behind `usb-redir`
 
-QEMU's devices never fail their setup, never stall a class request and never fall silent. A device that does is written as a small program: QEMU's `usb-redir` passes every request of the guest to a socket, and the program answers. `tests/usbredir_stub.py` has the shared part (`Device`) and two devices: a capture stick that only records, and a keyboard whose mouse interface cannot be set up.
+QEMU's devices never fail their setup, never stall a class request and never fall silent. A device that does is written as a small program: QEMU's `usb-redir` passes every request of the guest to a socket, and the program answers. `tests/usbredir_stub.py` has the shared part (`Device`) and three devices: a capture stick that only records, a keyboard whose mouse interface cannot be set up, and one that answers nothing at all.
 
 - **The protocol** is usbredir's, from its published description (`docs/usb-redirection-protocol.md` of the spice project's usbredir). Only facts were taken from it, no code.
 - **The greeting's own header is 12 bytes,** with an identifier of 32 bits. Every later one is 16 bytes, with 64 bits, once both sides announced that capability. QEMU's xHCI wants the capabilities for packet sizes, 64-bit identifiers and 32-bit bulk lengths.
@@ -23,7 +23,10 @@ QEMU's devices never fail their setup, never stall a class request and never fal
 | USB 2.0, 9.2.6.1 | 5 s for any command at all |
 | `usb_host` until 2026-12-31 | 5 s for each request, measured as 5.5 s |
 | `usb_host` since 211-DRV-0008 | about 1 s for a request to a HID interface, 5 s for any other |
+| `usb_host` since [000-DRV-0185](../issues/000-DRV-0185-a-device-silent-from-the-start.md) | also about 1 s in the first two tries at a new device on a root port; 5 s in the third |
 
 **Why it matters here.** `usb_host` waits for a control request itself and serves no other client meanwhile. A device whose mouse interface never answered took three requests of 5.5 s in a try, and the next try followed at once. Another keyboard's keys then came after 15.8 to 16.1 s each, for 100 s. With the shorter limit, and a try ended after two requests without an answer, no key took longer than 1.8 s, and the interface was given up after 39 s.
 
-**What stays:** the 2 s of each try. Deferring the answer to a control request, as `usb_host` does for bulk transfers on xHCI (000-DRV-0101), would remove them.
+**A device silent from the start** had three tries of 5.5 s, one straight after the other: the pause between them was counted from the beginning of the scan. Another keyboard's key came after 16.8 s. With two short tries, and the pause counted from the scan's end, the slowest three keys take 5.5, 1.3 and 1.1 s.
+
+**What stays:** the 2 s of each try at an interface, and the 5.5 s of the last try at a device. Deferring the answer to a control request, as `usb_host` does for bulk transfers on xHCI (000-DRV-0101), would remove them.
