@@ -60,7 +60,8 @@ ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
-FIRMWARE_WAIT = 60  # s: AAVMF names what it boots within 6 to 15 s, or has stopped (000-KRN-0479)
+FIRMWARE_WAIT = 45  # s: AAVMF names what it boots within 6 to 15 s, or has stopped (000-KRN-0479)
+FIRMWARE_STARTS = 4  # on an overloaded host it stopped twice in a row
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
@@ -143,7 +144,7 @@ class VM:
         self.qmp_file = None
         self.temporary = []
         self.monitor_used, self.monitor_cpu = False, None
-        # AAVMF under TCG now and then stops before it loads anything (000-KRN-0479): the machine is started once more then,
+        # AAVMF under TCG now and then stops before it loads anything (000-KRN-0479): the machine is started again then,
         # unless a socket of the test's (a TPM, a pty) was for this start alone.
         again = getattr(args, "arch", "x86_64") == "aarch64" and not getattr(args, "uboot", None) and serial == "mon:stdio" and not any("socket," in str(x) for x in extra)
         extra = (*extra, "-qmp", f"unix:{self.qmp_path},server=on,wait=off", *(["-D", str(trace[0])] if trace else []))
@@ -195,9 +196,11 @@ class VM:
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         self.listen()
-        if again and not self.firmware_done():
+        for start in range(2, FIRMWARE_STARTS + 1) if again else ():
+            if self.firmware_done():
+                break
             self.stuck("the firmware to name what it boots", self.output)
-            print("NOTE: the firmware stopped before it loaded anything; the machine is started once more (000-KRN-0479)", flush=True)
+            print(f"NOTE: the firmware stopped before it loaded anything; the machine is started again, start {start} (000-KRN-0479)", flush=True)
             self.end()
             shutil.copyfile(args.aavmf_vars, variables)
             self.process = subprocess.Popen(self.process.args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
