@@ -1,6 +1,6 @@
 # 100000-LNK-0038 — `link` over the board's console UART, so that `effector485` reaches the PinePhone
 
-**Type:** service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-11-10) · **Blocked by:** — ([100000-KRN-0221](../issues-done/100000-KRN-0221-init-starts-uart-serial-for-link.done), `init`'s part, done); for the board runs, [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) and [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100000](100000-a-phone-the-pinephone-first.md), [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-6.1, MC-12.3, MC-12.4
+**Type:** service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-12-31: `effector485` over a UART in QEMU and on the two Orange Pi boards; the PinePhone left) · **Blocked by:** — ([100000-KRN-0221](../issues-done/100000-KRN-0221-init-starts-uart-serial-for-link.done), `init`'s part, done); for the board runs, [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) and [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100000](100000-a-phone-the-pinephone-first.md), [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-6.1, MC-12.3, MC-12.4
 
 Numbered from the kernel session's request of 2026-11-08 in `requests-LNK.md`.
 
@@ -72,11 +72,15 @@ Until then `uart_serial` has not run on any machine or emulator (MC-12.3).
 
 **Tested by the kernel session** (QEMU 8.2.2, TCG), in the `link` suite's new check: the console UART on a pseudo-terminal, `mindlink` put and got 16 KiB through it, on x86 (16550) and aarch64 `virt` (PL011). So plan step 3 and the first half of step 6 are done for those two emulators.
 
-**Left:**
-- plan step 6's `effector485` run in QEMU: `hello`, `log` and `shell` through `uart_serial`, and the boot's first lines as console text;
-- the kernel's console channel (chip 5) on a machine whose console page holds other UARTs. No emulator has one. The first are the two Allwinner boards (main task [100004](100004-two-allwinner-boards-before-the-phone.md): the H5's UART0 page holds UART1 to UART3, the H618's UART1 to UART5), then the phone;
-- U-Boot's prompt on the same line, through effector485: [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md).
+**Left then:** plan step 6's `effector485` run in QEMU, and the kernel's console channel (chip 5) on a machine whose console page holds other UARTs. Both are done since; the phone is left.
+
+## Progress (2026-12-31)
+
+- **`effector485` over a UART in QEMU.** The `link` suite starts the daemon on the console UART before the machine boots (`effector485_over_a_uart` in `tests/qemu_smoke.py`). The boot's own lines, `MIND CORE KERNEL: INIT STARTED` among them, are the console's text; then `link` answers on the same line, and a `hello`, a `log` and `shell line=ps` go through `uart_serial`. It passed on x86_64 with the 16550 (QEMU 8.2.2 under TCG, LEG9), by that part of the suite run alone.
+- **The console channel (chip 5)** carried the link on both Orange Pi boards, over their UART0 at 115200, with `effector485` ([100004-LNK-0052](../issues-done/100004-LNK-0052-effector485-notices-a-boards-reboot-and-keeps-out-of-its-firmware.done)), and U-Boot's prompt on the same line there ([800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done)).
+
+**Left:** the PinePhone (the last criterion).
 
 ## Related
 
-[100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [docs/remote-serial.md](../docs/remote-serial.md).
+[100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), [docs/remote-serial.md](../docs/remote-serial.md).

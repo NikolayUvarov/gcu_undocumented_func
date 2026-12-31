@@ -36,6 +36,7 @@ import textwrap
 import threading
 import time
 import wave
+import urllib.request
 import zipfile
 import zlib
 
@@ -8892,7 +8893,7 @@ def link_suite(args):
     the system log read, a name outside data/link/ refused. 800-LNK-0010: a tree made, filled, moved and removed, `ls`
     showing each step, names that climb out refused. 800-LNK-0009: a program put into a directory of data/link/ started
     with arguments, its output, its end and its exit code read (800-KRN-0138), one stopped, a path the loader cannot take
-    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
+    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0011: effector485's batch over the same line. 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
     grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
@@ -9031,6 +9032,17 @@ def link_suite(args):
             for bad in ("../x", "a/../../x", "/x"):
                 require(link(port, "mkdir", bad, ok=False), "not allowed")
 
+            # 351-LNK-0013: a tree in one command: each file there whole; put again, nothing is sent.
+            tree = Path(temp) / "tree"
+            for name, size in (("top.bin", 300), ("one/a.bin", 5000), ("one/two/b.bin", 40000), ("one/two/empty", 0)):
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_bytes(os.urandom(size))
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 4 of them sent, 45300 bytes")
+            for name in ("top.bin", "one/a.bin", "one/two/b.bin", "one/two/empty"):
+                require(link(port, "stat", f"trees/t/{name}"), hashlib.sha256((tree / name).read_bytes()).hexdigest())
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 0 of them sent, 0 bytes")
+            link(port, "rmdir", "trees", "-r")
+
             # 800-LNK-0027 (init's 800-KRN-0173): with `dev`, `firmware/` is data/firmware/. A put lands there, `ls` names
             # the place, and a move between the two places, or of the place itself, is refused.
             link(port, "mkdir", "firmware/test")
@@ -9079,6 +9091,9 @@ def link_suite(args):
             assert re.search(r"\[LINK\] RUN \d+: ARGUMENTS --help", logged), "the arguments are logged"
             require(logged, f"[LINK] RUN {held} STOPPED: data/link/t/mt.elf")
             assert re.search(r"\[LINK\] RUN \d+ ENDED: data/link/t/ck.elf \(PID \d+, EXIT 3,", logged), logged[-2000:]
+            effector485_batch(mindlink, port, program, Path(temp))
+            logged = vm.command("dmesg -s link", raw=True)
+            assert len(re.findall(r"\[LINK\] RUN \d+: STARTED data/link/batch/apps/mt.elf", logged)) == 2, logged[-3000:]
 
             # 800-LNK-0012, the developer mode: built-in programs by name, and what init grants link with `dev` lent on;
             # link itself asks no word (801-LNK-0044) and says what it holds.
@@ -9340,6 +9355,7 @@ def link_suite(args):
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, prompt=False, serial="pty")
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "serial0")
+            effector485_over_a_uart(mindlink, port, Path(temp))
             # No prompt to wait for: the first hello is asked again until the boot has started link.
             deadline = time.monotonic() + 180
             while '"MIND Core link"' not in (out := link(port, "hello", ok=None)):
@@ -19900,6 +19916,16 @@ def previous_suite(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
+def put_tree(link, server, files, tree):
+    """The files `files` of the release tree at `server` put into data/link/rel/ by one `mindlink put -r` (351-LNK-0013), from
+    a copy of them alone at `tree`."""
+    for path in files:
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(server / path, tree / path)
+    said = link.run("put", "-r", str(tree), link_update.DIR, timeout=2400).stdout
+    require(said, f" {len(files)} files, {len(files)} of them sent, {sum((tree / p).stat().st_size for p in files)} bytes")
+
+
 def linkupdate_suite(args):
     """An update through the link (351-KRN-0141): the update suite's image (release 5 in slot A, confirmed, its channel
     kept there) with an empty link.conf at the root, so link serves at 460800 bit/s (801-LNK-0044), and update.txt naming
@@ -19937,8 +19963,7 @@ def linkupdate_suite(args):
         granted = {int(slot) for slot, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .* EP=(\d+)", caps, re.M) if servers.get(int(ep)) != pids["link"]}
         assert {2, 3, 7, 10, 11, 12, 15, 19, 20, 28, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 20, 28, 30, 33}, caps
         started = time.monotonic()
-        for path in files:
-            link.put(server / path, path)
+        put_tree(link, server, files, temp / "tree")
         print(f"TIME: {len(files)} files, {sum((server / p).stat().st_size for p in files)} bytes, put through the link in "
               f"{time.monotonic() - started:.0f} s", flush=True)
         # 000-KRN-0212: link's put ends in a rename, and its mkdir, mv and rm flush nothing of their own: the disk holds
@@ -20003,12 +20028,116 @@ def linkupdate_suite(args):
           "shows each step", flush=True)
 
 
+def effector485_daemon(program, port, temp):
+    """effector485 on the pseudo-terminal `port`, its state and its log in `temp`; the process and its address."""
+    daemon = subprocess.Popen([str(program), "daemon", port, "--listen", "127.0.0.1:0", "--state", str(temp / "e485"), "--tries", "10",
+                               "--timeout", "2000", "--payload", "256"], stdout=subprocess.PIPE, stderr=(temp / "e485.log").open("w"), text=True)
+    return daemon, daemon.stdout.readline().split()[3].rstrip(",")
+
+
+def effector485_batch(mindlink, port, program, temp):
+    """800-LNK-0011: the host test's batch (tools/mindlink/tests/effector485.rs) against MIND Core: a file put, moved and
+    listed, a program run to its output and exit code, the same key again, a run cancelled, a restarted daemon that keeps
+    its results. `program` is memtest's file."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+
+    def call(*command, want=0):
+        r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+        assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        return r.stdout + r.stderr
+
+    def submit(kind, key, *fields, wait=True, want=0):
+        return call("submit", kind, *fields, "--key", key, "--reason", f"the link suite: {key}", *(["--wait"] if wait else []), want=want)
+
+    try:
+        require(submit("hello", "hello"), "MIND Core link")
+        submit("put", "put", f"file={program}", "name=batch/mt.elf")
+        submit("mkdir", "mkdir", "name=batch/apps")
+        submit("move", "move", "from=batch/mt.elf", "to=batch/apps/mt.elf")
+        require(submit("list", "list", "name=batch/apps"), "mt.elf")
+        ran = submit("run", "run", "name=batch/apps/mt.elf", "args=--help")
+        require(ran, "memtest — test program of task memory")
+        require(ran, "exit code 0")
+        first = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert first["status"] == "completed", first  # the operation of that key, not a second run
+        require(submit("mkdir", "run", "name=batch/apps", want=1), "was used for a run")
+        require(submit("log", "log"), "[LINK] RECEIVED batch/mt.elf")
+        held = json.loads(submit("run", "hold", "name=batch/apps/mt.elf", "args=hold 1", wait=False))["id"]
+        for _ in range(60):
+            if "HELD 16 MiB" in call("output", held):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(call("output", held))
+        call("cancel", held, "--key", "cancel", "--reason", "the link suite: cancel")
+        require(call("wait", held, want=1), ": cancelled")
+        daemon.kill()
+        daemon.wait()
+        daemon, at = effector485_daemon(tool, port, temp)
+        again = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert again["id"] == first["id"] and again["status"] == "completed", (first, again)
+        submit("rmdir", "rmdir", "name=batch", "recursive=true")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
+def effector485_over_a_uart(mindlink, port, temp):
+    """100000-LNK-0038: effector485 on the console UART from the machine's start: the boot's own lines are its console's
+    text, then `link` answers on the same line, and a hello, the log and a line for the shell go through uart_serial."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+    try:
+        def call(*command, want=0):
+            r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+            assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+            return r.stdout + r.stderr
+
+        deadline = time.monotonic() + 240
+        while '"online":true' not in call("endpoints"):
+            assert time.monotonic() < deadline, (temp / "e485.log").read_text()[-2000:]
+            time.sleep(1)
+        text, at_byte = "", 0
+        while True:
+            with urllib.request.urlopen(f"http://{at}/api/v1/console?agent_id=link&from={at_byte}", timeout=20) as answer:
+                piece = json.loads(answer.read())
+            if piece["next"] == at_byte:
+                break
+            text, at_byte = text + piece["text"], piece["next"]
+        require(text, "MIND CORE KERNEL: INIT STARTED")
+        require(call("submit", "hello", "--key", "u-hello", "--reason", "the link suite: a UART", "--wait"), "MIND Core link")
+        require(call("submit", "log", "--key", "u-log", "--reason", "the link suite: a UART", "--wait"), "[INIT] usb_serial NOT STARTED: LINK.CONF SAYS `uart`")
+        require(call("submit", "shell", "line=ps", "--key", "u-shell", "--reason", "the link suite: a UART", "--wait"), "uart_serial")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
+def staged_by_effector485(mindlink, port, tree, temp):
+    """351-LNK-0013: the release's tree at `tree` put and followed to its end by one operation of effector485, `stage`.
+    Returns the updater's line that ended it."""
+    program = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(program, port, temp)
+    try:
+        r = subprocess.run([str(program), "--at", at, "submit", "stage", f"dir={tree}", "timeout_seconds=1500", "--key", "stage-7", "--reason",
+                            "the cable suite: release 7", "--wait"], capture_output=True, text=True, timeout=1600)
+        assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        op = next(op for op in json.loads((temp / "e485/operations.json").read_text()) if op["kind"] == "stage")
+        assert op["status"] == "completed" and [op["result"][k] for k in ("version", "slot", "trial_version")] == [7, "A", 7], op
+        return op["result"]["confirmed"]
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
 def cable_without_words_check(args):
     """801-LNK-0044's acceptance in QEMU: the update suite's image (release 5 in slot A, confirmed) with no link.conf and
     no update.txt. Over the emulated FT232, `reboot` restarts the machine, and release 6, put into data/link/rel/ as
     scripts/link_update.py puts it, is taken into slot B, booted on trial and confirmed. Each step is skipped, saying
     which request it waits for, while init starts link only with link.conf or grants it no lifecycle client without `dev`
-    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD)."""
+    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD).
+    Then release 7 goes into slot A by one operation of effector485, `stage`, which follows it to the same end (351-LNK-0013)."""
     if not raw_tools() or not shutil.which("openssl"):
         print("SKIP: cable without words needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
         return
@@ -20050,6 +20179,16 @@ def cable_without_words_check(args):
             return
         require(line, "[UPDATER] SLOT B CONFIRMED ON THE DISK")
         require(link.log(), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        newer, tree = temp / "release6", temp / "rel"
+        _, toolchain, locks = sign_manifest.build_inputs()
+        sign_manifest.sign_volume(newer, inputs=("release-7-of-the-cable-suite", toolchain, locks), version=7)
+        release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server)
+        manifest7 = (newer / "MANIFEST").read_bytes()
+        # What the updater reads of the release, as link_update.py puts it.
+        for path in [*link_update.release_files(manifest7, arch, 7, release_tool.key_versions(release_tool.destination(server))), "channels/stable", "timestamps/stable"]:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(server / path, tree / path)
+        require(staged_by_effector485(mindlink, port, tree, temp), "[UPDATER] SLOT A CONFIRMED ON THE DISK")
         assert "PANIC" not in vm.log, vm.log[-2000:]
         updated = True
     finally:
@@ -20059,13 +20198,14 @@ def cable_without_words_check(args):
             shutil.rmtree(temp, ignore_errors=True)
     if updated:
         records = boot_slots.records(image.path)
-        assert boot_slots.newest(records)[1]["slot"] == "B" and boot_slots.newest(records)[1]["confirmed"], records
+        assert boot_slots.newest(records)[1]["slot"] == "A" and boot_slots.newest(records)[1]["confirmed"], records
         for name, digest in boot_files:
             assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
-        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good
+        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good and image.read("MIND/A/MANIFEST") == manifest7
         boot_slots_check.fsck(image)
         print("PASS: cable without words: with no link.conf and no update.txt, link served at 460800 bit/s, the machine restarted on "
-              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044)", flush=True)
+              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044); "
+              "then release 7 into slot A, put and followed to its confirmation by one operation of effector485 (351-LNK-0013)", flush=True)
         shutil.rmtree(temp, ignore_errors=True)
 
 

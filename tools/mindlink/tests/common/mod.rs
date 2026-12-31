@@ -35,10 +35,13 @@ pub struct Kill(pub Child);
 impl Drop for Kill { fn drop(&mut self) { self.0.kill().ok(); self.0.wait().ok(); } }
 
 /// `serve` of `dir` on the line, with an address or none; back once it says it serves.
-pub fn serve(line: &str, dir: &Path, address: Option<u8>) -> Kill {
+pub fn serve(line: &str, dir: &Path, address: Option<u8>) -> Kill { serve_with(line, dir, address, &[]) }
+
+/// The same with `serve`'s own options.
+pub fn serve_with(line: &str, dir: &Path, address: Option<u8>, options: &[&str]) -> Kill {
     let mut cmd = Command::new(MINDLINK);
     if let Some(a) = address { cmd.args(["--address", &a.to_string()]); }
-    let mut child = cmd.args([&format!("tcp:{line}"), "serve"]).arg(dir).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = cmd.args([&format!("tcp:{line}"), "serve"]).arg(dir).args(options).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut said = String::new();
     let mut err = BufReader::new(child.stderr.take().unwrap());
     err.read_line(&mut said).unwrap();

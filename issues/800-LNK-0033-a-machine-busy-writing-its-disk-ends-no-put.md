@@ -51,4 +51,4 @@ What the code shows:
 
 ## Related
 
-[800-LNK-0011](800-LNK-0011-effector485.md) (the daemon), [800-LNK-0032](../issues-done/800-LNK-0032-keys-and-the-pointer-over-the-link.done), [docs/link/mindlink.md](../docs/link/mindlink.md).
+[800-LNK-0011](../issues-done/800-LNK-0011-effector485.done) (the daemon), [800-LNK-0032](../issues-done/800-LNK-0032-keys-and-the-pointer-over-the-link.done), [docs/link/mindlink.md](../docs/link/mindlink.md).

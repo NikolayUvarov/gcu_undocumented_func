@@ -1,6 +1,6 @@
-# 800-LNK-0010 — Directories below `data/link/`: paths, MKDIR, MOVE, RMDIR and their listing
+# 800-LNK-0010 — Directories below `data/link/`: paths, MKDIR, MOVE, RMDIR and their listing — done
 
-**Type:** protocol, service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-11.4, MC-12.1, MC-12.4
+**Type:** protocol, service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-2.3, MC-10.2, MC-11.4, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -65,4 +65,8 @@ Evidence for the configurations named only (MC-12.1).
 
 ## Related
 
-[800-LNK-0001](../issues-done/800-LNK-0001-the-link-protocol.done), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md), [800-LNK-0009](../issues-done/800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0011](800-LNK-0011-effector485.md), [docs/link/protocol.md](../docs/link/protocol.md).
+[800-LNK-0001](800-LNK-0001-the-link-protocol.done), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.done), [800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [800-LNK-0011](800-LNK-0011-effector485.done), [docs/link/protocol.md](../docs/link/protocol.md).
+
+## Resolution
+
+All three criteria were met by 2026-10-21, and the code has been in `main` since that month: `directories_over_a_lossy_line` (`linkproto`), `directories_and_programs` (`mindlink`), the `link` suite in every gate, and the MacBook Pro over the cable.

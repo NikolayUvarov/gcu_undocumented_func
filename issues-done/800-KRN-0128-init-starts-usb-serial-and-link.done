@@ -5,7 +5,7 @@
 ## Problem
 
 The link track's requests of 2026-10-20 (`internal-dev-messages`, `KRN/2026-10-20T0706Z-LNK-…` and `KRN/2026-10-20T0845Z-LNK-…`):
-- `usb_serial` ([800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md)) and `link` ([800-LNK-0003](../issues/800-LNK-0003-the-link-service-on-mind-core.md)) build. They ran in QEMU with a local patch of `init`.
+- `usb_serial` ([800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md)) and `link` ([800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.done)) build. They ran in QEMU with a local patch of `init`.
 - The drivers track's part is done (800-DRV-0034): `usb_host` gives a converter to a client badged `mind::usb::BADGE_SERIAL`.
 - Only `init` can start the two services and hand out their clients, and neither is a boot image.
 
@@ -42,7 +42,7 @@ The link track asked for this part at once, on its branch and into `fast-test`, 
 
 ## Related
 
-[800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), [800-LNK-0003](../issues/800-LNK-0003-the-link-service-on-mind-core.md), [750-KRN-0120](750-KRN-0120-writable-scopes-for-a-service.done), [351-KRN-0115](351-KRN-0115-the-ssh-service-in-the-boot-services.done) (ABI 12, without these), [docs/msh.md](../docs/msh.md) (`autorun.msh`, read the same way).
+[800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.done), [750-KRN-0120](750-KRN-0120-writable-scopes-for-a-service.done), [351-KRN-0115](351-KRN-0115-the-ssh-service-in-the-boot-services.done) (ABI 12, without these), [docs/msh.md](../docs/msh.md) (`autorun.msh`, read the same way).
 
 ## Resolution
 

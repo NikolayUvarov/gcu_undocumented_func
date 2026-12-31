@@ -32,7 +32,7 @@ On 2026-10-21 the maintainer asked whether the kernel can be updated now through
 2. **The update track** (its request, answered 2026-10-25; see the resolution):
    - the directory source's checks equal to the HTTPS source's, and a fix for whatever the suite finds;
    - a way for a holder of the updater's client to start a run now.
-3. **The link track** ([351-LNK-0013](../issues/351-LNK-0013-staging-a-release-through-the-link.md)):
+3. **The link track** ([351-LNK-0013](351-LNK-0013-staging-a-release-through-the-link.done)):
    - `mindlink put -r` of a directory tree in one command;
    - in `effector485`, an operation that stages a release and reports the updater's state from the log.
 4. **The maintainer's image for the Mac.** The image needs slots and an `update.txt` naming `data/link/rel`.
@@ -113,4 +113,4 @@ The update track's word (the kernel session holds `UPD` since 2026-10-24), from 
 
 ## Related
 
-[351](../issues/351-self-update.md), [351-UPD-0007](351-UPD-0007-updater-service.done) (the updater), [351-UPD-0016](351-UPD-0016-images-with-slots.done) (images with slots), [800-LNK-0010](../issues/800-LNK-0010-directories-in-data-link.md) (directories over the link), [800-LNK-0011](../issues/800-LNK-0011-effector485.md) (`effector485`).
+[351](../issues/351-self-update.md), [351-UPD-0007](351-UPD-0007-updater-service.done) (the updater), [351-UPD-0016](351-UPD-0016-images-with-slots.done) (images with slots), [800-LNK-0010](800-LNK-0010-directories-in-data-link.done) (directories over the link), [800-LNK-0011](800-LNK-0011-effector485.done) (`effector485`).
