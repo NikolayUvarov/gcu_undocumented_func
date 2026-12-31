@@ -41,6 +41,8 @@ mod clock;
 mod exif;
 #[path = "../gallery/src/look.rs"]
 mod look;
+#[path = "../gallery/src/marks.rs"]
+mod marks;
 #[path = "../gallery/src/moves.rs"]
 mod moves;
 #[path = "../gallery/src/names.rs"]
@@ -401,6 +403,31 @@ fn the_trash_keeps_a_pictures_name() {
     assert_eq!(shelf::free("a.JPG", |name| ["a.JPG", "a (2).JPG"].contains(&name)), "a (3).JPG");
     assert_eq!(shelf::title("Лето", ".JPG").unwrap(), "Лето.JPG");
     assert!(shelf::title(" ", ".jpg").is_err() && shelf::title("a/b", ".jpg").is_err());
+}
+
+#[test]
+fn several_are_marked_and_go_into_folders() {
+    let files: Vec<File> = ["data/photos/a.jpg", "data/photos/x/b.png", "data/photos/x/c.gif", "data/videos/x/deep/d.avi", "data/videos/e.avi"].iter().map(|path| listed(path, 0)).collect();
+    let mut marks = marks::Marks::default();
+    for path in ["data/photos/x/c.gif", "data/photos/a.jpg", "data/videos/e.avi", "data/photos/a.jpg"] { marks.turn(path); }
+    assert_eq!((marks.of(&files), marks.count(), marks.size(&files)), (vec!["data/photos/x/c.gif".to_string(), "data/videos/e.avi".into()], 2, 2));
+    // Those that are no more lose their marks; all, and then none.
+    marks.keep(&files[..3]);
+    assert_eq!((marks.count(), marks.has("data/videos/e.avi")), (1, false));
+    marks.all(&files);
+    assert_eq!(marks.count(), 5);
+    marks.all(&files);
+    assert_eq!(marks.count(), 0);
+    // The chosen one stays, or the next that stays comes, or the one before.
+    let after = |chosen, gone: &[usize]| marks::after(&files, chosen, |path| gone.iter().any(|&at| files[at].path == path)).map(|path| files.iter().position(|file| file.path == path).unwrap());
+    assert_eq!([after(1, &[0]), after(1, &[1, 2]), after(4, &[4, 3]), after(2, &[0, 1, 2, 3, 4]), after(9, &[])], [Some(1), Some(3), Some(2), None, None]);
+    // A folder is one of the place the picture was found in, however deep it is there.
+    let dirs: Vec<String> = ["data", "data/photos", "data/videos", "data/photo"].map(String::from).into();
+    assert_eq!(files.iter().map(|file| marks::place(&dirs, &file.path)).collect::<Vec<_>>(), ["data/photos", "data/photos", "data/photos", "data/videos", "data/videos"]);
+    assert_eq!((marks::place(&[String::new()], "a.jpg"), marks::place(&["ram:".into()], "ram:a.jpg"), marks::place(&["b".into()], "ram:a.jpg")), ("", "ram:", ""));
+    assert_eq!((marks::folder("data/photos", " Лето 2026. "), marks::folder("ram:", "x"), marks::folder("data", "  ")), (Ok("data/photos/Лето 2026".into()), Ok("ram:x".into()), Ok("data".into())));
+    for typed in ["a/b", "..", ".x", "a:b", "Trash", &"x".repeat(61)] { assert!(marks::folder("data", typed).is_err(), "{typed}"); }
+    assert_eq!(marks::folders(&dirs, &files).into_iter().collect::<Vec<_>>(), ["x"]);
 }
 
 // What a worker answers about `data`, in memory that begins where a dot may.

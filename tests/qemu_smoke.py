@@ -18392,6 +18392,135 @@ def tones_avi(seconds, fps=10, rate=22050):
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
+def gallery_marks_check(args):
+    """267-APP-0395: several pictures marked in gallery by a key, the right button and a press go into a folder of their places,
+    what `camera` told of one with it, all into the trash and back, two for good after a second word, and out of the folder again. One
+    shown alone goes into a folder and is shown on; of many that go Esc leaves the rest where they are, marked."""
+    if not raw_tools():
+        print("SKIP: gallery's marks need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    told = b'{"photo":"phone.jpg"}'
+    files = {"photos/one.png": ((data / "rgb.png").read_bytes(), "2026-12-24 12:00"), "photos/two.bmp": ((data / "bmp565.bmp").read_bytes(), "2026-12-24 11:00"),
+             "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-24 10:00"), "photos/phone.json": (told, "2026-12-24 10:00"),
+             "videos/clip.avi": (b"no video at all", "2026-12-23 12:00"), "photos/three.gif": ((data / "few.gif").read_bytes(), "2026-12-22 12:00")}
+    with tempfile.TemporaryDirectory(prefix="smoke-marks-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        many = Path(temp) / "data/many"
+        many.mkdir()
+        for n in range(400):
+            (many / f"{n:03}.bmp").write_bytes(files["photos/two.bmp"][0])
+            os.utime(many / f"{n:03}.bmp", (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(Path(temp) / "data" / name) for name in ("photos", "videos", "many")], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen = Painted(vm)
+            asked, words, title, foot = screen.asked, screen.words, 8, 800 - 32 - 20 + 2
+            kb = lambda *names: -(-sum(len(files[name][0]) for name in names) // 1024)
+            # The corner of a tile: the sign of a mark is there.
+            corner = lambda column, row: b"".join(screen.rows(28 + column * 176 + 4, 32 + row + 4, 2, 2))
+            sign = bytes.fromhex("80d0ff") * 4
+            def press(column, row, button):
+                since = len(vm.log)
+                vm.tablet_at(28 + column * 176 + 84, 32 + row + 64)
+                for down in (True, False):
+                    vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+                    time.sleep(.2)
+                return since
+            asked(b"gallery\n", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
+            assert words(title) == canon("4 pictures and 1 video, by date"), words(title)
+            # By a key, by the right button and, once one is marked, by a press.
+            asked(b" ", "[GALLERY] 1 OF 5 MARKED")
+            assert (corner(0, 32), corner(2, 32) == sign) == (sign, False), (corner(0, 32), corner(2, 32))
+            vm.logged("[GALLERY] 2 OF 5 MARKED", press(2, 32, "right"))
+            vm.logged("[GALLERY] 3 OF 5 MARKED", press(0, 200, "left"))
+            time.sleep(.3)
+            vm.keep("gallery-marks", vm.screenshot())
+            assert (corner(0, 32), corner(1, 32) == sign, corner(2, 32), corner(0, 200)) == (sign, False, sign, sign)
+            some = ("photos/one.png", "photos/phone.jpg", "videos/clip.avi")
+            assert words(title) == canon(f"4 pictures and 1 video, by date   3 marked, {kb(*some)} KB"), words(title)
+            # Each into a folder of its own place.
+            asked(b"m", "")
+            text = asked("Лето".encode() + b"\r", "[GALLERY] 3 OF 3 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Лето/one.png", "data/photos/Лето/phone.jpg", "data/videos/Лето/clip.avi"], text
+            assert (words(title), words(foot)) == (canon("4 pictures and 1 video, by date"), canon("in Лето: 3")), (words(title), words(foot))
+            asked(b"o", "")
+            # All into the trash, and back from it.
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"d", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("TO THE TRASH: ") == 5 and words(title) == canon("0 pictures, by folder"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"u", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("PUT BACK: ") == 5 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # The first two for good: asked for twice, and not while the marks are others.
+            text = asked(b"\x1b[H  d", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"TRASH: data/photos/trash/\S+ (\S+)", text) == ["two.bmp", "three.gif"], text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 2 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 2 for good"), words(foot)
+            asked(b" ", "[GALLERY] 1 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 1 for good"), words(foot)
+            asked(b"\x1b[H ", "[GALLERY] 2 OF 2 MARKED")
+            text = asked(b"dd", "[GALLERY] 2 OF 2 DONE")
+            assert text.count("REMOVED: ") == 2 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # Out of the folder again: the name is taken back from the last one.
+            asked(b"  ", "[GALLERY] 2 OF 3 MARKED")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + b"\r", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/one.png", "data/photos/phone.jpg"] and words(foot) == canon("out of its folder: 2"), text
+            # Esc takes the marks away, and the program only when there are none.
+            asked(b"a", "[GALLERY] 3 OF 3 MARKED")
+            asked(b"\x1b", "[GALLERY] 0 OF 3 MARKED")
+            # The one shown alone, and nothing else, though another is marked.
+            asked(b"\x1b[H\x1b[C ", "[GALLERY] 1 OF 3 MARKED")
+            asked(b"\x1b[H\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 3, ")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "Море".encode() + b"\r", "[GALLERY] SHOWN data/photos/Море/one.png: 2 OF 3, ")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/one.png"], text
+            asked(b"g", "")
+            assert "1 marked" in words(title), words(title)
+            # The marked one after it: a folder is the same in other letters, and keeps its name.
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "МОРЕ".encode() + b"\r", "[GALLERY] 1 OF 1 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/phone.jpg"], text
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Of many Esc leaves the rest, marked.
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            asked(b"a", "[GALLERY] 400 OF 400 MARKED")
+            since = len(vm.log)
+            vm.send_bytes(b"d")
+            vm.logged("[GALLERY] TO THE TRASH: ", since)
+            text = asked(b"\x1b", " OF 400 DONE", timeout=120)
+            gone = int(re.search(r"(\d+) OF 400 DONE", text)[1])
+            assert 0 < gone < 400 and f"{400 - gone} marked" in words(title) and words(foot) == canon(f"in the trash for 30 days: {gone} of 400; stopped"), (gone, words(title), words(foot))
+            asked(b"\x1b", "[GALLERY] 0 OF ")
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Another of the same name, thrown away the same day, has a name of its own in the trash.
+            assert "BYTES" in vm.command("screenshot data/many/000.bmp", timeout=60)
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            text = asked(b"\x1b[Hd", "[GALLERY] TO THE TRASH: ")
+            assert re.search(r"TO THE TRASH: data/many/trash/\d{4}-\d\d-\d\d 000 \(2\)\.bmp", text), text
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-marks.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        assert [read(name) for name in ("photos/Море/one.png", "photos/Море/phone.jpg", "photos/Море/phone.json", "videos/Лето/clip.avi", "photos/two.bmp")] == [files[name][0] for name in ("photos/one.png", "photos/phone.jpg", "photos/phone.json", "videos/clip.avi")] + [b""]
+    print("PASS: gallery's marks (267-APP-0395): three marked by a key, the right button and a press go into a folder of their places with what is told of them, five into the trash and back, two for good, and two out of the folder; one shown alone goes into a folder; Esc stops while many go", flush=True)
+
+
 def gallery_moving_check(args):
     """267-APP-0389: gallery shows the pictures of a moving GIF one after another by their pauses, as often as the file says,
     and stands at the last; stepped by hand and enlarged each is, dot by dot, what ImageMagick and ffmpeg show; stopped it
@@ -42680,6 +42809,7 @@ def main():
             gallery_film_check(args)
             gallery_moving_check(args)
             gallery_webp_check(args)
+            gallery_marks_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

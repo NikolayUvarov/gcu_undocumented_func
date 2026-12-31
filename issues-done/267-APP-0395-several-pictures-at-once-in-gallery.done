@@ -1,0 +1,52 @@
+# 267-APP-0395 — Several pictures at once in `gallery`, and folders for them — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+A part of what [267](../issues/267-camera-and-gallery.md) had left of the gallery.
+
+## Problem
+
+- `gallery` threw pictures away, put them back and removed them one at a time. After a day with the camera that is hundreds of keys.
+- Pictures could not be sorted into folders from it, though O shows them by their folders.
+- By a finger nothing but a look at a picture was possible in the grid.
+
+## Plan
+
+- **Marks:** Space (Insert) or the right button marks a picture of the grid, A all or none, Esc none. While some are marked a press marks too, so that a finger can do it.
+- **What is done with them:** D throws all marked away, U puts them back from the trash, D twice in the trash removes them for good.
+- **M, to a folder:** of the name typed, in the place where the picture was found (`data/photos/NAME`, `data/videos/NAME`), made if there is none; without a name out of its folder. For the marked ones, or for the one shown or chosen.
+- Whatever goes takes the `.json` beside it along. Those that cannot go keep their marks.
+
+## Acceptance criteria
+
+- [x] Several pictures are marked by keys, by the mouse and by presses alone, and what is marked is seen.
+- [x] All marked go into the trash, back out of it, away for good after a second word, and into a folder; what `camera` wrote beside one goes along.
+- [x] While many go the program says how far it is, and Esc stops between two with the rest where it was, marked.
+- [x] The program reaches no more of the disk than before.
+
+## Resolution
+
+**For the user:** sort a day's pictures in one go: mark, M, a name, Enter. The guide is [docs/tools](../docs/tools/README.md), section 4.21.
+
+**In the program:**
+- `gallery/src/marks.rs`, new: the marks by path, which picture is chosen when others leave the list, the place a picture is in, the folder's name. No system calls.
+- `gallery/src/files.rs`: `put` moves a file into a directory, which it makes when the move says that there is none, under `name (2)` when it says that the name is taken. `throw`, `restore` and `shelve` are made of it.
+- `gallery/src/main.rs`: `each` does one thing with many pictures and says how far it is; `shelved` for M; the sign in the corner of a tile; buttons of their own while something is marked.
+
+**Tested here** (2026-12-31, x86-64):
+- `gallery_host`: 18 tests pass, `several_are_marked_and_go_into_folders` is new.
+- In QEMU (TCG, 4 CPUs): `gallery_marks_check`, new, and `gallery_check`, `gallery_moving_check` and `gallery_film_check` pass with the program as it is; `gallery_reading_check` and `gallery_webp_check` passed with it before the last change, of how the files are moved.
+- 400 pictures of one directory go into the trash in 94 s in that QEMU without KVM. It was 122 s while the program asked the files for each picture whether the trash is there, whether its name is free and how large it is now. Of what is left the greater part is the file service's: a rename there took 0.15 s, a look into both directories and the write.
+- `gallery` builds for x86-64 and AArch64 without warnings.
+
+**Not run:** AArch64 in QEMU; a real machine; a finger on a screen of glass (the check presses with a tablet's pointer).
+
+**Known limits:**
+- Nothing is copied to another disk. The program has given up every directory but the one of the pictures (MC-3.1), so another disk is out of its reach; `fm` copies between disks.
+- A picture's thumbnail is made again at the next start after it went into a folder.
+- The folders are one deep: the name typed has no `/`.
+- Between two pictures the program looks for Esc four times a second, and no other key is kept meanwhile.
+
+## Related
+
+- [267](../issues/267-camera-and-gallery.md), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), [267-APP-0282](267-APP-0282-camera-takes-photos-and-videos.done), [000-APP-0304](000-APP-0304-dialog-buttons-take-a-press.done)
