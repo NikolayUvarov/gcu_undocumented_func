@@ -19,8 +19,8 @@
 **What differs from the request, and why:**
 
 - **The wrapping key is returned, not the session key.** It opens the same one message. The unwrapping (RFC 3394) and the padding then stay out of `keystore`, and with them every oracle a padding could make.
-- **No RSA.** The `rsa` crate's private operations leak through their timing (RUSTSEC-2023-0071), and no fixed version exists. This service holds the device key as well.
-- **S/MIME is a task of its own,** [261-NET-0144](261-NET-0144-smimes-operations-with-p-256.md): certificates for mail are P-256 or RSA, not Curve25519.
+- **S/MIME is a task of its own,** [261-NET-0144](261-NET-0144-smimes-operations-with-p-256.md): certificates for mail are P-256 or RSA, not Curve25519. Either brings code into the service that holds the device key, so each is weighed there.
+- **RSA keys of older OpenPGP users** wait there too.
 
 **What it does not give:** the user is not asked at each use. A `mail` that was taken over can sign and open within the budgets until it is ended. There is no backup of a key made here.
 
