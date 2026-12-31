@@ -71,6 +71,13 @@ pub struct Editor {
 /// What paragraphs are to have around them: a line at some of the four sides, a colour or nothing behind them, and room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Around { pub lines: Option<([bool; 4], walls::Stroke)>, pub ground: Option<Option<[u8; 3]>>, pub room: Option<[u16; 4]> }
+impl Around {
+    pub fn on(&self, own: &mut walls::Walls) {
+        if let Some((sides, line)) = self.lines { for (side, own) in own.lines.iter_mut().enumerate() { if sides[side] { *own = line; } } }
+        if let Some(ink) = self.ground { own.ground = ink.map_or(walls::Ground::Bare, walls::Ground::Ink); }
+        if let Some(room) = self.room { own.room = room; }
+    }
+}
 
 /// A paragraph's text that nobody types into: it is kept as it is.
 pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
@@ -80,7 +87,7 @@ pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT)
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, a.walls, &a.info, a.face, a.end, &a.name) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, b.walls, &b.info, b.face, b.end, &b.name)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, &a.page, a.own, &a.stops, a.walls, &a.info, a.face, a.end, &a.name) == (b.kind, &b.within, b.align, &b.page, b.own, &b.stops, b.walls, &b.info, b.face, b.end, &b.name)
 }
 /// Of the halves of a title of a list of contents one is the list: the one that is it again when the change that parts them is rejected.
 pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Paragraph) {
@@ -240,9 +247,10 @@ impl Editor {
     }
     // The cursor is where the step leaves it.
     fn finish(&mut self) {
-        // A note that is gone takes its marks along.
+        // A note that is gone takes its marks along, and the sign of a box its words.
         for id in core::mem::take(&mut self.gone) {
-            if self.document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id))) { continue; }
+            if matches!(self.document.get(id), Some(Thing::Box(_))) && !self.document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id)) { self.unboxed(id); continue; }
+            if self.document.paragraphs.iter().any(|p| p.within.first().and_then(Frame::called) == Some(id)) { continue; }
             for nth in 0..self.document.paragraphs.len() {
                 if !self.document.paragraphs[nth].rich.runs.iter().any(|run| run.look.object == id) { continue; }
                 let (mut other, mut rich, mut selected) = (self.document.paragraphs[nth].clone(), Rich::default(), self.selected);
@@ -255,12 +263,12 @@ impl Editor {
                 self.selected = selected;
             }
         }
-        // Heads and feet alone are no document.
-        if ends::alone(&self.document.paragraphs) {
-            let (at, mut selected) = (usize::from(self.document.paragraphs[0].kind == Kind::Matter), self.selected);
+        // Heads and feet alone are no document, and neither is nothing, as a box leaves it whose sign went with all the text.
+        if self.document.paragraphs.is_empty() || ends::alone(&self.document.paragraphs) {
+            let (at, mut selected) = (usize::from(self.document.paragraphs.first().is_some_and(|p| p.kind == Kind::Matter)), self.selected);
             self.lay(at..at, alloc::vec![Paragraph::default()]);
             for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { place.paragraph += usize::from(place.paragraph >= at); }
-            self.selected = selected;
+            self.selected = if self.document.paragraphs.len() == 1 { Selected::default() } else { selected };
         }
         self.renumber();
         self.left = self.selected;
@@ -283,7 +291,7 @@ impl Editor {
     /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
     /// are no longer the file's.
     pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
-        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
+        for paragraph in &mut by { if paragraph.page.sheet().is_some() && !crate::sheets::may(paragraph) { paragraph.page = paragraph.page.bare(); } paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block(), origin.nth()), p))).collect();
         for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block(), origin.nth())).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
@@ -296,7 +304,9 @@ impl Editor {
         let (now, first) = (by.len(), range.start);
         let state = self.version + 1;
         let was: Vec<Paragraph> = self.document.paragraphs.splice(range.clone(), by).collect();
-        for paragraph in &was { if let Some(Frame::Note(id)) = paragraph.within.first() { if self.gone.last() != Some(id) { self.gone.push(*id); } } }
+        for paragraph in &was { if let Some(id) = paragraph.within.first().and_then(Frame::called) { if self.gone.last() != Some(&id) { self.gone.push(id); } } }
+        let now_called = crate::boxes::called(&self.document, &self.document.paragraphs[range.start..range.start + now]);
+        for id in crate::boxes::called(&self.document, &was) { if !now_called.contains(&id) { self.gone.push(id); } }
         (self.version, self.undone) = (state, Vec::new());
         self.notes_change(state, first, range.len(), now);
         let states = (self.state, state);
@@ -340,23 +350,6 @@ impl Editor {
     pub(crate) fn told_paper(&mut self, paper: Paper) {
         let was = core::mem::replace(&mut self.document.paper, paper);
         if was != paper { self.other(Other::Paper(was)); }
-    }
-    /// Another paper for the document; `section`: what a section kept from its file says then, if it is one that had the old one.
-    pub fn turned(&mut self, paper: Paper, section: &dyn Fn(&Kept) -> Option<String>) -> Done {
-        self.step(|editor| {
-            let document = &editor.document;
-            let kept = |p: &Paragraph| match document.get(p.rich.runs.last()?.look.object) { Some(Thing::Kept(kept)) => section(kept).map(|file| Thing::Kept(Kept { file, ..kept.clone() })), _ => None };
-            let sections: Vec<(usize, Thing)> = document.paragraphs.iter().enumerate().filter_map(|(nth, p)| Some((nth, kept(p)?))).collect();
-            for (nth, thing) in sections {
-                let object = editor.document.thing(thing);
-                let mut paragraph = editor.document.paragraphs[nth].clone();
-                if let Some(run) = paragraph.rich.runs.last_mut() { run.look.object = object; }
-                editor.lay(nth..nth + 1, alloc::vec![paragraph]);
-            }
-            editor.missed |= editor.document.recording && editor.document.paper != paper;
-            editor.told_paper(paper);
-            Ok(())
-        })
     }
     pub(crate) fn told_styles(&mut self, styles: Styles) {
         let was = core::mem::replace(&mut self.document.styles, styles);
@@ -404,7 +397,7 @@ impl Editor {
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
                     thing(&mut paragraph.walls);
-                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) => thing(id), Frame::End(_) => {} } }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) | Frame::Box(id) => thing(id), Frame::End(_) => {} } }
                 }
             }
             document.own |= own;
@@ -538,7 +531,7 @@ impl Editor {
     /// Another paragraph in the same item or cell.
     pub fn another(&mut self) -> Done { self.step(|editor| { editor.erase_selected()?; editor.parted(false) }) }
 
-    fn parted(&mut self, items: bool) -> Done {
+    pub(crate) fn parted(&mut self, items: bool) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
         let (text, depth) = (here.text(), here.within.len());
@@ -577,7 +570,7 @@ impl Editor {
         let (mut head, mut tail) = (here.clone(), here.clone());
         (head.rich, head.end) = (here.rich.part(0..at), if here.raw() { 0 } else { self.mine() });
         tail.rich = here.rich.part(at..text.len());
-        tail.page = false;
+        tail.page = Opens::default();
         for half in [&mut head, &mut tail] { emptied(half, look); }
         if first { head.name.clear(); } else { tail.name.clear(); }
         if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops, head.walls) = (Kind::Body, 0, Says::default(), None, 0); } }
@@ -630,14 +623,14 @@ impl Editor {
             self.put_cursor(first, from.at);
             return;
         }
-        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).collect::<Vec<_>>();
+        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| frame.cages()).collect::<Vec<_>>();
         let (a, b) = (cages(&paragraphs[first]), cages(&paragraphs[last]));
         let tail = paragraphs[last].rich.part(to.at..paragraphs[last].text().len());
         if a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.1.joins(&b.1)) {
             // The rest of the last one goes to the end of the first; a first one that is gone whole gives its place to it.
             let mut one = head.clone();
-            if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page; }
-            if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
+            if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page.clone(); }
+            if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page.clone(), ..Paragraph::default() }; }
             (one.rich, one.end) = (head.rich.part(0..from.at), paragraphs[last].end);
             if one.name.is_empty() && from.at > 0 { one.name = paragraphs[last].name.clone(); }
             if one.kind == Kind::Code { one.rich.push(&plain(&self.document, &tail), Look::default()); } else { one.rich.append(&tail); }
@@ -673,6 +666,8 @@ impl Editor {
             by.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() });
         }
         if by.is_empty() { by.push(Paragraph { within: around, ..Paragraph::default() }); }
+        // A table that is gone whole began a page: what comes next does.
+        by[0].page = by[0].page.or(&paragraphs[first].page);
         self.put(first..last + 1, by);
         self.put_cursor(first, from.at);
     }
@@ -695,7 +690,7 @@ impl Editor {
         if to.paragraph == from.paragraph {
             if to != from && fixed(self.here()) { return Err("This is kept as the file has it: select it whole to take it out"); }
             if to != from { if !(back && self.document.recording && self.strike(to, from, true)) { self.erase_between(from.min(to), from.max(to)); } }
-            else if back && self.here().page { let mut other = self.here().clone(); other.page = false; self.put(from.paragraph..from.paragraph + 1, alloc::vec![other]); }
+            else if back && self.here().page.on() { let mut other = self.here().clone(); other.page = Opens::default(); self.put(from.paragraph..from.paragraph + 1, alloc::vec![other]); }
             else if back { return self.unmade(); }
             return Ok(());
         }
@@ -706,7 +701,7 @@ impl Editor {
     fn unmade(&mut self) -> Done {
         let nth = self.selected.cursor.paragraph;
         let here = self.here().clone();
-        if here.page { self.put(nth..nth + 1, alloc::vec![Paragraph { page: false, ..here }]); return Ok(()); }
+        if here.page.on() { self.put(nth..nth + 1, alloc::vec![Paragraph { page: Opens::default(), ..here }]); return Ok(()); }
         if let Some(depth) = here.within.len().checked_sub(1) {
             if begins(&self.document.paragraphs, nth, depth) {
                 match here.within[depth] {
@@ -730,12 +725,12 @@ impl Editor {
 
     // Whether two paragraphs stand in the same cell or note, or both in none.
     fn together(&self, a: usize, b: usize) -> bool {
-        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |depth| depth + 1);
+        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| frame.cages()).map_or(0, |depth| depth + 1);
         let (one, other) = (cage(a), cage(b));
         one == other && shared(&self.document.paragraphs[a].within, &self.document.paragraphs[b].within) >= one
     }
     // Whether a paragraph can go without a cell or a note being left with none.
-    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) && self.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).nth(1).is_some() && nth < self.document.paragraphs.len() }
+    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| frame.cages()) && self.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).nth(1).is_some() && nth < self.document.paragraphs.len() }
 
     // The paragraph after this one is joined to it; `back`: from there.
     fn next_joined(&mut self, nth: usize, back: bool) -> Done {
@@ -750,7 +745,7 @@ impl Editor {
         if next.kind == Kind::Rule { self.put(nth + 1..nth + 2, Vec::new()); self.put_cursor(nth, one.text().len()); return Ok(()); }
         if one.kind == Kind::Rule || (empty(&one) && one.within.len() <= next.within.len() && shared(&one.within, &next.within) == one.within.len() && !matches!(one.within.last(), Some(Frame::Item(_)))) {
             let mut other = next;
-            other.page |= one.page;
+            other.page = other.page.or(&one.page);
             self.put(nth..nth + 2, alloc::vec![other]);
             self.put_cursor(nth, 0);
             if let Some(before) = nth.checked_sub(1) { self.lists_joined(before); }
@@ -836,7 +831,7 @@ impl Editor {
         let mut by = Vec::new();
         for paragraph in &self.document.paragraphs[range.clone()] {
             if paragraph.kind != Kind::Code { by.push(paragraph.clone()); continue; }
-            for line in paragraph.text().split('\n') { by.push(Paragraph { within: paragraph.within.clone(), page: paragraph.page && line.as_ptr() == paragraph.text().as_ptr(), ..Paragraph::body(line) }); }
+            for line in paragraph.text().split('\n') { by.push(Paragraph { within: paragraph.within.clone(), page: if line.as_ptr() == paragraph.text().as_ptr() { paragraph.page.clone() } else { Opens::default() }, ..Paragraph::body(line) }); }
         }
         let last = range.start + by.len() - 1;
         let end = by.last().map_or(0, |p| p.text().len());
@@ -857,7 +852,7 @@ impl Editor {
                 text.push_str(&if paragraph.kind == Kind::Code { String::from(paragraph.text()) } else { plain(&editor.document, &paragraph.rich) });
             }
             let end = text.len();
-            editor.put(range.clone(), alloc::vec![Paragraph { kind: Kind::Code, page: first.page, within: first.within, ..Paragraph::body(&text) }]);
+            editor.put(range.clone(), alloc::vec![Paragraph { kind: Kind::Code, page: first.page.clone(), within: first.within, ..Paragraph::body(&text) }]);
             editor.put_cursor(range.start, end);
             Ok(())
         })
@@ -883,9 +878,7 @@ impl Editor {
             let mut known = walls::Known::default();
             for paragraph in by.iter_mut().filter(|p| walls::takes(p)) {
                 let mut own = editor.document.boxed(paragraph.walls);
-                if let Some((sides, line)) = wish.lines { for (side, own) in own.lines.iter_mut().enumerate() { if sides[side] { *own = line; } } }
-                if let Some(ink) = wish.ground { own.ground = ink.map_or(walls::Ground::Bare, walls::Ground::Ink); }
-                if let Some(room) = wish.room { own.room = room; }
+                wish.on(&mut own);
                 if own != editor.document.boxed(paragraph.walls) { paragraph.walls = known.boxed(&mut editor.document, own); }
             }
             let selected = editor.selected;
@@ -927,9 +920,9 @@ impl Editor {
             let (styles, kind) = (editor.document.styles, Says { page: Some(false), ..Says::default() });
             // Of a kind each of which begins a page it says that it does not, and no more if it does again.
             let begins = usual::begins(&styles, &other);
-            other.page = false;
+            other.page = Opens::default();
             other.own.page = allowed(&other, kind).page.filter(|_| begins && styles.of(sort(&other)).page);
-            other.page = !begins && !usual::begins(&styles, &other);
+            other.page = (!begins && !usual::begins(&styles, &other)).into();
             let selected = editor.selected; editor.put(nth..nth + 1, alloc::vec![other]);
             editor.selected = selected;
             Ok(())
@@ -943,7 +936,7 @@ impl Editor {
             if editor.here().raw() || fixed(editor.here()) { return Err("A page does not begin inside of this"); }
             if editor.selected.cursor.at > 0 { editor.parted(true)?; }
             let Place { paragraph, at } = editor.selected.cursor;
-            let other = Paragraph { page: true, ..editor.here().clone() };
+            let other = Paragraph { page: Opens::page(), ..editor.here().clone() };
             editor.put(paragraph..paragraph + 1, alloc::vec![other]);
             editor.put_cursor(paragraph, at);
             Ok(())
@@ -1015,7 +1008,7 @@ impl Editor {
         let at = if here.rich.part(0..at).spans().all(|(_, look)| self.document.gone(look.change)) { 0 } else { at };
         let (mut head, mut tail) = (here.clone(), here.clone());
         (head.rich, head.end) = (here.rich.part(0..at), new.end);
-        (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
+        (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), Opens::default());
         halved(&self.document, &mut head, &mut tail);
         let (by, own) = if at == 0 { (alloc::vec![new, here], nth) } else { (alloc::vec![head, new, tail], nth + 1) };
         self.lay(nth..nth + 1, by);

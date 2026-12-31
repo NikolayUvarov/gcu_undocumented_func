@@ -399,6 +399,12 @@ fn main(info: &'static BootInfo) {
     ui.say(&format!("Connecting to {}…", peer));
     // With no pty the size is unused, but the service refuses a zero one: 80 × 24 then.
     let size = ui.screen.as_ref().map(|s| (s.vt.cols().min(u16::MAX as usize) as u16, s.vt.rows().min(u16::MAX as usize) as u16)).unwrap_or((80, 24));
+    // In the proxy-only mode the grant reaches the proxy alone, and the SSH service does not go through one (104000-APP-0183).
+    if ipv4(&args.host).is_none_or(|address| address >> 24 != 127) {
+        if let Some(proxy) = socket::grant_proxy(STACK).ok().and_then(Result::ok).filter(|proxy| proxy.port != 0) {
+            failed(&mut ui, &args, &peer, &format!("THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT {} ALONE, AND SSH DOES NOT GO THROUGH IT", proxy.port));
+        }
+    }
     let address = match resolve(&args.host) {
         Ok(address) => address,
         Err(Some(why)) => failed(&mut ui, &args, &peer, &why),

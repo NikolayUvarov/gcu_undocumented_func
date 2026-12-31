@@ -51,7 +51,7 @@ What is missing:
 - **`tests/updater_stub`** answers the new calls. **`tests/idl_fuzz_host.rs`** decodes `Plan` and `StagedTrial`.
 - **Tests:** `tests/updater_host.rs` 24 of 24, with `a_step_named_for_a_version_acts_on_that_version_alone`; `idl_fuzz_host` 3 of 3; `idl_host` 11 of 11; `mind_idl.py --check` clean.
 - **Builds:** the updater for both architectures, and the stub.
-- **2026-12-30: merged with `main` and with [310-UPD-0066](310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md),** which changed the same calls. The branch had lain unrequested since 2026-12-13: my oversight, and [351-APP-0201](351-APP-0201-the-users-two-yeses-to-an-update.md) waited for it.
+- **2026-12-30: merged with `main` and with [310-UPD-0066](310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md),** which changed the same calls. The branch had lain unrequested since 2026-12-13: my oversight, and [351-APP-0201](../issues-done/351-APP-0201-the-users-two-yeses-to-an-update.done) waited for it.
   - `plan` also gives `changes-store`: the release's programs read another layout of the block store than the running ones, so the user knows it before the yes. 0066's rule holds for `apply-version` as for `apply`: the shell's first is refused, its second within ten minutes taken; anyone else's is refused.
   - `tests/updater_host.rs` 26 of 26. The updater builds for x86-64.
 - **The QEMU check waits for a client that calls the new names:** the shell's `update` is APP's, and so are the prompts.

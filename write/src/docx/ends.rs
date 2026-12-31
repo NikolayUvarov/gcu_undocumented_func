@@ -228,12 +228,12 @@ impl Plan {
     }
 
     /// The text whose sections name these parts, whether even pages have their own, and the parts that no page has any more, each
-    /// with nothing in it; `None`: the sections cannot say it.
-    pub fn told(&self, content: String, parts: &mut Stretches, texts: &Texts, leads: &mut Leads) -> (String, bool, Option<Vec<(String, String)>>) {
+    /// with nothing in it; `None`: the sections cannot say it. `from`: which section of the file each is.
+    pub fn told(&self, content: String, parts: &mut Stretches, texts: &Texts, leads: &mut Leads, from: &[Option<usize>]) -> (String, bool, Option<Vec<(String, String)>>) {
         let xml = &content[parts[0].clone()];
         let all = sections(xml);
         let of = |leads: &Leads, id: &str| texts.end(&leads.all[0], id);
-        let main = if all.len() == texts.ends.count { texts.ends.main } else { self::main(&all, &|id| of(leads, id)).0 };
+        let main = from.iter().position(|from| *from == Some(texts.ends.main)).filter(|_| all.len() == from.len()).unwrap_or_else(|| self::main(&all, &|id| of(leads, id)).0);
         let was: Vec<Says> = all.iter().map(|(raw, _)| Says::of(raw, &|id| of(leads, id))).collect();
         let mut now = was.clone();
         let even = turned(&mut now, texts.even(), main, &self.wanted);

@@ -25,6 +25,12 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     let mut out = Vec::with_capacity(source.text.len() + source.blocks.len() * 12 + 64);
     out.extend([1, source.format as u8, u8::from(source.own) | u8::from(source.recording) << 1 | u8::from(source.page) << 2 | u8::from(source.dressed) << 3, charset.map_or(0, |charset| 1 + ALL.iter().position(|one| *one == charset).unwrap_or(0) as u8)]);
     papered(&mut out, &source.paper);
+    number(&mut out, source.sections.len() as u64);
+    for paper in source.sections.iter().flatten() { papered(&mut out, paper); }
+    number(&mut out, source.papers.len() as u64);
+    for (sum, paper) in &source.papers { out.extend(sum.to_le_bytes()); papered(&mut out, paper); }
+    number(&mut out, source.parts.len() as u64);
+    for paper in &source.parts { papered(&mut out, paper); }
     for apart in source.apart { number(&mut out, apart.into()); }
     styled(&mut out, &source.styles);
     for name in &source.named { text(&mut out, name); }
@@ -77,7 +83,11 @@ fn document(from: &mut Reader) -> Option<Read> {
     let (own, recording, page, dressed) = (first & 1 > 0, first & 2 > 0, first & 4 > 0, first & 8 > 0);
     if page && format != Format::Markdown { return None; }
     let charset = match from.byte()? { 0 => None, nth => Some(*ALL.get(usize::from(nth) - 1)?) };
-    let (paper, apart, styles, mut named) = (from.paper()?, [from.small()?, from.small()?], from.styles()?, <[String; SORTS.len()]>::default());
+    let paper = from.paper()?;
+    let sections = (0..from.count(16)?).map(|_| Some([from.paper()?, from.paper()?])).collect::<Option<Vec<_>>>()?;
+    let papers = (0..from.count(16)?).map(|_| { let (sum, rest) = from.bytes.split_first_chunk()?; from.bytes = rest; Some((u64::from_le_bytes(*sum), from.paper()?)) }).collect::<Option<BTreeMap<u64, _>>>()?;
+    let parts = (0..from.count(8)?).map(|_| from.paper()).collect::<Option<Vec<_>>>()?;
+    let (apart, styles, mut named) = ([from.small()?, from.small()?], from.styles()?, <[String; SORTS.len()]>::default());
     for name in &mut named { *name = from.text()?; }
     let mut heads = crate::contents::Sums::default();
     for sum in &mut heads { let (bytes, rest) = from.bytes.split_first_chunk()?; (*sum, from.bytes) = (u64::from_le_bytes(*bytes), rest); }
@@ -142,6 +152,6 @@ fn document(from: &mut Reader) -> Option<Read> {
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
     if marks.iter().any(|mark| !there.get(&(mark.origin.block(), mark.origin.nth())).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
-    document.source = Source { format, page, dressed, own, recording, paper, apart, styles, named, heads, places, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
+    document.source = Source { format, page, dressed, own, recording, paper, sections, papers, parts, apart, styles, named, heads, places, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))
 }

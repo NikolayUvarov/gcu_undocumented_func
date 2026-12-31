@@ -141,16 +141,16 @@ fn any_have_their_room() {
         if !document.paragraphs.iter().any(|p| ends::of(p).is_some()) { continue; }
         let none = |_: &str| None;
         let mut fonts = mind::faces::Fonts::new();
-        let set = crate::pages::Setting::new(&document, crate::pages::Sheet::of(&document.paper), &none).roomed(&mut fonts);
+        let set = crate::pages::Setting::new(&document, &none).roomed(&mut fonts);
         let mut pager = crate::pages::paging::Pager::new(&set);
         let mut nth = 0;
         while let Some(page) = pager.next(&set, &mut fonts) {
             nth += 1;
             let page = page.dressed(&set, Some(7), &mut fonts);
             assert_eq!(page.known(), Some(nth));
-            assert!(page.top >= set.sheet.top && page.top + page.high <= set.sheet.height - set.sheet.bottom, "seed {seed}");
-            assert!(page.high >= set.high().min(POINT * 36), "seed {seed}");
-            for (y, piece) in &page.ends { assert!(*y >= 0 && (y + piece.high <= page.top || *y >= page.top + page.high) && y + piece.high <= set.sheet.height, "seed {seed}, page {nth}: {y}+{} in {}..{}", piece.high, page.top, page.top + page.high); }
+            assert!(page.top >= page.sheet.top && page.top + page.high <= page.sheet.height - page.sheet.bottom, "seed {seed}");
+            assert!(page.high >= set.part(page.part).high().min(POINT * 36), "seed {seed}");
+            for (y, piece) in &page.ends { assert!(*y >= 0 && (y + piece.high <= page.top || *y >= page.top + page.high) && y + piece.high <= page.sheet.height, "seed {seed}, page {nth}: {y}+{} in {}..{}", piece.high, page.top, page.top + page.high); }
             if nth > 200 { break; }
         }
     }

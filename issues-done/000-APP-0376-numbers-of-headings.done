@@ -4,7 +4,7 @@
 
 ## Problem
 
-The first point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). A `.docx` file whose styles number the headings shows "2.3 Results" in Word, and "Results" in `write`: neither the pages, nor the text, nor a PDF has the number. In a document of ours a number can only be typed, and is wrong as soon as a heading is put before it.
+The first point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). A `.docx` file whose styles number the headings shows "2.3 Results" in Word, and "Results" in `write`: neither the pages, nor the text, nor a PDF has the number. In a document of ours a number can only be typed, and is wrong as soon as a heading is put before it.
 
 ## Plan
 
@@ -57,4 +57,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docs/
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [258-APP-0355](258-APP-0355-how-each-kind-looks.done) · [258-APP-0367](258-APP-0367-lists-of-contents-of-office-files.done) · [258-APP-0372](258-APP-0372-captions-with-numbers.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [258-APP-0355](258-APP-0355-how-each-kind-looks.done) · [258-APP-0367](258-APP-0367-lists-of-contents-of-office-files.done) · [258-APP-0372](258-APP-0372-captions-with-numbers.done)

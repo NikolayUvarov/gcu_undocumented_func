@@ -301,7 +301,7 @@ Numbered on 2026-12-12 as [205-APP-0182](../issues-done/205-APP-0182-a-script-wa
 
 ## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
 
-Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md). Kept as a heading because messages link to it.
+Numbered on 2026-12-12 as [104000-APP-0183](../issues-done/104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.done). Kept as a heading because messages link to it.
 
 ## Light where a beam reaches the sand (MOB, 2026-12-12)
 
@@ -345,7 +345,7 @@ Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer 
 
 ## A733 native recorder integration checks (2026-12-14)
 
-Numbered on 2026-12-16 in two parts: the minimal program, lent memory, one camera for two readers, the grants per worker and one state with two faces as [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), and the media path per format as [205-APP-0196](205-APP-0196-the-recorders-media-path.md). The companion work in the external port stays the external team's. Kept as a heading because the maintainer's notice links to it.
+Numbered on 2026-12-16 in two parts: the minimal program, lent memory, one camera for two readers, the grants per worker and one state with two faces as [205-APP-0195](../issues-done/205-APP-0195-the-native-recorders-integration-checks.done), and the media path per format as [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done). The companion work in the external port stays the external team's. Kept as a heading because the maintainer's notice links to it.
 
 ## The POCO C40's requests (MOB, for the maintainer, 2026-12-13)
 
@@ -355,7 +355,7 @@ Asked in `APP/2026-12-13T1206Z-…`, `T1425Z-…`, `T1455Z-…`, `T1702Z-…`, `
 - the screen's safe areas, the notch and the rounded corners: [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md);
 - portrait and landscape, chosen in the Power menu or by the accelerometer with a lock: [100005-APP-0199](100005-APP-0199-portrait-and-landscape.md);
 - an SMS screen over `telephony.wit` 1.0: [100005-APP-0200](100005-APP-0200-an-sms-screen.md);
-- the user's two yeses to an update, with UPD's 351-UPD-0062: [351-APP-0201](351-APP-0201-the-users-two-yeses-to-an-update.md);
+- the user's two yeses to an update, with UPD's 351-UPD-0062: [351-APP-0201](../issues-done/351-APP-0201-the-users-two-yeses-to-an-update.done);
 - `improve` on a phone's live boot: [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md).
 
 The Power-key menu in the shell is MOB's 100005-MOB-0062, written by MOB under the maintainer's delegation for the POCO's blockers; APP reviews it on MOB's branch and keeps the shell.
@@ -585,13 +585,7 @@ Preserve the camera cutout and compositor marks. No shutdown authority in wm.
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
-
-In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
-
-- **`get` and `webcheck`:** where it connects with `socket::tcp_connect(STACK, address, url.port, …)`, take the address and port from `mind::proxy::way(STACK, &mut url, address)`. It gives the proxy's when the flow has one, and marks the URL, so that `mind::http` names it whole in the request. Without a proxy nothing changes. `download/src/main.rs` shows it.
-- **`telnet` and `sshc`** have no way out in the mode. A word on it to the user would help, instead of `Denied`: `mind::idl::socket::grant_proxy` tells whether the flow has a proxy.
-
+Taken on 2026-12-31 as step 2 of [104000-APP-0183](../issues-done/104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.done).
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
@@ -601,12 +595,6 @@ Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-
 
 Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-wm.md). `wm` warns at 10, 5 and 3 % and shows no countdown, as it is not told of the turning off. Kept as a heading because [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) links to it.
 
-## `play` underruns while it reads a large cover on a slow machine (from `KRN`, 2026-12-31)
+## `play` underruns while it reads a large cover on a slow machine
 
-**For:** 268-APP-0264 · **Priority:** P3
-
-`play covers` on PCU (4 CPUs, QEMU under TCG, x86-64) read the PNG cover of 1500 by 1500 dots in 1480 to 1497 ms and had one underrun in the second of sound that played meanwhile. The group failed so twice, on fdba2b5afe. On x32 the same tree took 328 ms and had none.
-
-`show_cover` calls `between` while it decodes, so either the call comes too seldom (inflating the whole picture before the first row?), or 1.5 s of work does not fit beside the decoding of the sound there. The machine is slower than our boards may be, so a board of the H5's kind may be heard to stop as well. I did not try one.
-
-"x86: services, storage, audio" is kept off PCU in the gate for this, so your suite stays as it is.
+Numbered on 2026-12-31 as [268-APP-0388](268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md).

@@ -44,6 +44,9 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 | `a`, `base` | a link; one to a heading leads to its words, one to a script is none |
 | `img`, `alt`, `title`, `width` | a picture, as wide as the page says; one in the page (`data:`) becomes one of the document's own |
 | `float` in the `style` of an `img`, `align=left`, `align=right`, the classes `alignleft`, `float-left`, `pull-left` and their like | a picture at that edge of the text, with the words beside it |
+| `data-write="from-left=60mm lower=10mm wrap=behind"` in a page of `write`'s own | a picture at a place of its own (000-APP-0381) |
+| `data-write="cut=0,50,0,0% turn=30deg"` in a page of `write`'s own | a picture that is stretched, cut, mirrored or turned (000-APP-0386). For a browser it stands in a `span` as large as the room it takes, moved, turned (`transform`) and cut (`clip-path`) by its `style`. That needs its size, so one whose file is not found is only mirrored there, and `write` says so. What other programs' pages do so is not looked at |
+| `<aside data-box="box-1">` in a page of `write`'s own | a text box (000-APP-0383); a browser shows it beside the words, before the paragraph it goes with |
 | `math`, `ruby` | its TeX or its words; the reading in brackets |
 
 - **A head that says nothing** of where its words stand is aligned as its column is, if all cells of that are alike.
@@ -63,11 +66,13 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   through a page of Google's, and are led straight to where they go.
 - **A page that `write` made** is read again as the same document, but for what a page does not say. Its paper stands in the page's style sheet as
   `@page` (258-APP-0354), which a browser takes when it prints; pages of others are on A4 here, whatever their `@page` says.
+  A part on another paper (000-APP-0384) says it in `data-paper="paper=A4-landscape margins=20"`, for `write` alone: a browser begins a page there, and prints all pages on the first paper. The list before the save says so.
   How its kinds of paragraphs look (258-APP-0355) is in the style sheet, for a browser, and in lines such as
   `<meta name="write-heading-1" content="color=#c00000" />`, for `write`. A copy of a `.docx` or `.odt` file has the looks of its styles there.
   Letters and sizes of words (258-APP-0357) are the `style` of their `span`. Of other programs' pages they are not read: they were made for a screen.
   So it is with the room, the lines and the indents of a paragraph (258-APP-0358): a browser takes them from its `style`, and `write` from
   `data-write="above=12pt line=150%"`, in pages of its own only.
+  Paragraphs of one kind without room between them (000-APP-0385) have `margin-top:0pt` or `margin-bottom:0pt` for a browser on the side it is left out at, and `data-write="room-between=no"` for `write` where the paragraph says it itself.
   Lines around a paragraph and the ground behind it (000-APP-0380) are said both ways as well, `data-write="lines=1pt,#000000 background=#fff2cc"`. In a browser each paragraph has a frame of its own. Those that other programs' pages have are not looked at.
   Tab stops (258-APP-0361) are in the same words, `data-write="tabs=80mm:center,160mm:right:dots"`. Browsers have no such thing: they show a tab as far as the next multiple of eight letters.
   And so with the widths of a table's columns and where it stands (258-APP-0359): a browser has them from the `style` of the `table` and of a `col` for

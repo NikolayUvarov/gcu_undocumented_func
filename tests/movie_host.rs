@@ -6,6 +6,9 @@ extern crate alloc;
 mod avi;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/jpeg.rs"]

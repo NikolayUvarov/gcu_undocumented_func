@@ -13,6 +13,9 @@ mod numbers;
 mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -77,6 +80,8 @@ mod doc;
 mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/headings.rs"]
 mod headings;
 #[path = "../write/src/refers.rs"]
@@ -95,8 +100,16 @@ mod acts;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/writing.rs"]
@@ -108,6 +121,7 @@ use editing::{Done, Editor, Place};
 use hypertext::Html;
 use acts::*;
 use random::*;
+use site::{Across, Down, Site, Wrap};
 use tables::Cells;
 
 fn read(text: &str) -> Document { blocks::read(text).unwrap() }
@@ -154,19 +168,57 @@ const OWN: &str = "---\nwrite: 2\nauthor: A\n---\n\n{.title}\nReport\n\n{align=c
 fn a_picture_stands_at_an_edge() {
     let own = "---\nwrite: 2\n---\n\nOne ![a](p.png){align=left width=40%} two ![b](q.png \"c\"){align=right} three ![d](r.png){width=50%} four ![e](s.png)\n";
     let document = read(own);
-    let stands: Vec<(u8, Align)> = document.things.iter().filter_map(|thing| match thing { Thing::Image { width, align, .. } => Some((*width, *align)), _ => None }).collect();
-    assert_eq!(stands, [(40, Align::Left), (0, Align::Right), (50, Align::Own), (0, Align::Own)]);
+    let stands: Vec<(u8, Option<Site>)> = document.things.iter().filter_map(|thing| match thing { Thing::Image { width, site, .. } => Some((*width, *site)), _ => None }).collect();
+    assert_eq!(stands, [(40, Some(Site::LEFT)), (0, Some(Site::RIGHT)), (50, None), (0, None)]);
     let mut other = document.clone();
     for paragraph in &mut other.paragraphs { paragraph.origin = None; }
     other.source = Source::default();
     assert_eq!(writing::write(&other).text, own);
     let page = Html::new(&document, false).body();
     for one in ["<img src=\"p.png\" alt=\"a\" style=\"width:40%;float:left;margin:0 9pt 4pt 0\" />", "<img src=\"q.png\" alt=\"b\" title=\"c\" style=\"float:right;margin:0 0 4pt 9pt\" />", "<img src=\"r.png\" alt=\"d\" style=\"width:50%\" />", "<img src=\"s.png\" alt=\"e\" />"] { assert!(page.contains(one), "{one}: {page}"); }
-    // Where else words stand is nothing of a picture's, and in a file that is not of our own the braces are text.
-    for text in ["---\nwrite: 2\n---\n\n![a](p.png){align=center}", "---\nwrite: 2\n---\n\n![a](p.png){align=justify width=0%}", "![a](p.png){align=left}"] {
+    // Lines are spread, a picture is not; and in a file that is not of our own the braces are text.
+    for text in ["---\nwrite: 2\n---\n\n![a](p.png){align=justify width=0%}", "![a](p.png){align=left}"] {
         let document = read(text);
-        assert!(document.paragraphs[0].text().contains('{') && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, align: Align::Own, .. })), "{text}");
+        assert!(document.paragraphs[0].text().contains('{') && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, site: None, .. })), "{text}");
     }
+}
+
+/// One stands anywhere: so far across and down, and the words at its sides, above and below it, over it or behind it (000-APP-0381).
+#[test]
+fn a_picture_stands_anywhere() {
+    let site = |across, down, wrap| Some(Site { across, down, wrap });
+    let all = [
+        ("align=center", site(Across::Middle, Down::Lower(0), Wrap::Both)),
+        ("align=left lower=12.5mm wrap=right", site(Across::Left, Down::Lower(125), Wrap::Right)),
+        ("align=right lower=-3mm wrap=left", site(Across::Right, Down::Lower(-30), Wrap::Left)),
+        ("from-left=32.5mm wrap=apart width=60%", site(Across::At(325), Down::Lower(0), Wrap::Apart)),
+        ("from-left=-20mm from-top=0mm wrap=over width=130%", site(Across::At(-200), Down::Sheet(0), Wrap::Over)),
+        ("align=center from-top=297mm wrap=behind width=250%", site(Across::Middle, Down::Sheet(2970), Wrap::Behind)),
+    ];
+    for (said, wanted) in all {
+        let own = format!("---\nwrite: 2\n---\n\nOne ![a](p.png){{{said}}} two\n");
+        let mut document = read(&own);
+        assert!(document.things.iter().any(|thing| matches!(thing, Thing::Image { site, .. } if *site == wanted)), "{said}: {:?}", document.things);
+        for paragraph in &mut document.paragraphs { paragraph.origin = None; }
+        document.source = Source::default();
+        assert_eq!(writing::write(&document).text, own);
+        let (bytes, cursor) = (packed::pack(&document, Default::default()), Default::default());
+        assert!(packed::unpack(&bytes).is_some_and(|(found, at)| found.things == document.things && at == cursor), "{said}");
+    }
+    // Where the text begins is at its left, however that was said.
+    assert_eq!(read("---\nwrite: 2\n---\n\n![a](p.png){from-left=0mm}").things.iter().find_map(|thing| if let Thing::Image { site, .. } = thing { *site } else { None }), Some(Site::LEFT));
+    // What does not go together, is no length or is no picture's stays text.
+    for said in ["lower=12mm", "wrap=over", "from-top=3mm width=20%", "align=left from-left=3mm", "from-left=3", "from-left=3cm", "from-left=1201mm", "align=left wrap=none", "align=left wrap=", "width=120%", "align=left width=251%", "align=left width=0%", "align=left lower=mm"] {
+        let document = read(&format!("---\nwrite: 2\n---\n\n![a](p.png){{{said}}}"));
+        assert!(document.paragraphs[0].text().contains(said) && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, site: None, .. })), "{said}");
+    }
+    for text in ["{from-left=3mm}\nwords", "{lower=3mm}\nwords", "[words]{wrap=over}", "::: table from-left=3mm\n::: row\n::: cell\nx\n:::"] {
+        let whole = format!("---\nwrite: 2\n---\n\n{text}\n");
+        assert_eq!(writing::write(&read(&whole)).text, whole);
+        assert!(text.starts_with(":::") || read(&whole).paragraphs[0].text().contains('{'), "{text}: {:?}", read(&whole).paragraphs[0].text());
+    }
+    let page = Html::new(&read("---\nwrite: 2\n---\n\n![a](a.png){align=center} ![b](b.png){from-left=20mm lower=5mm} ![c](c.png){from-left=20mm wrap=apart} ![d](d.png){align=right wrap=apart}\n"), false).body();
+    for one in ["alt=\"a\" style=\"display:block;margin:0 auto 4pt auto\"", "alt=\"b\" style=\"float:left;margin:0 9pt 4pt 20mm\"", "alt=\"c\" style=\"display:block;margin:0 0 4pt 20mm\"", "alt=\"d\" style=\"display:block;margin:0 0 4pt auto\""] { assert!(page.contains(one), "{one}: {page}"); }
 }
 
 #[test]
@@ -176,7 +228,7 @@ fn a_file_of_our_own_says_more() {
     let p = &document.paragraphs;
     assert_eq!((p[0].kind, p[0].text()), (Kind::Matter, "---\nauthor: A\n---"));
     assert_eq!((p[1].kind, p[1].text()), (Kind::Title, "Report"));
-    assert_eq!((p[2].align, p[2].page, p[2].text()), (Align::Centre, true, "In the middle, H2O and xy."));
+    assert_eq!((p[2].align, p[2].page.on(), p[2].text()), (Align::Centre, true, "In the middle, H2O and xy."));
     let look = |word: &str| p[2].rich.look(p[2].text().find(word).unwrap());
     assert_eq!((look("middle").marks, look("middle").colour, look("2O").marks, look("xy").behind, look("y.").marks), (UNDERLINE, Some([0xC0, 0, 0]), LOWERED, Some([255, 255, 0]), RAISED));
     assert!(matches!(document.get(p[3].rich.look(0).object), Some(Thing::Image { width: 50, words, .. }) if words == "A lake"));
@@ -267,7 +319,7 @@ fn what_was_not_changed_stays_byte_for_byte() {
 #[test]
 fn a_page_brings_no_programs() {
     let document = read("# A <script>alert(1)</script> & co\n\n<script>bad()</script>\n\n[go](javascript:bad()) [well](JaVa\u{200B}Script:x) ![p](\"onerror=x) `<i>`\n");
-    let page = hypertext::page(&document, "file.md", &|from| from.into()).text;
+    let page = hypertext::page(&document, "file.md", &|from| from.into(), &|_| None).text;
     assert!(page.contains("<title>A alert(1) &amp; co</title>"), "{page}");
     assert!(!page.contains("<script") && !page.contains("javascript:") && page.contains("<a href=\"\">go</a>") && page.contains("src=\"%22onerror=x\"") && page.contains("&lt;i&gt;"), "{page}");
 }
@@ -283,12 +335,13 @@ fn any_document_is_written_and_read_again() {
         grown(&mut dice, &mut document, &[], own, &notes, 0);
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
         if own { commented(&mut dice, &mut document); }
+        if own && seed % 3 == 0 { beside(&mut Dice(seed.wrapping_mul(0x8A5C_D789_635D_2DFF) | 1), &mut document); }
         let written = writing::write(&document);
         if written.lost.is_some() {
             bad += 1;
             // The fewest paragraphs that still lose something say more.
             let mut nth = 0;
-            while nth < document.paragraphs.len() { let taken = document.paragraphs.remove(nth); if writing::write(&document).lost.is_none() { document.paragraphs.insert(nth, taken); nth += 1; } }
+            while nth < document.paragraphs.len() { let taken = document.paragraphs.remove(nth); if !called(&document) || writing::write(&document).lost.is_none() { document.paragraphs.insert(nth, taken); nth += 1; } }
             let written = writing::write(&document);
             let nth = written.lost.unwrap_or(0);
             let wanted = settled::settled(&document);
@@ -469,7 +522,7 @@ fn looks_are_put_on_and_off() {
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
     turns("One ¦x", |e| e.set_link("http://a.b", ""), "One <http://a.b>¦x");
-    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, align: Align::Own }), "One ![A](a.png){width=50%}¦x");
+    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, site: None, pose: Default::default() }), "One ![A](a.png){width=50%}¦x");
     turns("One¦ x\n\ny", |e| { e.note()?; types(e, "Said.") }, "One[^1] x\n\ny\n\n[^1]: Said.¦");
     turns("One[^1] x\n\ny[^1]¦\n\n‹z\n\n[^1]: Said.", |e| { let end = e.end(); e.go(end, true); e.erase(true, false) }, "One x\n\ny\n\n¦");
     turns("One[^1]¦ x\n\n[^1]: Said.", |e| { assert!(e.follow_note()); types(e, "a")?; assert!(e.follow_note()); types(e, "b") }, "One[^1]b¦ x\n\n[^1]: aSaid.");
@@ -524,7 +577,8 @@ fn a_copy_is_put_in_elsewhere() {
 fn sound(editor: &Editor) -> Result<(), String> {
     let document = &editor.document;
     let cursor = editor.cursor();
-    if !document.paragraphs.get(cursor.paragraph).is_some_and(|p| p.text().is_char_boundary(cursor.at)) { return Err(format!("cursor {cursor:?}")); }
+    let whole = |at: Place| document.paragraphs.get(at.paragraph).is_some_and(|p| p.text().is_char_boundary(at.at));
+    if !whole(cursor) || !editor.selected.anchor.is_none_or(whole) { return Err(format!("cursor {:?}", editor.selected)); }
     let mut seen = std::collections::HashSet::new();
     let mut lists = std::collections::HashMap::new();
     let mut grids: std::collections::HashMap<Id, Vec<Cell>> = std::collections::HashMap::new();
@@ -538,7 +592,7 @@ fn sound(editor: &Editor) -> Result<(), String> {
         let before = nth.checked_sub(1).map(|at| &document.paragraphs[at].within[..]).unwrap_or(&[]);
         let common = shared(before, &paragraph.within);
         for (depth, frame) in paragraph.within.iter().enumerate() {
-            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::End(end) => (5, end.nth() as u32, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0) };
+            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::End(end) => (5, end.nth() as u32, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0), Frame::Box(id) => (6, *id, 0, 0) };
             if depth < common { if before[depth] != *frame { return err("two views of a container"); } } else if !seen.insert(number) { return err("a container met again"); }
             if let Frame::Item(item) = frame {
                 let of = (item.from, item.loose, depth);
@@ -547,8 +601,12 @@ fn sound(editor: &Editor) -> Result<(), String> {
                 seen.insert((4, item.list, 0, 0));
             }
             if let (Frame::Cell(cell), true) = (frame, depth >= common) { grids.entry(cell.table).or_default().push(*cell); }
-            if matches!(frame, Frame::Note(_)) && depth > 0 { return err("a note within"); }
+            if matches!(frame, Frame::Note(_) | Frame::Box(_)) && depth > 0 { return err("a note or a box within"); }
         }
+        // Words of boxes that nothing calls, and signs of boxes without words.
+        let called = |id: Id| document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id));
+        if boxes::of(paragraph).is_some_and(|id| !called(id)) { return err("a box that is not called"); }
+        if rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Box(_))) && !document.paragraphs.iter().any(|p| boxes::of(p) == Some(run.look.object))) { return err("a box without words"); }
     }
     for cells in grids.values() {
         if cells.windows(2).any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column)) { return Err(format!("cells out of order {cells:?}")); }
@@ -569,6 +627,7 @@ fn any_changes_leave_a_document_whole_and_are_taken_back() {
         if dice.roll(3) > 0 { grown(&mut dice, &mut document, &[], true, &notes, 0); }
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], true, &notes, 1); }
         if !document.paragraphs.is_empty() { commented(&mut dice, &mut document); }
+        if seed % 3 == 0 { beside(&mut Dice(seed.wrapping_mul(0x8A5C_D789_635D_2DFF) | 1), &mut document); }
         // As it is read, with where each paragraph stands in the file.
         let text = writing::write(&document).text;
         let mut one = Editor::new(read(&text));
@@ -711,7 +770,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
         document.source = Source::default();
         let written = writing::write(&document);
-        let page = hypertext::page(&document, "a", &|from| from.into()).text;
+        let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
         // One paragraph changed in the middle of the file.
         let mut document = blocks::read(text).unwrap();
         let middle = document.paragraphs.len() / 2;

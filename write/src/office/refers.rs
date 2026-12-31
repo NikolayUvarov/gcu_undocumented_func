@@ -170,7 +170,7 @@ pub fn fit(document: &Document, other: &mut Document, to: Format, untouched: boo
         for (name, mark) in &marks { within.entry(mark.paragraph).or_default().push(name); }
         let mut names = Names::of(document, other, to);
         // Pages stay those of the file while its headings and its paper are.
-        let still = ours && document.paper == document.source.paper && sums(&heads(other)) == document.source.heads;
+        let still = ours && crate::sheets::stay(document) && sums(&heads(other)) == document.source.heads;
         let mut pages: Option<(Contents, Vec<usize>)> = None;
         // The new places: which part of a paragraph each is around; and the names of captions.
         let mut new: BTreeMap<(usize, By), String> = BTreeMap::new();

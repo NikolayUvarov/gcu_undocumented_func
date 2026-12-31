@@ -496,7 +496,7 @@ Done when PCU builds x86 in a gate.
 
 ## 26. Patent pools for H.264, H.265 and AAC: may MIND Core ship them, and in what form? (a legal question)
 
-The recorder ([205-APP-0196](../issues/205-APP-0196-the-recorders-media-path.md), step 4) records Motion JPEG and PCM in AVI today. Smaller files need H.264 or H.265, and perhaps AAC. [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md) records what was found on 2026-12-21.
+The recorder ([205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done), step 4) records Motion JPEG and PCM in AVI today. Smaller files need H.264 or H.265, and perhaps AAC. [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md) records what was found on 2026-12-21.
 
 - **H.264.** Via LA's AVC pool licenses encoders and decoders in end products. Its last patents are listed to 2030 (Brazil).
 - **H.265.** Access Advance's pools, which took over Via LA's HEVC programme in December 2025.

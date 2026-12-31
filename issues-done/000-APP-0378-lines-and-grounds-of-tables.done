@@ -4,7 +4,7 @@
 
 ## Problem
 
-The part about tables of the fourth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). `write` draws the same grey grid around all cells, and shade behind a head. Of 774 tables in 470 `.docx` files 660 have lines of another kind or none, 229 have cells with a ground, and 639 rows a height of their own. The pages of such a file looked otherwise than in Word, and none of it could be made in `write`.
+The part about tables of the fourth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). `write` draws the same grey grid around all cells, and shade behind a head. Of 774 tables in 470 `.docx` files 660 have lines of another kind or none, 229 have cells with a ground, and 639 rows a height of their own. The pages of such a file looked otherwise than in Word, and none of it could be made in `write`.
 
 ## Plan
 
@@ -61,4 +61,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0377](000-APP-0377-references-in-the-text.done) · [258-APP-0359](258-APP-0359-widths-of-table-columns.done) · [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [000-APP-0377](000-APP-0377-references-in-the-text.done) · [258-APP-0359](258-APP-0359-widths-of-table-columns.done) · [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)

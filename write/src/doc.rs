@@ -41,8 +41,9 @@ pub struct Run { pub len: u32, pub look: Look }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Thing {
     Link { to: String, title: String },
-    /** `width`: hundredths of the text's width; 0: its own. `align`: `Left` or `Right`, if it stands at that edge of the text with the words beside it; else it is one of them. */ Image { from: String, words: String, title: String, width: u8, align: Align },
+    /** `width`: hundredths of the text's width; 0: its own. `site`: where it stands; none: it is one of the words. `pose`: how it is cut, stretched, mirrored and turned. */ Image { from: String, words: String, title: String, width: u8, site: Option<crate::site::Site>, pose: crate::pose::Pose },
     /** A footnote by its name: its paragraphs stand in `Frame::Note` of the same number. */ Note(String),
+    /** A box with words of its own, which stand in `Frame::Box` of the same number. */ Box(crate::boxes::Boxed),
     /** A tag of HTML, kept as it is. */ Tag(String),
     /** Styles of the file by their names there, the outermost first: what of a look has no place here. */ Style(String),
     /** What the file has and a document here has not, kept as it is. */ Kept(Kept),
@@ -129,7 +130,6 @@ pub struct Rich { pub text: String, pub runs: Vec<Run> }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Align { #[default] Own, Left, Centre, Right, Both }
-impl Align { /** Of a picture: it stands at that edge of the text, with the words beside it. */ pub fn edge(self) -> bool { matches!(self, Align::Left | Align::Right) } }
 
 /// An item of a list, with what is said of the whole list in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +141,7 @@ pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, p
 
 /// A container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id), /** The head or the foot of pages, around all others. */ End(End) }
+pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id), /** A box beside the text, around all others (`boxes`). */ Box(Id), /** The head or the foot of pages, around all others. */ End(End) }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { #[default] Body, Title, Heading(u8), /** The title of a list of the headings down to this level, which stands below it (`contents`). */ Contents(u8), /** What is said of a picture or a table beside it (`series`). */ Caption, /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
@@ -155,6 +155,22 @@ impl Origin {
     pub fn nth(self) -> usize { self.nth as usize }
 }
 
+/// Whether a page begins with a paragraph, and the paper from there on if that is another one (`sheets`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opens(Option<Box<Option<Paper>>>);
+impl Opens {
+    /// A page on the paper there is.
+    pub fn page() -> Self { Self(Some(Box::new(None))) }
+    pub fn on(&self) -> bool { self.0.is_some() }
+    pub fn sheet(&self) -> Option<&Paper> { self.0.as_deref()?.as_ref() }
+    /// What stands where another one stood too: a page begins there if one did, and a paper does not get lost.
+    pub fn or(&self, other: &Self) -> Self { if self.sheet().is_some() || !other.on() { self.clone() } else { other.clone() } }
+    /// Without its paper.
+    pub fn bare(&self) -> Self { self.on().into() }
+}
+impl From<bool> for Opens { fn from(on: bool) -> Self { if on { Self::page() } else { Self::default() } } }
+impl From<Paper> for Opens { fn from(paper: Paper) -> Self { Self(Some(Box::new(Some(paper)))) } }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paragraph {
     pub kind: Kind,
@@ -162,8 +178,8 @@ pub struct Paragraph {
     /// The containers it stands in, the outermost first.
     pub within: Vec<Frame>,
     pub align: Align,
-    /// It begins a page.
-    pub page: bool,
+    /// It begins a page, and which paper that is.
+    pub page: Opens,
     /// What else it says of itself that its kind does not have so: `styles::allowed`.
     pub own: Says,
     /// Where its tabs lead to: `stops::takes`.
@@ -217,7 +233,7 @@ pub struct Marked { pub origin: Origin, pub at: usize, pub comment: Id, pub name
 
 /// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file says itself what stands in the margins of its pages: no number is put there that it has not. */ pub dressed: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file. */ pub paper: Paper, /** How far a head and a foot of its pages are from the text at the least, in tenths of a millimetre, where they are higher than their room. */ pub apart: [u16; 2], /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The styles of the kinds there, by their names, if it is an office file. */ /** What its headings were, for its lists of contents. */ pub heads: crate::contents::Sums, /** The lists its headings are of, if it is a `.docx` file. */ pub places: crate::headings::Places, pub named: [String; SORTS.len()], /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
+pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file says itself what stands in the margins of its pages: no number is put there that it has not. */ pub dressed: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file: that of its first part. */ pub paper: Paper, /** The papers of the parts that the sections of a `.docx` file are in: as the file has them, and as the document does. */ pub sections: Vec<[Paper; 2]>, /** Those that things of the file are on, if it is not the first. */ pub papers: BTreeMap<u64, Paper>, /** The papers of its parts, but for the first. */ pub parts: Vec<Paper>, /** How far a head and a foot of its pages are from the text at the least, in tenths of a millimetre, where they are higher than their room. */ pub apart: [u16; 2], /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The styles of the kinds there, by their names, if it is an office file. */ /** What its headings were, for its lists of contents. */ pub heads: crate::contents::Sums, /** The lists its headings are of, if it is a `.docx` file. */ pub places: crate::headings::Places, pub named: [String; SORTS.len()], /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** Where its addresses lead from. */ pub home: crate::elsewhere::Home, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -305,7 +321,7 @@ impl Frame {
     /// Whether two paragraphs with these stand in one container.
     pub fn joins(&self, other: &Frame) -> bool {
         match (self, other) {
-            (Frame::Quote(a), Frame::Quote(b)) | (Frame::Note(a), Frame::Note(b)) => a == b,
+            (Frame::Quote(a), Frame::Quote(b)) | (Frame::Note(a), Frame::Note(b)) | (Frame::Box(a), Frame::Box(b)) => a == b,
             (Frame::End(a), Frame::End(b)) => a == b,
             (Frame::Item(a), Frame::Item(b)) => a.item == b.item,
             (Frame::Cell(a), Frame::Cell(b)) => (a.table, a.row, a.column) == (b.table, b.row, b.column),
@@ -313,11 +329,18 @@ impl Frame {
         }
     }
 
+    /// Words within do not go over into those around.
+    pub fn cages(&self) -> bool { matches!(self, Frame::Cell(_) | Frame::Note(_) | Frame::Box(_) | Frame::End(_)) }
+    /// The sign that calls what stands in it: a note's, or a box's.
+    pub fn called(&self) -> Option<Id> { match self { Frame::Note(id) | Frame::Box(id) => Some(*id), _ => None } }
+
     /// Whether they stand in one list or table, or one container of the others.
     pub fn akin(&self, other: &Frame) -> bool {
         match (self, other) { (Frame::Item(a), Frame::Item(b)) => a.list == b.list, (Frame::Cell(a), Frame::Cell(b)) => a.table == b.table, _ => self.joins(other) }
     }
 }
+
+impl Thing { /** It calls words that stand elsewhere: a note, or a box. */ pub fn calls(&self) -> bool { matches!(self, Thing::Note(_) | Thing::Box(_)) } }
 
 /// How many of the outermost containers two paragraphs share.
 pub fn shared(a: &[Frame], b: &[Frame]) -> usize { a.iter().zip(b).take_while(|(a, b)| a.joins(b)).count() }
@@ -447,7 +470,7 @@ impl Document {
     fn alike(&self, a: &Paragraph, other: &Document, b: &Paragraph, pairs: &mut Pairs) -> bool {
         let frames = a.within.len() == b.within.len() && a.within.iter().zip(&b.within).all(|(a, b)| match (*a, *b) {
             (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
-            (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
+            (Frame::Note(a), Frame::Note(b)) | (Frame::Box(a), Frame::Box(b)) => self.get(a) == other.get(b),
             (Frame::End(a), Frame::End(b)) => a == b,
             (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..b } && (a.walls == 0 && b.walls == 0 || self.walls(a.walls) == other.walls(b.walls)) && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
