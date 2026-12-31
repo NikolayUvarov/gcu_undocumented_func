@@ -20,7 +20,7 @@ It is not the machine's speed: the same machine had read 157 by then. A program 
 ## Acceptance criteria
 
 - [x] On the host, in a model of the loader's loop (`tests/words_host.rs`): after one turn of 300 ms a client that asks every 100 ms gets every word, where the old pacing stopped after that turn; a client without a pause gets a turn a second; no turn begins between the twelve requests of a launch; without a client the disk rests as long as it works.
-- [ ] In QEMU: `check`'s row passes, on x86-64 and aarch64 (`bench`), and the suites that count what the loader does pass.
+- [ ] In QEMU: `check`'s row passes, on x86-64 and aarch64 (`bench`), and the suites that count what the loader does pass. x86-64's `bench` did (QEMU 8.2.2, TCG, 4 CPUs, this session's container, an image of 7f975cb427 with this loader, 2026-12-31). No run in QEMU made the slow turn itself.
 
 ## Related
 
