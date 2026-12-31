@@ -27,7 +27,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the boot stick on an Intel xHCI's USB 2 port: [214-DRV-0062](214-DRV-0062-the-boot-stick-on-an-intel-xhci-usb-2-port.md);
   - the Intel i5 PC's sound and Ethernet: [214-DRV-0063](214-DRV-0063-the-intel-i5-pcs-sound-and-ethernet.md);
   - `ata` and `ahci` waits with a deadline: [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done);
-  - BCM4331 applying the country: done in [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), and the log says so at each `set-country`;
+  - BCM4331 applying the country: done in [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done), and the log says so at each `set-country`;
   - `virtio_blk` waiting a whole tick: [000-DRV-0065](../issues-done/000-DRV-0065-virtio-blk-waits-a-whole-tick.done);
   - the AC97 capture ring's overflow: [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done).
 - **2026-11-10:**

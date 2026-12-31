@@ -2,7 +2,9 @@
 // view of a scan of channels 1 to 13 with every beacon let through; a broadcast probe request on channels 1 to 11 at 1
 // and at 6 Mbit/s; probe requests to every network heard at 1 Mbit/s and at OFDM rates up to 54 Mbit/s with core 2's
 // front end off, and with other cores on (550-DRV-0028), control frames kept, the filter following that network.
-use crate::radio::{cores_off_at_up, Filter, Radio, FRAME_MAX, RADIO_HEADER, TX_GAIN};
+use crate::country::Limit;
+use crate::radio::{cores_off_at_up, Filter, Radio, FRAME_MAX, RADIO_HEADER};
+use crate::power::START;
 use crate::stage3::Core;
 
 const DWELL_MS: usize = 200; const ANSWER_MS: usize = 150; const TX_CHANNELS: u8 = 11;
@@ -106,13 +108,13 @@ fn probe(out: &mut [u8; 45], mac: &[u8; 6], to: &[u8; 6], ch: u8, sequence: u16)
 // radio is handed back running, or None when it did not come up.
 pub fn run<'a>(c: &'a Core<'a>, mac: [u8; 6]) -> Option<Radio<'a>> {
     step(1, "THE RADIO UP: BOTH RINGS, THE STATION'S ADDRESS, A LOW FIXED GAIN, CHANNEL 1");
-    let mut radio = Radio::up(c, mac)?;
+    let mut radio = Radio::up(c, mac, None)?;
 
     step(2, "A SCAN AS THE STATION SEES IT: CHANNELS 1 TO 13, 200 MS EACH, EVERY BEACON LET THROUGH");
     let mut seen = [NONE; SEEN];
     let _ = radio.set_filter(Filter { all_beacons: true, ..Filter::default() });
     for ch in 1..=13 {
-        if let Err(e) = radio.set_channel(ch) { mind::println!("[BCM] CHANNEL {} NOT SET: {:?}", ch, e); break; }
+        if let Err(e) = radio.set_channel(ch, Limit::default()) { mind::println!("[BCM] CHANNEL {} NOT SET: {:?}", ch, e); break; }
         let before = radio.counts;
         let mut heard = Heard::default();
         listen(&mut radio, DWELL_MS, &mut seen, &mut heard);
@@ -131,7 +133,7 @@ pub fn run<'a>(c: &'a Core<'a>, mac: [u8; 6]) -> Option<Radio<'a>> {
     let mut sequence = 0u16;
     let mut answers = 0;
     for ch in 1..=TX_CHANNELS {
-        if let Err(e) = radio.set_channel(ch) { mind::println!("[BCM] CHANNEL {} NOT SET: {:?}", ch, e); break; }
+        if let Err(e) = radio.set_channel(ch, Limit::default()) { mind::println!("[BCM] CHANNEL {} NOT SET: {:?}", ch, e); break; }
         for rate in [2u8, 12] {
             sequence += 1;
             let len = probe(&mut frame, &mac, &[0xFF; 6], ch, sequence);
@@ -156,7 +158,7 @@ pub fn run<'a>(c: &'a Core<'a>, mac: [u8; 6]) -> Option<Radio<'a>> {
     let targets = order.iter().copied().filter(|&i| seen[i].frames != 0 && (1..=13).contains(&seen[i].channel)).take(PROBED);
     for i in targets {
         let (bssid, ch, signal) = (seen[i].bssid, seen[i].channel, seen[i].signal);
-        if radio.set_channel(ch).is_err() || radio.set_filter(Filter { all_beacons: false, bssid, own: [0; 6] }).is_err() { mind::println!("[BCM] CHANNEL {} OR FILTER NOT SET", ch); continue; }
+        if radio.set_channel(ch, Limit::default()).is_err() || radio.set_filter(Filter { all_beacons: false, bssid, own: [0; 6] }).is_err() { mind::println!("[BCM] CHANNEL {} OR FILTER NOT SET", ch); continue; }
         let b = bssid;
         mind::println!("[BCM] {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} CHANNEL {} ({} DBM): ACKED OF {} (TRIES, RESPONSES; ACKS CCK/OFDM; OFDM GOOD/BAD FCS/BAD PLCP; OFDM POWER BY CORE)",
                        b[0], b[1], b[2], b[3], b[4], b[5], ch, signal, REPEATS);
@@ -185,7 +187,7 @@ pub fn run<'a>(c: &'a Core<'a>, mac: [u8; 6]) -> Option<Radio<'a>> {
         let _ = radio.cores_off(cores_off_at_up());
     }
     radio.keep(false, false);
-    let _ = radio.set_gain(TX_GAIN);
+    let _ = radio.set_gain(START);
     let _ = radio.set_filter(Filter::default());
     let k = radio.counts;
     mind::println!("[BCM] TEST DONE: {} FRAMES QUEUED, {} FILTERED, {} BAD, {} DMA ERRORS", k.queued, k.filtered, k.bad, k.dma_errors);

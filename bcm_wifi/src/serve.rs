@@ -102,6 +102,7 @@ impl Tally {
                            k.acks_cck.wrapping_sub(b.acks_cck), k.acks_ofdm.wrapping_sub(b.acks_ofdm), k.dma_errors.wrapping_sub(b.dma_errors));
             beacon_line(seconds, (mind::time::uptime_ms() as u64 - self.start) as u32, &k, &b);
             microcode_line(seconds, &own);
+            if let Some(p) = radio.power() { power_line(seconds, &p); }
             if test { ofdm_lines(seconds, &k, &b); }
         }
         if now >= self.quiet.since + QUIET_MS {
@@ -114,6 +115,11 @@ impl Tally {
         }
         *self = Tally { quiet: self.quiet, ..Tally::new(radio) };
     }
+}
+
+/// The power asked of each core, that of its last frames, and its gain entry (a higher entry is a lower gain).
+fn power_line(seconds: u64, (target, sent, entries): &(u8, [Option<i8>; 3], [u16; 3])) {
+    mind::println!("[BCM] {} S POWER: {} QUARTER DBM ASKED A CORE; {:?} SENT AT GAIN ENTRIES {:?}", seconds, target, sent.map(|v| v.unwrap_or(i8::MIN)), entries);
 }
 
 /// What the microcode counted over a period.
@@ -213,6 +219,7 @@ pub fn run(radio: &mut Radio) -> ! {
                                STARVED_MS / 1000, k.frames[1][1], k.frames[0][1]);
             }
         }
+        radio.hold_power();
         tally.tick(radio);
         if radio.lna_was.is_some() && mind::time::uptime_ms() as u64 >= say_lna_at { radio.say_lna(); }
         if radio.waiting() != 0 {
@@ -226,7 +233,7 @@ pub fn run(radio: &mut Radio) -> ! {
         let _ = match request {
             wlanhw::Request::Info => wlanhw::reply_info(call, Ok(&info(radio, country))),
             wlanhw::Request::SetChannel { channel } if !Country::allows(country, channel) => wlanhw::reply_set_channel(call, Err(wlanhw::Error::Invalid)),
-            wlanhw::Request::SetChannel { channel } => wlanhw::reply_set_channel(call, radio.set_channel(channel).map_err(error)),
+            wlanhw::Request::SetChannel { channel } => wlanhw::reply_set_channel(call, radio.set_channel(channel, Country::limit(country, channel)).map_err(error)),
             wlanhw::Request::SetFilter { filter } => {
                 let f = Filter { all_beacons: filter.all_beacons, bssid: mac(filter.bssid), own: mac(filter.own) };
                 wlanhw::reply_set_filter(call, radio.set_filter(f).map_err(error))
@@ -257,21 +264,21 @@ pub fn run(radio: &mut Radio) -> ! {
             // No shared ring yet: frames go by `receive`.
             wlanhw::Request::Attach { ring } => { let _ = mind::ipc::drop_cap(ring); wlanhw::reply_attach(call, Err(wlanhw::Error::Invalid)) }
             wlanhw::Request::Kick => wlanhw::reply_kick(call, Err(wlanhw::Error::Invalid)),
-            wlanhw::Request::SetCountry { code, limits, .. } => match Country::from(code.as_str(), limits.as_slice().iter().map(|l| (l.channel, l.listen))) {
+            wlanhw::Request::SetCountry { code, limits, .. } => match Country::from(code.as_str(), limits.as_slice().iter().map(|l| (l.channel, l.eirp, l.listen))) {
                 None => wlanhw::reply_set_country(call, Err(wlanhw::Error::Invalid)),
                 Some(c) => {
                     country = Some(c);
                     let list = limits.as_slice();
-                    mind::println!("[BCM] COUNTRY {}: {} CHANNELS, {} TO LISTEN ON ONLY; EIRP NOT APPLIED (THE TRANSMIT GAIN IS FIXED, NOT CALIBRATED IN DBM)",
-                                   code.as_str(), list.len(), list.iter().filter(|l| l.listen).count());
-                    // 801-DRV-0071's 75 % cap needs a power in dBm, which this driver does not set (550-DRV-0028).
-                    if code.as_str() == "00" {
-                        mind::println!("[BCM] COUNTRY UNKNOWN (00): THE 75 % POWER CAP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY ({}), ITS POWER IN DBM NOT KNOWN (550-DRV-0028)",
-                                       crate::radio::TX_GAIN);
+                    let power = radio.limit_power(Country::limit(country, radio.channel()));
+                    mind::println!("[BCM] COUNTRY {}: {} CHANNELS, {} TO LISTEN ON ONLY", code.as_str(), list.len(), list.iter().filter(|l| l.listen).count());
+                    match power {
+                        Some(p) => mind::println!("[BCM] TRANSMIT POWER ON CHANNEL {}: {}.{:02} DBM A CORE{}", radio.channel(), p / 4, p % 4 * 25,
+                                                  if code.as_str() == "00" { " (NO COUNTRY KNOWN: 75 % OF THE SPROM'S)" } else { "" }),
+                        None => mind::println!("[BCM] THE COUNTRY'S EIRP IS NOT APPLIED: THE TRANSMIT GAIN IS A FIXED TABLE ENTRY ({}), ITS POWER NOT KNOWN", crate::power::START),
                     }
                     // Off a channel the country does not allow, to its first one.
                     if !Country::allows(country, radio.channel()) {
-                        if let Some(&first) = channel_list(country).as_slice().first() { let _ = radio.set_channel(first); }
+                        if let Some(&first) = channel_list(country).as_slice().first() { let _ = radio.set_channel(first, Country::limit(country, first)); }
                     }
                     wlanhw::reply_set_country(call, Ok(&info(radio, country)))
                 }

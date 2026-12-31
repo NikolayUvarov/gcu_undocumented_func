@@ -3,7 +3,9 @@
 // its 8-byte header; a frame is sent as the station built it (its sequence number and duration kept) at the rate asked,
 // and its transmit status read back. Register facts come from the stage-4 and stage-5 fact sheets (b43 and brcmsmac,
 // described).
+use crate::country::Limit;
 use crate::level::{levels, LNA_GAIN};
+use crate::power::{Hold, PowerData, START};
 use crate::stage3::Core;
 use crate::txwait;
 use core::sync::atomic::{fence, AtomicU8, Ordering};
@@ -34,15 +36,13 @@ const SOF: u32 = 1 << 31; const EOF: u32 = 1 << 30; const IOC: u32 = 1 << 29; co
 const TXC_ACK: u32 = 0x01; const TXC_START: u32 = 0x08;
 // The receive-match slots of the station's own address and of the network's BSSID; the template copy of both.
 const MATCH_CONTROL: usize = 0x420; const MATCH_DATA: usize = 0x422; const TEMPLATE_CONTROL: usize = 0x130; const TEMPLATE_DATA: usize = 0x134;
-// The gain table entry for transmitting, b43's: at entry 80 no access point acknowledged a frame (2026-10-13). A higher
-// entry is a lower gain; 550-DRV-0028 replaces the fixed entry.
-pub const TX_GAIN: u16 = 40;
 // The longest frame without FCS (idl/wlanhw.wit), the header that leads a received one, the frames kept for the station.
 pub const FRAME_MAX: usize = 2346; pub const RADIO_HEADER: usize = 8;
 const QUEUE: usize = 32; const QUEUE_STRIDE: usize = 2368;
 const STATUS_MS: usize = 100;
 // The cores a frame leaves through (PHY control bits 6 up, core 0 at bit 6): b43's cores 0 and 1, in SISO mode. Single
-// cores and CDD on three did no better on 2026-10-14.
+// cores and CDD on three did no better on 2026-10-14, and the power detectors read the same whatever cores are named here:
+// all three send (550-DRV-0028).
 const TX_CORES: u16 = 0x00C0;
 // The external LNA's control taken from the PHY and held off on every core, by the RF control override in PHY 0x84C,
 // 0x86C and 0x88C. Under the PHY's own control the receiver missed a fifth of an access point's beacons at -45 dBm and
@@ -125,7 +125,18 @@ pub struct Radio<'a> {
     afe_saved: Option<[(u16, u16); 3]>,
     staging: [u8; STRIDE],
     pub counts: Counts,
+    // The power held, where the SPROM has its data (550-DRV-0028).
+    power: Option<Power>,
 }
+
+// The power asked of each core in quarter dBm, each one's gain entry, the tries sent since the last look at the detectors
+// and when that was, and whether the powers reached were said.
+struct Power { data: PowerData, target: u8, cores: [Hold; 3], tries: u32, looked: usize, said: bool }
+// The PHY averages a power over 8 frames, so a look before that many would see the entry before.
+const LOOK_TRIES: u32 = 16;
+const LOOK_MS: usize = 1000;
+// The entries once held, the detectors are looked at this often.
+const HELD_MS: usize = 10_000;
 
 // The rate in 500 kb/s units as the hardware takes it: whether OFDM, the PLCP rate code, PHY control word 1.
 fn rate_code(rate: u8) -> Option<(bool, u8, u16)> {
@@ -171,7 +182,7 @@ fn plcp(ofdm: bool, code: u8, rate: u8, len: usize) -> [u8; 6] {
 impl<'a> Radio<'a> {
     // The rings in the granted region, both engines started, the station's address matched, a fixed gain, channel 1;
     // the MAC is left enabled. None (logged) when the region or the engine does not fit.
-    pub fn up(c: &'a Core<'a>, mac: [u8; 6]) -> Option<Self> {
+    pub fn up(c: &'a Core<'a>, mac: [u8; 6], power: Option<PowerData>) -> Option<Self> {
         let iost = c.r32(AGENT_IO_STATUS);
         if iost & IO_STATUS_DMA64 == 0 { mind::println!("[BCM] IO STATUS {:08X}: NO 64-BIT DMA ENGINE", iost); return None; }
         let Ok(mut dma) = Dma::map(SLOT_MEM) else { mind::println!("[BCM] NO DMA REGION GRANTED"); return None };
@@ -187,7 +198,7 @@ impl<'a> Radio<'a> {
         let Some(queue) = Pages::new(QUEUE * QUEUE_STRIDE) else { mind::println!("[BCM] NO MEMORY FOR THE RECEIVE QUEUE"); return None };
         dma.zero(ring, RING_BYTES); dma.zero(tx_ring, RING_BYTES);
         let mut r = Radio { c, dma, buffers, next: 0, tx_ring, tx_buffers, tx_next: 0, tx_generation: 0, mac, channel: 0, filter: Filter::default(),
-                            queue, head: 0, count: 0, retry: 0, mac_extra: 0, afe_saved: None, staging: [0; STRIDE], counts: Counts::default(), lna_was: None, level_gain: 0 };
+                            queue, head: 0, count: 0, retry: 0, mac_extra: 0, afe_saved: None, staging: [0; STRIDE], counts: Counts::default(), lna_was: None, level_gain: 0, power: None };
         for slot in 0..SLOTS {
             r.poison(slot);
             let (d, address) = (ring + 16 * slot, r.dma.physical(r.buffer(slot)) as u32);
@@ -203,8 +214,8 @@ impl<'a> Radio<'a> {
         c.w32(RX_CONTROL, RX_ENABLE); c.w32(RX_RING_LOW, rx_address); c.w32(RX_RING_HIGH, TRANSLATION);
         c.w32(RX_INDEX, ((SLOTS - 1) * 16) as u32);
         c.w32(RX_LAZY, 0x0100_0000); c.w32(DMA0_MASK, 0x0001_FC00);
-        // A low fixed gain with power control off; QoS off (engine 1 only); the microcode's own frames at CCK.
-        c.gain.set(TX_GAIN);
+        // A fixed gain with power control off, until power_up; QoS off (engine 1 only); the microcode's own frames at CCK.
+        c.gain.set([START; 3]);
         let entry = c.tx_power_fix();
         c.phy_clear(0x1E7, 0xE000);
         c.shm16_w(0x005E, c.shm16(0x005E) & !0x0100);
@@ -217,8 +228,8 @@ impl<'a> Radio<'a> {
         c.w32(MAC_CONTROL, (c.r32(MAC_CONTROL) & !MAC_CLEAR) | MAC_SET | r.mac_extra);
         c.enable();
         mind::println!("[BCM] RADIO UP: RX RING AT {:#X} ({} SLOTS), TX RING AT {:#X} ({} SLOTS); GAIN ENTRY {} ({:08X}); {} STALE TRANSMIT STATUSES; RX STATUS {:08X}, ERROR {:08X}",
-                       rx_address, SLOTS, tx_address, TX_SLOTS, TX_GAIN, entry, stale, c.r32(RX_STATUS), c.r32(RX_ERROR));
-        if r.set_channel(1).is_err() { mind::println!("[BCM] CHANNEL 1 NOT SET"); }
+                       rx_address, SLOTS, tx_address, TX_SLOTS, START, entry, stale, c.r32(RX_STATUS), c.r32(RX_ERROR));
+        if r.set_channel(1, Limit::default()).is_err() { mind::println!("[BCM] CHANNEL 1 NOT SET"); }
         let off = cores_off_at_up();
         match r.cores_off(off) {
             Ok(()) if off == 0 => {}
@@ -227,6 +238,7 @@ impl<'a> Radio<'a> {
         }
         r.lna_was = Some(RF_CONTROL.map(|reg| c.phy(reg)));
         r.rf_control(RF_CONTROL_HELD);
+        r.power_up(power);
         Some(r)
     }
 
@@ -276,9 +288,66 @@ impl<'a> Radio<'a> {
     pub fn channel(&self) -> u8 { self.channel }
     pub fn waiting(&self) -> usize { self.count }
 
-    // Tunes to a 2.4 GHz channel at 20 MHz with the MAC suspended meanwhile.
-    pub fn set_channel(&mut self, ch: u8) -> Result<(), Error> {
+    // The power detectors made ready from the SPROM's data; without it the gain stays a fixed entry, its power not known.
+    fn power_up(&mut self, data: Option<PowerData>) {
+        let Some(data) = data else { mind::println!("[BCM] NO POWER DATA GIVEN: THE TRANSMIT GAIN STAYS AT ENTRY {}", START); return };
+        if !self.c.suspend() { mind::println!("[BCM] THE MAC DOES NOT SUSPEND FOR THE POWER DETECTORS: THE TRANSMIT GAIN STAYS AT ENTRY {}", START); return; }
+        let (ready, idle) = self.c.estimates_on(&data);
+        self.c.enable();
+        if ready.is_some() { self.power = Some(Power { data, target: data.target(None, false), cores: [Hold::new(); 3], tries: 0, looked: 0, said: false }); }
+        mind::println!("[BCM] THE SPROM'S LARGEST POWER {:?} QUARTER DBM, ANTENNAS {:?} QUARTER DB; THE DETECTORS IDLE AT {:?}: {}", data.max, data.antenna, idle,
+                       if ready.is_some() { "THE POWER IS HELD" } else { "NO IDLE READING, SO THE TRANSMIT GAIN STAYS FIXED" });
+    }
+
+    // The power asked of each core under a country's `limit` here, in quarter dBm; None with a fixed gain.
+    pub fn limit_power(&mut self, limit: Limit) -> Option<u8> {
+        let p = self.power.as_mut()?;
+        let target = p.data.target(limit.eirp, limit.world);
+        if target != p.target {
+            p.target = target; p.looked = 0; p.said = false;
+            let mut moved = false;
+            for core in &mut p.cores { moved |= core.asked(target); }
+            if moved {
+                self.c.gain.set(p.cores.map(|c| c.entry));
+                if self.c.suspend() { self.c.tx_power_fix(); self.c.enable(); }
+            }
+        }
+        Some(target)
+    }
+
+    // The detectors looked at once enough was sent since the last look, and each core's gain entry moved towards the power
+    // asked for. The MAC is suspended meanwhile, as its microcode uses the PHY too.
+    pub fn hold_power(&mut self) {
+        let now = mind::time::uptime_ms();
+        let Some(p) = &mut self.power else { return };
+        if p.tries < LOOK_TRIES || now < p.looked + if p.said { HELD_MS } else { LOOK_MS } { return; }
+        if !self.c.suspend() { return; }
+        let sent = self.c.sent_power();
+        let mut moved = false;
+        for (core, estimate) in p.cores.iter_mut().zip(sent) { moved |= core.look(estimate, p.target); }
+        if moved { self.c.gain.set(p.cores.map(|c| c.entry)); self.c.tx_power_fix(); }
+        self.c.enable();
+        p.tries = 0; p.looked = now;
+        let settled = !moved && p.cores.iter().zip(sent).all(|(core, estimate)| core.settled(estimate, p.target));
+        if settled && !p.said {
+            mind::println!("[BCM] TRANSMIT POWER HELD: {} QUARTER DBM ASKED A CORE, {:?} SENT AT GAIN ENTRIES {:?}", p.target, sent.map(|v| v.unwrap_or(i8::MIN)), p.cores.map(|c| c.entry));
+        }
+        p.said = settled;
+    }
+
+    // The power asked for, that of the last frames of each core, and the gain entries, for the log.
+    pub fn power(&self) -> Option<(u8, [Option<i8>; 3], [u16; 3])> {
+        let p = self.power.as_ref()?;
+        if !self.c.suspend() { return None; }
+        let sent = self.c.sent_power();
+        self.c.enable();
+        Some((p.target, sent, p.cores.map(|c| c.entry)))
+    }
+
+    // Tunes to a 2.4 GHz channel at 20 MHz with the MAC suspended meanwhile, the power within the `limit` there first.
+    pub fn set_channel(&mut self, ch: u8, limit: Limit) -> Result<(), Error> {
         if !(1..=13).contains(&ch) { return Err(Error::Invalid); }
+        self.limit_power(limit);
         if !self.c.suspend() { return Err(Error::Failed); }
         self.c.channel(ch as usize);
         self.c.w32(MAC_CONTROL, (self.c.r32(MAC_CONTROL) & !MAC_CLEAR) | MAC_SET | self.mac_extra);
@@ -297,10 +366,10 @@ impl<'a> Radio<'a> {
         Ok(())
     }
 
-    // A transmit gain entry for a test (550-DRV-0028 replaces it); the entry read back.
+    // A fixed transmit gain entry for a test; the entry read back.
     pub fn set_gain(&mut self, entry: u16) -> Result<u32, Error> {
         if !self.c.suspend() { return Err(Error::Failed); }
-        self.c.gain.set(entry);
+        self.c.gain.set([entry; 3]);
         let t = self.c.tx_power_fix();
         self.c.enable();
         Ok(t)
@@ -499,6 +568,7 @@ impl<'a> Radio<'a> {
         let word = status.ok_or(Error::Failed)?;
         let (count, suppressed) = ((word >> 12 & 0xF) as u8, word >> 2 & 7);
         if count == 0 || suppressed != 0 { return Err(Error::Failed); }
+        if let Some(p) = &mut self.power { p.tries = p.tries.saturating_add(count as u32); }
         Ok(Sent { acked: word & 2 != 0, attempts: count })
     }
 

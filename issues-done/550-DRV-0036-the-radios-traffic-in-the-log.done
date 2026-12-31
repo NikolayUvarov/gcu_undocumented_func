@@ -96,7 +96,7 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 
 ## Related
 
-[550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done).
+[550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done).
 
 ## Resolution
 
@@ -107,4 +107,4 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 - the receiver was overloaded by the external LNA: [550-DRV-0039](550-DRV-0039-the-external-lna-held-off.done) holds it off, and beacons heard rose from 66–85% to 93–95%;
 - OFDM is received at every rate since then, and one data frame of about 11,000 was lost on 2026-12-30: [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md).
 
-**The next tasks** are named there and in [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md), the transmit power.
+**The next tasks** are named there and in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done), the transmit power.

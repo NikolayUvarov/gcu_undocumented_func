@@ -25,4 +25,4 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 
 ## Related
 
-[550-DRV-0036](../issues-done/550-DRV-0036-the-radios-traffic-in-the-log.done) (the line it extends), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md).
+[550-DRV-0036](../issues-done/550-DRV-0036-the-radios-traffic-in-the-log.done) (the line it extends), [550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done).

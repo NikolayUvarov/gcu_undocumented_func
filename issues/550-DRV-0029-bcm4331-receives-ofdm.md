@@ -4,7 +4,7 @@
 
 ## Problem
 
-On the MacBook Pro, `bcm_wifi` receives CCK (802.11b) frames well. OFDM frames (802.11g) come through only from strong senders: access points at −43 dBm answered our 6 Mbit/s probe requests, but their OFDM acknowledgements were not received ([550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), runs of 2026-10-14).
+On the MacBook Pro, `bcm_wifi` receives CCK (802.11b) frames well. OFDM frames (802.11g) come through only from strong senders: access points at −43 dBm answered our 6 Mbit/s probe requests, but their OFDM acknowledgements were not received ([550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done), runs of 2026-10-14).
 
 Two things follow:
 - **The radio says 2.4 GHz without OFDM.** `bcm_wifi` reports `bands` = 1, so the station `wlan` keeps to 802.11b rates. With `idl/wlanhw.wit` 1.1, `BAND_2GHZ_OFDM` (4) in `info.bands` tells it otherwise.
@@ -139,4 +139,4 @@ Evidence for this machine only (MC-12.1).
 
 ## Related
 
-[550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done), requests-NET.md (the station's rates; the stack's wait), `bcm_wifi/`.
+[550-DRV-0028](../issues-done/550-DRV-0028-bcm4331-transmit-power.done), [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done), requests-NET.md (the station's rates; the stack's wait), `bcm_wifi/`.
