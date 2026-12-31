@@ -36,15 +36,18 @@ pub struct Policy { grants: Vec<Grant> }
 impl Policy {
     pub fn set(&mut self, badge: u16, rules: &[Rule], seconds: u32, bytes: u64, now: u64) -> Result<(), Error> {
         if !(1..=BADGE_GRANT_LAST).contains(&badge) || rules.iter().any(|r| r.address == 0 && (r.protocol != Protocol::Tcp || r.port == 0)) { return Err(Error::Invalid); }
+        // One set again keeps the task or the helper it is tied to (socket.wit 2.19).
+        let bound = self.grants.iter().find(|g| g.badge == badge).map_or(Bound::Unbound, |g| g.bound);
         self.grants.retain(|g| g.badge != badge);
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         self.grants.push(Grant { badge, rules: rules.to_vec(), expires: now + seconds as u64 * 1000, budget: bytes, sent: 0, received: 0, ended: false, hosts: Vec::new(), once: Vec::new(),
-                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default(), bound: Bound::Unbound });
+                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default(), bound });
         Ok(())
     }
     pub fn drop(&mut self, badge: u16) -> bool { let before = self.grants.len(); self.grants.retain(|g| g.badge != badge); before != self.grants.len() }
     pub fn usage(&self, badge: u16, now: u64, sockets: u32) -> Option<socket::Usage> {
-        self.grants.iter().find(|g| g.badge == badge).map(|g| socket::Usage { sent: g.sent, received: g.received, sockets, left_ms: g.expires.saturating_sub(now).min(u32::MAX as u64) as u32 })
+        self.grants.iter().find(|g| g.badge == badge).map(|g| socket::Usage { sent: g.sent, received: g.received, sockets, left_ms: g.expires.saturating_sub(now).min(u32::MAX as u64) as u32,
+                                                                                      task: if let Bound::Pid(pid) = g.bound { pid } else { 0 } })
     }
     fn live(&self, badge: u16, now: u64) -> Result<&Grant, Error> {
         let grant = self.grants.iter().find(|g| g.badge == badge).ok_or(Error::Denied)?;
