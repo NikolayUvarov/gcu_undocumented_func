@@ -18013,10 +18013,12 @@ def gallery_sizes_check(args):
     def bmp(colour, across=320, down=240):
         return b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + across * down * 3, 0, 54, 40, across, down, 1, 24, 0, 0, 2835, 2835, 0, 0) + bytes(colour[::-1]) * (across * down)
 
-    def tiled(dot, across, tile, left, chosen=0):
-        # Each picture's tile where the grid has it: the thumbnail's first and last dot and its middle, and the room round it.
+    def tiled(dot, across, tile, left, chosen=0, below=800):
+        # Each picture's tile where the grid has it, as far as `below`: the thumbnail's first and last dot and its middle, and the room round it.
         for at, colour in enumerate(colours):
             x, y = left + at % across * (tile[0] + gap), 64 + at // across * (tile[1] + gap)
+            if y + tile[1] > below:
+                return at >= across
             inner = (min(tile[0] - 8, 160), min(tile[1] - 8, 120))
             x0, y0 = x + (tile[0] - inner[0]) // 2, y + (tile[1] - inner[1]) // 2
             for px, py in ((x0 + 1, y0 + 1), (x + tile[0] // 2, y + tile[1] // 2), (x0 + inner[0] - 2, y0 + inner[1] - 2)):
@@ -18073,9 +18075,15 @@ def gallery_sizes_check(args):
             vm.send_bytes(b"g")
             shown(lambda dot: tiled(dot, 3, (104, 80), 8, chosen=4), "the grid again")
             tap(38, inside[1] - 128 + 2 * 32 + 16)
-            shown(lambda dot: tiled(dot, 2, (160, 122), 8, chosen=4), "two tiles across")
-            vm.send_bytes(b"q")
-            vm.logged(" WINDOWS= ", len(vm.log) - 200, timeout=30, line=False)
+            shown(lambda dot: tiled(dot, 2, (160, 122), 8, 4, inside[1] - 148), "two tiles across")
+            # The last line of buttons is above wm's icons (100005-APP-0401): the finger opens the trash there and closes the program.
+            tap(38, inside[1] - 16)
+            shown(lambda dot: dot(88, 125) == (0x10, 0x18, 0x20), "the empty trash")
+            vm.send_bytes(b"t")
+            shown(lambda dot: tiled(dot, 2, (160, 122), 8, 0, inside[1] - 148), "the pictures again")
+            since = len(vm.log)
+            tap(220, inside[1] - 16)
+            vm.logged("[WM] GONE 1", since, timeout=30)
         finally:
             vm.close()
             logs.append(vm.log)
@@ -38212,8 +38220,8 @@ def touch_mode(vm):
     assert "[WM] STARTED fm" not in out, "a hold started fm"
     start = len(vm.log)
     touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
-    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3).
-    require(logged(vm, start, " AT 0,1 160X48", timeout=15), "\" AT 0,1 160X48")
+    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3), above the icons (100005-APP-0401).
+    require(logged(vm, start, " AT 0,1 160X43", timeout=15), "\" AT 0,1 160X43")
 
     # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
     # to 48, above the status line, 22 half keys across the 160 cells.
