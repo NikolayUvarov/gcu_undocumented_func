@@ -1,5 +1,6 @@
 //! Host tests of `gallery` (267-APP-0281): the order and the grid of the pictures, the thumbnails kept, how a picture lies
-//! and which part of it is shown, what EXIF says, the names and the trash, and the clock of a video (267-APP-0283).
+//! and which part of it is shown, what EXIF says, the names and the trash, the clock of a video (267-APP-0283), and when the
+//! pictures of a GIF follow one another (267-APP-0389).
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../libmind/src/bmp.rs"]
@@ -30,6 +31,8 @@ mod clock;
 mod exif;
 #[path = "../gallery/src/look.rs"]
 mod look;
+#[path = "../gallery/src/moves.rs"]
+mod moves;
 #[path = "../gallery/src/names.rs"]
 mod names;
 #[path = "../rec/src/shelf.rs"]
@@ -39,6 +42,7 @@ mod wire;
 
 use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
 use look::{paint, Look};
+use moves::Moves;
 use picture::{shrunk, Picture};
 use exif::Turn;
 use wire::Ask;
@@ -384,8 +388,9 @@ fn the_trash_keeps_a_pictures_name() {
 }
 
 // What a worker answers about `data`, in memory that begins where a dot may.
-fn answered(ask: Ask, data: &[u8]) -> Vec<u32> {
-    let answer = wire::answer(Ask::of_word(ask.word()), data, 0x123456, |length| movie::Movie::open(length, &mut |at, buffer| {
+fn answered(ask: Ask, data: &[u8]) -> Vec<u32> { answered_on(&mut None, ask, data) }
+fn answered_on(stage: &mut Option<gif::Stage>, ask: Ask, data: &[u8]) -> Vec<u32> {
+    let answer = wire::answer(Ask::of_word(ask.word()), data, 0x123456, stage, |length| movie::Movie::open(length, &mut |at, buffer| {
         let there = data.get(at..).unwrap_or(&[]);
         let got = there.len().min(buffer.len());
         buffer[..got].copy_from_slice(&there[..got]);
@@ -400,7 +405,7 @@ fn bytes_mut(words: &mut [u32]) -> &mut [u8] { unsafe { core::slice::from_raw_pa
 
 #[test]
 fn a_worker_answers_what_the_decoder_reads() {
-    for ask in [Ask::Picture { most: (1, 65_535), upright: true }, Ask::Picture { most: (4898, 4899), upright: false }, Ask::Index { length: 0 }, Ask::Index { length: u32::MAX as usize }] { assert_eq!(Ask::of_word(ask.word()), ask); }
+    for ask in [Ask::Picture { most: (1, 65_535), upright: true }, Ask::Picture { most: (4898, 4899), upright: false }, Ask::Moving { most: (0, 65_535), at: 0 }, Ask::Moving { most: (65_535, 1), at: 0xFF_FFFF }, Ask::Index { length: 0 }, Ask::Index { length: u32::MAX as usize }] { assert_eq!(Ask::of_word(ask.word()), ask); }
     let (mut read, mut refused) = (0, 0);
     for entry in std::fs::read_dir("tests/data/images").unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
@@ -433,11 +438,87 @@ fn a_worker_answers_what_the_decoder_reads() {
     assert_eq!(wire::index(bytes(&answer)), Err(wire::BROKEN.into()));
 }
 
+/// The pictures of a GIF that moves (267-APP-0389), asked for in any order and size, are those that ImageMagick shows.
+#[test]
+fn a_worker_answers_with_each_picture_of_a_moving_gif() {
+    let file = data("moves.gif");
+    let all: Vec<u32> = data("moves.gif.rgb").chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).map(|dot| if dot == 0x336699 { 0x123456 } else { dot }).collect();
+    let seen = |answer: &[u32]| wire::picture(bytes(answer));
+    let first = seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &file)).unwrap();
+    assert_eq!((first.of, first.repeats, first.pause), (6, Some(3), 200));
+    let mut stage = None;
+    for at in [0, 1, 2, 3, 4, 5, 0, 3, 3, 1] { for most in [(24, 16), (500, 500), (12, 16), (7, 3)] {
+        let answer = answered_on(&mut stage, Ask::Moving { most, at }, &file);
+        let told = seen(&answer).unwrap();
+        let mut want = vec![0; most.0 * most.1];
+        let (width, height) = picture::shrink(&all[at * 24 * 16..][..24 * 16], (24, 16), most, &mut want).unwrap();
+        assert_eq!((told.kind, told.stored, told.width, told.height, told.of, told.repeats, told.pause), ("GIF", (24, 16), width, height, 6, Some(3), [200, 50, 100, 700, 120, 330][at]));
+        assert!(wire::dots(bytes(&answer), &told) == &want[..width * height], "{at} in {most:?}");
+    } }
+    // One there is not, and what does not move or is no GIF.
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 6 }, &file)), Err("a GIF of fewer pictures".into()));
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 5 }, &file)).unwrap().pause, 330);
+    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &data("exif.jpg"))), Err("not a GIF".into()));
+    for (name, of) in [("few.gif", 1), ("moving.gif", 2), ("exif.jpg", 0), ("grey.png", 0)] { assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &data(name))).unwrap().of, of, "{name}"); }
+    // One too large to be kept whole shows its first picture alone: 4096 by 2049 dots.
+    let mut large = data("moving.gif");
+    (large[6], large[7], large[8], large[9]) = (0, 16, 1, 8);
+    assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &large)).unwrap().of, 0);
+    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &large)), Err("too large a moving GIF".into()));
+}
+
+/// The pictures of a GIF follow one another by their pauses, as often as the file says; stopped by hand it goes on from there.
+#[test]
+fn the_pictures_of_a_gif_come_when_they_are_due() {
+    // Shown as the gallery does it: whatever is due is shown at once, and the pause of picture `at` is 100 * (at + 1).
+    let run = |moves: &mut Moves, from: u64, to: u64| {
+        let mut shown = Vec::new();
+        for now in from..to { if let Some(at) = moves.next(now) { moves.shown(at, now, 100 * (at as u32 + 1)); shown.push((now, at)); } }
+        shown
+    };
+    // Once: it stands at the last one, and then goes once more.
+    let mut once = Moves::new(3, None);
+    assert_eq!((once.times(), once.goes(), once.over(), once.wait(5)), (Some(1), false, false, None));
+    once.go(1000, 100);
+    assert_eq!((once.wait(1040), once.wait(2000)), (Some(60), Some(0)));
+    assert_eq!(run(&mut once, 1000, 9000), [(1100, 1), (1300, 2)]);
+    assert_eq!((once.at, once.goes(), once.over()), (2, false, true));
+    once.go(10_000, 300);
+    assert_eq!((run(&mut once, 10_000, 19_000), once.over()), (vec![(10_000, 0), (10_100, 1), (10_300, 2)], true));
+    // Again twice: three times in all; for ever.
+    let mut thrice = Moves::new(2, Some(2));
+    thrice.go(0, 100);
+    assert_eq!((thrice.times(), run(&mut thrice, 0, 5000), thrice.over()), (Some(3), vec![(100, 1), (300, 0), (400, 1), (600, 0), (700, 1)], true));
+    let mut ever = Moves::new(2, Some(0));
+    ever.go(0, 100);
+    assert_eq!((ever.times(), run(&mut ever, 0, 300_000).len(), ever.goes(), ever.over()), (None, 1999, true, false));
+    // Stopped in the middle and gone on; a step by hand goes round the ends and stops it.
+    let mut held = Moves::new(4, Some(0));
+    held.go(0, 100);
+    assert_eq!(run(&mut held, 0, 250), [(100, 1)]);
+    held.stop();
+    assert_eq!((run(&mut held, 250, 900), held.over()), (vec![], false));
+    held.go(1000, 200);
+    assert_eq!(run(&mut held, 1000, 1300), [(1200, 2)]);
+    for (by, to) in [(1, 3), (1, 0), (-1, 3), (-1, 2)] { let at = held.step(by); held.shown(at, 1300, 100); assert_eq!((at, held.at, held.goes()), (to, to, false)); }
+    // One late by less than its pause leaves the others when they were due; by more, all come later.
+    let mut late = Moves::new(9, None);
+    late.go(0, 100);
+    assert_eq!((late.next(150), { late.shown(1, 150, 200); late.wait(150) }, late.next(900), { late.shown(2, 900, 300); late.wait(900) }), (Some(1), Some(150), Some(2), Some(300)));
+    // Where it is damaged it ends; one picture alone stands still.
+    late.ends(3);
+    assert_eq!((late.next(1200), late.over(), late.of), (None, true, 3));
+    let mut ends = Moves::new(5, Some(0));
+    ends.go(0, 100);
+    ends.ends(1);
+    assert_eq!((ends.at, ends.of, ends.next(100), ends.goes()), (0, 1, None, false));
+}
+
 #[test]
 fn an_answer_is_trusted_no_more_than_a_file() {
     let mut seed = 0x1234_5678_9ABC_DEF1u64;
     let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below };
-    let answers = [answered(Ask::Picture { most: (160, 120), upright: true }, &data("exif.jpg")), answered(Ask::Picture { most: (9, 9), upright: true }, b"nothing")];
+    let answers = [answered(Ask::Picture { most: (160, 120), upright: true }, &data("exif.jpg")), answered(Ask::Moving { most: (160, 120), at: 4 }, &data("moves.gif")), answered(Ask::Picture { most: (9, 9), upright: true }, b"nothing")];
     let (mut taken, mut refused) = (0, 0);
     for answer in &answers {
         for len in 0..wire::HEAD { assert_eq!(wire::picture(&bytes(answer)[..len]), Err(wire::BROKEN.into())); }
@@ -445,7 +526,7 @@ fn an_answer_is_trusted_no_more_than_a_file() {
             let mut bad = answer.clone();
             for _ in 0..1 + random(3) {
                 let among = if random(4) == 0 { 64 } else { 16 };
-                let at = random(among);
+                let at = if random(5) == 0 { 56 + random(3) } else { random(among) };
                 bad[at] = [0, 1, 7, 200, u32::MAX, answer[at] ^ 1 << random(32), random(1 << 16) as u32][random(7)];
             }
             if random(4) == 0 { let len = 64 + random(bad.len() - 63); bad.truncate(len); }
@@ -453,6 +534,7 @@ fn an_answer_is_trusted_no_more_than_a_file() {
                 Ok(seen) => {
                     taken += 1;
                     assert_eq!(wire::dots(bytes(&bad), &seen).len(), seen.width * seen.height);
+                    assert!(seen.of < 1 << 24 && seen.pause <= 655_350);
                     assert!(seen.width <= seen.stored.0 && seen.height <= seen.stored.1 && seen.stored.0 <= 16_384 && seen.stored.1 <= 16_384 && !seen.exif.camera.contains(char::is_control) && seen.exif.turn.quarters < 4);
                 }
                 Err(why) => { refused += 1; assert!(!why.is_empty() && why.len() <= 160 && !why.contains(char::is_control)); }
