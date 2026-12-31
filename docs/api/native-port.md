@@ -145,7 +145,7 @@ The `cameras` suite's `cameras_beside_check` runs both beside a recording, with 
 
 ## Media formats (205-APP-0196)
 
-What a native recorder finds for pictures, sound and files, format by format. Each line is present (with where it is, its bounds and its tests), a gap (with the track that owns it), or out of scope for now. See [205-APP-0196](../../issues/205-APP-0196-the-recorders-media-path.md).
+What a native recorder finds for pictures, sound and files, format by format. Each line is present (with where it is, its bounds and its tests), a gap (with the track that owns it), or out of scope for now. See [205-APP-0196](../../issues-done/205-APP-0196-the-recorders-media-path.done).
 
 | Need | Today | Where, bounds, tests | Status |
 |---|---|---|---|

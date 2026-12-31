@@ -568,7 +568,14 @@ impl Shell {
                     let result = if !manager { Err(commands::Error::Refused) } else if !updatectl::holds() { Err(commands::Error::Unavailable) } else { self.in_window(|_| Ok(())) };
                     self.note(format_args!("THE WINDOW MANAGER ASKED ABOUT THE UPDATE: {}", match result { Ok(()) => "ASKED IN THE SHELL'S WINDOW", Err(commands::Error::Busy) => "THE SHELL'S WINDOW IS BUSY", Err(_) => "NOT ASKED" }));
                     let _ = commands::reply_update_window(call, result);
-                    if result.is_ok() { let _ = self.in_window(|shell| { let _ = writeln!(shell.term, "{}", UPDATE_WINDOW); shell.command(UPDATE_WINDOW.as_bytes()); Ok(()) }); }
+                    if result.is_ok() {
+                        let _ = self.in_window(|shell| {
+                            let _ = writeln!(shell.term, "{}", UPDATE_WINDOW);
+                            shell.command(UPDATE_WINDOW.as_bytes());
+                            if shell.focused.is_none() && shell.console.is_none() { shell.prompt(); }
+                            Ok(())
+                        });
+                    }
                 }
                 commands::Request::StartProgram { line } => {
                     // A program of wm's menu that needs what only the shell lends (shell.wit 1.14, 260-APP-0185): run

@@ -20420,7 +20420,7 @@ def update_consent_suite(args):
             vm.tablet_at(width - 24, 8, width, height)
             time.sleep(.3)
             vm.tablet_click()
-            logged(vm, since, "[WM] UPDATE WINDOW: The update: shown and asked about in the shell's window", timeout=60)
+            logged(vm, since, "[SHELL] THE WINDOW MANAGER ASKED ABOUT THE UPDATE: ASKED IN THE SHELL'S WINDOW", timeout=60)
             cells = (8, 16)
             for _ in range(60):
                 time.sleep(.5)
@@ -20431,17 +20431,21 @@ def update_consent_suite(args):
             else:
                 raise AssertionError(lines)
             vm.keep(f"update-consent-{answer.decode()}", vm.screenshot())
+            # The keyboard's key: while a question of its window stands, the shell reads no serial line for wm.
+            vm.hmp(f"sendkey {answer.decode()}")
             vm.serial(enter=False)
-            vm.send_bytes(answer)
             if answer == b"n":
                 for _ in range(60):
                     time.sleep(.5)
                     lines = screen_text(vm, cells)
                     vm.serial(enter=False)
-                    if any("NOT APPLIED" in l for l in lines):
+                    said = next((n for n, l in enumerate(lines) if "NOT APPLIED" in l), None)
+                    if said is not None and "MIND>" in lines[said + 1]:  # the window's prompt again
                         break
                 else:
                     raise AssertionError(lines)
+                # What wm said at the press comes once the shell has its answer and copies wm's lines again.
+                logged(vm, since, "[WM] UPDATE WINDOW: The update: shown and asked about in the shell's window", timeout=60)
         trial_confirmed(vm, since, 1500)
         vm.send("\n")
         vm.expect("MIND> ", timeout=60)
@@ -24863,6 +24867,7 @@ def rec_check(args):
             press(ready, "R record", "[REC] INTO data/recordings/")
             time.sleep(1)
             asked = press(recording, "S stop", "[REC] STOPPED: ")
+            vm.logged("[REC] STOPPED: ", asked, timeout=10, line=True)
             by_hand = re.search(r"\[REC\] STOPPED: (\S+), \d+ MS, STEREO, 1 FILE, (\d+) BYTES OF SOUND", ANSI.sub("", vm.log[asked:]))
             assert by_hand, vm.log[asked:]
             time.sleep(.5)
@@ -35091,7 +35096,7 @@ def proxied_tools_check(args, disk):
         vm.send(f"telnet --raw mind.test {closed}\n")
         vm.logged(f"[TELNET] mind.test:{closed} NOT CONNECTED: THE PROXY REFUSED IT: HTTP/1.1 403", since, timeout=60)
         telnet_ended(vm)
-        require(vm.command("ssh un@mind.test true", timeout=60), "SSH: mind.test:22: THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT")
+        require(vm.command("ssh un@mind.test true", timeout=60), "SSH: un@mind.test:22: THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT")
         proxied = vm.command("dmesg -s unred", raw=True)
         for target in (f"mind.test:{page}", f"10.0.2.2:{page}", f"mind.test:{talk}"):
             require(proxied, target)
@@ -40602,7 +40607,7 @@ def low_battery_check(args):
                 mark = len(vm.log)
                 vm.send("wm\n")
                 out = vm.expect("[WM] READY", timeout=180)
-                require(out, "[WM] BATTERY CLIENT FROM THE SHELL: LENT")
+                assert "NONE (NO BATTERY SERVICE)" not in out, out  # lent at the launch, or a copy of the shell's
                 said = "% of the battery is left."
 
                 def reads(sample, text=None):
@@ -40642,6 +40647,7 @@ def low_battery_check(args):
                     vm.tablet_click()
                     state = logged(vm, start, "[WM] MODE=NORMAL", timeout=30)
                     assert " LOW=" not in state.rstrip().rsplit("[WM] MODE=", 1)[1], state[-1000:]
+                    vm.tablet_at(width // 2, height * 3 // 4, width, height)  # the pointer off the next warning's words
 
                 gone = lambda lines: not any(said in l or "[ OK ]" in l for l in lines)
                 item = lambda text: lambda lines: any(text in l for l in lines[:4])  # the top bar, under the safe area
@@ -40678,7 +40684,7 @@ def low_battery_check(args):
                     # A program that has the whole screen, by the owner's list: the warning is over its picture, which is whole again after.
                     def typed(text, until):
                         start = len(vm.log)
-                        for key in (*({" ": "spc"}.get(c, c) for c in text), "ret"):
+                        for key in (*({" ": "spc", "-": "minus"}.get(c, c) for c in text), "ret"):
                             vm.hmp(f"sendkey {key}")
                         vm.serial(enter=False)
                         return logged(vm, start, until, timeout=60)
@@ -40686,8 +40692,8 @@ def low_battery_check(args):
                     shown(item("▮ 50%"))
                     vm.hmp("sendkey alt-r")
                     typed("panelgrid", "[WM] THROUGH THE SHELL: panelgrid")
-                    shown(lambda lines: any("PANELGRID" in l and "SCREENS" in l for l in lines))
-                    typed("start", " GRANTED, SCREEN 0, ON THE OWNER'S LIST")
+                    shown(lambda lines: any("SCREENS: boot " in l for l in lines))
+                    typed("start --screen boot", " GRANTED, SCREEN 0, ON THE OWNER'S LIST")
                     time.sleep(2)
                     picture = vm.screenshot()
                     vm.serial(enter=False)

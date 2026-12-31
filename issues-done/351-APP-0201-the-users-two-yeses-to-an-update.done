@@ -1,6 +1,6 @@
-# 351-APP-0201 — The user's two yeses to an update: the notice, `wm`'s mark and the list, "download?" then "install?"
+# 351-APP-0201 — The user's two yeses to an update: the notice, `wm`'s mark and the list, "download?" then "install?" — done
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-31) · **Blocked by:** — ([351-UPD-0062](351-UPD-0062-what-the-user-saw-is-what-is-fetched-and-applied.md)'s calls are in `main` since round 263) · **Asked by:** MOB, for the maintainer (`APP/2026-12-13T1206Z-MOB-the-phone-wm-touch-mode-safe-areas-and-improve.md`, point 4); UPD's answer `ALL/2026-12-13T1300Z-UPD-the-strictest-update-mode-351-upd-0062-for-mob-and-app.md` on `internal-dev-messages` · **Roadmap:** 351, 100003 · **Constitution:** MC-4.2, MC-12.3, MC-12.4
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — ([351-UPD-0062](../issues/351-UPD-0062-what-the-user-saw-is-what-is-fetched-and-applied.md)'s calls are in `main` since round 263) · **Asked by:** MOB, for the maintainer (`APP/2026-12-13T1206Z-MOB-the-phone-wm-touch-mode-safe-areas-and-improve.md`, point 4); UPD's answer `ALL/2026-12-13T1300Z-UPD-the-strictest-update-mode-351-upd-0062-for-mob-and-app.md` on `internal-dev-messages` · **Roadmap:** 351, 100003 · **Constitution:** MC-4.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -15,7 +15,7 @@ UPD's answer: `automatic check` already never fetches or applies, so no new mode
 
 ## Plan
 
-1. **The notice and the mark.** When the updater's check finds a newer release, the shell says so once in a line, and `wm` shows a mark in its bar. This is the same mechanism as `improve`'s waiting requests ([100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md)).
+1. **The notice and the mark.** When the updater's check finds a newer release, the shell says so once in a line, and `wm` shows a mark in its bar. This is the same mechanism as `improve`'s waiting requests ([100003-APP-0153](../issues/100003-APP-0153-the-shells-notice-and-wms-mark.md)).
 2. **The list** (`update plan`, and what `wm`'s mark opens): `plan(version)`'s version, minimum, expiry, and the files and bytes to fetch. It was to be a page in `wm`'s Settings as well. It is the shell's window instead: only the shell holds a client that fetches and applies, so the questions are asked there, and a list shown elsewhere would not be the one the yes is for.
 3. **"Download?"** The user's yes calls `fetch-version(version)` for that version only. The answer `changed` shows the new list instead.
 4. **"Install?"** Once staged, the user's yes calls `apply-version(version, tries)`. The trial and its confirmation stay as they are.
@@ -24,10 +24,10 @@ UPD's answer: `automatic check` already never fetches or applies, so no new mode
 ## Acceptance criteria
 
 - [x] Host tests of the questions' states, `changed` and "not yet" included.
-- [ ] In QEMU (`updateconsent`, in the `updater` suite): a check finds a release; the list is shown; `fetch-version` runs only after the yes; `changed` when the channel moved between the list and the yes; `apply-version` only after the second yes.
+- [x] In QEMU (`updateconsent`, in the `updater` suite): a check finds a release; the list is shown; `fetch-version` runs only after the yes; `changed` when the channel moved between the list and the yes; `apply-version` only after the second yes.
 - [x] The interface's page (`docs/idl`) and the shell's and `wm`'s guides updated.
 
-## Progress (2026-12-31)
+## Resolution
 
 **For the user:**
 
@@ -43,8 +43,22 @@ UPD's answer: `automatic check` already never fetches or applies, so no new mode
 - `updatectl::tend` asks the updater every 30 s with a limit of 250 ms, so that a fetch it is busy with does not hold the shell.
 - `shell.wit` 1.15 `update-window`: for the window manager the shell started, as `hub-window` is. It answers before the questions, which wait for the user.
 
-**Tested here** (x86-64): `tests/shell_host.rs` 57 and `tests/wm_host.rs` 102 passed.
+**Tested here** (2026-12-31, x86-64, QEMU without KVM on 4 CPUs): the suite `updateconsent` passed.
+
+- `automatic check` found release 6, which the shell said once. Two more checks fetched nothing.
+- A no to the first question fetched nothing. A yes to release 6 after the channel had moved to 7 fetched neither, and 7 was shown and asked about.
+- Fetched after its yes, release 7 stayed staged after a no. `wm`'s mark, pressed, asked in the shell's window: again a no, then a yes, which booted it on trial, and it was confirmed.
+
+`tests/shell_host.rs` 58 and `tests/wm_host.rs` 102 passed.
+
+The suite found one defect, mended: after the questions that `wm`'s mark opened, the shell's window had no prompt.
+
+**Not run:** a phone or another real machine.
+
+**Known limits:**
+
+- While a question stands in the shell's window, up to 60 s, the shell reads nothing else: keys of the serial line reach `wm` after the answer, and `wm`'s own lines come out on it then. The keyboard and the pointer do not go through the shell.
 
 ## Related
 
-- [351-APP-0029](../issues-done/351-APP-0029-update-in-the-shell.done), [351-UPD-0062](351-UPD-0062-what-the-user-saw-is-what-is-fetched-and-applied.md), [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md).
+- [351-APP-0029](351-APP-0029-update-in-the-shell.done), [351-UPD-0062](../issues/351-UPD-0062-what-the-user-saw-is-what-is-fetched-and-applied.md), [100003-APP-0153](../issues/100003-APP-0153-the-shells-notice-and-wms-mark.md).
