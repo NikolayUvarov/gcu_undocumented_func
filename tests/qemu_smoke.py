@@ -23408,6 +23408,7 @@ def rec_check(args):
             press(ready, "R record", "[REC] INTO data/recordings/")
             time.sleep(1)
             asked = press(recording, "S stop", "[REC] STOPPED: ")
+            vm.logged("[REC] STOPPED: ", asked, timeout=10, line=True)
             by_hand = re.search(r"\[REC\] STOPPED: (\S+), \d+ MS, STEREO, 1 FILE, (\d+) BYTES OF SOUND", ANSI.sub("", vm.log[asked:]))
             assert by_hand, vm.log[asked:]
             time.sleep(.5)

@@ -18,7 +18,7 @@ What [268-APP-0255](../issues-done/268-APP-0255-play-wav-and-flac.done) learned 
 
 - `audio.wit`'s `wait(1)` answers at once with the free buffers when one is free. While nothing plays, AC'97 gives 31, one less than the 32 of its ring (`audio_gw/src/main.rs`, `free`).
 - `play` takes the most it has seen as the empty ring's count, and what is queued as that count less the free ones, in 1024-frame buffers. What has played is what was written less what is queued, by the device's own clock.
-- It writes while less than 400 ms is queued. With it, `play`'s check heard no silence inside any file on AC'97 or HD Audio (QEMU 8.2.2, 4 CPUs, TCG; 2026-12-23).
+- It writes while less than 600 ms is queued, 400 ms until [268-APP-0388](../issues/268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md). With 400 ms, `play`'s check heard no silence inside any file on AC'97 or HD Audio (QEMU 8.2.2, 4 CPUs, TCG; 2026-12-23).
 - An underrun is counted when a write finds the queue empty after the first. `audio.wit` has no underrun counter of its own.
 - **A file's first write gives four buffers.** With one buffer first, one run of the suite counted an underrun at the start of the 96 kHz six-channel WAV (AC'97, 2026-12-23). The next buffer was made from two 1024-frame reads, a mixdown and a 2:1 resampling, and it had to come within the first buffer's 21 ms. The other runs counted none. Four buffers (85 ms, `audio::play`'s most at once) were then made before the first write.
 - **Four were too few on a busy machine.** A file of 0.6 s played 20 times in a boot (HD Audio, QEMU TCG, x86-64) had underruns in 7 of 60 runs while 4 or 8 loops kept the container's 4 processors busy, twice two in one run, and in none of 20 with nothing else running. With eight buffers (171 ms) made whenever nothing is queued, after an underrun too, it had them in 0 of 80 ([268-APP-0268](../issues-done/268-APP-0268-a-sounds-start-holds-out-longer.done)).
@@ -33,6 +33,8 @@ In QEMU 8.2.2 (x86-64, TCG, 4 CPUs, this track's container, 2026-12-23), with `p
 | 44.1 kHz | 44–61 ms |
 | 96 kHz | 21–55 ms |
 | 8 kHz | 20–53 ms |
+
+**On a busy machine the filter took a third to a half of the queue** (PCU, 4 CPUs at a load of 12 to 16, QEMU TCG, x86-64, 2026-12-31): 202, 74, 147 and 67 ms in one run of `play`'s check, made at the join while at most 400 ms was queued. The run had one underrun, in the file after such a join. Since [268-APP-0388](../issues/268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md) the filter is made once the next file is read, with the queue full, and the last one used is kept. Side by side in one boot, the check's seven files 8 times each beside 8 busy loops on this container's 4 CPUs: 73 underruns before, 50 after; without the loops none in 6 runs of either. So a machine loaded that much still breaks the sound.
 
 The spread between runs is larger than between rates. It is likely TCG's pace on a shared host, not the work (a guess).
 

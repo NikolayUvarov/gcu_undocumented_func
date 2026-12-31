@@ -711,6 +711,26 @@ fn files_of_other_rates_follow_with_nothing_between() {
 }
 
 #[test]
+fn a_filter_made_ahead_changes_no_sound() {
+    let rates = [44_100, 8_000, 44_100, 48_000, 44_100, 96_000, 44_100];
+    let files: Vec<Vec<u8>> = rates.iter().map(|&rate| tone(rate, 0, rate as usize / 10)).collect();
+    let (mut stream, mut made) = (Stream::new(48_000, 8 << 20), Vec::new());
+    for (index, file) in files.iter().enumerate() {
+        let mut source = Source::open(file, 8 << 20).unwrap();
+        stream.begin(rates[index]).unwrap();
+        while stream.feed(&mut source, &[]) {
+            let Some(&next) = rates.get(index + 1).filter(|&&next| stream.needs_filter(next)) else { continue };
+            made.push(next);
+            assert!(stream.prepare(next).is_ok() && !stream.needs_filter(next));
+        }
+    }
+    stream.finish();
+    assert!(stream.pcm == joined(&files, 48_000).1);
+    // The filter of the rate before is kept for the files that come back to it.
+    assert_eq!(made, [8_000, 96_000]);
+}
+
+#[test]
 fn a_stream_starts_again_after_it_is_cleared() {
     let file = tone(44_100, 0, 5_000);
     let mut stream = Stream::new(48_000, 8 << 20);
