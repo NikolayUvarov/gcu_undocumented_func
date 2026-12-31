@@ -484,12 +484,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.match_signs(bracket.signs);
                 let words = if given.ends { String::new() } else { self.plain(bracket.piece + 1).replace(SOFT, " ").replace(HARD, "\n") };
                 self.cut(&bracket);
-                self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark }));
+                self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark, drawn: None }));
                 return 1 + used;
             }
             if let Some((given, used)) = attributes::done(&text[end..]).filter(|(given, used)| !given.ends || end == bracket.at + 1 && last(&text[end + used..])) {
                 self.match_signs(bracket.signs);
-                if given.ends { self.cut(&bracket); self.object(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: text[end..end + used].into(), stands: Stands::Mark })); return 1 + used; }
+                if given.ends { self.cut(&bracket); self.object(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: text[end..end + used].into(), stands: Stands::Mark, drawn: None })); return 1 + used; }
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
                 let count = self.hands.len();
                 let hand = *self.hands.entry(hand(&given.author, &given.date, false)).or_insert(count);

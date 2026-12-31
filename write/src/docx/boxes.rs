@@ -21,11 +21,11 @@ use mind::xml::{Event, Reader, Tag};
 const MIXED: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const SHAPES: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
-type Ink = [u8; 3];
+pub(super) type Ink = [u8; 3];
 
 /// What a file has shapes drawn with that say only a number: its colours by their names, its grounds and its lines.
 #[derive(Clone, Debug, Default)]
-pub struct Theme { inks: BTreeMap<String, Ink>, fills: Vec<String>, lines: Vec<String> }
+pub struct Theme { inks: BTreeMap<String, Ink>, pub(super) fills: Vec<String>, pub(super) lines: Vec<String> }
 impl Theme {
     pub fn read(xml: &str) -> Theme {
         let list = |name: &str| find(xml, name).map_or(Vec::new(), |found| children(&xml[found.inside]).into_iter().map(|(_, whole)| String::from(whole)).collect());
@@ -47,7 +47,7 @@ fn said_ink(tag: &Tag) -> Option<Ink> {
     }
 }
 /// A colour by its name, or by its numbers in the older way.
-fn named(name: &str) -> Option<Ink> { mind::css::colour(name.as_bytes()).flatten() }
+pub(super) fn named(name: &str) -> Option<Ink> { mind::css::colour(name.as_bytes()).flatten() }
 
 /// How much light a colour gives, by the curve of sRGB, and what gives so much.
 fn light(seen: f32) -> f32 { if seen <= 0.040_45 { seen / 12.92 } else { root((seen + 0.055) / 1.055, 12, 5) } }
@@ -72,7 +72,13 @@ fn back([hue, full, light]: [f32; 3]) -> [f32; 3] {
 }
 
 /// The colour an element says with what is done to it; none: it is seen through. `own`: that of the shape for what the theme says.
-fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
+pub(super) fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
+    let (now, there) = tint(raw, theme, own)?;
+    // On white paper.
+    (there > 0.02).then(|| now.map(|part| ((1.0 - (1.0 - f32::from(part) / 255.0) * there) * 255.0 + 0.5) as u8))
+}
+/// The same, and how much of what is behind it is covered, of 1.
+pub(super) fn tint(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<(Ink, f32)> {
     let (_, whole) = children(raw).into_iter().find(|(name, _)| name.ends_with("Clr"))?;
     let tag = first(whole)?;
     let of = if tag.name == b"a:schemeClr" { match said(&tag, "val")? { "phClr" => own?, name => theme.ink(name)? } } else { said_ink(&tag)? };
@@ -89,8 +95,7 @@ fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
             _ => {}
         }
     }
-    // On white paper.
-    (there > 0.02).then(|| now.map(|part| ((1.0 - (1.0 - part.clamp(0.0, 1.0)) * there) * 255.0 + 0.5) as u8))
+    Some((now.map(|part| (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8), there))
 }
 /// The one colour that a ground is nearest to; none: the element says nothing of a ground.
 fn fill(name: &str, whole: &str, theme: &Theme, own: Option<Ink>) -> Option<Option<Ink>> {
@@ -130,8 +135,8 @@ impl Line {
 fn dashed(name: &str) -> Drawn { match name { "solid" => Drawn::Solid, "dot" | "sysDot" | "1 1" => Drawn::Dotted, _ => Drawn::Dashed } }
 
 /// Whether something said of a shape is that it is so.
-fn yes(value: Option<&str>) -> bool { matches!(value, Some("t" | "true" | "1" | "on")) }
-fn no(value: Option<&str>) -> bool { matches!(value, Some("f" | "false" | "0" | "off")) }
+pub(super) fn yes(value: Option<&str>) -> bool { matches!(value, Some("t" | "true" | "1" | "on")) }
+pub(super) fn no(value: Option<&str>) -> bool { matches!(value, Some("f" | "false" | "0" | "off")) }
 
 /// Where the words of something drawn stand in it, if it is a box here: one shape alone, upright and with straight sides, at a place
 /// of its own, whose words do not go on in another one.
@@ -206,7 +211,7 @@ fn newer(raw: &str, shape: &str, theme: &Theme) -> Boxed {
     let stand = match tag.as_ref().and_then(|tag| said(tag, "anchor")) { Some("ctr" | "just" | "dist") => Stand::Middle, Some("b") => Stand::Bottom, _ => Stand::Top };
     walled(wide, high.filter(|_| find(body, "a:spAutoFit").is_none()), line.over(under).stroke(), ground, stand, room)
 }
-fn names(whole: &str) -> &str { whole.trim_start_matches('<').split([' ', '>', '/']).next().unwrap_or("") }
+pub(super) fn names(whole: &str) -> &str { whole.trim_start_matches('<').split([' ', '>', '/']).next().unwrap_or("") }
 fn walled(wide: Option<f32>, high: Option<f32>, line: Stroke, ground: Option<Ink>, stand: Stand, room: [Option<f32>; 4]) -> Boxed {
     let room = core::array::from_fn(|side| tenths(room[side].unwrap_or(ROOM[side])).min(WIDEST));
     let own = Walls { lines: [line; 4], ground: ground.map_or(Ground::Bare, Ground::Ink), stand, high: high.map(tenths).filter(|high| *high > 0).map_or(High::Own, High::Exact), room };

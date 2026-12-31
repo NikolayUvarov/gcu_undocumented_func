@@ -279,7 +279,7 @@ fn marked(document: &mut Document, nth: usize, parts: &[(By, String)], names: &m
         cuts.push((range.end, range.is_empty(), ends));
     }
     cuts.sort_by_key(|cut| (cut.0, cut.1));
-    let mut cuts = cuts.into_iter().map(|(at, _, file)| (at, Kept { what: "place".into(), words: String::new(), file, stands: Stands::Mark })).peekable();
+    let mut cuts = cuts.into_iter().map(|(at, _, file)| (at, Kept { what: "place".into(), words: String::new(), file, stands: Stands::Mark, drawn: None })).peekable();
     let (from, mut rich) = (core::mem::take(&mut document.paragraphs[nth].rich), Rich::default());
     let mut put = |rich: &mut Rich, kept: Kept| { let object = document.thing(Thing::Kept(kept)); rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() }); };
     for (range, look) in from.spans() {

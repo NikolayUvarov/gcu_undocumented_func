@@ -7,8 +7,10 @@ mod cells;
 mod contents;
 pub mod ends;
 mod fields;
+mod figures;
 mod looks;
 mod numbering;
+mod outline;
 mod package;
 pub mod parts;
 pub mod ranks;
@@ -67,6 +69,7 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     crate::sheets::held(&mut document);
     document.widened(files, &|raw, paper, _| reading::shown(raw, paper));
     crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, paper, &texts.theme));
+    figures::drawn(&mut document, &texts.theme);
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let numbers = numbering::read(&texts.numbering);

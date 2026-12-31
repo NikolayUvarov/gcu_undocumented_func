@@ -1,5 +1,6 @@
 //! Sheets drawn in dots (258-APP-0344): what stands behind and beside the words, the words, what of them is selected, and the
 //! cursor; as the PDF file of the document has them. No system calls: tested on the host by tests/write_desk_host.rs.
+use super::figures;
 use super::pictures::Shelf;
 use super::spots::{Caret, Part, Under};
 use super::Scale;
@@ -255,6 +256,14 @@ impl Easel<'_, '_> {
 
     fn picture(&mut self, picture: &Shown, x: i32, y: i32) {
         let document = self.set.document;
+        if let Some(figure) = document.figure(picture.thing) {
+            let (x, y) = (self.left + self.scale.px(x), self.top + self.scale.px(y));
+            let scale = figure.scale((picture.wide, picture.high)) * self.scale.part();
+            // Lines alone are drawn as words are; what has a ground is as it is.
+            let bare = figure.parts.iter().all(|part| part.ground.is_none());
+            let paper = self.paper;
+            return figures::draw(self.to, figure, (x, y), scale, &|[r, g, b]| { let own = u32::from_be_bytes([0, r, g, b]); paper.colour(own, (!bare).then_some(own)) });
+        }
         let Some(Thing::Image { from, pose, .. }) = document.get(picture.thing) else { return };
         let (wide, high) = (picture.wide, picture.high);
         let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));
@@ -279,13 +288,13 @@ impl Easel<'_, '_> {
         let right = self.left + self.scale.px(wide);
         self.to.fill(right, y, self.to.width as i32 - right, 1, colour);
     }
-    /// A box around a picture, with a handle at each corner; `sides`: and in the middle of each side.
-    pub fn handles(&mut self, [x, y, wide, high]: [i32; 4], sides: bool) {
+    /// A box around a picture, with so many handles: first those at its corners, and then those in the middle of each side.
+    pub fn handles(&mut self, [x, y, wide, high]: [i32; 4], count: usize) {
         let (x0, x1, y0, y1) = (self.left + self.scale.px(x), self.left + self.scale.px(x + wide), self.top + self.scale.px(y), self.top + self.scale.px(y + high));
         let colour = self.paper.colour(LINK, None);
         for (x, y, wide, high) in [(x0 - 1, y0 - 1, x1 - x0 + 2, 1), (x0 - 1, y1, x1 - x0 + 2, 1), (x0 - 1, y0 - 1, 1, y1 - y0 + 2), (x1, y0 - 1, 1, y1 - y0 + 2)] { self.to.fill(x, y, wide, high, colour); }
         let (x, y) = ((x0 + x1) / 2, (y0 + y1) / 2);
-        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (x, y0), (x, y1), (x0, y), (x1, y)].into_iter().take(if sides { 8 } else { 4 }) {
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (x, y0), (x, y1), (x0, y), (x1, y)].into_iter().take(count) {
             let half = super::HANDLE / 2;
             self.to.fill(x - half, y - half, 2 * half, 2 * half, colour);
             self.to.fill(x - half + 1, y - half + 1, 2 * half - 2, 2 * half - 2, self.paper.sheet);
@@ -297,5 +306,5 @@ impl Easel<'_, '_> {
 pub fn alone(document: &Document, from: Place, to: Place) -> Option<Id> {
     if from.paragraph != to.paragraph || from.at + OBJECT.len_utf8() != to.at { return None; }
     let id = document.paragraphs[from.paragraph].rich.look(from.at).object;
-    matches!(document.get(id), Some(Thing::Image { .. } | Thing::Box(_))).then_some(id)
+    matches!(document.get(id), Some(Thing::Image { .. } | Thing::Box(_))).then_some(id).or_else(|| document.figure(id).map(|_| id))
 }

@@ -2,6 +2,7 @@
 //! the list of its headings, and what every part of the text is. It is written as it is made, so that a long one needs little
 //! memory. No system calls: tested on the host by tests/write_pdf_host.rs.
 mod drawing;
+mod figures;
 pub mod file;
 pub mod letters;
 pub mod pictures;

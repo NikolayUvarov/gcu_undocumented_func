@@ -416,7 +416,7 @@ fn with_marks(document: &mut Document, rich: &Rich, marks: Vec<(usize, String, O
     let put = |document: &mut Document, out: &mut Rich, waiting: &mut Vec<(String, Option<Look>)>, before: Option<Look>, after: Option<Look>| for (text, look) in waiting.drain(..) {
         let look = match look {
             Some(look) if matches!(document.get(look.object), Some(Thing::Kept(kept)) if text.split('\0').next() == Some(kept.file.as_str())) => look,
-            look => { let (file, words) = text.split_once('\0').unwrap_or((&text, "")); let object = document.thing(Thing::Kept(Kept { what: COMMENT.into(), words: words.into(), file: file.into(), stands: Stands::Mark })); Look { object, ..look.unwrap_or_else(|| common(before, after)) } }
+            look => { let (file, words) = text.split_once('\0').unwrap_or((&text, "")); let object = document.thing(Thing::Kept(Kept { what: COMMENT.into(), words: words.into(), file: file.into(), stands: Stands::Mark, drawn: None })); Look { object, ..look.unwrap_or_else(|| common(before, after)) } }
         };
         out.push(OBJECT.encode_utf8(&mut [0; 4]), Look { said: 0, ..look });
     };

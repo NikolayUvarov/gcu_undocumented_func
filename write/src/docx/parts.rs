@@ -218,7 +218,7 @@ pub fn settle(document: &Document, other: &mut Document) -> Settled {
     }
     for one in all.into_iter().rev().filter(|one| one.other) {
         let Some(end) = one.end else { continue };
-        let object = other.thing(Thing::Kept(Kept { what: END.into(), words: String::new(), file: one.raw, stands: Stands::Object }));
+        let object = other.thing(Thing::Kept(Kept { what: END.into(), words: String::new(), file: one.raw, stands: Stands::Object, drawn: None }));
         let mut nth = end.nth;
         if end.own {
             // As low as one can be.

@@ -28,8 +28,8 @@ const THIN: i64 = 50;
 fn points(n: i32) -> String { decimal((n as i64 * 100 + POINT as i64 / 2).div_euclid(POINT as i64), 2) }
 
 /// A colour to fill with, and one to draw lines with.
-fn fill(colour: u32) -> String { ink(colour, ["g", "rg"]) }
-fn stroke(colour: u32) -> String { ink(colour, ["G", "RG"]) }
+pub(super) fn fill(colour: u32) -> String { ink(colour, ["g", "rg"]) }
+pub(super) fn stroke(colour: u32) -> String { ink(colour, ["G", "RG"]) }
 fn ink(colour: u32, [grey, own]: [&str; 2]) -> String {
     let [_, r, g, b] = colour.to_be_bytes().map(|c| decimal((c as i64 * 1000 + 127) / 255, 3));
     if r == g && g == b { format!("{g} {grey}\n") } else { format!("{r} {g} {b} {own}\n") }
@@ -53,10 +53,10 @@ enum Font { Own(u8, bool), Cells { nth: usize, wide: i32, joins: bool } }
 struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far it reached, in thousandths. */ pen: i64, end: i32, shown: String, open: bool }
 
 /// A page as it is being drawn; `y` goes down from its top.
-struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
+struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32>, /** How much of what is behind them figures cover that do not cover all. */ clear: BTreeSet<u8> }
 
 impl Canvas {
-    fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() } }
+    fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new(), clear: BTreeSet::new() } }
     /// A line of a table.
     fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         if line.thick == 0 { return; }
@@ -164,6 +164,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         self.file.stream(contents, "", &[to.behind.as_bytes(), under.as_bytes(), to.over.as_bytes(), to.front.as_bytes()])?;
         let mut more = String::new();
         if !to.shown.is_empty() { more.push_str("/XObject<<"); for number in &to.shown { more.push_str(&format!("/P{number} {number} 0 R")); } more.push_str(">>"); }
+        if !to.clear.is_empty() { more.push_str("/ExtGState<<"); for part in &to.clear { let there = decimal(i64::from(*part) * 1000 / 255, 3); more.push_str(&format!("/T{part}<</ca {there}/CA {there}>>")); } more.push_str(">>"); }
         let mut entries = String::new();
         if !to.notes.is_empty() { entries.push_str("/Annots["); for number in &to.notes { entries.push_str(&format!("{number} 0 R ")); } entries.push_str("]/Tabs/S"); }
         if !to.elements.is_empty() {
@@ -439,8 +440,21 @@ impl<'a, 'f> Drawing<'a, 'f> {
         Ok(())
     }
 
+    // What is drawn next is a figure with these words, or is none of the text.
+    fn figure(&mut self, to: &mut Canvas, paragraph: usize, words: &str, [x, foot, wide, high]: [i32; 4], again: bool) {
+        if again { to.marked(None, false); return; }
+        let place = [x, foot, x + wide, foot + high].map(points).join(" ");
+        let element = self.tree.figure(paragraph, words, &place, &mut self.file);
+        if let Some(id) = to.marked(Some(("Figure", element)), false) { self.tree.marks_figure(element, to.number, id); }
+    }
+
     fn picture(&mut self, to: &mut Canvas, paragraph: usize, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
         let (document, id, wide, high) = (self.set.document, picture.thing, picture.wide, picture.high);
+        if let Some(Thing::Kept(Kept { what, words, drawn: Some(figure), .. })) = document.get(id) {
+            self.figure(to, paragraph, if words.is_empty() { what } else { words }, [x, to.high - y, wide, high], again);
+            to.over.push_str(&format!("q 1 0 0 1 {} {} cm\n{}Q\n", points(x), points(to.high - y + high), super::figures::drawn(figure, figure.scale((wide, high)), &mut to.clear)));
+            return Ok(());
+        }
         let Some(Thing::Image { from, words, pose, .. }) = document.get(id) else { return Ok(()) };
         let Some(&known) = self.pictures.known.get(from.as_str()) else { return Ok(()) };
         let number = match self.placed.get(from.as_str()) {
@@ -454,11 +468,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             }
         };
         let foot = to.high - y;
-        if again { to.marked(None, false); } else {
-            let place = [x, foot, x + wide, foot + high].map(points).join(" ");
-            let element = self.tree.figure(paragraph, words, &place, &mut self.file);
-            if let Some(id) = to.marked(Some(("Figure", element)), false) { self.tree.marks_figure(element, to.number, id); }
-        }
+        self.figure(to, paragraph, words, [x, foot, wide, high], again);
         // One that is cut, mirrored or turned is told from its middle on, as it is itself; no more is seen of it than is left.
         let (mut own, (mut x, mut foot, mut wide, mut high)) = (String::new(), (x, foot, wide, high));
         if !pose.plain() {

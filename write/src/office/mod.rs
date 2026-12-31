@@ -3,6 +3,7 @@
 pub mod captions;
 pub mod contents;
 mod fitting;
+pub mod forms;
 pub mod looks;
 pub mod own;
 pub mod ranks;

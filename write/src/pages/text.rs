@@ -165,7 +165,13 @@ impl Text {
                 }
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
                 Some(Thing::Kept(kept)) if kept.what == "tab" => { text.add('\t', at); if let Some(tab) = text.tabs.last_mut() { tab.told = stops::led(&kept.file); } }
-                // What a page has no place for: shapes, places of comments.
+                Some(Thing::Kept(Kept { drawn: Some(figure), .. })) => {
+                    let sides = (figure.wide.max(1).into(), figure.high.max(1).into());
+                    // Those over the words and behind them are where they are, and no smaller than they are.
+                    let free = figure.site.is_some_and(|site| !site.wrap.takes());
+                    text.stands((sides, sides), figure.site, look.object, at, set, if free { None } else if figure.site.is_some() && loose { Some(room.max(set.sheet.width)) } else { Some(room) });
+                }
+                // What a page has no place for: places of comments, charts.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
                 _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
             }
@@ -267,15 +273,20 @@ impl Text {
         let own = if *pose == Pose::default() { (w as i64 * POINT as i64 * 3 / 4, h as i64 * POINT as i64 * 3 / 4) } else { let (w, h) = pose.shown((w, h)); ((w * POINT as f32 * 0.75) as i64, (h * POINT as f32 * 0.75) as i64) };
         let own = if width > 0 { let wide = set.sheet.wide() as i64 * width as i64 / 100; (wide, own.1 * wide / own.0.max(1)) } else if site.is_some() { let wide = own.0.min(set.sheet.wide() as i64); (wide, own.1 * wide / own.0.max(1)) } else { own };
         let around = if pose.turn == 0 { own } else { let (wide, high) = pose.around((own.0 as f32, own.1 as f32)); (wide as i64, high as i64) };
+        self.stands((own, around), site, thing, at, set, Some(room));
+    }
+    // One that is so large itself, and takes so much room; `room`: how wide it may be.
+    #[allow(clippy::too_many_arguments)]
+    fn stands(&mut self, (own, around): ((i64, i64), (i64, i64)), site: Option<Site>, thing: Id, at: u32, set: &Setting, room: Option<i32>) {
         // It is no higher than a page with a line of text on it, or than the sheet if the words leave no room for it.
         let most = self.most(set);
         // In a foot, whose top is where its lines leave it, one with a place on the sheet has that place and the words theirs.
         let foot = crate::ends::of(&set.document.paragraphs[self.paragraph]).is_some_and(|end| end.foot);
         let loose = self.end && site.is_some_and(|site| site.wrap.takes() && (around.1 > most as i64 || foot && matches!(site.down, Down::Sheet(_))));
         let most = if loose || site.is_some_and(|site| !site.wrap.takes()) { set.sheet.height } else { most };
-        let (wide, high) = picture::shrunk((around.0.max(1) as usize, around.1.max(1) as usize), (room.max(1) as usize, most as usize));
+        let (wide, high) = match room { Some(room) => picture::shrunk((around.0.max(1) as usize, around.1.max(1) as usize), (room.max(1) as usize, most as usize)), None => (around.0.max(1) as usize, around.1.max(1) as usize) };
         let (wide, high) = (wide as i32, high as i32);
-        let own = if pose.turn == 0 { [wide, high] } else { [own.0, own.1].map(|side| (side * wide as i64 / around.0.max(1)).max(1) as i32) };
+        let own = if own == around { [wide, high] } else { [own.0, own.1].map(|side| (side * wide as i64 / around.0.max(1)).max(1) as i32) };
         // Those that words stand beside have a page together, others stand among the words.
         let site = site.filter(|site| !self.fixed && (loose || !site.wrap.takes() || self.pictures.iter().filter(|other| other.takes()).map(|other| other.high + BELOW).sum::<i32>() + high <= most));
         self.hole(at);
@@ -284,7 +295,7 @@ impl Text {
         self.at.push(at);
         // A row is not parted beside one: where a cell's others are too high for it, it stands among the words as well.
         let within = set.document.paragraphs[self.paragraph].within.iter().any(|frame| matches!(frame, Frame::Cell(_)));
-        let hung = |one: &Shown| one.takes() && matches!(set.document.get(one.thing), Some(Thing::Image { .. }));
+        let hung = |one: &Shown| one.takes() && !matches!(set.document.get(one.thing), Some(Thing::Box(_)));
         let beside = self.pictures.iter().filter(|one| hung(one)).map(|one| one.high + BELOW).sum::<i32>();
         let among = self.pictures.iter().filter(|one| one.site.is_none()).map(|one| one.high).max().unwrap_or(0);
         if within && beside > 0 && beside + among > most { for one in self.pictures.iter_mut().filter(|one| hung(one)) { one.site = None; } }
