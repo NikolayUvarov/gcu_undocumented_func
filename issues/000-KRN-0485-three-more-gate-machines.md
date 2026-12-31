@@ -38,6 +38,18 @@ Read on them through Effector on 2026-12-31. The user is `gater`, without root.
 
 **`un-i9`:** nothing wrong as `gater`: no late request of the system disk, 81 C under two lanes' builds and suites.
 
+**The aarch64 firmware of Ubuntu 26.04** (2025.11-3ubuntu7.4) stops at once on `-cpu max` of its QEMU 10.2.1, before our loader: CPU 0 at 0x5200, the exception vector. Every aarch64 group failed so on `un-i9`. Tried there one by one, up to `BdsDxe`:
+
+| Firmware | `-cpu` | |
+|---|---|---|
+| 2025.11 | `max`, also without LPA2, SVE and SME, or pointer authentication | stops |
+| 2025.11 | `cortex-a72`, `cortex-a710`, `neoverse-n1`, `-n2`, `-v1`, `a64fx` | starts |
+| 2024.02-2ubuntu0.10, Ubuntu 24.04's | `max` | starts |
+
+So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the system's is 2025 or newer: fetched once, checked by SHA-256, without root. It is also the firmware of CI. The suites take its directory from `MIND_AAVMF`.
+
+**`un-i9`, x86:** four groups of eight failed at timed waits while the second lane built beside them (a load of 42 on 16 threads). The gate never does that (000-KRN-0397). `dev-ubuntu26`, with the same system, passed three of those kinds of groups alone. To be run again.
+
 ## Related
 
 [000-KRN-0483](000-KRN-0483-the-gate-by-each-machines-pace.md), [000-KRN-0439](000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md).
