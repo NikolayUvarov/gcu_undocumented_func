@@ -380,3 +380,20 @@ time, drop stale handles on disconnect and test with the H5 layout.
 Coordinate the opt-in grant with KRN. The first bench check needs only a
 bounded AT attention exchange. No registration, identity readout,
 messaging, call or data connection is requested.
+
+## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) review
+[boot 206](../docs/boards/poco-c40-cmd25.md) against DRV-0162.
+Capture the number of data blocks fed, pending transfer, stop, reset,
+card state and first subsequent request when CMD25 times out before
+completion. Check a stuck active write and a late completion on the
+host model. Keep uncertain writes failed and verify the medium before
+further traffic. A152 predates DRV-0162.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please agree the output-only audio_gw binding, bounded PCM queue,
+stop/mute and failure reporting with MOB. MOB owns the phone chips.
+The [board record](../docs/boards/poco-c40-audio.md) describes the route.

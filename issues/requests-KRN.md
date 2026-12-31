@@ -57,3 +57,10 @@ BAR/start control, Realtek boot grants and the ABI 11 transition. This is the
 bounded integration dependency of DRV-0031/0032, not ownership of the remaining
 kernel backlog. No change is sent to the kernel owner's branch. Physical
 MacBook/Ryzen evidence and the deferred ARM gate remain open.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please define the minimum init grants and readiness signal for a JR510
+playback provider with PRT and DRV. Keep missing or unconfirmed routes
+off. B156 omits the gateway. See [evidence](../docs/boards/poco-c40-audio.md).
