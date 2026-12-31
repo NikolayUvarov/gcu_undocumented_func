@@ -68,6 +68,20 @@ Logs are private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: image 
   after it; plugging it in anew or a power cycle brings it back. With the endpoints dropped first, as Linux does, six
   closes of six ended well (image Y): endpoints 1.3–4.2 ms, SET_INTERFACE 40–110 ms.
 
+### The two bulk cameras need their endpoint kept polled (205-DRV-0169)
+
+- **Read by one waiting transfer after another,** 0471:A6CD and 0471:A6CA mark nearly every frame with the payload
+  header's error bit: IR 0 good / 142 broken, V 0 / 165 (image X). What such a camera cannot send at once it drops.
+- **With transfers always waiting on the endpoint** (a ring of page-sized qTDs on EHCI, image Z, log `733b77ff…`), at
+  640x480 YUY2, good / broken: IR 290 / 0 in 10 s, V 98 / 0 in 6 s, V beside the capture stick on the same controller
+  131 / 0 with the stick at 159 / 0. All four cameras of the table at once: 26E0:6203 192 / 1, IR 577 / 1, the stick
+  199 / 1, V 165 / 0. No transfer ended in error.
+- **V gives 16.4 to 16.7 frames a second, whatever is asked,** under MIND and under Ubuntu alike (167 in 10.05 s with 25
+  asked). The room was dark; that its exposure sets the pace is a guess.
+- **V's first stream after a restart of the board began with nine broken pieces,** before the first whole frame. Ubuntu
+  was reading the camera when it restarted, so they are most likely the rest of that stream. The port's reset does not
+  empty the camera.
+
 ## Open (205-DRV-0138's leftovers)
 
 - A key report from the maintainer's Logitech receiver behind the hub (needs his hands).
