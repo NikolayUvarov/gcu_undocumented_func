@@ -30,6 +30,8 @@ const WORKERS_QUOTA: u16 = 255; // the task quota of a program named there: the 
 const OWN_RTC: usize = 2; const OWN_VFS: usize = 3; const OWN_AUDIO: usize = 4; const OWN_TTS: usize = 6;
 const OWN_DIRS: usize = 7; // vfs_server's client badged BADGE_OWNERS: it alone opens system/own/ (000-KRN-0170)
 const OWN_ROOT: &str = "system/own"; // the programs' own directories, one by name
+const OWN_STORE: usize = 10; // storefs's client badged BADGE_OWNERS: it alone opens the volume mind::fs::OWN_VOLUME (311-KRN-0237)
+const STORE_TXT: &str = "store.txt"; // the owner's word that they are in the store: a line `own store`
 const OWN_SECRETS: usize = 8; // keystore's client badged BADGE_KEY_LOADER: it asks for each program's secrets client (000-KRN-0182)
 // Helpers (1.8, 109-KRN-0096): programs that serve one caller and hold nothing but its endpoint.
 const HELPER_MEMORY_MIB: u16 = 5; // `parse`'s whole .bss (4.04 MiB) and room: past 2 MiB it is lazy and the helper's own to pay (000-KRN-0431)
@@ -307,7 +309,7 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     // Debug mode (log:debug.txt, 211-KRN-0053): a program its launcher gave no log client gets a copy of the loader's,
     // so what it prints reaches the system log and this boot's log file.
     if debug_mode() && !extra.iter().any(|&(child, _)| child as usize == SLOT_LOG) && count < grants.len() { grants[count] = grant(SLOT_LOG, SLOT_LOG, client); count += 1; }
-    if let Some((handle, _)) = own.filter(|_| count < grants.len()) { grants[count] = grant_moved(SLOT_OWN, handle, u8::MAX); count += 1; }
+    if let Some((handle, ..)) = own.filter(|_| count < grants.len()) { grants[count] = grant_moved(SLOT_OWN, handle, u8::MAX); count += 1; }
     if let Some((handle, _)) = secrets.filter(|_| count < grants.len()) { grants[count] = grant_moved(SLOT_SECRETS, handle, u8::MAX); count += 1; }
     // Under linuxrt the arguments are its own (`--caps`), then the program's path, its argv[0], then the program's.
     let mut under = FixedBuf::<ARGS_MAX>::new();
@@ -355,9 +357,9 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let _ = ipc::drop_cap(cap); // the kernel has already copied the image; the buffer is freed when the function returns
     if let Some(((_, handle), _)) = runtime { let _ = ipc::drop_cap(handle); }
     // The scope is the program's alone for as long as it runs, whenever it first opens it; unused, it ends in a minute.
-    if let Some((handle, badge)) = own {
+    if let Some((handle, badge, files)) = own {
         match result {
-            Ok((pid, _)) => { if !matches!(mind::idl::vfs::adopt(Endpoint(OWN_DIRS), badge, pid), Ok(Ok(()))) { mind::println!("[LOADER] {}: ITS OWN DIRECTORY NOT KEPT FOR PID {}", task.as_str(), pid); } }
+            Ok((pid, _)) => { if !matches!(mind::idl::vfs::adopt(files, badge, pid), Ok(Ok(()))) { mind::println!("[LOADER] {}: ITS OWN DIRECTORY NOT KEPT FOR PID {}", task.as_str(), pid); } }
             Err(_) => { let _ = ipc::drop_cap(handle); }
         }
     }
@@ -446,15 +448,22 @@ fn secrets_client(task: &str) -> Option<(usize, u16)> {
     made
 }
 
-// A writable scope of system/own/<task>/, made if missing, and its badge; None (logged) when vfs_server refuses.
-fn own_dir(task: &str) -> Option<(usize, u16)> {
+// A writable scope of the program's own directory, made if missing, its badge and the service it is of: vfs_server's
+// system/own/<task>/, or storefs's own:<task>/ where the owner says so. None (logged) when the service refuses: never the
+// other one's, or a program would keep its files in two places (311-KRN-0237).
+fn own_dir(task: &str) -> Option<(usize, u16, Endpoint)> {
     use mind::idl::vfs;
-    let files = Endpoint(OWN_DIRS);
-    let made = (|| -> core::result::Result<(usize, u16), &'static str> {
-        let root = vfs::root(files, "").ok().and_then(|r| r.ok()).ok_or("NO BOOT VOLUME")?;
-        let parent = vfs::open_dir(files, root, OWN_ROOT, true);
-        let _ = vfs::close(files, root);
-        let parent = parent.ok().and_then(|r| r.ok()).ok_or("system/own NOT OPENED")?;
+    let stored = own_in_store();
+    let files = Endpoint(if stored { OWN_STORE } else { OWN_DIRS });
+    let made = (|| -> core::result::Result<(usize, u16, Endpoint), &'static str> {
+        let parent = if stored {
+            vfs::root(files, mind::fs::OWN_VOLUME).ok().and_then(|r| r.ok()).ok_or("store.txt SAYS `own store`: THE STORE'S VOLUME own NOT OPENED")?
+        } else {
+            let root = vfs::root(files, "").ok().and_then(|r| r.ok()).ok_or("NO BOOT VOLUME")?;
+            let parent = vfs::open_dir(files, root, OWN_ROOT, true);
+            let _ = vfs::close(files, root);
+            parent.ok().and_then(|r| r.ok()).ok_or("system/own NOT OPENED")?
+        };
         let dir = vfs::open_dir(files, parent, task, true);
         let _ = vfs::close(files, parent);
         let dir = dir.ok().and_then(|r| r.ok()).ok_or("ITS DIRECTORY NOT MADE")?;
@@ -464,9 +473,15 @@ fn own_dir(task: &str) -> Option<(usize, u16)> {
         let handle = ipc::mint(RECEIVED_CAP, u8::MAX, 0, 0);
         let _ = ipc::drop_cap(RECEIVED_CAP);
         let handle = handle.map_err(|_| "NO SLOT")?;
-        Ok((handle, mind::dev::cap_info(handle).1 as u16))
+        Ok((handle, mind::dev::cap_info(handle).1 as u16, files))
     })();
     made.inspect_err(|why| mind::println!("[LOADER] {}: NO OWN DIRECTORY ({})", task, why)).ok()
+}
+
+// Whether the owner's store.txt has the line `own store`, read at each run of a program that asks.
+fn own_in_store() -> bool {
+    let mut text = [0u8; 256];
+    File::open(STORE_TXT).ok().and_then(|file| file.read_at(0, &mut text).ok()).is_some_and(|n| mind::partition::own_in_store(&text[..n]))
 }
 
 // The MiB the owner's data/memory.conf gives program `task`, read at each run; None without the file or a line for it

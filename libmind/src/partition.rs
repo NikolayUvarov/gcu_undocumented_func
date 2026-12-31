@@ -233,12 +233,13 @@ pub fn parse_id(text: &[u8]) -> Option<Id> {
     }
 }
 
-/// `store.txt`'s word: the first line `partition <PARTUUID>`; blank lines and those starting with `#` are skipped. Ok(None)
-/// without such a line; Err when the first non-comment line is another word or its PARTUUID does not parse.
+/// `store.txt`'s word on the partition: the first line `partition <PARTUUID>`; blank lines, those starting with `#` and
+/// `own_in_store`'s are skipped. Ok(None) without such a line; Err when the first other line is another word or its
+/// PARTUUID does not parse.
 pub fn named(text: &[u8]) -> Result<Option<Id>, &'static str> {
     for line in text.split(|&c| c == b'\n') {
         let line = line.trim_ascii();
-        if line.is_empty() || line[0] == b'#' { continue; }
+        if line.is_empty() || line[0] == b'#' || own_word(line) { continue; }
         let mut words = line.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty());
         if words.next() != Some(b"partition".as_slice()) { return Err("STORE.TXT: NOT `partition <PARTUUID>`"); }
         let (Some(id), None) = (words.next(), words.next()) else { return Err("STORE.TXT: NOT `partition <PARTUUID>`") };
@@ -246,6 +247,12 @@ pub fn named(text: &[u8]) -> Result<Option<Id>, &'static str> {
     }
     Ok(None)
 }
+
+fn own_word(line: &[u8]) -> bool { line.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).eq([b"own".as_slice(), b"store"]) }
+
+/// `store.txt`'s word on the programs' own directories: a line `own store`, and the loader makes them in the store's
+/// volume `own` instead of the boot volume's `system/own/` (311-KRN-0237).
+pub fn own_in_store(text: &[u8]) -> bool { text.split(|&c| c == b'\n').any(|line| own_word(line.trim_ascii())) }
 
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
