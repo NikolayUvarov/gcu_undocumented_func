@@ -17,10 +17,11 @@ A frame that comes while the machine is idle waits for a look, twice for a FullM
 | The services as in `main`; wired: BT6, wireless: RI1 | about 8 | 13.8 to 16.3 | 16.7 and 17.4 |
 | Both look every 1 ms for 50 ms after a frame (RI2) | 3.0 to 3.1 | 7.6 to 8.4 | 11.6 to 13.4 |
 | A thread holds each `wait` (RI4, this change's prototype) | 2.0 | 6.5 to 6.6 | 10.2 |
-| This change, the radio's bus at 25 MHz (RI8) | 2.05 | 9.2, 11.3, 9.6 | 11.4, 10.7 |
-| This change, the radio's bus at 50 MHz (RI10, 205-DRV-0193) | 2.0 | 5.6, 5.3, 7.7 | 12.2, 9.8 |
+| Its first form, the radio's bus at 25 MHz (RI8) | 2.05 | 9.2, 11.3, 9.6 | 11.4, 10.7 |
+| Its first form, the radio's bus at 50 MHz (RI10 and RI11, 205-DRV-0193) | 2.0 | 5.6, 5.3, 7.7; 5.8, 5.9, 5.5 | 12.2, 9.8; 12.5 |
+| This change, `netstack` keeping the thread while busy (RI13) | 2.0 | 7.5, 4.9, 4.8 | 12.9 |
 
-Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4, RI8 and RI10 have 000-KRN-0484 as well. The air over 5 GHz was another in each run: RI8 is slower than RI4, on a faster bus. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
+Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 and the later ones have 000-KRN-0484 as well. The air over 5 GHz was another in each run: RI8 is slower than RI4, on a faster bus. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
 
 ## Plan
 
@@ -32,17 +33,34 @@ NET's conditions are in the message named above.
    - A random word instead would have left a machine without a random source with no wakes.
 3. **When it is answered.** `netstack` answers after the card's next visit. A card passed over because its budget is spent keeps its thread in the call. `wlan` answers after it asked the radio, and not while the stack's queue is full.
 4. **No spinning.** A `wait` that fails is followed by 10 ms of sleep, and so are four wakes in a row that brought nothing. A card out of use, or a radio that is gone, has its thread parked on a word.
-5. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
-6. The look every 10 ms stays, for drivers whose `wait` does not answer. A longer look for the others is a task of its own.
+5. **A busy `netstack` keeps the thread.** While its clients ask without a pause, the loop reads its cards at each request, and a wake only costs. So a wake that comes within a millisecond of the loop's last turn, after two or more requests since the wake before it, is not answered yet. The loop then waits a millisecond at most for its next request. The first such wait in which none comes ends it, and the thread is let go. `wlan` does not do so: with it the A733's answers over 5 GHz took 7.8 to 8.9 ms (RI12), more than in the runs before and after.
+6. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
+7. The look every 10 ms stays, for drivers whose `wait` does not answer. A longer look for the others is a task of its own.
 
 ## Acceptance criteria
 
-- [x] Host tests: only a call of the service itself is a wake; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms (`tests/held_wait_host.rs`, 6 tests, one with a client that makes the same call first; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
-- [ ] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1.
+- [x] Host tests: only a call of the service itself is a wake; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms; a busy loop keeps the thread until its clients stop (`tests/held_wait_host.rs`, 8 tests, one with a client that makes the same call first; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
+- [x] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1 (below).
 - [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
 - [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
-- [x] The A733 with this change, not its prototype (2026-12-31, RI8 and RI10): the table above. No visit was passed over in any minute, where the prototype had up to 5536. Lost: none of 17650 wired pings, one of 9350 at 5 GHz in RI10 and none in RI8, one of 6650 at 2.4 GHz.
+- [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 34300 at 5 GHz, one of 9500 at 2.4 GHz.
 - [ ] How often each service wakes with no traffic, before and after.
+
+## What it costs a busy loop
+
+`netbench` asks without a pause, so a wake saves it nothing. Three builds side by side on LEG9 (TCG), each on CPUs of its own that it changed every round, three rounds; medians in ms for 8 MiB down, 8 MiB up and 500 UDP trips:
+
+| Build | 4 CPUs: down, up, UDP | 1 CPU: down, up, UDP |
+|---|---|---|
+| Before (550-NET-0147's tree) | 7952, 12625, 1554 | 6080, 7965, 1310 |
+| A wake answered at every read (the first form) | 9520, 12418, 1928 | 9439, 8480, 1327 |
+| This change | 6920, 11992, 1644 | 4866, 8857, 1320 |
+
+The first form made a download 55 % slower on one CPU. That is why a busy loop keeps the thread. With it a download is 13 to 20 % quicker than before. An upload is 11 % slower on one CPU and 5 % quicker on four. Runs of one build differ by a third, so the small differences say little.
+
+## Open
+
+The A733's radio passed over visits in two runs of four: 649 in a minute of RI11, 1028 and 498 in two minutes of RI13. Each first of these minutes had one call the radio's service did not answer in time. The radio's driver waits up to a second for the chip's buffers inside a call, which is DRV's to look into.
 
 ## Related
 

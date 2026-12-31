@@ -6,7 +6,12 @@ extern crate alloc;
 mod held_wait;
 
 mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer } pub type Result<T> = core::result::Result<T, Error>; }
-mod time { pub fn sleep(ms: usize) -> usize { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); 0 } }
+mod time {
+    thread_local! { pub static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
+    /// The loop's clock, which each test turns itself.
+    pub fn monotonic_ns() -> u64 { NOW.get() }
+    pub fn sleep(ms: usize) -> usize { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); 0 }
+}
 mod thread {
     use std::sync::atomic::{AtomicU32, Ordering};
     pub fn spawn_with_stack<F: FnOnce() + Send + 'static>(_: usize, f: F) -> crate::sys::Result<std::thread::JoinHandle<()>> { Ok(std::thread::spawn(f)) }
@@ -53,7 +58,7 @@ mod ipc {
     pub fn reply_saved(slot: usize, message: &Message) -> Result<()> { SAVED.lock().unwrap()[slot - 1].take().unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
 }
 
-use held_wait::{after, source, HeldWaits, EMPTY_RUN, PAUSE_MS};
+use held_wait::{after, source, HeldWaits, BUSY, EMPTY_RUN, LOOK_MS, PAUSE_MS};
 use ipc::{Endpoint, Received};
 use std::sync::atomic::{AtomicUsize, Ordering};
 const OWN: u64 = 77;
@@ -160,4 +165,52 @@ fn wakes_that_bring_nothing_end_in_a_pause() {
     assert_eq!(empty, 0);
     assert_eq!(after(false, 1), (false, 2));
     assert_eq!(after(true, 3), (false, 0), "one that brought something starts the count anew");
+}
+
+#[test]
+fn a_loop_busy_with_its_clients_keeps_the_thread_until_they_stop() {
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
+    let service = Endpoint(8);
+    let mut waits = HeldWaits::<1>::new(service, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true }).keeping();
+    waits.want(0, true).unwrap();
+    learn(&mut waits, service);
+    let client = Received { data: [1, 0], sender: 78, is_call: true, irq: None };
+    let waited = |ns: u64| time::NOW.set(time::NOW.get() + ns);
+    // One request between two wakes, however soon; or many, and a loop that then waited a millisecond: the thread is let go.
+    for (requests, ns) in [(BUSY - 1, 10), (9, LOOK_MS as u64 * 1_000_000)] {
+        for _ in 0..requests { assert!(!waits.take(&client)); }
+        assert_eq!(waits.period(10), 10);
+        waited(ns);
+        assert!(waits.take(&service.recv(2000).unwrap()));
+        assert_eq!(waits.period(10), 10);
+        waits.read(0, true);
+        assert!(!waits.held(0));
+    }
+    // Two, and the wake finds the loop waiting for less: the thread stays, though the driver is read again and again, and the loop
+    // looks by itself after a millisecond.
+    for _ in 0..BUSY { assert!(!waits.take(&client)); }
+    waits.period(10);
+    waited(999_999);
+    assert!(waits.take(&service.recv(2000).unwrap()));
+    for brought in [true, false, false] { waits.read(0, brought); assert!(waits.held(0)); assert!(!waits.take(&client)); assert_eq!(waits.period(10), LOOK_MS); }
+    let held = WAITS.load(Ordering::SeqCst);
+    assert!(service.recv(40).is_none());
+    assert_eq!(WAITS.load(Ordering::SeqCst), held);
+    // A period without a request: the next read lets it go, whatever that one brought.
+    waits.quiet();
+    assert_eq!(waits.period(10), 10);
+    waits.read(0, false);
+    assert!(!waits.held(0) && waits.take(&service.recv(2000).unwrap()));
+}
+
+#[test]
+fn a_loop_that_does_not_keep_answers_every_wake_it_has_read() {
+    let service = Endpoint(9);
+    let mut waits = HeldWaits::<1>::new(service, |_| true);
+    waits.want(0, true).unwrap();
+    learn(&mut waits, service);
+    for _ in 0..9 { assert!(!waits.take(&Received { data: [1, 0], sender: 78, is_call: true, irq: None })); }
+    assert!(waits.take(&service.recv(2000).unwrap()));
+    waits.read(0, true);
+    assert!(!waits.held(0));
 }

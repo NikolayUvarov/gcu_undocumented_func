@@ -1328,7 +1328,7 @@ fn main(_info: &'static BootInfo) {
     let mut policy = Policy::default();
     let mut questions = questions::Questions::default();
     // Each card's own `wait` is held by a thread, so that a frame is read when it comes and not at the next look (205-NET-0146).
-    let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0));
+    let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
     let (mut read, mut woken) = ([0u64; CARDS], [false; CARDS]);
     loop {
         // One shared driver budget, then a client receive opportunity (550-NET-0032).
@@ -1359,7 +1359,7 @@ fn main(_info: &'static BootInfo) {
         }
         // A short batch never waits the idle poll interval when its sender stops.
         let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else { continue };
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait)) else { waits.quiet(); continue };
         if waits.take(&request) { continue; }
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };

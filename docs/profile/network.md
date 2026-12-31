@@ -32,6 +32,11 @@ visit, so a card passed over because its budget is spent is not asked for again
 meanwhile.
 A failed `wait`, or four wakes in a row that found nothing, is followed by a
 10 ms pause. `wlan` holds a FullMAC radio's `wait` in the same way.
+While its clients ask without a pause, the stack reads its cards at each
+request. A call that then finds it waiting for less than a millisecond, after two
+or more requests since the call before, is left unanswered. The client receive
+wait is a millisecond at most as long as such a call is held, and the first one
+without a request ends that: the call is answered after the card's next visit.
 
 A driver that acknowledged its shared ring can receive one wake for up to
 four successive large TCP payloads (at least 1024 bytes each) within the
