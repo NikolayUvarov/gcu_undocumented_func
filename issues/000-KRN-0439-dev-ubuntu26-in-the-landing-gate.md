@@ -80,7 +80,8 @@ So the reboot did not cure it, and the machine stays out. To try: another cable,
 - **The new disk before the load:** no bad sector and no failing attribute by UDisks, 38,837 hours on, no command that ran out of time (`iotmo_cnt` 0), no error on its SATA line and none of its file system.
 - **`TMPDIR`** may now lie under `/home`, where Ubuntu 26.04's AppArmor profile lets `swtpm` write.
 - **What changed besides:** `/work` was encrypted and the system disk is not. The agent no longer waits for `/work` to be unlocked by hand.
-- **Next:** an hour of load on the new disk, then the packages the gate still needs there, then its groups. The machine stays out of the gate until they pass.
+- **An hour of load on the new disk, 14:37 to 15:38 by the machine's clock: no error.** 94 GiB written past the page cache, 94 GiB read back and compared, 18,000 small synced files, eight processes computing beside it. The line's record, `iotmo_cnt`, the link's speed and the file system's error count stood as before. On `/work` the same load had stopped after 11 min 40 s and 22 GiB.
+- **Next:** the packages the gate still needs there, then its groups. The machine stays out of the gate until they pass.
 
 ## Related
 
