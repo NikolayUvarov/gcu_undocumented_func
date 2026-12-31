@@ -4,7 +4,7 @@
 //! program runs too, and `change` tells it of a write it missed (a set gone and back between two looks).
 
 use crate::flowctl::say;
-use crate::{passctl, Shell};
+use crate::Shell;
 use core::fmt::Write;
 
 // The shell reads the file and says its line; the rest of it is improve's and wm's.
@@ -52,9 +52,7 @@ pub fn tend(shell: &mut Shell, now: u64) {
     if !shell.improve.unsaid { return; }
     let back = shell.active;
     shell.activate(shell.shown);
-    // Not over a program in front, a script, a question or a secret line: looked at again soon.
-    let busy = shell.focused.is_some() || shell.script.is_some() || shell.asking.is_some() || shell.secret.is_some() || passctl::boot_asks(shell);
-    if busy {
+    if shell.occupied() {
         shell.improve.due = now + WAIT_MS;
     } else if let Some(line) = shell.improve.last.as_ref().and_then(|w| waiting::notice(&w.ids)) {
         shell.improve.unsaid = false;

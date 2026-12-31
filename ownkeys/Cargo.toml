@@ -1,0 +1,19 @@
+[package]
+name = "ownkeys"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# What keystore does with a program's own keys (keystore.wit 1.10, 261-NET-0143): no libmind, no allocation, so `cargo
+# test` runs it on the host against RFC 9580's sample values and GnuPG's.
+[dependencies]
+curve25519-dalek = { version = "4", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] } # as keystore's: the target has no SSE in its ABI
+zeroize = { version = "1", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

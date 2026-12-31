@@ -1,63 +1,69 @@
-/// The A733's NPU service (`a733_npu`, 178-DRV-0154, 0155 and 0172): it builds uint8 convolution jobs for the
+/// The A733's NPU service (`a733_npu`, 178-DRV-0154, 0155, 0172 and 0183): it builds uint8 convolution jobs for the
 /// VIP9000NANODI's NN cores from layer descriptions (the service writes every command and address itself, in its own
-/// pool, and the core reaches that job's pages alone), runs them on a client's input and keeps the output for it. It
+/// pool, and the core reaches that job's pages alone), runs them on a client's input and keeps their tensors for it. It
 /// serves one client: the badge init gives `nnd` with `npu-job` in link.conf (178-KRN-0470), whose calls answer `Peer`
 /// while the service does not run. One job is loaded and one run is kept at a time; a run that passes its deadline
 /// resets the core and gives no output.
-/// 2.0: weights, input and output go through memory the client lends for the call, not in messages; up to four layers,
-/// each up to 64 x 64 points and 64 channels a side, depthwise ones among them. The service maps lent memory for the
-/// call only, reads each byte of it once, into memory of its own, and checks what it copied. Lend the bytes' own range:
-/// at most 1 MiB, from the first byte of a page.
-package mind:npu@2.0.0;
+/// Weights, input and output go through memory the client lends for the call, not in messages. The service maps lent
+/// memory for the call only, reads each byte of it once, into memory of its own, and checks what it copied. Lend the
+/// bytes' own range: at most 1 MiB, from the first byte of a page.
+/// 3.0: a job is a whole network's convolutions, up to 64 layers of up to 128 x 128 points and 256 channels a side, with
+/// a stride of 2 anywhere and 16-bit weights; its tensors lie in an arena the client plans, so that one tensor may take
+/// the place of another no longer needed, and any of them can be read.
+package mind:npu@3.0.0;
 
 interface npu {
     /// `malformed`: the builder refuses a layer (shape, a scale that is NaN, infinite, zero or negative, or a
-    /// convolution scale of 1 or more), two layers do not chain, a length that is not the job's, lent memory shorter
-    /// than that, larger than 1 MiB or without the right to write where the service writes, or a `read` offset at or
-    /// past the output's end; `too-large`: the job's parts do not fit the service's pool together (1 MiB: coefficients,
-    /// input and every layer's output), its parameters are over 128 KiB, or one layer's weights and tiles do not fit
-    /// the core's 512 KiB; `not-found`: no job described or loaded, or no run of that number by this client (only the
-    /// latest run is kept); `busy`: a run is in flight; `pending`: the run has not ended within the wait (it goes on);
-    /// `reset`: the run passed the deadline: the core was reset, no output; `fault`: the core reported a bus or MMU
-    /// fault: it was reset, no output; `quarantined`: after repeated faults the service runs nothing until it restarts;
-    /// `unavailable`: no NPU, or it did not come out of reset; `denied`: the caller is not the client the service serves.
+    /// convolution scale of 1 or more), a tensor off a multiple of 64 bytes or a layer whose output shares a line of 64
+    /// bytes with its own input, a length that is not the job's, lent memory shorter than that, larger than 1 MiB or
+    /// without the right to write where the service writes, or a `read` offset at or past the arena's end; `too-large`:
+    /// the job's parts do not fit the service's pool together (1 MiB: the coefficients and the arena; for the
+    /// coefficients `load` says so, as they take the room their weights need), its parameters are over 1 MiB, or one
+    /// layer's weights are over 128 KiB or do not fit the core's 512 KiB with its tiles; `not-found`: no job described
+    /// or loaded, or no run of that number by this client (only the latest run is kept); `busy`: a run is in flight;
+    /// `pending`: the run has not ended within the wait (it goes on); `reset`: the run passed the deadline: the core was
+    /// reset, no output; `fault`: the core reported a bus or MMU fault: it was reset, no output; `quarantined`: after
+    /// repeated faults the service runs nothing until it restarts; `unavailable`: no NPU, or it did not come out of
+    /// reset; `denied`: the caller is not the client the service serves.
     enum error { malformed, too-large, not-found, busy, pending, reset, fault, quarantined, unavailable, denied }
 
     /// A uint8 tensor's quantization: real = scale * (value - zero), the scale as the bits of an IEEE-754 binary32.
     record quant { scale: u32, zero: u8 }
-    /// One convolution, tensors planar (x fastest, then y, then channel): a `width` x `height` image of `in-channels`
-    /// to one of `out-channels`, each 1 to 64, a `kernel` x `kernel` kernel (1 to 7) with `stride` 1 or 2; `pad` keeps
-    /// the size, for kernels of 3 and 5 ("same": around the image at stride 1, after it at stride 2, as TFLite); `relu`
-    /// clamps at the output's zero; `depthwise`: each output channel reads its own input channel, as many of the one as
-    /// of the other. Stride 2 is for a job's first layer, not depthwise, of at most 16 input channels; a kernel of 1
-    /// needs two input channels or more.
-    record layer { width: u32, height: u32, in-channels: u32, out-channels: u32, kernel: u32, stride: u32, pad: bool, relu: bool, depthwise: bool, input: quant, weight: quant, output: quant }
+    /// One convolution, tensors planar (x fastest, then y, then channel): a `width` x `height` image (1 to 128 each) of
+    /// `in-channels` to one of `out-channels` (1 to 256 each), a `kernel` x `kernel` kernel (1 to 7) with `stride` 1 or
+    /// 2; `pad` pads the image for kernels of 3 and 5 ("same", as TFLite: at stride 2 the odd point goes after it);
+    /// `relu` clamps at the output's zero; `depthwise`: each output channel reads its own input channel, as many of the
+    /// one as of the other; a kernel of 1 needs two input channels or more. `wide`: its weights are int16, their zero
+    /// point 0. Its input lies at `input-at` of the job's arena and its output at `output-at`, in bytes, multiples of 64.
+    /// An output is the sum times (input scale * weight scale) / output scale, rounded to the nearest, half to even, plus
+    /// the output's zero, clamped to 0 to 255.
+    record layer { width: u32, height: u32, in-channels: u32, out-channels: u32, kernel: u32, stride: u32, pad: bool, relu: bool, depthwise: bool, wide: bool, input-at: u32, output-at: u32, input: quant, weight: quant, output: quant }
     /// What a described job takes and gives, in bytes: its parameters, the first layer's input, the last one's output.
     record sizes { parameters: u32, input: u32, output: u32 }
-    /// A finished run: microseconds from the submit to the core's event, and the output's bytes.
-    record run { micros: u32, bytes: u32 }
     /// The core's identity registers, whether a job is loaded, runs finished, resets and faults seen, whether the
     /// service is quarantined, and the deadline every run has, in milliseconds.
     record status { model: u32, revision: u32, customer: u32, loaded: bool, runs: u64, resets: u32, faults: u32, quarantined: bool, deadline-ms: u32 }
 
-    /// Describes the next job: one to four layers, each reading the output of the one before (its input quantization
-    /// equal to that output's). Every shape is checked here. The job loaded before and the run kept are dropped.
-    describe: func(layers: list<layer, 4>) -> result<sizes, error>;
-    /// Builds the described job for the core from `bytes` of parameters: each layer's weights ([out][in][ky][kx], of a
-    /// depthwise layer [out][ky][kx], uint8), then each layer's biases (one two's-complement 32-bit little-endian word
-    /// an output channel), layer after layer. The core is reset and gets page tables for this job. It may be called
-    /// again with other parameters. It holds the service while it copies and builds: some milliseconds for 64 KiB of
-    /// weights.
+    /// Describes the next job: its layers in the order they run, each on what lies at its input's place by then. Every
+    /// shape is checked here. The job loaded before and the run kept are dropped.
+    describe: func(layers: list<layer, 64>) -> result<sizes, error>;
+    /// Builds the described job for the core from `bytes` of parameters, layer after layer: its weights ([out][in][ky][kx],
+    /// of a depthwise layer [out][ky][kx]; uint8, or with `wide` int16, little-endian), filled up to a multiple of 4
+    /// bytes, then its biases (one two's-complement 32-bit little-endian word an output channel). The arena is zeroed,
+    /// the core is reset and gets page tables for this job. It may be called again with other parameters. It holds the
+    /// service while it copies and builds.
     load: func(bytes: u32, parameters: borrow<memory>) -> result<_, error>;
-    /// Starts the loaded job on `bytes` of input (the first layer's input tensor, planar uint8) and returns the run's
-    /// number; the run before it, and its output, are dropped. The copy into the core's uncached memory took
-    /// 0.25 ms for 256 KiB on the A733.
+    /// Starts the loaded job on `bytes` of input (the first layer's input tensor, planar uint8), written at its place in
+    /// the arena, and returns the run's number; the run before it, and its output, are dropped. The copy into the core's
+    /// uncached memory took 0.25 ms for 256 KiB on the A733.
     submit: func(bytes: u32, input: borrow<memory>) -> result<u32, error>;
-    /// Waits up to `timeout-ms` (at most the deadline) for run `run` to end.
-    wait: func(run: u32, timeout-ms: u32) -> result<run, error>;
-    /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
-    /// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
-    /// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 1.9 ms for 256 KiB.
+    /// Waits up to `timeout-ms` (at most the deadline) for run `run` to end; the microseconds from its submit to the
+    /// core's event.
+    wait: func(run: u32, timeout-ms: u32) -> result<u32, error>;
+    /// The arena after the finished run (planar uint8 tensors where the layers put them) from `offset`, at most
+    /// `capacity` bytes, into memory lent with the right to write (such a capability is copied with the right to grant
+    /// only, else it is moved or refused); the bytes copied. Reading uncached memory is slow: it holds the service
+    /// 1.9 ms for 256 KiB.
     read: func(run: u32, offset: u32, capacity: u32, output: borrow<memory>) -> result<u32, error>;
     status: func() -> status;
 }

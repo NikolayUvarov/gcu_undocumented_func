@@ -3,7 +3,7 @@
 //! the indents that paragraphs say again (258-APP-0358).
 use crate::doc::*;
 use crate::stops;
-use crate::styles::{allowed, line, millimetres, points, sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, SORTS};
+use crate::styles::{allowed, line, millimetres, near, points, sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -41,13 +41,17 @@ pub fn listed(paragraph: &Paragraph) -> bool { matches!(paragraph.within.iter().
 pub fn around(paragraph: &Paragraph) -> Around {
     if let (Kind::Body, Some(Frame::Item(item))) = (paragraph.kind, paragraph.within.last()) { return if item.loose { Around::Text } else { Around::Close }; }
     if matches!(paragraph.kind, Kind::Code | Kind::Rule) { return Around::Text; }
-    match paragraph.within.iter().rev().find(|frame| !matches!(frame, Frame::Quote(_))) { Some(Frame::Cell(_) | Frame::Note(_) | Frame::End(_)) => Around::Aside, _ => Around::Text }
+    match paragraph.within.iter().rev().find(|frame| !matches!(frame, Frame::Quote(_))) { Some(Frame::Cell(_) | Frame::Note(_) | Frame::Box(_) | Frame::End(_)) => Around::Aside, _ => Around::Text }
 }
 
+/// Whether a paragraph leaves no room between it and its like; whether two of them beside each other are alike (000-APP-0385).
+pub fn close(styles: &Styles, paragraph: &Paragraph) -> bool { near(paragraph) && allowed(paragraph, paragraph.own).close.unwrap_or(styles.of(sort(paragraph)).close) }
+pub fn alike(a: &Paragraph, b: &Paragraph) -> bool { near(a) && near(b) && sort(a) == sort(b) && a.within == b.within }
+
 /// Whether its kind can make a paragraph begin a page: not in a cell and in a note.
-pub fn turns(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) }
+pub fn turns(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) && !paragraph.within.iter().any(|frame| frame.cages()) }
 /// Whether a page begins with it.
-pub fn begins(styles: &Styles, paragraph: &Paragraph) -> bool { paragraph.page || turns(paragraph) && styles.manner(paragraph).page }
+pub fn begins(styles: &Styles, paragraph: &Paragraph) -> bool { paragraph.page.on() || turns(paragraph) && styles.manner(paragraph).page }
 
 /// How a paragraph stands of which nothing is said: the room above and below, its lines, and how far it is set in, in tenths of a
 /// millimetre. The room of items that stand close is that of the list, at its ends. Only what stands in the text itself is set in
@@ -57,7 +61,7 @@ pub fn unsaid(styles: &Styles, paragraph: &Paragraph) -> Says {
     let room = |room: u16| match around(paragraph) { Around::Text => Some(room), Around::Aside => Some(0), Around::Close => None };
     let placed = paragraph.within.iter().any(|frame| !matches!(frame, Frame::Quote(_)));
     let aside = |n: i16| Some(if placed { 0 } else { n });
-    Says { above: room(kind.above), below: room(kind.below), line: Some(kind.line), left: aside(kind.left), right: aside(kind.right), first: aside(kind.first), ..Says::default() }
+    Says { above: room(kind.above), below: room(kind.below), line: Some(kind.line), left: aside(kind.left), right: aside(kind.right), first: aside(kind.first), close: near(paragraph).then_some(kind.close), ..Says::default() }
 }
 /// How it stands with what it says itself.
 pub fn stands(styles: &Styles, paragraph: &Paragraph) -> Says { let own = allowed(paragraph, paragraph.own); Says { size: None, bold: None, italic: None, page: None, number: None, ..own.over(unsaid(styles, paragraph)) } }
@@ -66,7 +70,7 @@ pub fn own(styles: &Styles, paragraph: &Paragraph) -> Says {
     if paragraph.own == Says::default() { return paragraph.own; }
     let (own, usual, kind) = (allowed(paragraph, paragraph.own), unsaid(styles, paragraph), styles.of(sort(paragraph)));
     macro_rules! beside { ($what:ident) => { own.$what.filter(|_| own.$what != usual.$what) } }
-    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), size: own.size.filter(|own| *own != size(styles, paragraph)), bold: own.bold.filter(|_| kind.bold), italic: own.italic.filter(|_| kind.italic), page: own.page.filter(|_| kind.page), number: own.number.filter(|_| styles.number(sort(paragraph)).is_some()), ..Says::default() }
+    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), close: beside!(close), size: own.size.filter(|own| *own != size(styles, paragraph)), bold: own.bold.filter(|_| kind.bold), italic: own.italic.filter(|_| kind.italic), page: own.page.filter(|_| kind.page), number: own.number.filter(|_| styles.number(sort(paragraph)).is_some()), ..Says::default() }
 }
 
 /// Whether a paragraph can say what room it has and how high its lines are; how far it is set in.
@@ -75,7 +79,7 @@ pub fn aside(paragraph: &Paragraph) -> bool { allowed(paragraph, Says { left: So
 
 /// What the user changes of single paragraphs; of what is `Some(None)` nothing is said any more, and with `all` of nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stand { pub all: bool, pub above: Option<Option<u16>>, pub below: Option<Option<u16>>, pub line: Option<Option<Line>>, pub left: Option<Option<i16>>, pub right: Option<Option<i16>>, pub first: Option<Option<i16>>, /** A heading has no number, or has it as its level does (000-APP-0376). */ pub number: Option<Option<bool>> }
+pub struct Stand { pub all: bool, pub above: Option<Option<u16>>, pub below: Option<Option<u16>>, pub line: Option<Option<Line>>, pub left: Option<Option<i16>>, pub right: Option<Option<i16>>, pub first: Option<Option<i16>>, pub close: Option<Option<bool>>, /** A heading has no number, or has it as its level does (000-APP-0376). */ pub number: Option<Option<bool>> }
 
 /// How far it is from one stop to the next, in tenths of a millimetre.
 const STOP: i16 = 125;
@@ -92,7 +96,7 @@ impl Stand {
         let (usual, says) = (unsaid(styles, paragraph), paragraph.own);
         let mut own = if self.all { Says { size: says.size, bold: says.bold, italic: says.italic, number: says.number, ..Says::default() } } else { says };
         macro_rules! put { ($($field:ident $usual:expr),+) => { $(if let Some(said) = self.$field { own.$field = said.filter(|said| Some(*said) != $usual); })+ } }
-        put!(above usual.above.or(Some(0)), below usual.below.or(Some(0)), line usual.line, left usual.left, right usual.right, first usual.first);
+        put!(above usual.above.or(Some(0)), below usual.below.or(Some(0)), line usual.line, left usual.left, right usual.right, first usual.first, close usual.close);
         if let Some(number) = self.number { own.number = number; }
         paragraph.own = allowed(paragraph, own);
     }
@@ -103,6 +107,7 @@ pub fn in_words(styles: &Styles, paragraph: &Paragraph) -> String {
     let (own, says) = (own(styles, paragraph), stands(styles, paragraph));
     let mut words = String::new();
     if (own.above, own.below) != (None, None) { words += &format!(", room {} and {}", points(says.above.unwrap_or(0)), points(says.below.unwrap_or(0))); }
+    if let Some(close) = own.close { words += if close { ", none between it and its like" } else { ", room between it and its like" }; }
     if let Some(high) = own.line { words += &format!(", line {}", line(high)); }
     if (own.left, own.right, own.first) != (None, None, None) { words += &format!(", in {}", [says.left, says.right, says.first].map(|n| millimetres(n.unwrap_or(0))).join(", ")); }
     if own.page.is_some() { words += ", begins no page"; }
@@ -164,20 +169,20 @@ struct Count { there: bool, all: usize, fonts: [usize; 3], sizes: BTreeMap<u16, 
 pub fn led(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles { let now = lettered(was, paragraphs); placed(&now, paragraphs) }
 
 // Room, lines and indents as numbers, and back.
-fn numbers(manner: &Manner) -> [i32; 6] {
+fn numbers(manner: &Manner) -> [i32; 7] {
     let line = match manner.line { Line::Part(n) => i32::from(n) * 3, Line::Least(n) => i32::from(n) * 3 + 1, Line::Exact(n) => i32::from(n) * 3 + 2 };
-    [manner.above.into(), manner.below.into(), line, manner.left.into(), manner.right.into(), manner.first.into()]
+    [manner.above.into(), manner.below.into(), line, manner.left.into(), manner.right.into(), manner.first.into(), manner.close.into()]
 }
-fn told([above, below, line, left, right, first]: [Option<i32>; 6]) -> Says {
+fn told([above, below, line, left, right, first, close]: [Option<i32>; 7]) -> Says {
     let (room, aside) = (|n: Option<i32>| n.map(|n| n as u16), |n: Option<i32>| n.map(|n| n as i16));
-    Says { above: room(above), below: room(below), line: line.map(|n| [Line::Part, Line::Least, Line::Exact][n as usize % 3]((n / 3) as u16)), left: aside(left), right: aside(right), first: aside(first), ..Says::default() }
+    Says { above: room(above), below: room(below), line: line.map(|n| [Line::Part, Line::Least, Line::Exact][n as usize % 3]((n / 3) as u16)), left: aside(left), right: aside(right), first: aside(first), close: close.map(|close| close > 0), ..Says::default() }
 }
 
 // The kinds as their paragraphs stand in the text itself; those in lists, tables and notes follow, but for what they say.
 fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     if paragraphs.iter().all(|p| p.own == Says::default()) { return *was; }
     let text = |p: &Paragraph| p.within.iter().all(|frame| matches!(frame, Frame::Quote(_))) && matches!(p.kind, Kind::Body | Kind::Title | Kind::Caption | Kind::Heading(_));
-    let mut counts: [(usize, [BTreeMap<i32, usize>; 6]); SORTS.len()] = Default::default();
+    let mut counts: [(usize, [BTreeMap<i32, usize>; 7]); SORTS.len()] = Default::default();
     let mut pages = [0; SORTS.len()];
     for paragraph in paragraphs.iter().filter(|p| text(p) && !p.text().is_empty()) {
         let (all, numbered) = &mut counts[sort(paragraph)];
@@ -185,22 +190,22 @@ fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
         pages[sort(paragraph)] += usize::from(begins(was, paragraph));
         for (count, n) in numbered.iter_mut().zip(numbers(&was.manner(paragraph))) { *count.entry(n).or_default() += 1; }
     }
-    let looks: [[i32; 6]; SORTS.len()] = core::array::from_fn(|nth| {
+    let looks: [[i32; 7]; SORTS.len()] = core::array::from_fn(|nth| {
         let usual = numbers(&was.of(nth));
         core::array::from_fn(|which| counts[nth].1[which].iter().find(|(_, many)| **many * 2 > counts[nth].0).map_or(usual[which], |(n, _)| *n))
     });
     let mut now = *was;
     // A kind most of which begins no page begins none, and the others say that they do.
     let turned: [bool; SORTS.len()] = core::array::from_fn(|nth| was.of(nth).page && counts[nth].0 > 0 && pages[nth] * 2 <= counts[nth].0);
-    for paragraph in paragraphs.iter_mut().filter(|p| turned[sort(p)]) { paragraph.page = begins(was, paragraph); paragraph.own.page = None; }
+    for paragraph in paragraphs.iter_mut().filter(|p| turned[sort(p)]) { paragraph.page = paragraph.page.or(&begins(was, paragraph).into()); paragraph.own.page = None; }
     for nth in (0..SORTS.len()).filter(|&nth| turned[nth]) { now.all[nth].page = None; }
     for nth in (0..SORTS.len()).filter(|&nth| nth == BODY || counts[nth].0 > 0) {
-        let Says { above, below, line, left, right, first, .. } = now.all[nth];
-        let says = [above.is_some(), below.is_some(), line.is_some(), left.is_some(), right.is_some(), first.is_some()];
+        let Says { above, below, line, left, right, first, close, .. } = now.all[nth];
+        let says = [above.is_some(), below.is_some(), line.is_some(), left.is_some(), right.is_some(), first.is_some(), close.is_some()];
         now.all[nth] = told(core::array::from_fn(|which| Some(looks[nth][which]).filter(|n| nth == BODY || says[which] || *n != looks[BODY][which]))).over(now.all[nth]);
     }
     // Kinds without words follow the text too.
-    let looks: [[i32; 6]; SORTS.len()] = core::array::from_fn(|nth| numbers(&now.of(nth)));
+    let looks: [[i32; 7]; SORTS.len()] = core::array::from_fn(|nth| numbers(&now.of(nth)));
     for paragraph in paragraphs.iter_mut().filter(|p| text(p)) {
         let (own, look) = (numbers(&was.manner(paragraph)), looks[sort(paragraph)]);
         paragraph.own = Says { size: paragraph.own.size, bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, number: paragraph.own.number, ..told(core::array::from_fn(|which| Some(own[which]).filter(|n| *n != look[which]))) };

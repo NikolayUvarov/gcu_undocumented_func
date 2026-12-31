@@ -6,7 +6,8 @@
 // which the authenticated data names too, so the file opens only under that device key and as that program's. Whoever
 // has the disk without the device key reads nothing; where no TPM seals the device key, its file is on the same disk
 // (docs/profile/threat-model.md). A boot service's secrets (1.5, 308-KRN-0183) are the same, by the badge init lent it,
-// in `system/keystore/services/` and under a label that names a service: no program's name reaches them.
+// in `system/keystore/services/` and under a label that names a service: no program's name reaches them. A program's own
+// keys (1.10, 261-NET-0143) are kept the same way in `system/keystore/ownkeys/`, under a label of their own (own_keys.rs).
 use crate::secret_file::{self, Kind, Refused, Secrets, wipe};
 use alloc::vec::Vec;
 use chacha20poly1305::aead::AeadInPlace;
@@ -37,8 +38,14 @@ pub struct Owner { kind: Kind, name: Program }
 
 impl core::fmt::Display for Owner {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self.kind { Kind::Program => f.write_str(self.name.as_str()), Kind::Service => write!(f, "SERVICE {}", self.name.as_str()) }
+        match self.kind { Kind::Program => f.write_str(self.name.as_str()), Kind::Service => write!(f, "SERVICE {}", self.name.as_str()), Kind::OwnKeys => write!(f, "{} (ITS OWN KEYS)", self.name.as_str()) }
     }
+}
+
+impl Owner {
+    /// The same program as the owner of its own keys (1.10); a boot service has none.
+    pub fn own_keys(&self) -> Option<Self> { (self.kind == Kind::Program).then(|| Self { kind: Kind::OwnKeys, name: self.name.clone() }) }
+    pub fn name(&self) -> &str { self.name.as_str() }
 }
 
 struct Client { badge: u16, cap: usize, program: Option<Program>, user: Option<u64>, made_ms: u64, maker: u64 }
@@ -178,7 +185,7 @@ pub fn load(seed: &[u8; 32], owner: &Owner) -> Result<Secrets, Error> {
 /// secrets; one who restores the earlier `device.key` by hand moves its file back. Called only where a key is made
 /// anew, so a file that does not open at any other time, one copied under another owner's name among them, stays.
 pub fn set_aside() {
-    for kind in [Kind::Service, Kind::Program] {
+    for kind in [Kind::Service, Kind::Program, Kind::OwnKeys] {
         let dir = kind.dir();
         let mut names = Vec::new();
         let _ = fs::list(dir, |entry| {
@@ -191,7 +198,7 @@ pub fn set_aside() {
             let _ = core::fmt::Write::write_fmt(&mut from, format_args!("{}/{}", dir, name));
             let _ = core::fmt::Write::write_fmt(&mut to, format_args!("{}/{}.before", dir, name));
             let owner = name.rsplit_once('.').map_or(name.as_str(), |(owner, _)| owner);
-            let what = match kind { Kind::Service => "SERVICE ", Kind::Program => "" };
+            let what = match kind { Kind::Service => "SERVICE ", Kind::Program => "", Kind::OwnKeys => "(ITS OWN KEYS) " };
             // One set aside before goes: it was sealed under a key older still.
             let replaced = fs::remove(to.as_str()).is_ok();
             match fs::rename(from.as_str(), to.as_str()) {
@@ -232,7 +239,7 @@ pub fn store(seed: &[u8; 32], owner: &Owner, secrets: &Secrets) -> Result<(), Er
     result.map_err(|why| { mind::println!("[KEYSTORE] SECRETS OF {} NOT WRITTEN: {}", owner, why); Error::NoKey })
 }
 
-fn refused(error: Refused) -> Error { match error { Refused::Name | Refused::Value | Refused::Damaged => Error::Invalid, Refused::Full => Error::Budget } }
+pub fn refused(error: Refused) -> Error { match error { Refused::Name | Refused::Value | Refused::Damaged => Error::Invalid, Refused::Full => Error::Budget } }
 
 pub fn put(seed: &[u8; 32], owner: &Owner, pid: u64, name: &str, value: &[u8]) -> Result<(), Error> {
     let mut secrets = load(seed, owner)?;

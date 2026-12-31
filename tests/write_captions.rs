@@ -282,7 +282,7 @@ fn what_names_a_caption_is_told_of() {
 
 #[test]
 fn web_pages_have_captions() {
-    let page = hypertext::page(&own(THREE), "a", &|from| from.into()).text;
+    let page = hypertext::page(&own(THREE), "a", &|from| from.into(), &|_| None).text;
     assert!(page.contains("<p class=\"caption\">Figure <span data-number=\"Figure\">2</span>. Two</p>"), "{page}");
     let again = web::read(&page).unwrap();
     assert_eq!((told(&again), again.paragraphs.iter().filter(|p| p.kind == Kind::Caption).count()), (told(&own(THREE)), 3));

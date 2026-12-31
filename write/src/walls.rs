@@ -31,10 +31,12 @@ pub const NONE: Stroke = Stroke { thick: 0, drawn: Drawn::Solid, ink: [0; 3] };
 pub const THICKEST: u8 = 96;
 impl Stroke {
     pub fn sound(self) -> Stroke { if self.thick == 0 { NONE } else { Stroke { thick: self.thick.min(THICKEST), ..self } } }
+    /// How thick it is with all it consists of, in eighths of a point.
+    pub fn whole(&self) -> u32 { u32::from(self.thick) * if self.drawn == Drawn::Double { 3 } else { 1 } }
     /// Which of two is seen where both are said: the heavier one, and of two as heavy the darker.
     pub fn weight(&self) -> (u32, u32) {
         let [r, g, b] = self.ink.map(u32::from);
-        (u32::from(self.thick) * if self.drawn == Drawn::Double { 3 } else { 1 }, 255_000 - (r * 299 + g * 587 + b * 114))
+        (self.whole(), 255_000 - (r * 299 + g * 587 + b * 114))
     }
     pub fn heavier(self, other: Stroke) -> Stroke { if (other.weight(), other) > (self.weight(), self) { other } else { self } }
 }

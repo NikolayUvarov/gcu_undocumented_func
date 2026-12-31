@@ -14,7 +14,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 ([pages.md](pages.md)).
 
 - **The sheet** is the document's own (258-APP-0354), with its margins. If the document says none, it is A4 with 25 mm at the left and 20 mm at
-  the other sides, as a new `.docx` file has.
+  the other sides, as a new `.docx` file has. Parts of a document may have sheets of their own (000-APP-0384).
 - **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs, unless the document says otherwise of a kind of its
   paragraphs (258-APP-0355, [format.md](format.md), section 2). Letters they do not have come from Arimo, and the rest from the screen's font.
   Letters without serifs are Arimo's; it has no slanted ones here, so they are leant.
@@ -49,10 +49,11 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | letters only the screen's font has | a font of drawn shapes (Type 3), with their texts too |
 | words | lines of glyphs with their places. The hyphen that breaks a word at a line's end is a soft one (U+00AD) in the text, so that a program can join the word again |
 | tabs | a space in the text, so that the words on both sides stay apart when they are copied. The dots and lines that lead over it are drawn, and are no part of the text |
-| pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
+| pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha or its rows come in passes (interlaced); a GIF, its first picture, and a BMP packed anew |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
 | the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
+| a text box | a part of its own (`Div`), before the paragraph it goes with (000-APP-0383) |
 | a list of contents | each of its lines leads to its heading, and is an entry of the list (`TOC`, `TOCI`, `Reference`, `Link`); its dots are no part of the text |
 | a caption | a `Caption`, with its number among its words |
 | a reference | what it says, as words, and a link to the heading or the caption (000-APP-0377) |
@@ -67,9 +68,9 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas.
+- What an `.odt` or `.docx` file has and `write` does not edit: frames that are no text boxes here, charts, formulas.
 - Blocks and tags of HTML that have no look here.
-- Pictures that are not found or are of another kind, such as an interlaced PNG or an SVG. Their words stand in their place.
+- Pictures that are not found or are of another kind, such as an SVG or a WebP. Their words stand in their place.
 - Letters that no font here has: they are a box.
 - **The order of Hebrew and Arabic words.** Such letters are set from left to right, which is wrong, and Arabic ones are not joined.
 
@@ -77,7 +78,7 @@ Comments are not in it either. That is said when the file is made, without a que
 (258-APP-0347) the file has what it is once all of them are accepted.
 
 **Pictures beside the document are read by `write` itself,** not by its worker (MC-11.11): of a JPEG the head, of a PNG its parts, and one
-with alpha or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.
+with alpha or in passes, a GIF or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.
 
 **What is not claimed.** The file follows ISO 32000-1 as far as the checks below say. It is not a PDF/A or PDF/UA file and does not
 say that it is one. It is not signed and has no password.

@@ -72,4 +72,4 @@ Landed in round 261 (`main` 57ff620b6262, 2026-12-26). The kernel's part landed 
 
 ## Related
 
-[205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done), [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).
+[205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done).

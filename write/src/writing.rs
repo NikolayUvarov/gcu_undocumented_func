@@ -2,6 +2,7 @@
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
 use crate::blocks::{self, FORMAT, LOOKS};
+use crate::boxes::Boxed;
 use crate::changes;
 use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
@@ -9,10 +10,12 @@ use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
 use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::stops;
 use crate::styles::{allowed, Says};
 use crate::walls::{Told, Walls};
-use alloc::collections::BTreeMap;
+use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -114,7 +117,7 @@ impl<'a> Writer<'a> {
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {
-            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
+            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.raw(whole)); }
             Some(block) => {
                 let lines: Vec<&str> = of.paragraphs[block.range.start].text().lines().collect();
                 self.line("---");
@@ -122,7 +125,7 @@ impl<'a> Writer<'a> {
                 for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) { self.line(line); }
                 self.line("---");
             }
-            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
+            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.raw(0..begins)); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
             None if of.own => self.out.push_str(&format!("---\n{ours}\n---\n")),
             None => {}
         }
@@ -136,7 +139,8 @@ impl<'a> Writer<'a> {
                 Some(at) => {
                     let block = self.source.blocks[at].clone();
                     if self.definitions(passed..block.whole.start, ends) { next = None; }
-                    let mut raw = &self.source.text[block.whole.clone()];
+                    let raw = self.raw(block.whole.clone());
+                    let mut raw = raw.as_ref();
                     if next != Some(at) { self.part(ends); if !self.out.is_empty() { raw = raw.trim_start_matches(['\n', '\r']); } }
                     self.out.push_str(raw);
                     if !self.out.ends_with(['\n', '\r']) { self.out.push_str(ends); }
@@ -163,6 +167,25 @@ impl<'a> Writer<'a> {
     /// Ends what was written with an empty line.
     fn part(&mut self, ends: &str) { if !self.out.is_empty() && !["\n\n", "\n\r\n", "\r\r"].iter().any(|end| self.out.ends_with(end)) { self.out.push_str(ends); } }
 
+    fn defines(&self, one: &Definition) -> String { format!("[{}]: {}{}", one.name.replace(['\n', '\r'], " "), destination(&self.source.home.way(&one.to), false), title(&one.title, false)) }
+    /// A part of the file as it is, but that its definitions lead from where it is written to.
+    fn raw(&self, within: Range<usize>) -> Cow<'a, str> {
+        let source = self.source;
+        let mut from = within.start;
+        let mut out = String::new();
+        if source.home.ways.is_some() {
+            for one in source.definitions[self.defined(&within)].iter().filter(|one| source.home.way(&one.to) != one.to) {
+                let was = &source.text[one.bytes.clone()];
+                // With what stands before it in a list or a quotation.
+                out.extend([&source.text[from..one.bytes.start], &was[..was.find('[').unwrap_or(0)], &self.defines(one)]);
+                from = one.bytes.start + was.trim_end_matches(['\n', '\r']).len();
+            }
+        }
+        if out.is_empty() { return Cow::Borrowed(&source.text[within]); }
+        out.push_str(&source.text[from..within.end]);
+        Cow::Owned(out)
+    }
+
     /// Writes the definitions of a part of the file that are not in what is written yet; whether there were any.
     fn definitions(&mut self, within: Range<usize>, ends: &str) -> bool {
         let source = self.source;
@@ -174,7 +197,7 @@ impl<'a> Writer<'a> {
             any = true;
             let block = source.blocks.partition_point(|block| block.bytes.start <= one.bytes.start).checked_sub(1);
             let raw = !block.is_some_and(|block| source.blocks[block].bytes.contains(&one.bytes.start));
-            if raw { self.out.push_str(source.text[one.bytes.clone()].trim_end_matches(['\n', '\r'])); } else { self.out.push_str(&format!("[{}]: {}{}", one.name.replace(['\n', '\r'], " "), destination(&one.to, false), title(&one.title, false))); }
+            self.out.push_str(&if raw && source.home.way(&one.to) == one.to { Cow::Borrowed(source.text[one.bytes.clone()].trim_end_matches(['\n', '\r'])) } else { Cow::Owned(self.defines(one)) });
             self.out.push_str(ends);
         }
         any
@@ -201,7 +224,7 @@ impl<'a> Writer<'a> {
             }
             Sort::Quote => { let outer = self.enter("> ", "> "); self.blocks(range, depth + 1, true, None, 0); self.leave(outer); }
             Sort::Note => {
-                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::End(end)) => end.name(), Some(Frame::Note(id)) => match of.get(*id) { Some(Thing::Note(name)) => name.as_str(), _ => "" }, _ => "" };
+                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::End(end)) => end.name(), Some(Frame::Note(id) | Frame::Box(id)) => match of.get(*id) { Some(Thing::Note(name) | Thing::Box(Boxed { name, .. })) => name.as_str(), _ => "" }, _ => "" };
                 let outer = self.enter(&format!("[^{name}]: "), "    ");
                 self.blocks(range, depth + 1, true, None, 0);
                 self.leave(outer);
@@ -223,7 +246,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { name: paragraph.name.text(), title: paragraph.kind == Kind::Title, caption: paragraph.kind == Kind::Caption, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), walls: self.of.said_box(paragraph), ..Attributes::default() });
+        let words = attributes::written(&Attributes { name: paragraph.name.text(), title: paragraph.kind == Kind::Title, caption: paragraph.kind == Kind::Caption, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page.clone(), align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), walls: self.of.said_box(paragraph), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -239,7 +262,7 @@ impl<'a> Writer<'a> {
                 let depth = paragraph.within.len();
                 let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, &paragraph.within) == depth);
                 let alone = depth > 0 && !with(at.checked_sub(1).and_then(|at| of.paragraphs.get(at))) && !with(of.paragraphs.get(at + 1));
-                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own && paragraph.own == Says::default() && paragraph.stops.is_none() && paragraph.walls == 0 && paragraph.name.is_empty()) { text.push_str("&nbsp;"); }
+                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page.on() && paragraph.align == Align::Own && paragraph.own == Says::default() && paragraph.stops.is_none() && paragraph.walls == 0 && paragraph.name.is_empty()) { text.push_str("&nbsp;"); }
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }
@@ -271,7 +294,7 @@ impl<'a> Writer<'a> {
         let usual = of.walls(crate::walls::most(range.clone().map(|at| cell(at).walls)));
         said.walls = Told::between(&Walls::default(), &usual);
         if simple(of, &of.paragraphs, range.clone(), depth) {
-            said.page = of.paragraphs[range.start].page;
+            said.page = of.paragraphs[range.start].page.clone();
             let braces = attributes::written(&said);
             if !braces.is_empty() { self.line(&format!("{{{braces}}}")); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();
@@ -350,9 +373,9 @@ fn alone(of: &Document, rich: &Rich) -> Document {
 
 /// Whether a text is read as the words of a document of one paragraph.
 fn says(of: &Document, place: Place, text: &str) -> bool {
-    let names: BTreeMap<String, Id> = of.things.iter().enumerate().filter_map(|(nth, thing)| match thing { Thing::Note(name) => Some((inline::folded(name), nth as Id + 1)), _ => None }).rev().collect();
+    let names: BTreeMap<String, Id> = of.things.iter().enumerate().filter_map(|(nth, thing)| match thing { Thing::Note(name) | Thing::Box(Boxed { name, .. }) => Some((inline::folded(name), nth as Id + 1)), _ => None }).rev().collect();
     let mut again = Document { things: of.things.clone(), own: of.own, ..Document::default() };
-    let context = Context { definitions: &[], known: &BTreeMap::new(), notes: names, own: of.own };
+    let context = Context { definitions: &[], known: &BTreeMap::new(), notes: names, own: of.own, boxes: BTreeSet::new() };
     let text = if place == Place::Cell { text.replace("\\|", "|") } else { text.to_string() };
     let read = inline::read(&text, &context, &mut again);
     again.paragraphs.push(Paragraph { rich: read, ..Paragraph::default() });
@@ -399,7 +422,7 @@ struct Emit<'a> {
     /// The signs of the looks that are open.
     signs: Vec<(Layer, u8)>,
     brackets: usize,
-    /// A picture stands last: braces after it would be its own.
+    /// A picture stands last, or a note's sign: braces after it would be its own.
     picture: bool,
     /// Where tags stand, whose lines are written as they are.
     tags: Vec<Range<usize>>,
@@ -545,12 +568,13 @@ impl<'a> Emit<'a> {
     fn object(&mut self, id: Id) {
         let cell = self.place == Place::Cell;
         let text = match self.of.get(id) {
-            Some(Thing::Image { from, words, title: more, width, align }) => {
+            Some(Thing::Image { from, words, title: more, width, site, pose }) => {
                 let mut inner = Emit { of: self.of, place: self.place, way: WAYS[0], out: String::new(), opened: None, closed: None, signs: Vec::new(), brackets: 1, picture: false, tags: Vec::new() };
                 inner.words(words, Look::default(), true, true);
-                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || align.edge() { format!("{{{}}}", attributes::written(&Attributes { width: *width, align: if align.edge() { *align } else { Align::Own }, ..Attributes::default() })) } else { String::new() })
+                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || site.is_some() || *pose != Pose::default() { format!("{{{}}}", attributes::pictured(*width, site.as_ref(), pose)) } else { String::new() })
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
+            Some(Thing::Box(one)) => format!("[^{}]{{{}}}", one.name, attributes::boxing(one)),
             Some(Thing::Count(count)) => format!("[#]{}", attributes::counted(*count)),
             Some(Thing::Nth { of, .. }) => format!("[#]{}", if cell { attributes::numbered(of).replace('|', "&#124;") } else { attributes::numbered(of) }),
             Some(Thing::Refer { to, by, .. }) => format!("[#]{}", attributes::referring(to, *by)),
@@ -568,7 +592,7 @@ impl<'a> Emit<'a> {
             _ => OBJECT.to_string(),
         };
         self.put(&text);
-        self.picture = matches!(self.of.get(id), Some(Thing::Image { .. }));
+        self.picture = matches!(self.of.get(id), Some(Thing::Image { .. } | Thing::Note(_)));
         if matches!(self.of.get(id), Some(Thing::Tag(_))) { self.tags.push(self.out.len() - text.len()..self.out.len()); }
     }
 

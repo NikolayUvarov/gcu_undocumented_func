@@ -6,119 +6,79 @@
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Mesa, Bytes }
 
-// The jobs the board check builds, so the model knows the weights of the coefficient stream it finds.
-fn conv_stream(c: &job::Conv) -> Vec<u8> {
-    let mut buf = vec![0u8; job::coefficient_room(&job::A733, c)];
-    let n = job::coefficients(&job::A733, c, &mut buf).unwrap();
-    buf.truncate(n);
-    buf
-}
-// A stream of 16-bit weights in ACUITY's form (`job::coefficients16`), its weights and where its biases start.
-fn stream16(c: &job::Conv, w: &[i16], b: &[i64]) -> (Vec<u8>, Vec<i64>, Option<usize>) {
-    let mut buf = vec![0u8; job::coefficient_room16(&job::A733, c)];
-    let n = job::coefficients16(&job::A733, c, w, b, &mut buf).unwrap();
-    buf.truncate(n);
-    (buf, w.iter().map(|&v| v as i64).collect(), Some(n - 6 * c.out_ch as usize))
-}
-// Each stream the model core knows, its weights (less no zero point) and where its biases start (None: 4 x out_ch from
-// its end). `w16`: it reads 16-bit streams; without, their jobs hang, as every bit16 stream of the thirteenth and
-// fourteenth board runs did.
-fn known(w16: bool) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
-    let mut list: Vec<(Vec<u8>, Vec<i64>, Option<usize>)> = known8().into_iter().map(|(s, w)| (s, w.into_iter().map(|v| v as i64).collect(), None)).collect();
-    // The int16 affine's 8-bit job.
-    let a = job::affine();
-    let (si, so) = first::int16_scales();
-    let (qi, qo) = (job::Quant { scale: si, zero: 0 }, job::Quant { scale: so, zero: 0 });
-    let c8 = job::Conv::pointwise(16, 16, 3, 3, [qi, a.weight, qo], &a.weights, &[0, 0, 0]);
-    list.push((conv_stream(&c8), a.weights.iter().map(|&v| v as i64).collect(), None));
-    if !w16 { return list; }
-    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 1.0 / 256.0, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    let zeros = [0u8; 4];
-    list.push(stream16(&job::Conv::pointwise(16, 16, 2, 2, q, &zeros, &[0, 0]), &first::W16, &[0, 0]));
-    let (w16s, b16, sw16) = first::affine16();
-    let z9 = [0u8; 9];
-    list.push(stream16(&job::Conv::pointwise(16, 16, 3, 3, [qi, job::Quant { scale: sw16, zero: 0 }, qo], &z9, &[0, 0, 0]), &w16s, &b16));
-    list
-}
-fn known8() -> Vec<(Vec<u8>, Vec<u8>)> {
-    let a = job::affine();
-    let c = a.conv();
-    let mut list = vec![(conv_stream(&c), c.weights.to_vec())];
-    let zeros = first::zero_weights(&c);
-    list.push((conv_stream(&job::Conv { weights: &zeros, bias: &first::PROBE_BIAS, ..c }), zeros.to_vec()));
-    let one = first::one_weight(&c);
-    list.push((conv_stream(&job::Conv { weights: &one, bias: &[0, 0, 0], ..c }), one.to_vec()));
-    let four = first::four_channels(&c);
-    list.push((conv_stream(&job::Conv { in_ch: 4, weights: &four, ..c }), four.to_vec()));
-    let layers: Vec<(first::Shape, usize)> = first::SHAPES.iter().map(|s| (*s, 0)).chain(first::TWO_LAYERS.iter().enumerate().map(|(l, s)| (*s, l))).collect();
-    for (s, l) in layers {
-        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
-        let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
-        let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
-        let q = first::shape_quant(l);
-        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
-            input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
-        let mut lowered = vec![0u8; 4 * n];
-        let (mut rw, mut rb) = (vec![0u8; n], vec![0i32; s.out_ch as usize]);
-        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else if s.per_channel {
-            let scales: Vec<f32> = (0..s.out_ch as usize).map(first::shape_scale).collect();
-            let zeros: Vec<u8> = (0..s.out_ch as usize).map(first::shape_zero).collect();
-            let wq = job::requantize(&user, &job::PerChannel { scales: &scales, zeros: &zeros }, &mut rw, &mut rb).unwrap();
-            job::Conv { weight: wq, weights: &rw, bias: &rb, ..user }
-        } else { user };
-        list.push((conv_stream(&c), c.weights.to_vec()));
+// The v8 decoder as Mesa's comment describes it: pairs of 3-bit codes, then the 2-bit codes of the pair before, then the
+// values of the pair before that; a symbol's map entry is its value's bit length, the leading 1 implied. `raw`: each
+// value's own bits begin with 8 raw low bits, its coded part being the high byte (the 16-bit form). None: it ran out.
+fn decode(stream: &[u8], map: [u8; 8], count: usize, raw: bool) -> Option<Vec<i32>> {
+    let mut at = 0usize;
+    let mut take = |n: u32| -> Option<u32> { let mut v = 0; for k in 0..n { v |= ((*stream.get(at / 8)? >> (at % 8)) as u32 & 1) << k; at += 1; } Some(v) };
+    let (mut p0, mut p1) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
+    let mut pair = 0;
+    while out.len() < count {
+        p0.push(take(3)?); p0.push(take(3)?);
+        if pair >= 1 { for k in [2 * pair - 2, 2 * pair - 1] { p1.push(if p0[k] == 2 { take(2)? } else { 0 }); } }
+        if pair >= 2 { for k in [2 * pair - 4, 2 * pair - 3] {
+            let (a, b) = (p0[k], p1[k]);
+            let (sym, free) = match (a & 3, a, b) {
+                (0, _, _) => (0, Some(a >> 2)), (1, _, _) => (1, Some(a >> 2)), (_, 7, _) => (2, None), (_, 3, _) => (3, None), (_, 6, _) => (4, None),
+                (_, 2, b) if b & 1 == 1 => (5, Some(b >> 1)), (_, 2, 2) => (6, None), _ => (7, None),
+            };
+            let lo = if raw { take(8)? as i32 } else { 0 };
+            let len = map[sym] as u32;
+            let n = len.max(1);
+            let (sign, payload) = match free { Some(s) => (s, take(n - 1)?), None => { let v = take(n)?; (v & 1, v >> 1) } };
+            let m = if len == 0 { 0 } else { (1 << (len - 1)) | payload };
+            let v = if sign == 1 { !(m as i32) } else { m as i32 };
+            out.push(if raw { (v << 8) | lo } else { v });
+        } }
+        pair += 1;
     }
-    // The addition and the probes' identity on two channels.
-    let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
-    let add = job::lower_add(16, 16, 4, first::SHAPE_QUANT[0], job::Quant { scale: 1.0 / 32.0, zero: 100 }, job::Quant { scale: 1.0 / 16.0, zero: 90 }, &mut aw, &mut ab).unwrap();
-    list.push((conv_stream(&add), add.weights.to_vec()));
-    // The int16 probes' identities with diagonal weights 1 and 0.
-    for d in [1u8, 0] {
-        let w = [d, 0, 0, d];
-        let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-        list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0])), w.to_vec()));
-    }
-    // The fully connected layer and the bands' job.
-    let fw: Vec<u8> = (0..4096).map(|i| first::shape_weight(i, i / 256)).collect();
-    let fb: Vec<i32> = (0..16).map(first::shape_bias).collect();
-    let fc = job::Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: true,
-        input: first::SHAPE_QUANT[0], weight: first::SHAPE_QUANT[1], output: first::SHAPE_QUANT[2], weights: &fw, bias: &fb };
-    list.push((conv_stream(&fc), fw.clone()));
-    let bw: Vec<u8> = (0..2304).map(|i| first::shape_weight(i, i / 144)).collect();
-    let band = job::Conv { width: 50, height: 10, in_ch: 16, out_ch: 16, kernel: 3, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false,
-        input: first::SHAPE_QUANT[0], weight: first::SHAPE_QUANT[1], output: first::SHAPE_QUANT[2], weights: &bw, bias: &fb };
-    list.push((conv_stream(&band), bw.clone()));
-    let probe = [2u8, 0, 0, 2];
-    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &probe, &[0, 0])), probe.to_vec()));
-    list
+    out.truncate(count);
+    Some(out)
 }
 
-// The streams and weights of jobs of the board check's shapes, for the model to know them.
-#[allow(dead_code)] // of the tests that run such jobs
-fn known_shapes(jobs: &[&[first::Shape]]) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
-    jobs.iter().flat_map(|layers| layers.iter().enumerate()).map(|(l, s)| {
-        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
-        let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
-        let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
-        let q = first::shape_quant(l);
-        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
-            input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
-        let mut lowered = vec![0u8; 4 * n];
-        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
-        (conv_stream(&c), c.weights.iter().map(|&v| v as i64).collect(), None)
-    }).collect()
+// The weights (less the zero point) of the job of shape `c` in the coefficients `byte` reads, and where its biases start;
+// none where a core's stream does not begin with its kernels' count.
+fn stream_weights(c: &job::Conv, byte: &dyn Fn(u64) -> u8) -> Option<(Vec<i64>, u64)> {
+    let word = |at: u64| u32::from_le_bytes(std::array::from_fn(|b| byte(at + b as u64)));
+    if byte(0) >> 4 != 1 { return None; }
+    let wide = byte(0) & 2 != 0;
+    let map: [u8; 8] = std::array::from_fn(|i| ((word(20) >> (4 * i)) & 15) as u8);
+    let cores = c.out_ch.min(job::A733.nn_cores);
+    let mut weights = vec![0i64; (c.out_ch * c.kernel_size()) as usize];
+    let mut at = job::HEADER_BYTES as u64;
+    for core in 0..cores {
+        let bytes = (word(28 + 4 * core as u64) as u64).div_ceil(512) * 64;
+        if bytes > 1 << 20 { return None; }
+        let stream: Vec<u8> = (at..at + bytes).map(byte).collect();
+        let mut places = Vec::new();
+        job::order(&job::A733, c, core, |place| { places.push(place); Ok(()) }).unwrap();
+        let head = if wide { 1 } else { 2 };
+        let values = decode(&stream, map, places.len() + head, wide)?;
+        let count = if wide { values[0] } else { (values[0] & 0xff) | (values[1] & 0xff) << 8 };
+        if count as u32 != c.out_ch / cores + u32::from(core < c.out_ch % cores) { return None; }
+        for (v, place) in values[head..].iter().zip(places) {
+            // An 8-bit weight is its byte: the difference wraps.
+            if let Some((oc, i)) = place { weights[(oc * c.kernel_size() + i) as usize] = if wide { *v as i64 } else { ((*v + c.weight.zero as i32) & 0xff) as i64 - c.weight.zero as i64 }; }
+        }
+        at += bytes;
+    }
+    Some((weights, at))
 }
 
 // A core that, when started, reads its commands from the pool: a WAIT first means a stream that never ends; otherwise
 // it runs each NN job the commands name, in order, with the arithmetic Mesa's encoding implies, then raises event 4.
-struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, pending: u32, left: Option<u32>, kind: Kind, known: Vec<(Vec<u8>, Vec<i64>, Option<usize>)>,
+struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, pending: u32, left: Option<u32>, kind: Kind,
+    // `w16`: it reads 16-bit streams; without, their jobs hang, as every bit16 stream of the thirteenth and fourteenth board
+    // runs did. `hangs`: the start whose jobs never end.
+    w16: bool, hangs: Option<u32>,
     transpose_kernel: bool, identity: [u32; 3], skew: i32, never: bool, stuck_reset: bool, starts: u32, resets: u32,
     // The page tables: the last refused access (status, address), the flushes run, and a core that does not take them.
     refused: std::cell::Cell<Option<(u32, u32)>>, flushes: u32, open: bool, size: u64 }
 impl Exec {
     fn new(pool: *mut u8, base: u64) -> Self {
-        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, known: known(true), transpose_kernel: false,
+        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, w16: true, hangs: None, transpose_kernel: false,
             identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0,
             refused: std::cell::Cell::new(None), flushes: 0, open: false, size: first::POOL_BYTES as u64 }
     }
@@ -153,10 +113,10 @@ impl Exec {
             return; // no event: its end is the idle front end
         }
         self.starts += 1;
-        if self.word(at) >> 27 == 7 || self.never { return; } // WAIT: never ends
+        if self.word(at) >> 27 == 7 || self.never || self.hangs == Some(self.starts) { return; } // WAIT: never ends
         let descriptors: Vec<u64> = (0..job::command_words(job::MAX_OPS) as u64 / 2).map(|i| (self.word(at + 8 * i), self.word(at + 8 * i + 4)))
             .filter(|&(h, _)| h == 0x0801_0428).map(|(_, v)| v as u64).collect();
-        // A stream the model does not know hangs its job, as the bit16 streams of the thirteenth board run did.
+        // A stream the core cannot read hangs its job.
         for descriptor in descriptors {
             let known = self.run_job(descriptor);
             if self.refused.get().is_some() { self.pending |= fe::MMU_FAULT; return; } // a refused access stops the core
@@ -172,25 +132,29 @@ impl Exec {
         // bits read with kernel type 4 and the low 32 with others (the twelfth run; the 48 a guess).
         let (kernel_type, in_type, out_type) = (field(1, 0, 2) | field(15, 19, 1) << 2, field(1, 2, 2) | field(15, 20, 1) << 2, field(1, 4, 2) | field(15, 21, 1) << 2);
         let (in16, out16) = (in_type == 4, out_type == 4);
-        // The model cannot decode the stream: it finds the job whose stream it is.
-        // Its weights' part, that is: the bias words at its end may be a probe's own.
-        let out_ch_n = (d[4] & 0x3fff) as usize;
-        let Some((s, weights, start)) = self.known.iter().find(|(s, _, start)| {
-            let weights_end = start.unwrap_or(s.len().saturating_sub(4 * out_ch_n));
-            s.len() > 4 * out_ch_n && s[..weights_end].iter().enumerate().all(|(i, &b)| self.byte(coef + i as u64) == b)
-        }).cloned() else { return false };
-        let bias_start = start.unwrap_or(s.len() - 4 * out_ch_n) as u64;
         // The kernel's width (word 0) and height (word 8): square but for a fully connected job's view.
         let (k, kyn, nz, out_ch) = (field(0, 2, 4), field(8, 12, 4), field(0, 6, 14), field(4, 0, 14));
-        let (w, h, ow, oh) = (field(1, 6, 13), field(1, 19, 13), field(3, 6, 13), field(3, 19, 13));
-        let pad = if field(4, 16, 1) == 1 { 8 - field(2, 0, 3) } else { 0 };
+        // Word 20's bit 30: the output's sizes are those before the step by 2, its strides those after (178-DRV-0183).
+        let step = 1 + field(20, 30, 1);
+        let (w, h, ow, oh) = (field(1, 6, 13), field(1, 19, 13), field(3, 6, 13) / step, field(3, 19, 13) / step);
+        let (pad_x, pad_y) = (-(field(2, 0, 3) | field(4, 16, 1) << 3) & 15, -(field(2, 3, 3) | field(4, 17, 1) << 3) & 15);
         let (relu, border, depthwise) = (field(2, 24, 1) == 1, field(15, 2, 16), field(22, 17, 1) == 1);
         let kz = if depthwise { 1 } else { nz };
-        let bias: Vec<i64> = (0..out_ch).map(|oc| if in16 {
+        // The job's shape as the encoder had it: a fully connected one's kernel is over the builder's 7.
+        let fc = k > 7;
+        let q = |zero: i64| job::Quant { scale: 1.0, zero: zero as u8 };
+        let shape = job::Conv { width: if fc { k * kyn * kz } else { w } as u32, height: if fc { 1 } else { h } as u32, in_ch: if fc { 1 } else { nz } as u32, out_ch: out_ch as u32,
+            kernel: if fc { 1 } else { k } as u32, pad: !fc && if step == 2 { ow == (w + 1) / 2 } else { ow == w && k > 1 }, relu, stride: step as u32, depthwise, fc,
+            input: q(border), weight: q(field(22, 0, 8)), output: q(0), weights: job::Weights::Bits8(&[]), bias: &[] };
+        let (tile_x, tile_y, blocks) = job::tiling(&job::A733, &shape);
+        assert_eq!((tile_x as i64, tile_y as i64, (out_ch as u32).div_ceil(8).div_ceil(blocks) as i64), (field(4, 18, 7), field(4, 25, 7), field(0, 20, 7)), "the descriptor's tiles");
+        if self.byte(coef) & 2 != 0 && !self.w16 { return false; }
+        let Some((weights, bias_start)) = stream_weights(&shape, &|at| self.byte(coef + at)) else { return false };
+        let bias: Vec<i64> = (0..out_ch).map(|oc| if in16 || kernel_type == 4 {
             let raw = (0..6).fold(0i64, |acc, k| acc | (self.byte(coef + bias_start + 6 * oc as u64 + k) as i64) << (8 * k));
             if kernel_type == 4 { raw << 16 >> 16 } else { raw as i32 as i64 }
         } else { self.word(coef + bias_start + 4 * oc as u64) as i32 as i64 }).collect();
-        let (wz, oz) = (field(22, 0, 8), field(22, 8, 8) + self.skew as i64);
+        let oz = field(22, 8, 8) + self.skew as i64;
         let scale = job::descriptor_scale(&d);
         let f = first::Fields::read(&d);
         let (ix, iy, ox, oy) = (f.in_x_stride as u64, f.in_y_stride as u64, f.out_x_stride as u64, f.out_y_stride as u64);
@@ -203,14 +167,14 @@ impl Exec {
         for oc in 0..out_ch { for y in 0..oh { for x in 0..ow {
             let mut acc = bias[oc as usize];
             for z in 0..kz { for ky in 0..kyn { for kx in 0..k {
-                let (sy, sx) = (y + ky - pad, x + kx - pad);
+                let (sy, sx) = (step * y + ky - pad_y, step * x + kx - pad_x);
                 let zc = if depthwise { oc } else { z };
                 let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { image[((zc * h + sy) * w + sx) as usize] } else { border };
                 let (a, b) = if self.transpose_kernel && k == kyn { (kx, ky) } else { (ky, kx) };
-                acc += (weights[(((oc * kz + z) * kyn + a) * k + b) as usize] - wz) * (v - 128);
+                acc += weights[(((oc * kz + z) * kyn + a) * k + b) as usize] * (v - 128);
             } } }
             // This core rounds a half step to even (the seventh board run).
-            let mut q = job::round_half_even(acc as f64 * scale) + oz as f64;
+            let mut q = job::requantize_sum(acc, scale as f32) as f64 + oz as f64;
             if relu { q = q.max(oz as f64); }
             if out16 {
                 let v = (q.clamp(-32768.0, 32767.0) as i16).to_le_bytes();

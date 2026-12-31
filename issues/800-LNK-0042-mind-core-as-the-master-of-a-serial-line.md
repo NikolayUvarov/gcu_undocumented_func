@@ -47,4 +47,4 @@
 
 ## Related
 
-[docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md).
+[docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), [800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md).

@@ -112,6 +112,7 @@ USER_CRATES=(
     "spmi_pmic:spmi_pmic:spmi_pmic.elf"
     "pmic_keys:pmic_keys:pmic_keys.elf"
     "nvt_ts:nvt_ts:nvt_ts.elf"
+    "i2c_hid:i2c_hid:i2c_hid.elf"
     "rtw89_wifi:rtw89_wifi:rtw89_wifi.elf"
     "rtw88_wifi:rtw88_wifi:rtw88_wifi.elf"
     "bt_hci:bt_hci:bt_hci.elf"
@@ -221,6 +222,7 @@ USER_CRATES=(
 
 # The kernel, every service and program, and the UEFI bootloader build in parallel, a log each (000-KRN-0020).
 source "$BUILD_SCRIPT_DIR/scripts/build_jobs.sh"
+yield_to_others
 JOBS=$(build_jobs)
 JOB_LOGS="$LOG_DIR/build"
 STEP="installing the pinned toolchain (rust-toolchain.toml)"

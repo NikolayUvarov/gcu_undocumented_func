@@ -80,7 +80,7 @@ jobs:
             args: --suites netbench
             tap: true
           - name: services, storage, audio
-            args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes
+            args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes
           - name: scheduling, isolation, heap
             args: --suites busy,smp,isolation,heap,ladybird_kernel,svckill
           - name: keys, shell, tools
@@ -91,6 +91,8 @@ jobs:
             args: --suites vfs,edit,disk,block,store,storefaults,drvkill
           - name: the updater and an update through the link
             args: --suites updater,linkupdate
+          - name: power lost during an update
+            args: --suites powerloss
           - name: the cable with no words
             args: --suites cable
           - name: NVMe boot disk
@@ -207,6 +209,8 @@ jobs:
             suites: updater,modes,bootkeys
           - group: an update through the link
             suites: linkupdate
+          - group: power lost during an update
+            suites: powerloss
           - group: the cable with no words
             suites: cable
           - group: the link

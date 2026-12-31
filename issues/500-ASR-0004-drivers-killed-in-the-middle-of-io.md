@@ -61,4 +61,4 @@ A stop of `vfs_server` itself (its clients' open files end with it), the service
 
 ## Related
 
-Main task [500](500-fuzzing-abi-and-idl.md); [000-KRN-0079](../issues-done/000-KRN-0079-a-returning-drive-is-checked-to-be-the-same-medium.done) and [000-KRN-0085](000-KRN-0085-a-returned-device-reported-to-its-block-client.md) (the comparison of the medium); [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) (`nvme` started again); [351-ASR-0005](351-ASR-0005-power-loss-during-update.md) (power lost).
+Main task [500](500-fuzzing-abi-and-idl.md); [000-KRN-0079](../issues-done/000-KRN-0079-a-returning-drive-is-checked-to-be-the-same-medium.done) and [000-KRN-0085](000-KRN-0085-a-returned-device-reported-to-its-block-client.md) (the comparison of the medium); [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) (`nvme` started again); [351-ASR-0005](../issues-done/351-ASR-0005-power-loss-during-update.done) (power lost).

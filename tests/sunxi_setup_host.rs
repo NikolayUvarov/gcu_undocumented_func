@@ -9,6 +9,8 @@ mod kept;
 mod levels;
 #[path = "../audio_gw/src/sunxi_dma.rs"]
 mod sunxi_dma;
+#[path = "../audio_gw/src/tail.rs"]
+mod tail;
 #[path = "../audio_gw/src/sunxi_codec.rs"]
 mod sunxi_codec;
 

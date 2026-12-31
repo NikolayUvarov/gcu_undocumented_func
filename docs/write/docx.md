@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
+- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes other than the text boxes below, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -48,6 +48,9 @@ The rules are those of `.odt` files:
 | a link's title | `w:tooltip` |
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
+| a picture at a place of its own | `wp:anchor` with `wp:posOffset` from the `column`, and from the `paragraph` or the `page`; `wp:wrapSquare` with the side of the words, `wp:wrapTopAndBottom`, or `wp:wrapNone` with `behindDoc` |
+| a picture that is stretched, cut, mirrored or turned | `a:ext`, `a:srcRect`, `flipH` and `rot` of `a:xfrm`, and `wp:effectExtent` for the room a turned one takes beside its sides; the offsets are those of its sides before it is turned |
+| a text box | `wp:anchor` with a `wps:wsp`: a rectangle (`rect`, `roundRect`) with its `w:txbxContent`; one of the older kind (`v:shape` or `v:rect` with a `v:textbox`) is read too (below) |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a caption | the style named `caption` |
@@ -57,6 +60,15 @@ The rules are those of `.odt` files:
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
 | words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
 | the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
+
+**Text boxes** (000-APP-0383, `write/src/docx/boxes.rs`).
+
+- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
+- **How one looks:** its line (`a:ln`; double, dashed and dotted ones), its ground (`a:solidFill`; the mean of its colours where it goes from one to another), the room around its words, where they stand, and its height, which is exact, or that of the words with `a:spAutoFit`. What it says by a
+  colour or an index of the theme is looked up in `word/theme/`.
+- **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
+  One of the older kind whose look changes becomes one of the newer kind.
+- **Told before a save:** lines that are not alike at all sides, as a shape has one line; a least height that is more than the words need, since a shape is as high as its words or as it says; notes in a box, whose marks then stand beside it; a second mark of one box; places of comments in it.
 
 **Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
 
@@ -116,7 +128,7 @@ The rules are those of `.odt` files:
   long as nobody settles them.
 - **Changes of looks** (`w:rPrChange`, `w:pPrChange`), of cells and of a table's width are kept as they are and are not shown. They go
   when all changes are accepted. `write` cannot take them back: what stood there before is not looked at.
-- Changes within contents, pictures, controls and text boxes, which are kept as things, stay with them. Those in a program's text are
+- Changes within contents, pictures, controls and shapes, which are kept as things, stay with them. Those in a program's text are
   shown as if they were accepted. The line below the page names such changes when the file is opened.
 - **Whether changes are recorded** (258-APP-0348) is `w:trackRevisions` in the settings (`word/settings.xml`): with it `write` records
   what is done, and a switch puts it at its place among the settings or takes it out. The other settings keep their bytes. A file
@@ -126,8 +138,11 @@ The rules are those of `.odt` files:
 
 **The paper** (258-APP-0354) is what `w:pgSz` and `w:pgMar` of a section say, the gutter added to the left margin:
 
-- A document here has one paper, and a file may have several sections. The one that most of the text is on counts, the first of them if
-  two have as much. Sizes within 0.3 mm of a named one are that one.
+- **A section that begins a page begins one here,** and a part with a paper of its own if its paper is another one (000-APP-0384). One that goes on in the page (`continuous`, `nextColumn`) does neither, whatever it says of its sheet:
+  of such sections one after another the paper counts that most of their text is on, the first of them if two have as much. Sizes within 0.3 mm of a named one are that one.
+- **A part made here** gets a section of its own: the one it stood in is parted, with its columns and its heads. Behind a table, a list or code the section's end needs a paragraph of its own, as low as one can be. If a
+  part goes, the section stays and goes on in the page (`continuous`). A page that begins on the same paper is said of the paragraph, and by a section only where the file has it so.
+- A section may end within something that is kept whole, such as an index. What comes after that begins the part.
 - A section that says no size is on Letter, one that says no margins has an inch on all sides, as in LibreOffice. A paper that leaves no
   room for text is not taken: the document is on A4 then.
 - **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
@@ -171,8 +186,10 @@ is one of the body here, with the room and the letters of `Address` as its own.
 - **Written** they stand in the paragraph alone (`<w:spacing w:before="760"/>`), in place of what it said, and only where its style in the file has
   something else. The style stays, and so does all that `write` does not know.
 - **A paragraph that follows its kind** follows it in the file too: another size of the body goes into its style, not into each paragraph.
-- **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`). Elsewhere that word is
-  not looked at: of 1973 files 24 have such paragraphs.
+- **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`).
+- **Elsewhere that word is `room-between=no`** (000-APP-0385), of a style or of a paragraph. Word leaves the room out between two paragraphs of one *style*, `write` between two of one *kind*. Where that is not the same,
+  as between the last item of a list and a text of the same style, or two styles that are both the body here, the paragraph says a room of 0 at the side meant and is not close (`room-between=yes above=0pt`): it
+  looks as in Word. So it is when a file is written: `<w:contextualSpacing/>` stands where the styles there have the same effect, else a room of 0. When the body's kind is made close, items of lists that stand apart say `<w:contextualSpacing w:val="0"/>`, for their style follows the body's.
 - **How far items stand in** stays in the file and is not shown: a list here has steps of its own.
 - **What a style of tables says of the paragraphs and the words in its cells** (the `w:pPr` and `w:rPr` of the style and of its `w:tblStylePr`) is not looked at, and neither is the style that a note's
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
@@ -227,7 +244,7 @@ is one of the body here, with the room and the letters of `Address` as its own.
 
 **Heads and feet of pages** (258-APP-0363) stand in parts of their own (`w:hdr`, `w:ftr`), which each section names with `w:headerReference` and `w:footerReference`:
 
-- **Those of one section are shown on all pages:** of the sections on the document's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
+- **Those of one section are shown on all pages:** of the sections on the first part's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
   Those of even pages count with `w:evenAndOddHeaders` in the settings.
 - **The first page has those of the first section:** its own for the first page with `w:titlePg`, else those it has for all. A first or an even page whose part nobody names has an empty head, and not that of all pages.
 - **What other sections have beside** is told in the line below the page when the file is opened, and stays in the file.
@@ -240,8 +257,8 @@ is one of the body here, with the room and the letters of `Address` as its own.
   one of the first page in the first section. Of one that was taken off the part stays with an empty paragraph in it, so its words are gone from the file.
 - **A part that several sections have** is changed for all of them, since it is one.
 - **Comments** have no place there (ECMA-376-1, 11.3.9, does not let a head lead to them), and neither have notes. The list before a save names comments that would be lost.
-- **A number in a frame** (`w:framePr`), as Word puts one into a corner, stands at the side that the frame has, on a line of its own. Text boxes and other frames are things that stay, and are not shown. So are pictures that stand
-  behind the text or are higher than the margin; the line below the page names these.
+- **A number in a frame** (`w:framePr`), as Word puts one into a corner, stands at the side that the frame has, on a line of its own. Text boxes and other frames are things that stay, and are not shown.
+  Pictures there stand where the file puts them, also behind the words or over the whole page (000-APP-0381).
 
 ## 3. Saving
 

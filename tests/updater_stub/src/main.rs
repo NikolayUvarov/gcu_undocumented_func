@@ -3,8 +3,8 @@
 //! Test-only stand-in for the updater service (QEMU `updater` suite, 351-KRN-0022): reports the slots init filled and
 //! what each authority does, tries the update zone when the system booted from a slot, then waits for the directory
 //! data/reboot on the boot volume and asks init to restart the machine. It answers `update.wit` meanwhile (`serve`).
-//! In effector_gw's place it stands in for the Effector gateway instead (`gateway`, 751-UPD-0032). Never packaged into
-//! the normal OS; the real updater is 351-UPD-0007.
+//! In effector_gw's place it stands in for the Effector gateway instead (`gateway`, 751-UPD-0032), and in effector's for
+//! the agent (751-ASR-0013). Never packaged into the normal OS; the real updater is 351-UPD-0007.
 extern crate alloc;
 
 use alloc::boxed::Box;
@@ -64,14 +64,37 @@ fn zone(files: Endpoint, root: u32, info: &BootInfo) {
         inactive, staged, whole, part, made, running, live, efi, mind);
 }
 
+// The modes and the permissions are the owner's: what init answers this service's client that asks to switch each
+// (751-ASR-0013, MC-12.6).
+fn ask_modes(who: &str) {
+    for (name, which) in [("DEVELOPMENT", init::Mode::Development), ("MAINTENANCE", init::Mode::Maintenance),
+                          ("REMOTE-UPDATE", init::Mode::RemoteUpdate), ("LINK-REMOTE-UPDATE", init::Mode::LinkRemoteUpdate)] {
+        let [on, off] = [true, false].map(|on| init::set_mode(Endpoint(SLOT_LIFECYCLE), which, on, "the stand-in asks"));
+        mind::println!("[{}-STUB] SET-MODE {}: ON {:?}, OFF {:?}", who, name, on, off);
+    }
+}
+
+// In effector's place, which alone holds a session client of the gateway and serves nothing: it asks for the modes.
+fn agent() -> ! {
+    ask_modes("AGENT");
+    loop { mind::time::sleep(1000); }
+}
+
 // In effector_gw's place, which alone holds the updater's client badged for the gateway in SLOT_UPDATE: each line of
-// system/effector_gw/install.txt, `FILE SHA256 [short|apply]`, is a bundle of that directory handed to the updater with
-// the SHA-256 named: in 32 KiB pieces, the second written twice as a resumed transfer would; `short` stops after the
-// first piece; `apply` asks the updater to apply once the directory data/apply exists. Booted from slot B, nothing.
+// system/effector_gw/install.txt, `FILE SHA256 [WORD]`, is a bundle of that directory handed to the updater with the
+// SHA-256 named: in 32 KiB pieces, the second written twice as a resumed transfer would. WORD: `short` stops after the
+// first piece; `over` names the first piece's size and goes on; `huge` names 1 TiB; `pause`, once begun, commits when the
+// directory data/off exists and goes on when data/on does; `apply` asks the updater to apply once data/apply exists. Booted from
+// slot B, nothing. While init's remote-update is off it asks for the updater's other changes too (751-ASR-0013).
 fn gateway(info: &BootInfo) -> ! {
     const DIR: &str = "system/effector_gw";
     const PIECE: usize = 32 * 1024;
     let updater = Endpoint(SLOT_UPDATE);
+    let wait = |dir: &str| while mind::fs::Dir::open(dir).is_err() { mind::time::sleep(200); };
+    ask_modes("GATEWAY");
+    if matches!(init::mode(Endpoint(SLOT_LIFECYCLE)), Ok(Ok(modes)) if !modes.remote_update) {
+        mind::println!("[GATEWAY-STUB] FETCH {:?}, APPLY {:?}, ROLLBACK {:?}", update::fetch(updater), update::apply(updater, 1), update::rollback(updater));
+    }
     let list = mind::fs::File::open(&format!("{}/install.txt", DIR)).ok().and_then(|f| {
         let mut text = alloc::vec![0u8; f.size().min(4096)];
         (f.read_at(0, &mut text) == Ok(text.len())).then(|| String::from_utf8_lossy(&text).into_owned())
@@ -85,16 +108,17 @@ fn gateway(info: &BootInfo) -> ! {
             let what = words.next().unwrap_or("");
             let command = format!("test-{}", index + 1);
             let Ok(file) = mind::fs::File::open(&format!("{}/{}", DIR, name)) else { mind::println!("[GATEWAY-STUB] {}: NOT FOUND", name); continue };
-            let size = file.size();
+            let whole = file.size();
+            let size = match what { "over" => PIECE, "huge" => 1 << 40, _ => whole };
             let begun = update::install_begin(updater, size as u64, sha256, &command);
             let handle = match begun { Ok(Ok(handle)) => handle, _ => 1 };
             let mut written: Result<usize, Error> = Ok(0);
             if matches!(begun, Ok(Ok(_))) {
                 let mut piece = alloc::vec![0u8; PIECE];
-                let mut offsets = (0..size).step_by(PIECE).collect::<alloc::vec::Vec<_>>();
+                let mut offsets = (0..whole).step_by(PIECE).collect::<alloc::vec::Vec<_>>();
                 if what == "short" { offsets.truncate(1); } else if offsets.len() > 2 { offsets.insert(2, offsets[1]); }
                 for offset in offsets {
-                    let got = file.read_at(offset, &mut piece[..PIECE.min(size - offset)]).unwrap_or(0);
+                    let got = file.read_at(offset, &mut piece[..PIECE.min(whole - offset)]).unwrap_or(0);
                     match update::install_write(updater, handle, offset as u64, &piece[..got]) {
                         Ok(Ok(())) => written = written.map(|n| n + got),
                         Ok(Err(error)) => { written = Err(error); break; }
@@ -102,11 +126,14 @@ fn gateway(info: &BootInfo) -> ! {
                     }
                 }
             }
+            let paused = what == "pause" && matches!(begun, Ok(Ok(_)));
+            if paused { mind::println!("[GATEWAY-STUB] {}: COMMIT WAITS FOR data/off", name); wait("data/off"); }
             let committed = update::install_commit(updater, handle);
             mind::println!("[GATEWAY-STUB] {}: {} BYTES, BEGIN {:?}, WRITTEN {:?}, COMMIT {:?}", name, size, begun, written, committed);
+            if paused { wait("data/on"); }
             if what == "apply" && matches!(committed, Ok(Ok(_))) {
                 mind::println!("[GATEWAY-STUB] {}: APPLY WAITS FOR data/apply", name);
-                while mind::fs::Dir::open("data/apply").is_err() { mind::time::sleep(200); }
+                wait("data/apply");
                 mind::println!("[GATEWAY-STUB] {}: APPLY {:?}", name, update::apply(updater, 3));
             }
         },
@@ -118,6 +145,7 @@ fn gateway(info: &BootInfo) -> ! {
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     if kind(SLOT_UPDATE) == CAP_KIND_ENDPOINT { gateway(info); }
+    if kind(SLOT_SERVICE) == CAP_KIND_NONE && kind(mind::effector::SLOT_GATEWAY) == CAP_KIND_ENDPOINT { agent(); }
     let mut held = mind::util::FixedBuf::<256>::new();
     for slot in 1..SLOT_DYNAMIC {
         if kind(slot) != CAP_KIND_NONE { let _ = core::fmt::Write::write_fmt(&mut held, format_args!(" {}:{}", slot, kind(slot))); }

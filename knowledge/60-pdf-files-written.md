@@ -29,7 +29,7 @@ What [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) l
 ## Pictures
 
 - **A JPEG goes in as its file is.** Its turn (EXIF) does not count in PDF: the matrix that places it has to do that, all eight ways. One of four colours that Adobe's programs wrote is stored turned round, and needs `/Decode[1 0 1 0 1 0 1 0]`.
-- **A PNG's packed rows are what PDF calls `/Predictor 15`** (7.4.4.4), so they too go in unchanged, for 1 to 16 bits a colour. Not so for an interlaced one, and not with alpha, which PDF wants as a picture of its own (`/SMask`).
+- **A PNG's packed rows are what PDF calls `/Predictor 15`** (7.4.4.4), so they too go in unchanged, for 1 to 16 bits a colour. Not so for an interlaced one, which is packed anew ([knowledge/71](71-gif-and-interlaced-png-pictures.md) says how rows of a palette pack best), and not with alpha, which PDF wants as a picture of its own (`/SMask`).
 - **One clear colour in a PNG** (`tRNS` of a grey or RGB one) is `/Mask` with a range for each colour, in the picture's own units. With 16 bits all of them count. Two faults of ours came out here: `mind::png` showed such a colour as if it were not clear, and `read` compared only the upper 8 bits.
 
 ## Pages

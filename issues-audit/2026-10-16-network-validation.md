@@ -62,7 +62,7 @@ their passing summaries; the TLS suite then timed out on its hard-coded
 
 The same host's native port 1 connect timed out after 1.000450 s; an owned,
 non-listening ephemeral port returned ECONNREFUSED after 0.000582 s.
-[000-ASR-0010](../issues/000-ASR-0010-owned-tcp-refusal-fixture.md) extends
+[000-ASR-0010](../issues-done/000-ASR-0010-owned-tcp-refusal-fixture.done) extends
 the already established network fixture fix to TLS, retaining the exact
 `HTTPS: Refused` assertion and default timeout. Implementation `5370bd25`
 passed Python compilation and the own-branch full build, and was published

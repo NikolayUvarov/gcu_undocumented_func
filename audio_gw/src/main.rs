@@ -16,11 +16,13 @@ use mind::mem::{self, Mapping};
 
 mod btsink;
 mod codec;
+mod dry;
 mod hda;
 mod kept;
 mod levels;
 mod sunxi_codec;
 mod sunxi_dma;
+mod tail;
 mod usbaudio;
 
 use kept::{Kept, KEPT_BYTES};
@@ -219,6 +221,7 @@ impl Ac97 {
 // output, the boost for the capture); `scaled`: no amplifier, the gateway scales the samples.
 #[derive(Clone, Copy)]
 struct Side { amp: Amp, setting: u8, switch: bool, scaled: bool }
+#[derive(Clone, Copy)]
 struct Levels { output: Side, capture: Side, boost_qdb: u16 }
 
 impl Levels {
@@ -408,14 +411,42 @@ const MARK_MS: u64 = 500;
 // A compositor that does not answer holds the sound no longer than this: the capture's DMA ring lasts 341 ms.
 const MARK_CALL_MS: u32 = 100;
 
+// The device in use, and the codec that stepped aside for a USB device (000-DRV-0073). A USB device that only records,
+// as a capture stick, takes the capture alone: the codec keeps the output (205-DRV-0170).
+#[derive(Default)]
+struct Places { device: Option<Device>, internal: Option<Device> }
+impl Places {
+    // The device in use only records.
+    fn records_only(&self) -> bool { matches!(&self.device, Some(Device::Usb(u)) if !u.plays()) }
+    // Where the output goes: none where nothing plays.
+    fn output(&mut self) -> Option<&mut Device> { if self.records_only() { self.internal.as_mut() } else { self.device.as_mut() } }
+    // The devices with work: the one in use, and the codec while the output is still its.
+    fn working(&mut self) -> impl Iterator<Item = &mut Device> {
+        let codec = self.records_only();
+        self.device.iter_mut().chain(self.internal.iter_mut().filter(move |_| codec))
+    }
+    fn active(&self) -> bool { self.device.as_ref().is_some_and(Device::active) || self.records_only() && self.internal.as_ref().is_some_and(Device::active) }
+    // The levels of the device in use, `codec` the codec's as set: its again once the USB device went, its output's while
+    // that device only records.
+    fn levels(&self, codec: &Option<Levels>) -> Option<Levels> {
+        match &self.device {
+            Some(d @ Device::Usb(_)) => {
+                let own = d.levels();
+                Some(match codec { Some(c) if self.records_only() => Levels { output: c.output, ..own }, _ => own })
+            }
+            _ => *codec,
+        }
+    }
+}
+
 // The output's free buffers: the Bluetooth sink's while it holds the output (700-DRV-0110), else the device's.
-fn free_of(device: &mut Option<Device>, sink: &Option<btsink::Sink>) -> usize {
-    match sink { Some(s) => s.free(BUFFERS), None => device.as_mut().map_or(BUFFERS - 1, |d| d.free()) }
+fn free_of(places: &mut Places, sink: &Option<btsink::Sink>) -> usize {
+    match sink { Some(s) => s.free(BUFFERS), None => places.output().map_or(BUFFERS - 1, |d| d.free()) }
 }
 
 // Answers deferred `wait` calls whose space is now free (or all of them on stop).
-fn release(device: &mut Option<Device>, sink: &Option<btsink::Sink>, waiters: &mut [Option<(Call, u8)>; WAITERS], all: bool) {
-    let free = free_of(device, sink);
+fn release(places: &mut Places, sink: &Option<btsink::Sink>, waiters: &mut [Option<(Call, u8)>; WAITERS], all: bool) {
+    let free = free_of(places, sink);
     for waiter in waiters.iter_mut() {
         if waiter.as_ref().is_some_and(|(_, want)| all || free >= *want as usize) { let (call, _) = waiter.take().unwrap(); let _ = audio::reply_wait(call, Ok(free as u32)); }
     }
@@ -433,7 +464,7 @@ impl Session {
         let elapsed = (mind::time::uptime_ms() as u64).saturating_sub(self.start_ms);
         if !self.first && self.bytes >= AUDIO_RATE * 4 {
             self.first = true;
-            mind::println!("[AUDIO] CAPTURE: THE FIRST SECOND'S PEAK {} OF 32767{}", self.peak, if self.peak < 64 { ", SILENT: THE MICROPHONE GIVES NOTHING" } else { "" });
+            mind::println!("[AUDIO] CAPTURE: THE FIRST SECOND'S PEAK {} OF 32767{}", self.peak, match self.peak { 0 => ", SILENT: THE MICROPHONE GIVES NOTHING", 1..64 => ", QUIET", _ => "" });
         }
         if !self.idle && self.bytes == 0 && elapsed > 2000 { self.idle = true; mind::println!("[AUDIO] CAPTURE: NO DATA 2 S AFTER THE START: THE INPUT STREAM DOES NOT RUN"); }
     }
@@ -452,13 +483,14 @@ fn left_behind(owner: &mut Option<u64>, device: &mut Option<Device>, session: &S
 }
 
 fn main(_info: &'static BootInfo) {
-    let (mut device, irq) = match Device::open() { Some((d, line)) => (Some(d), Irq(line)), None => (None, Irq(SLOT_IRQ)) };
+    let (device, irq) = match Device::open() { Some((d, line)) => (Some(d), Irq(line)), None => (None, Irq(SLOT_IRQ)) };
     let mut waiters: [Option<(Call, u8)>; WAITERS] = [const { None }; WAITERS];
     let mut overflows = 0u32;
     let mut owner: Option<u64> = None; // the task that owns the microphone capture
     let mut session = Session::default(); // what the current capture gave, for the log
     let mut mark_due = 0u64; // the microphone mark's next call while a capture is open
     let mut set = device.as_ref().map(Device::levels); // the levels as set (1.2)
+    let mut codec = set; // the codec's, kept while a USB device is in its place
     if let Some(l) = &set { l.say("AT START"); }
     match &device {
         Some(Device::Ac97(_)) => { let _ = irq.bind(Endpoint::SERVICE); mind::println!("[AUDIO] AC97 READY: {} HZ STEREO S16, {} DMA BUFFERS", AUDIO_RATE, BUFFERS); }
@@ -471,18 +503,18 @@ fn main(_info: &'static BootInfo) {
                                                  sunxi_codec::COMPATIBLE, d.rate.hz, sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0, sunxi_codec::BUFFERS, sunxi_codec::CAPTURE_BUFFERS),
         None => mind::println!("[AUDIO] NO AUDIO DEVICE (HDA OR AC97); GATEWAY ANSWERS WITHOUT OUTPUT"),
     }
-    // A USB audio device takes the codec's place while it is plugged in (000-DRV-0073); the codec waits in `internal`.
+    let watching = device.as_ref().is_some_and(Device::watches);
+    // A USB audio device takes the codec's place while it is plugged in (000-DRV-0073).
+    let mut places = Places { device, internal: None };
     let mut usb = usbaudio::Usb::open();
     // The Bluetooth sink while it holds the output (700-DRV-0110): the output goes to it, the capture stays the device's.
     let mut sink: Option<btsink::Sink> = None;
-    let mut internal: Option<Device> = None;
     if usb.is_some() { mind::println!("[AUDIO] USB AUDIO CLIENT: LOOKING FOR A DEVICE EVERY {} MS", usbaudio::LOOK_MS); }
-    let watching = device.as_ref().is_some_and(Device::watches);
     let mut jack_due = mind::time::uptime_ms() as u64 + JACK_MS;
     loop {
         let now = mind::time::uptime_ms() as u64;
         // Within OWNER_MS even when no other program calls (1.4).
-        left_behind(&mut owner, &mut device, &session, overflows);
+        left_behind(&mut owner, &mut places.device, &session, overflows);
         // Lit before the next request is served, so before a program reads any sound. No compositor: no slot, no wait.
         if owner.is_none() { mark_due = 0; }
         else if now >= mark_due {
@@ -493,41 +525,38 @@ fn main(_info: &'static BootInfo) {
         if sink.as_ref().is_some_and(|s| s.silent(now)) {
             sink = None;
             mind::println!("[AUDIO] THE BLUETOOTH SINK WAS NOT READ FOR {} MS: THE MACHINE'S OWN OUTPUT AGAIN", btsink::SILENT_MS);
-            release(&mut device, &sink, &mut waiters, true);
+            release(&mut places, &sink, &mut waiters, true);
         }
-        if watching && now >= jack_due { if let Some(d) = device.as_mut() { d.watch_jack(); } jack_due = now + JACK_MS; }
+        if watching && now >= jack_due { for d in places.working() { d.watch_jack(); } jack_due = now + JACK_MS; }
         // The USB device plugged in: the codec steps aside, its clients' waits answered; gone: the codec comes back.
         // A USB device set up after the one in use takes its place, and gives it back when it goes (000-DRV-0080).
-        let another = if let Some(Device::Usb(u)) = device.as_mut() { u.check() } else { false };
-        if usb.as_mut().is_some_and(|u| u.look()) {
-            if let Some(d) = device.as_mut() { d.record_stop(); d.reset(); }
-            internal = device.take();
-            device = usb.take().map(Device::Usb);
+        // What the codec plays goes on under a device that only records.
+        let another = if let Some(Device::Usb(u)) = places.device.as_mut() { u.check() } else { false };
+        let plugged = !another && usb.as_mut().is_some_and(|u| u.look());
+        if plugged {
+            if let Some(d) = places.device.as_mut() { d.record_stop(); }
+            places.internal = places.device.take();
+            places.device = usb.take().map(Device::Usb);
+        }
+        let went = matches!(&places.device, Some(Device::Usb(u)) if !u.attached());
+        if went {
+            if let Some(Device::Usb(u)) = places.device.take() { usb = Some(u); }
+            places.device = places.internal.take();
+        }
+        if plugged || another || went {
+            if !went && !places.records_only() { if let Some(d) = places.internal.as_mut() { d.reset(); } }
             owner = None;
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("USB DEVICE"); }
-            release(&mut device, &sink, &mut waiters, true);
-        } else if another {
-            owner = None;
-            if let Some(d) = device.as_mut() { d.record_stop(); }
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("USB DEVICE"); }
-            release(&mut device, &sink, &mut waiters, true);
-        } else if let Some(Device::Usb(u)) = device.as_ref().filter(|d| matches!(d, Device::Usb(u) if !u.attached())) {
-            let _ = u;
-            if let Some(Device::Usb(u)) = device.take() { usb = Some(u); }
-            device = internal.take();
-            owner = None;
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("THE CODEC AGAIN"); }
-            release(&mut device, &sink, &mut waiters, true);
+            if another { if let Some(d) = places.device.as_mut() { d.record_stop(); } }
+            set = places.levels(&codec);
+            if let Some(l) = &set { l.say(if went { "THE CODEC AGAIN" } else { "USB DEVICE" }); }
+            release(&mut places, &sink, &mut waiters, true);
         }
         // A running HDA stream is looked at while it runs, so the buffers it played are cleared before it loops.
-        let waiting = waiters.iter().any(Option::is_some) || device.as_ref().is_some_and(Device::active) || sink.is_some();
-        let usb_streams = matches!(&device, Some(Device::Usb(u)) if u.active());
+        let waiting = waiters.iter().any(Option::is_some) || places.active() || sink.is_some();
+        let usb_streams = matches!(&places.device, Some(Device::Usb(u)) if u.active());
         let timeout = if usb_streams { usbaudio::PUMP_MS } else if waiting { POLL_MS } else if watching { jack_due.saturating_sub(now).clamp(1, JACK_MS) as u32 } else { 0 };
         // A USB device not plugged in yet is looked for now and then, and one plugged in is asked whether it is still there.
-        let looking = usb.is_some() || matches!(&device, Some(Device::Usb(_)));
+        let looking = usb.is_some() || matches!(&places.device, Some(Device::Usb(_)));
         let timeout = if looking && (timeout == 0 || timeout as u64 > usbaudio::LOOK_MS) { usbaudio::LOOK_MS as u32 } else { timeout };
         // An open capture's owner is looked at now and then.
         let timeout = if owner.is_some() && (timeout == 0 || timeout > OWNER_MS) { OWNER_MS } else { timeout };
@@ -535,27 +564,27 @@ fn main(_info: &'static BootInfo) {
             Ok(request) => request,
             Err(Error::Other(ERR_TIMEOUT)) => {
                 // No interrupt for a while: do what it would have done, and unmask the line again.
-                if let Some(device) = device.as_mut() { device.clear_status(); device.drain(); }
+                for d in places.working() { d.clear_status(); d.drain(); }
                 let _ = irq.ack();
-                release(&mut device, &sink, &mut waiters, false);
+                release(&mut places, &sink, &mut waiters, false);
                 continue;
             }
             Err(_) => continue,
         };
-        if let Some(device) = device.as_mut() { device.drain(); }
+        for d in places.working() { d.drain(); }
         if request.irq.is_some() {
-            if let Some(device) = device.as_mut() {
-                let count = device.interrupt();
+            for d in places.working() {
+                let count = d.interrupt();
                 if count % 64 == 1 { mind::println!("[AUDIO] IRQ COUNT {}", count); }
             }
             let _ = irq.ack();
-            release(&mut device, &sink, &mut waiters, false); // buffers finished playing: wake waiting clients
+            release(&mut places, &sink, &mut waiters, false); // buffers finished playing: wake waiting clients
             continue;
         }
         // idl/audio.wit. PCM and capture travel in the client's lent buffer, mapped only for the call.
         let (sender, badge) = (request.sender, request.badge);
         // The capture has one owner (1.1).
-        left_behind(&mut owner, &mut device, &session, overflows);
+        left_behind(&mut owner, &mut places.device, &session, overflows);
         let foreign = owner.is_some_and(|pid| pid != sender);
         let (request, call) = match audio::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let lent = |slot: usize| Mapping::new(slot).map_err(|_| Error::Invalid);
@@ -569,20 +598,20 @@ fn main(_info: &'static BootInfo) {
             }
             audio::Request::Sink { on: true } => {
                 if sink.as_ref().is_none_or(|s| s.reader != sender) {
-                    if let Some(d) = device.as_mut() { d.reset(); }
+                    if let Some(d) = places.output() { d.reset(); }
                     let mut taken = btsink::Sink::new(sender, now, BUFFER_BYTES);
                     // The output's level as set, in dB, on the samples.
                     if let Some(l) = &set { taken.out_factor = levels::factor_q15(levels::qdb(l.output.setting, l.output.amp), l.output.switch); }
                     sink = Some(taken);
                     mind::println!("[AUDIO] THE OUTPUT GOES TO THE BLUETOOTH SINK (PID {})", sender);
-                    release(&mut device, &sink, &mut waiters, true);
+                    release(&mut places, &sink, &mut waiters, true);
                 }
                 let _ = audio::reply_sink(call, Ok(AUDIO_RATE as u32));
                 continue;
             }
             audio::Request::Sink { on: false } => {
                 if sink.take().is_some() { mind::println!("[AUDIO] THE BLUETOOTH SINK GAVE THE OUTPUT BACK: THE MACHINE'S OWN AGAIN"); }
-                release(&mut device, &sink, &mut waiters, true);
+                release(&mut places, &sink, &mut waiters, true);
                 let _ = audio::reply_sink(call, Ok(AUDIO_RATE as u32));
                 continue;
             }
@@ -592,7 +621,7 @@ fn main(_info: &'static BootInfo) {
                     Some(s) => lent(buffer).map(|mut out| { let len = (capacity as usize).min(out.len()); s.read(&mut out.as_mut_slice()[..len], now) as u32 }),
                 };
                 let _ = audio::reply_sink_read(call, result);
-                release(&mut device, &sink, &mut waiters, false);
+                release(&mut places, &sink, &mut waiters, false);
                 continue;
             }
             _ => {}
@@ -612,7 +641,7 @@ fn main(_info: &'static BootInfo) {
                 audio::Request::Device => audio::reply_device(call, Some(AUDIO_RATE as u32)),
                 audio::Request::Play { bytes, pcm } => audio::reply_play(call, lent(pcm).map(|data| { let len = (bytes as usize).min(data.len()); s.play(&data.as_slice()[..len]) as u32 })),
                 audio::Request::Tone { hz, ms } => audio::reply_tone(call, Ok(s.tone(hz as usize, ms as usize, AUDIO_RATE, sine) as u32)),
-                audio::Request::Stop => { s.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut device, &sink, &mut waiters, true); replied }
+                audio::Request::Stop => { s.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut places, &sink, &mut waiters, true); replied }
                 audio::Request::Wait { buffers } => {
                     let want = (buffers as usize).clamp(1, BUFFERS - 1) as u8;
                     let free = s.free(BUFFERS);
@@ -629,7 +658,8 @@ fn main(_info: &'static BootInfo) {
             };
             continue;
         }
-        let _ = match (request, device.as_mut()) {
+        let d = if output || matches!(request, audio::Request::SetVolume { .. }) { places.output() } else { places.device.as_mut() };
+        let _ = match (request, d) {
             (audio::Request::Device, d) => audio::reply_device(call, d.is_some().then_some(AUDIO_RATE as u32)),
             (audio::Request::Overflows, _) => audio::reply_overflows(call, overflows),
             (audio::Request::Levels, _) => audio::reply_levels(call, set.as_ref().map(Levels::answer).as_ref().ok_or(Error::NotFound)),
@@ -648,6 +678,7 @@ fn main(_info: &'static BootInfo) {
                 l.output.setting = levels::setting(percent, l.output.amp);
                 l.output.switch = muted;
                 d.set_volume(&l.output);
+                if !matches!(d, Device::Usb(_)) { if let Some(c) = codec.as_mut() { c.output = l.output; } }
                 if let Some(s) = sink.as_mut() { s.out_factor = levels::factor_q15(levels::qdb(l.output.setting, l.output.amp), l.output.switch); }
                 l.say("SET");
                 audio::reply_set_volume(call, Ok(&l.answer()))
@@ -657,6 +688,7 @@ fn main(_info: &'static BootInfo) {
                 l.capture.setting = levels::setting(percent, l.capture.amp);
                 l.capture.switch = boost && l.boost_qdb > 0;
                 d.set_gain(&l.capture);
+                if !matches!(d, Device::Usb(_)) { codec = Some(*l); }
                 l.say("SET");
                 audio::reply_set_gain(call, Ok(&l.answer()))
             }
@@ -679,7 +711,7 @@ fn main(_info: &'static BootInfo) {
             (audio::Request::Play { .. }, None) => audio::reply_play(call, Err(Error::NotFound)),
             (audio::Request::RecordRead { .. }, None) => audio::reply_record_read(call, Err(Error::NotFound)),
             (audio::Request::Tone { hz, ms }, Some(d)) => audio::reply_tone(call, Ok(d.tone(hz as usize, ms as usize) as u32)),
-            (audio::Request::Stop, Some(d)) => { d.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut device, &sink, &mut waiters, true); replied }
+            (audio::Request::Stop, Some(d)) => { d.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut places, &sink, &mut waiters, true); replied }
             (audio::Request::RecordStart, Some(_)) if foreign => audio::reply_record_start(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordStop, Some(_)) if foreign => audio::reply_record_stop(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordRead { .. }, Some(_)) if foreign => audio::reply_record_read(call, Err(Error::Other(ERR_BUSY))),

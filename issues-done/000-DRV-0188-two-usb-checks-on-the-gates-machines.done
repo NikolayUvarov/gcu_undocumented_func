@@ -1,0 +1,33 @@
+# 000-DRV-0188 — Two USB checks that could not pass on the gate's machines — done
+
+**Type:** tests (`tests/qemu_smoke.py`, `tests/usb_image_smoke.py`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** none · **Roadmap:** A · **Constitution:** MC-12.1, MC-12.2
+
+## Problem
+
+Found on the gate's machines before the branches were landed, on 2026-12-31.
+
+1. **`acc-1`, "x86: keys, shell, tools".** The checks of [211-DRV-0008](211-DRV-0008-usb-mouse-on-real-hardware.done) and [000-DRV-0185](000-DRV-0185-a-device-silent-from-the-start.done) need QEMU's `usb-redir`. The QEMU 8.2.2 built from source there has none, so they take Ubuntu 22.04's own, 6.2. That one does not know the machine's switch `i8042=off` (7.0 on) and ends at once: `Property 'pc-i440fx-6.2-machine.i8042' not found`. `acc-2` and `x32` have the same two.
+2. **`acc-2`, "aarch64: USB image".** `slots_check` starts `files`, which reads the 792 KiB of the kernel from the stick, and looked at its log 50 times, 0.2 s apart. The block store, the hardware report and the updater read and write the same stick just then. The read had not ended by the last look.
+
+## What was done
+
+1. `has_i8042_switch` asks the emulator whether it has the switch, and the PS/2 controller is left out only where it does. The checks keep their meaning with a PS/2 keyboard in the guest: QEMU's `sendkey` goes to the keyboard made last, the USB one.
+2. `slots_check` waits for the program's last line, 60 s at most.
+
+## Acceptance criteria
+
+- [x] With the PS/2 controller left in, a key reaches the guest through the USB keyboard alone.
+- [x] Both checks pass so.
+- [x] The time of the read is known, and that it is no fault of the USB branch.
+
+## Evidence (LEG9, QEMU 8.2.2, x86-64 with KVM, aarch64 under TCG)
+
+- With both keyboards in the guest, `sendkey b` arrives while `usb_hid` runs and is not seen once `usb_hid` is stopped.
+- The check of 211-DRV-0008 on this branch's build, on a machine loaded with other builds and tests: 6 rounds of 6 with the PS/2 controller left in, 6 of 6 without it. The slowest key came after 2.6 s, where 4 s are allowed.
+- With the controller left in the check still finds its fault: on a build from before 000-DRV-0185, where one silent device held the others, a key had not come in 8 s and the run failed (one run).
+- `files` on the slots' image, from its start to its last line, on this branch and on one without its changes to USB, each booted again and again beside other work: 2.0 to 7.7 s with them and 2.0 to 9.3 s without, median 2.9 s both, 25 boots each, the file whole every time. The USB branch does not slow it.
+- The gate's machines run both groups with this change before the branch is landed; the landing request names the result.
+
+## Related
+
+[000-DRV-0181](000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command.done), [205-DRV-0170](205-DRV-0170-a-microphone-beside-a-camera-on-ehci.done) (the first check with `usb-redir`)

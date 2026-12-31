@@ -1,6 +1,6 @@
 # A native program for a port: the `skeleton` example, and what a port can rely on
 
-**Issue:** [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) · **Program:** [`skeleton/`](../../skeleton/src/main.rs) · **Interfaces:** the system calls `CLOCK` and `LOG` ([README](README.md)), `idl/rtc.wit`, `idl/sysinfo.wit`, the launch requests in `libmind/src/process.rs` · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
+**Issue:** [205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done) · **Program:** [`skeleton/`](../../skeleton/src/main.rs) · **Interfaces:** the system calls `CLOCK` and `LOG` ([README](README.md)), `idl/rtc.wit`, `idl/sysinfo.wit`, the launch requests in `libmind/src/process.rs` · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
 
 This page is for a team that ports a program written for Linux, such as the external team's video recorder, to MIND Core. It says what a native program can rely on today, what is a gap, and whose the gap is. The recorder's own control interface belongs to that team, and this page names none of it. The window side has its own page: [pixel-window.md](pixel-window.md). How such a program is built outside this repository, signed and installed: [outside-package.md](outside-package.md).
 
@@ -61,7 +61,7 @@ What a program can pass on of its grants, to a second program or to a worker, is
 
 **Not there today: a stop with notice.** A program cannot ask for time to finish a file or close a stream before it ends. A port that writes files must keep each write safe to cut off: a journal, or a file renamed into place once it is complete.
 
-The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) and not designed yet.
+The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done) and not designed yet.
 
 ## Grants passed on: a second program and a worker (step 4)
 
@@ -132,21 +132,26 @@ This is what the kernel does on the configuration where it was checked, not a gu
 
 ## One camera, two readers
 
-**Across programs: one reader only.** A second program cannot read a camera that another program has open. `video_gw` admits one owner per camera: `admit` in `video_gw/src/choices.rs` returns `busy`, and `mind:video@1.2.0`'s `open` says so. The `cameras` suite checks this with the synthetic cameras on x86 QEMU: a second `videostub` beside a running one gets "Busy".
+**Across programs: one owner.** A second program cannot open a camera that another program has open. `video_gw` admits one owner per camera: `admit` in `video_gw/src/choices.rs` returns `busy`, and `open` in `idl/video.wit` says so. The `cameras` suite checks this with the synthetic cameras on x86 QEMU: a second `videostub` beside a running one gets "Busy".
 
 **Within one program: covered.** One program can split a stream between a preview and a writer. `pixwin` keeps its source apart from its view ([pixel-window.md](pixel-window.md)).
 
-**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. The check with a recorder's two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
+**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. Two programs show how to use it ([205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done)):
+
+- **`pixwin -c n`**, a view beside a recorder: `open` says `busy`, so it calls `follow`, takes the size and rate from the answer and reads as it would its own stream (`Feed::open` in `pixwin/src/main.rs`). It ends with the stream.
+- **`camera`**, which goes on when the owner closes: a `read` that answers `not-open` ends what it was recording, then it looks for the owner's next stream for 2 s and only after that opens the camera itself (`Cameras::again` in `camera/src/stream.rs`). Without that wait a preview would take the camera from a recorder that closes it to change its size.
+
+The `cameras` suite's `cameras_beside_check` runs both beside a recording, with the synthetic cameras.
 
 ## Media formats (205-APP-0196)
 
-What a native recorder finds for pictures, sound and files, format by format. Each line is present (with where it is, its bounds and its tests), a gap (with the track that owns it), or out of scope for now. See [205-APP-0196](../../issues/205-APP-0196-the-recorders-media-path.md).
+What a native recorder finds for pictures, sound and files, format by format. Each line is present (with where it is, its bounds and its tests), a gap (with the track that owns it), or out of scope for now. See [205-APP-0196](../../issues-done/205-APP-0196-the-recorders-media-path.done).
 
 | Need | Today | Where, bounds, tests | Status |
 |---|---|---|---|
 | A JPEG still, written | baseline 8-bit YCbCr 4:2:0, quality scaled as libjpeg scales it, a restart marker each row of 16×16 blocks | `libmind/src/jpeg.rs`; `tests/jpeg_host.rs` decodes what it writes | present |
 | A JPEG read | greyscale or YCbCr, any sampling, restart markers; baseline (`decode`) and progressive (`progressive`, or `preview` for an eighth of its size); 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, `tests/progressive_host.rs`, fuzzed | present |
-| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
+| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, interlaced or not | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |
 | Sound in the same file | a 16-bit PCM stream (`01wb` chunks) beside the frames, any rate and channel count, in the file's order in `idx1` | `libmind/src/avi.rs` `Sound`, `Index::add_sound`; `tests/jpeg_host.rs`; `camera -a` records the microphone into it (`tests/camera_host.rs`, the `cameras` suite in x86 QEMU) | present |
@@ -154,12 +159,14 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | Segments, seeking and export | `camera -g seconds` records into AVI segments beside a text list (`MIND RECORDING 1`: each segment's first frame, frames, first sample, samples, bytes), a line flushed as each one is whole; a picture found by time through the list and the segment's index; a part exported by copying whole segments; a list repaired after a cut | `camera/src/segments.rs`; `tests/camera_host.rs`; the `cameras` suite in x86 QEMU (3 segments of 10 frames and 48 000 samples, the picture at 1.5 s, an export, a list repaired after a kill); the list's format is `camera`'s, not a library's yet | present, in `camera` |
 | PCM from a microphone | interleaved stereo 16-bit at the device's rate, one owner at a time, lost buffers counted; only for a client with the capture badge (`audio.wit` 1.4, 205-DRV-0165); a recording goes on when the service is started anew, the gap told as lost sound (1.5, 000-DRV-0191) | `idl/audio.wit` `record-read`, `libmind/src/audio.rs` | present |
 | A time for each block of sound | none: a block has no time of its own; a program can only stamp it when it reads it | `idl/audio.wit` | gap, DRV's |
-| A WAV file | 16 kHz mono, written by `hear` | `hear/src/lib.rs` `wav_bytes` | present, in `hear` only |
+| A WAV file | 16-bit PCM at the microphone's rate, its lengths completed when the recording stops or, after a cut, at the next start; 16 kHz mono for speech | `rec/src/wav.rs`, `tests/rec_host.rs`; `hear/src/lib.rs` `wav_bytes` | present, in `rec` and `hear` |
+| Sound packed without loss | FLAC (RFC 9639), 16-bit, one channel or two, written a block at a time and read | `libmind/src/flacenc.rs`, `flac.rs`; `tests/flacenc_host.rs`, `tests/flac_host.rs`; used by `rec` | present; not in an AVI |
+| Speech packed small | Opus's speech part (SILK, wide band) in Ogg, written; all of Opus read | `libmind/src/opus_enc.rs`, `opus.rs`, `opus_ogg.rs`; `tests/opusenc_host.rs`, `tests/opus_host.rs`; used by `rec` | present; not in an AVI |
 | Camera frames | pixels (`0x00RRGGBB`) with a sequence number and a time on the monotonic clock: when the frame was due, not when the camera took it. A Motion JPEG camera's frames are decoded by the gateway (video.wit 1.2), so a recorder encodes them again | `idl/video.wit` `read` and `frame` | present |
 | A camera's Motion JPEG passed through, not decoded | none | `video_gw` | gap, DRV's (item 3 of the A733 recorder request in [requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14)) |
 | H.264 or H.265 | none, in software or hardware. The A733's engine encodes both up to 4K at 30 frames/s, by its datasheet; mainline Linux has no driver for it | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | gap, DRV's: the engine's bring-up ([requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14)). No software encoder: the usable ones are GPL, and the patent pools are the maintainer's question ([issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question)) |
 | AAC | none; the A733's engine has no sound codec | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope: sound stays PCM. Opus is the royalty-free choice; AAC waits on [issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question) |
-| MP4 | none; AVI is the container today | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope until a compressed stream exists; then MP4 (ISO/IEC 14496-12, a paid text) or Matroska (RFC 9559) |
+| MP4 | none is written; AVI is the container today. `mind::mp4` reads the sound of an M4A for `play` | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope until a compressed stream exists; then MP4 (ISO/IEC 14496-12, a paid text) or Matroska (RFC 9559) |
 
 ## The system's counters (step 6)
 
@@ -194,7 +201,7 @@ What a program may write, and how it asks. The durable archive itself, with its 
 | The files of every volume, to read | `SLOT_VFS`, filled for every program; it writes nothing | — | — |
 | One directory the user names | `REQUEST_FILE`: the directory of the file in its first argument, or the directory named (260-APP-0185); `ram:` without either. Writable where the user may write: `ram:`, `log:` and `data/` | `data/` and `log:` survive a restart; `ram:` never does | `vfs.wit` `volume`: the volume's size and free space |
 | The user's files | `REQUEST_FILES`: the shell's own client, writing on `ram:`, `log:` and in `data/`. `camera` and `record` ask for it | as above | as above |
-| Its own directory | `REQUEST_OWN`: `system/own/<name>/` on the boot volume, made at each start, reached by no other program; only for a program run by its name from the booted slot, the volume's root or `data/apps/` (000-KRN-0170) | survives a restart | the boot volume's free space; no quota per program yet |
+| Its own directory | `REQUEST_OWN`: `system/own/<name>/` on the boot volume, or `own:<name>/` in the block store where the owner's `store.txt` says `own store` (311-KRN-0237; the program sees no difference but the store's bound on a file, 64 MiB), made at each start, reached by no other program; only for a program run by its name from the booted slot, the volume's root or `data/apps/` (000-KRN-0170) | survives a restart | the boot volume's free space; no quota per program yet |
 | The store | `REQUEST_BLOCKSTORE`, or `REQUEST_BLOCKSTORE_READ` to read only; files over the store through `storefs` (`vfs.wit` 2.6 over `fs/<volume>`) | as the store's durability says (`blockstore.wit` `stats`) | `blockstore.wit` `stat` |
 
 **Not there today:**
@@ -234,12 +241,14 @@ The same suite's `skeleton_check` also runs `skeleton --pass`: the first program
 - `run faces --view both 60 &`, then each face killed: the owner names each end, and ends when none is left;
 - `data/faces.conf` with `view = none`, then `faces 3`: no face, and the state logged each second.
 
-**Not checked:** the board, and frames read by `skeleton`. Only the `wm` suite's disk has the synthetic camera, and neither `skeleton` nor `pixwin`'s camera path is checked there yet.
+**On a board:** `camera` and `pixwin` followed a real camera that another `camera` held, on the A733 (DRV's run, 2026-12-31).
+
+**Not checked:** frames read by `skeleton`, and the other examples on a board.
 
 ## Not there yet
 
-Every step of the issue has a section above. Still to come:
+Every step of the issue has a section above. Not run:
 
-- the checks on aarch64;
-- `faces`' window face shown by `wm`, and a worker holding a grant;
-- step 3's check of two readers of one camera, once DRV gives it a form, and the frames relayed through lent pages until then.
+- the check of a followed camera on aarch64 in QEMU;
+- `faces`' window face shown by `wm`;
+- the network passed on to a second program, and a worker thread that holds a grant.

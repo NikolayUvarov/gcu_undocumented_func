@@ -4,7 +4,7 @@
 
 ## Problem
 
-The part about paragraphs of the fourth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md); that about tables is [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done). Of 1973 `.docx` files 49 have paragraphs that say lines of their own and 53 a ground, and in 30 a style in use says lines. `write` kept them in the file and showed none, and a warning set in a frame could not be made.
+The part about paragraphs of the fourth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done); that about tables is [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done). Of 1973 `.docx` files 49 have paragraphs that say lines of their own and 53 a ground, and in 30 a style in use says lines. `write` kept them in the file and showed none, and a warning set in a frame could not be made.
 
 ## Plan
 
@@ -56,4 +56,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)

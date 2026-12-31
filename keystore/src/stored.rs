@@ -43,6 +43,9 @@ pub fn store(seed: &[u8; 32]) -> Result<(), fs::Error> {
 /// Overwrites a copy of key material.
 pub fn wipe(bytes: &mut [u8]) { for byte in bytes.iter_mut() { unsafe { core::ptr::write_volatile(byte, 0) }; } }
 
+/// Overwrites a decoded list that held a private key (1.10).
+pub fn wipe_list<const N: usize>(list: &mut mind::idl::codec::List<u8, N>) { unsafe { core::ptr::write_volatile(list, Default::default()) }; }
+
 /// Overwrites a decoded text that held a passphrase, its length and its bytes.
 pub fn wipe_text<const N: usize>(text: &mut mind::idl::codec::Text<N>) { unsafe { core::ptr::write_volatile(text, Default::default()) }; }
 

@@ -51,7 +51,7 @@ What this does not show:
 
 ## Related
 
-[requests-NET.md](../issues/requests-NET.md) ("An 802.11 station and WPA2-PSK"), [550-NET-0012](550-NET-0012-the-radio-interface.done) (`idl/wlanhw.wit`), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md).
+[requests-NET.md](../issues/requests-NET.md) ("An 802.11 station and WPA2-PSK"), [550-NET-0012](550-NET-0012-the-radio-interface.done) (`idl/wlanhw.wit`), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done).
 
 ## Resolution
 

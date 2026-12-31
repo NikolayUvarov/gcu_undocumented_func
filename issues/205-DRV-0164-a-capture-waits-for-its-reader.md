@@ -2,7 +2,7 @@
 
 **Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30: made and tested in QEMU; the H5's codec and a real HD Audio machine are open) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-6.1, MC-11.4, MC-12.1
 
-**Asked by:** APP (2026-12-16, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md), and again on 2026-12-24 for `rec`)
+**Asked by:** APP (2026-12-16, for [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done), and again on 2026-12-24 for `rec`)
 
 ## Problem
 
@@ -39,4 +39,4 @@ Reading the code for this showed three more things:
 
 ## Related
 
-[205-APP-0196](205-APP-0196-the-recorders-media-path.md), [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done), [100004-DRV-0123](100004-DRV-0123-the-h5s-audio-codec.md).
+[205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done), [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done), [100004-DRV-0123](100004-DRV-0123-the-h5s-audio-codec.md).

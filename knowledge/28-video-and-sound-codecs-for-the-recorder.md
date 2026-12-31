@@ -1,6 +1,6 @@
 # 28 — Video and sound codecs for the recorder: H.264, H.265, AAC and MP4
 
-What each format would take in MIND Core, its licence and patent position, and what the A733's video engine offers. Written for step 4 of [205-APP-0196](../issues/205-APP-0196-the-recorders-media-path.md) on 2026-12-21.
+What each format would take in MIND Core, its licence and patent position, and what the A733's video engine offers. Written for step 4 of [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done) on 2026-12-21.
 
 **Scope of the facts.** The sources were read on 2026-12-21 from this session's container, through its web search and downloads. A source's date is given where it has one. Patent pools change their terms and their patents expire, so every pool fact holds for that day only.
 

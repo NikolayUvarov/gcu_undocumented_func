@@ -2,7 +2,7 @@
 
 **Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: KRN's part and the heartbeat of [205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md) made) · **Blocked by:** APP's word on its programs · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
 
-**Asked by:** APP, 2026-12-21, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md) (formerly a section of [requests-KRN.md](requests-KRN.md)).
+**Asked by:** APP, 2026-12-21, for [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done) (formerly a section of [requests-KRN.md](requests-KRN.md)).
 
 ## Problem
 
@@ -58,6 +58,6 @@ The camera has both safeguards: its client is lent only to a program that asks f
 
 ## Related
 
-- [205-APP-0196](205-APP-0196-the-recorders-media-path.md): APP adds the flag to `camera -a`, `listen` and `wm`'s level meter.
+- [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done): APP adds the flag to `camera -a`, `listen` and `wm`'s level meter.
 - DRV's half: the capture badge and the mark's heartbeat in `audio_gw` ([205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md)).
 - Issue 158 (the camera's mark), 100005-KRN-0416 (the request note's second word).

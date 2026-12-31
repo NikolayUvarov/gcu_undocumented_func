@@ -174,10 +174,10 @@ fn a_list_without_a_control_is_known() {
     assert!(!list(&written).contains("<w:sdt>"));
     // A page begins with it.
     let at = document.paragraphs.iter().position(|p| matches!(p.kind, Kind::Contents(_))).unwrap();
-    (document.paragraphs[at].page, document.paragraphs[at].origin) = (true, None);
+    (document.paragraphs[at].page, document.paragraphs[at].origin) = (Opens::page(), None);
     let written = paged(&document);
     assert_eq!(list(&written).matches("<w:pageBreakBefore/>").count(), 1);
-    assert!(opened(&written).unwrap().paragraphs[at].page);
+    assert!(opened(&written).unwrap().paragraphs[at].page.on());
 }
 
 #[test]
