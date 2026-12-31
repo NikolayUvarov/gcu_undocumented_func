@@ -14,9 +14,12 @@ AAVMF alone, no disk, started as `VM` starts it (QEMU 8.2.2, TCG, `virt`, GICv3,
 
 | Machine | AAVMF | Starts | To `BdsDxe` | Stopped |
 |---|---|---|---|---|
-| acc2, Ubuntu 22.04 | 2022.02-3ubuntu0.22.04.7 | 376 | 4.4 to 5.9 s | 1: none in 40 s, there when looked at 60 s later |
+| acc2, Ubuntu 22.04 | 2022.02-3ubuntu0.22.04.7 | 1016 | 4.4 to 5.9 s | 1: none in 40 s, there when looked at 60 s later |
+| this session's container, Ubuntu 24.04's package | 2024.02-2ubuntu0.10 | 517 | 5.6 to 6.0 s | 1: went on after 24.2 s |
 
-The one that stopped waited in the firmware: the only CPU it uses stood at one address for 2 s with its interrupts open (PSTATE 0x305), and went on later by itself. That fits a timer interrupt that never came; it is a guess, and the fault may be QEMU's or the firmware's.
+So it is not the old firmware's alone. The gate starts some hundreds of aarch64 machines, so one stop in a few rounds is to be expected; the two of 2026-12-31 lasted longer than 90 s.
+
+Both that stopped waited in the firmware: the only CPU it uses stood at one address for 2 s with its interrupts open (PSTATE 0x305), and went on later by itself. That fits a timer interrupt that never came; it is a guess, and the fault may be QEMU's or the firmware's.
 
 ## Plan
 
