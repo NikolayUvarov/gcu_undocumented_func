@@ -66,3 +66,26 @@ impl<const N: usize> Words<N> {
         self.kept.iter_mut().flatten().find(|k| k.size == size && &k.name[..k.len as usize] == name)
     }
 }
+
+/// When the loader reads the next program's note, beside the requests it serves (milliseconds of the uptime). A turn waits
+/// for the rest the one before earned and for a pause in the requests, and never longer than OVERDUE past that rest: a
+/// client that asks again and again would hold the reading off for good (000-KRN-0481).
+pub struct Pace { due: usize, asked: Option<usize> }
+
+impl Pace {
+    /// Without a request for this long after the last one a turn may begin, so that a launch, which is several, waits for one.
+    pub const QUIET: usize = 50;
+    pub const OVERDUE: usize = 1000;
+    pub const fn new(now: usize) -> Self { Self { due: now, asked: None } }
+    /// How long to wait for a request before the next turn; 0: the turn is overdue and goes first.
+    pub fn wait(&self, now: usize) -> u32 {
+        let last = self.due.saturating_add(Self::OVERDUE);
+        if self.asked.is_some() && now >= last { return 0; }
+        let quiet = self.asked.map_or(0, |at| at.saturating_add(Self::QUIET).min(last));
+        self.due.max(quiet).saturating_sub(now).max(1) as u32
+    }
+    /// A request was served and answered by `now`.
+    pub fn asked(&mut self, now: usize) { self.asked = Some(now); }
+    /// A turn from `began` to `now`: a rest as long as it took, so that the reading has at most half of a slow disk's time.
+    pub fn turn(&mut self, began: usize, now: usize) { *self = Self { due: now + now.saturating_sub(began).clamp(1, 1000), asked: None }; }
+}

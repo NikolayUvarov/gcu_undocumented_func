@@ -7,7 +7,7 @@ mod page;
 use page::Page;
 #[path = "../../common/words.rs"]
 mod words;
-use words::{Window, Word, Words};
+use words::{Pace, Window, Word, Words};
 #[path = "../../common/images.rs"]
 mod images;
 use core::fmt::Write;
@@ -838,16 +838,13 @@ fn word_of(name: &[u8], size: u64) -> Word {
     }
 }
 
-const QUIET_MS: u32 = 50; // without a request after the last one, before the loader reads on
-
 // Whether a turn between two requests has something to read.
 fn unread(kept: &Kept) -> bool { !kept.listed() || kept.next().is_some() }
 
 // That turn: the first one reads the directory, each other one program's note. The words are for the lists alone: a
 // launch and `inspect*` read the file (MC-3.11). `first`: when the reading began and its longest turn, which is what a
-// request may wait for it, for one line of the log. Returns how long to rest: as long as the turn took, so that the
-// loader has at most half of a slow disk's time.
-fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) -> u32 {
+// request may wait for it, for one line of the log.
+fn read_next(kept: &mut Kept, pace: &mut Pace, first: &mut Option<(usize, usize)>) {
     let began = mind::time::uptime_ms();
     match kept.next() {
         None => each_program(kept, |_| {}),
@@ -855,11 +852,10 @@ fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) -> u32 {
     }
     let now = mind::time::uptime_ms();
     if let Some((_, longest)) = first { *longest = (*longest).max(now - began); }
-    let rest = (now - began).clamp(1, 1000) as u32;
-    if unread(kept) { return rest; }
+    pace.turn(began, now);
+    if unread(kept) { return; }
     let (read, none) = kept.counts();
     if let Some((since, longest)) = first.take() { mind::println!("[LOADER] REQUEST WORDS OF {} PROGRAMS READ IN {} MS, {} WITHOUT ONE; THE LONGEST TURN {} MS", read, now - since, none, longest); }
-    rest
 }
 
 // `list`: the first 128 the directory gives; a cut list is logged once, as `list-after` gives every one (000-KRN-0339).
@@ -926,15 +922,19 @@ fn main(info: &'static BootInfo) {
     static mut KEPT: Kept = Kept::new();
     let kept = unsafe { &mut *core::ptr::addr_of_mut!(KEPT) };
     let mut first = Some((mind::time::uptime_ms(), 0));
-    let mut quiet = 1;
+    let (mut pace, mut served) = (Pace::new(mind::time::uptime_ms()), false);
     loop {
-        // While words are left to read, a request that waits goes first, and a turn without one reads a program's. After
-        // a request the next is waited for longer, so a launch, which is several, waits for one turn at most.
+        if core::mem::take(&mut served) { pace.asked(mind::time::uptime_ms()); }
+        // While words are left to read, a request that waits goes first, and a turn without one reads a program's; one
+        // that waited too long beside requests goes before the next of them (`Pace`).
         let reading = unread(kept);
-        let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if reading { quiet } else { 0 }) {
-            Ok(request) => { quiet = quiet.max(QUIET_MS); request }
-            Err(_) => { if reading { quiet = read_next(kept, &mut first); } continue }
+        let wait = if reading { pace.wait(mind::time::uptime_ms()) } else { 0 };
+        if reading && wait == 0 { read_next(kept, &mut pace, &mut first); }
+        let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if reading { wait.max(1) } else { 0 }) {
+            Ok(request) => request,
+            Err(_) => { if reading && wait > 0 { read_next(kept, &mut pace, &mut first); } continue }
         };
+        served = reading;
         let owner = request.sender;
         // A helpers-only client (the updater's, 109-KRN-0117) may list, inspect and start helpers, and start no program.
         let refuse = request.badge == mind::process::BADGE_HELPERS_ONLY;
