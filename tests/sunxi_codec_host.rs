@@ -21,6 +21,8 @@ mod nodes;
 mod sunxi_codec;
 #[path = "../audio_gw/src/sunxi_dma.rs"]
 mod sunxi_dma;
+#[path = "../audio_gw/src/tail.rs"]
+mod tail;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -561,6 +563,33 @@ fn playback_at_44_1_khz() {
     assert!(after.iter().all(|&f| f == (0, 0)));
     assert_eq!(m.underruns, 0);
     assert!(m.faults.is_empty(), "{:?}", m.faults);
+}
+
+#[test]
+fn pieces_shorter_than_a_buffer_are_heard_without_a_gap() {
+    for piece in [480, 1000, 1500] {
+        let b = bench();
+        b.open(48_000, &[]);
+        let mut c = b.start(48_000);
+        let pcm = pcm(96_000, 3);
+        let mut fed = 0;
+        // At most three pieces and two buffers ahead, a look every 10 ms.
+        for tick in 0..300 {
+            while fed < pcm.len() && fed < tick * 1920 + 3 * piece * 4 + 2 * BUFFER_BYTES {
+                let n = c.play(&pcm[fed..(fed + piece * 4).min(pcm.len())]);
+                if n == 0 { break; }
+                fed += n;
+            }
+            b.advance(10_000_000);
+            c.update();
+        }
+        let m = b.model.borrow();
+        let (data, after) = heard(&m.line_out, 96_000);
+        assert!(data == frames(&pcm), "{piece} frames a piece");
+        assert!(after.iter().all(|&f| f == (0, 0)));
+        assert_eq!(m.underruns, 0);
+        assert!(m.faults.is_empty(), "{:?}", m.faults);
+    }
 }
 
 #[test]

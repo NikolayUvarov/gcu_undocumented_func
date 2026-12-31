@@ -126,7 +126,7 @@ def task_states_text(page):
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, writes=None):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, writes=None, other=None):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -138,6 +138,7 @@ class VM:
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
         # `writes`: with `raw`, a file every write and flush of the boot disk goes into, in order (tests/power_loss.py).
+        # `other`: with `usb` or `ahci`, a raw image on the port before the boot disk's (000-DRV-0179).
         # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
@@ -164,6 +165,11 @@ class VM:
                                 "-device", "ahci,id=ahci", "-device", "ide-hd,drive=sata,bus=ahci.0"]
                    if ahci or getattr(args, "disk", None) == "ahci" else ["-drive", f"{source},if=none,id=nvm", "-device", "nvme,serial=mind,drive=nvm"]
                    if getattr(args, "disk", None) == "nvme" else ["-drive", source])
+        if other:
+            device = "usb-storage,drive=other,bus=boot.0,port=1" if usb else "ide-hd,drive=other,bus=ahci.0"
+            storage = ["-drive", f"format=raw,file={other.replace(',', ',,')},if=none,id=other", *storage[:3],
+                       *(["qemu-xhci,id=boot", "-device", device, "-device", "usb-storage,drive=usbdisk,bus=boot.0,port=2,bootindex=1,id=usbstick"] if usb
+                         else ["ahci,id=ahci", "-device", device, "-device", "ide-hd,drive=sata,bus=ahci.1,bootindex=1"])]
         if decoy:
             storage = ["-drive", f"format=raw,file=fat:{decoy.replace(',', ',,')}", *storage]
         self.arch = getattr(args, "arch", "x86_64")  # usb_image_smoke.py passes no architecture
@@ -5642,6 +5648,7 @@ def iso_suite(args):
                     live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
+        drive_models_check(args, temp, cdrom)
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
         # x86 it is moved to AHCI, as a PC's disk: init looks for the store on no legacy IDE disk (STORE_DRIVERS).
         vm = VM(args, blank.relative_to(ROOT).as_posix(), raw=True, ahci=args.arch == "x86_64")
@@ -5810,6 +5817,32 @@ def iso_suite(args):
           "typed back, and it then boots alone, the store on its partition 3; the ISO unchanged", flush=True)
 
 
+def drive_models_check(args, temp, cdrom):
+    """352-DRV-0118: the live system with two blank disks of one size: the PC's IDE one (aarch64: virtio_blk, which names no
+    model) and one on AHCI, NVMe or USB in turn; `install` lists each under the model it names itself by, which tells them
+    apart. Two at a time: vfs_server is given three whole disks, the live volume in memory one of them (BLOCK_DEVICES)."""
+    legacy = "ATA QEMU HARDDISK" if args.arch == "x86_64" else "VIRTIO"
+    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model,bus=models.0,model=MIND TEST SATA DISK"),
+              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model"),
+              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=models", "-device", "usb-storage,drive=model,bus=models.0")}
+    first, second = temp / "model1.img", temp / "model2.img"
+    for path in (first, second):
+        with path.open("wb") as f:
+            f.truncate(512 << 20)
+    drive = ("-drive", f"file={second.relative_to(ROOT).as_posix().replace(',', ',,')},format=raw,if=none,id=model")
+    for name, device in others.items():
+        vm = VM(args, first.relative_to(ROOT).as_posix(), raw=True, extra=(*cdrom, *drive, *device))
+        try:
+            listed = vm.command("install")
+            found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
+            assert sorted(found) == sorted([legacy, name]), (found, listed)  # which comes first is the drivers' order, another on each architecture
+        finally:
+            vm.close()
+    for path in (first, second):
+        path.unlink()
+    print(f"PASS: install lists two blank disks of one size by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
+
+
 def install_check(vm, args):
     """352-UPD-0048 with APP's 352-APP-0157: the shell's `install` lists the blank disk, takes its words typed back at the
     console, and writes MIND Core onto it from the live volume; the ESP's entry last, at 1 MiB."""
@@ -5827,7 +5860,12 @@ def ahci_suite(vm):
     services = vm.services()
     assert "ahci" in services and "usb_storage" not in services, services
     require(vm.service_logs("ata", "[ATA] NO DISK"), "[ATA] NO DISK")
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    def chosen():
+        # 000-DRV-0179: another disk of the same layout is on port 0; the driver goes by the partition the loader read from.
+        log = vm.service_logs("ahci", "[AHCI] PORT 1: ")
+        found = re.search(r"\[AHCI\] PORT 0: (\d+) SECTORS, NOT THE DISK THE SYSTEM WAS STARTED FROM\n.*\[AHCI\] PORT 1: (\d+) SECTORS, THE DISK THE SYSTEM WAS STARTED FROM\n", log.replace("\r", ""), re.S)
+        assert found and found[1] == found[2], log
+    chosen()
     require(vm.service_logs("vfs_server", "[VFS] MOUNTED FAT16 FROM AHCI"), "[VFS] MOUNTED FAT16 FROM AHCI")
     require(vm.command("run files &"), "PID=1 NAME=files BACKGROUND")
     files_check(vm, 1)
@@ -5838,11 +5876,12 @@ def ahci_suite(vm):
     require(vm.command(f"kill {services['ahci']}", raw=True), "KILLED PID=")
     log = vm.service_logs("init", "ahci RESTARTED")
     assert log.index("ahci DEVICE QUIESCED") < log.index("ahci RESTARTED"), log
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    chosen()
     files = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])  # the restart took a PID
     files_check(vm, files)
     vm.command(f"kill {files}")
-    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce", flush=True)
+    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce; "
+          "of two disks of one layout it serves the one the system was started from, on the later port, before and after the restart (000-DRV-0179)", flush=True)
 
 
 def reader_badges_check(vm):
@@ -18093,6 +18132,8 @@ def block_suite(args, block_elf):
     print("PASS: block write: ATA, AHCI and USB drivers each give the test's vfs_server windows of the disk's two partitions and no client of the whole disk; "
           "it writes, flushes and reads back in the blank one, is refused past each window's end; the raw image holds the sectors; the file system is intact", flush=True)
     flush_check(args, block_elf)
+    late_answer_check(args, block_elf)
+    killed_in_a_command_check(args)
 
 
 # QEMU's trace events that show a flush, and a write, reach an emulated device (307-DRV-0055): IDE and AHCI commands, the
@@ -18206,6 +18247,126 @@ def flush_check(args, block_elf):
           f"caches on, each device got its flush (QEMU's trace from the kernel's start: {on}) and each driver said once it was done; caches off, "
           f"none reached a device ({off}) and each driver said once it had no cache to empty, the flush answered done; every flush failed by the host, "
           f"each driver answered it failed, never done, and said so once; the images hold the sectors (QEMU's emulated devices only)", flush=True)
+
+
+# How QEMU's trace shows a read of each driver's disk (late_answer_check). Not ahci: QEMU 8.2.2 ends with SIGSEGV when a port
+# is stopped in the middle of a held-back READ DMA EXT, which is what AHCI asks for (6.2.2). Not usb_storage: its command has
+# 30 s, and is tried again.
+# With each, the bytes QEMU reads at a time: IDE's PIO a sector.
+LATE_READS = {"ata": (r"ide_bus_exec_cmd .*; cmd 0x20\b", 512), "virtio_blk": (r"virtio_blk_handle_read ", 4096), "nvme": (r"pci_nvme_read ", 4096)}
+LATE_HELD = 14  # s a read is held back: past every driver's deadline for one, 10 s
+
+
+def late_answer_check(args, block_elf, names=tuple(LATE_READS)):
+    """000-DRV-0174: a read the host holds back past its driver's deadline (QEMU's throttling of that disk's reads, set and
+    lifted through QMP) is answered failed, and its answer, which comes later, is never taken for a later command's: every
+    read answered done after it holds the sectors that were asked for. The test's vfs_server reads a disk of each block
+    driver by turns, one disk after another; each sector holds its own number. QEMU's devices, not a machine's."""
+    import copy
+    one = copy.copy(args)
+    one.disk = "default"
+    first, count = 2048, (16 << 11) - 2048
+    with tempfile.TemporaryDirectory(prefix="smoke-late-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        boot, _, _ = raw_fat_image(temp, {"vfs_server.elf": block_elf})
+        trace, extra = temp / "trace", []
+        for name in names:
+            _, drive, devices, _ = FLUSH_DRIVERS[name]
+            with (temp / f"{name}.img").open("wb") as f:
+                mbr = bytearray(512)
+                mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", first, count)
+                mbr[510:512] = b"\x55\xaa"
+                f.write(mbr)
+                f.seek(first * 512)
+                f.write(b"MINDLATE".ljust(512, b"\0") + b"".join(struct.pack("<Q", s) * 64 for s in range(1, count)))
+            extra += ["-drive", f"format=raw,file={temp / name}.img,if=none,id={drive}", *devices]
+        # The prompt comes when the stand-in, in vfs_server's place, has read every disk: the reads are watched in QEMU's trace till then.
+        vm = VM(one, str(boot), raw=True, snapshot=False, prompt=False, drive=",if=none,id=fboot",
+                extra=["-nic", "none", "-D", str(trace), "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0", *extra])
+
+        def reads(name, bps):
+            vm.qmp("block_set_io_throttle", device=FLUSH_DRIVERS[name][1], bps=0, bps_rd=bps, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+        try:
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            for event in ("ide_bus_exec_cmd", "virtio_blk_handle_read", "pci_nvme_read"):
+                vm.qmp("trace-event-set-state", name=event, enable=True)
+            left, deadline = set(names), time.monotonic() + 60
+            while left:
+                seen = trace.read_text(errors="replace")
+                name = next((n for n in left if len(re.findall(LATE_READS[n][0], seen)) >= 200), None)
+                if name is None:
+                    assert time.monotonic() < deadline, (left, vm.output[-1500:])
+                    time.sleep(.05)
+                    continue
+                # One read in LATE_HELD: a rate, not a stop, as QEMU's IDE waits for the read it holds when it is reset.
+                reads(name, LATE_READS[name][1] // LATE_HELD)
+                time.sleep(LATE_HELD)
+                reads(name, 0)
+                left.remove(name)
+                deadline = time.monotonic() + 60
+            vm.expect("MIND> ", timeout=200)
+            output = vm.service_logs("vfs_server", "[BLOCKTEST] DONE")
+            logs = {name: vm.service_logs(name) for name in names}
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-late-{args.cpus}cpu.log").write_text(vm.log)
+        lines = re.findall(r"^\[BLOCKTEST\] LATE: KIND=(\d+) (\d+) FAILED, (\d+) RIGHT, (\d+) OF ANOTHER SECTOR, (\d+) DONE AFTER THE FIRST FAILURE$", output, re.M)
+        found = {next(name for name in names if FLUSH_DRIVERS[name][0] == int(kind)): tuple(map(int, rest)) for kind, *rest in lines}
+        assert sorted(found) == sorted(names), output[-2000:]
+        for name, (failed, right, wrong, after) in found.items():
+            assert failed >= 1 and wrong == 0 and after == 64, (name, found, logs[name][-1500:])
+    print(f"PASS: a late answer (000-DRV-0174): a read the host held back for {LATE_HELD} s was answered failed by {', '.join(names)}, and the 64 reads done after it "
+          f"each held the sectors asked for (failed, right, of another sector, after the first failure: {found}; QEMU's devices)", flush=True)
+
+
+# Requests a second for a disk held slow: `ata` moves a sector a request, the others many.
+KILLED_IN_A_COMMAND = {"ata": ("ide0-hd0", 60, ""), "nvme": ("nvm", 3, ""), "virtio_blk": ("vboot", 3, ",if=none,id=vboot")}
+
+
+def killed_in_a_command_check(args):
+    """000-DRV-0174: a disk driver killed while its disk is in the middle of a command (the disk is held slow as the
+    system's log is saved to it) finds the disk again, three times: a file written before is read back. The disk is the one
+    the system was started from. AHCI is left out: QEMU 8.2.2 itself ends when its port is stopped in a held-back read."""
+    import copy
+    with tempfile.TemporaryDirectory(prefix="smoke-killed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp))
+        # A second volume on the disk, which vfs_server keeps the system's log on.
+        log_start, log_sectors = image.stat().st_size // 512, 32 << 11
+        with image.open("r+b") as f:
+            f.truncate((log_start + log_sectors) * 512)
+            f.seek(462)
+            f.write(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0E, b"\xfe\xff\xff", log_start, log_sectors))
+        subprocess.run(["mkfs.fat", "-F", "16", "-n", "MIND LOG", "--offset", str(log_start), "-h", str(log_start), str(image), str(log_sectors // 2)], check=True, capture_output=True)
+        for driver, (drive, rate, option) in KILLED_IN_A_COMMAND.items():
+            one = copy.copy(args)
+            one.disk = "nvme" if driver == "nvme" else "default"
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, drive=option,
+                    extra=["-nic", "none", *(["-device", "virtio-blk-pci,drive=vboot,bootindex=0"] if option else [])])
+
+            def held(iops):
+                vm.qmp("block_set_io_throttle", device=drive, bps=0, bps_rd=0, bps_wr=0, iops=iops, iops_rd=0, iops_wr=0)
+            try:
+                require(vm.service_logs("vfs_server", "GOES TO LOG:"), "GOES TO LOG:")
+                require(vm.command("write log:kept.txt KEPT-ACROSS-THE-KILLS"), "WROTE")
+                require(vm.command("sync"), "OK")
+                for _ in range(3):  # init's budget for a service: 3 restarts in 60 s
+                    held(rate)
+                    require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                    time.sleep(2.5)  # the log is saved every 2 s in a boot's first two minutes
+                    require(vm.command(f"kill {vm.services()[driver]}", raw=True), "KILLED PID=")
+                    time.sleep(1)
+                    held(0)
+                    require(vm.service_logs("init", f"{driver} RESTARTED"), f"{driver} RESTARTED")
+                    for _ in range(20):  # vfs_server asks a drive that did not answer in time again after 10 s
+                        if "KEPT-ACROSS-THE-KILLS" in (read := vm.command("cat log:kept.txt", raw=True, timeout=30)):
+                            break
+                        time.sleep(1)
+                    assert "KEPT-ACROSS-THE-KILLS" in read, (driver, read, vm.service_logs(driver))
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-killed-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: {', '.join(KILLED_IN_A_COMMAND)} killed in the middle of a command, three times each: the disk the system runs from is found again and a file on it read (000-DRV-0174; QEMU's devices)", flush=True)
 
 
 def updater_suite(args, updater_elf):
@@ -24942,6 +25103,7 @@ def usbaudio_suite(args):
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
           f"unplugged, the codec again", flush=True)
     audiostub_check(args)
+    capture_stick_check(args)
 
 
 def audiostub_check(args):
@@ -24974,6 +25136,81 @@ def audiostub_check(args):
         finally:
             vm.close()
     print(f"PASS: audiostub duplex: no capture on QEMU's usb-audio, said; {ended[2]} frames of a 440 Hz tone played in {ended[1]} ms, and the marker line (000-DRV-0093)", flush=True)
+
+
+def capture_stick_check(args):
+    """205-DRV-0170: an MS2109 capture stick (tests/usbredir_stub.py, over QEMU's usb-redir) beside the codec, on an xHCI
+    and on an EHCI. It describes one channel at 96 kHz and sends two at 48: the capture has its left and right samples
+    whole though packets cut the frames. It only records, so the output stays the codec's: a tone plays there while the
+    stick records, and the volume set is the codec's still. Unplugged, the capture is the codec's again."""
+    if not args.audio_elf or not raw_tools():
+        print("SKIP: the capture stick: tests/audio_stub is not built (scripts/x86_fixtures.sh), or no mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import usbredir_stub
+    said = []
+    for name, controller in (("xHCI", "qemu-xhci"), ("EHCI", "usb-ehci")):
+        with tempfile.TemporaryDirectory(prefix="smoke-stick-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-stick-") as short:
+            image, _, _ = raw_fat_image(Path(temp), extra={"audiostub.elf": Path(args.audio_elf).read_bytes()})
+            wav, path = Path(temp) / "codec.wav", Path(short) / "usb.sock"
+            stick = usbredir_stub.CaptureStick(path)
+            stick.start()
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=wav, audio_card="HDA",
+                    extra=["-device", f"{controller},id=stickhost", "-chardev", f"socket,id=stick,path={path}",
+                           "-device", "usb-redir,chardev=stick,bus=stickhost.0,id=stick"])
+            try:
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "LEVELS USB DEVICE" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 ATTACHED: PLAYBACK NO")
+                require(log, "CAPTURE YES (INTERFACE 3, 2 CHANNELS, ENDPOINT 82, 256 BYTES)")
+                # The output's range is the codec's, not the gateway's own scaling of a USB device's samples.
+                levels = re.search(r"\[AUDIO\] LEVELS USB DEVICE: VOLUME 100 % \(0\.00 DB OF \d+ SETTINGS(, SCALED)?\)", log)
+                assert levels and not levels[1], log
+                out = vm.command("audiostub capture 3", timeout=40)
+                alone = re.search(r"AUDIO STUB: CAPTURE (\d+) FRAMES IN (\d+) MS, \d+ BUFFERS, THE FIRST AFTER Some\((\d+)\) MS; PEAK LEFT (\d+) RIGHT (\d+) OF 32767; (\d+) OVERFLOWS", out)
+                assert alone, out
+                assert (int(alone[4]), int(alone[5])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole: {out}"
+                assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
+                # A packet of half a frame too few lost on the way: the stream begins again, and the channels keep their places.
+                streams, stick.lose = stick.streams, 1200
+                out = vm.command("audiostub capture 3", timeout=40)
+                lossy = re.search(r"AUDIO STUB: CAPTURE \d+ FRAMES IN \d+ MS, .*PEAK LEFT (\d+) RIGHT (\d+) OF 32767", out)
+                assert lossy and stick.lose is None and stick.streams >= streams + 2, (out, stick.lose, streams, stick.streams)
+                assert (int(lossy[1]), int(lossy[2])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole after a lost packet: {out}"
+                require(vm.service_logs("audio_gw", "PACKETS LOST"), "[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN")
+                out = vm.command("audiostub duplex 3 440", timeout=40)
+                both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ, THE QUEUE FULL \d+ TIMES; AHEAD OF THE DEVICE AFTER Some\((\d+)\) MS", out)
+                # The stub's pieces of 480 frames follow one another in the ring's buffers of 1024 (205-DRV-0171).
+                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, out
+                assert stick.streams >= 2, (stick.streams, stick.error)
+                stick.unplug()
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
+                    if "THE CODEC AGAIN" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 GONE")
+                require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            finally:
+                vm.close()
+                stick.close()
+            with wave.open(str(wav), "rb") as sound:
+                rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.readframes(sound.getnframes())
+            loud = sum(1 for (sample,) in struct.iter_unpack("<h", frames[: len(frames) & ~1]) if abs(sample) > 1000)
+            assert loud >= rate * channels, f"the codec heard {loud} loud samples of {len(frames) // 2}: the tone did not reach it"
+            # The tone's silences longer than 2 ms, 50 ms without a loud sample its end. Once the stub is
+            # 4096 frames ahead there is sound queued; before that a piece that comes late, on a loaded machine, leaves a
+            # silence of its own.
+            assert int(both[4]) < 1500, f"the stub never got ahead of the codec: {out}"
+            heard = [n // channels for n, (sample,) in enumerate(struct.iter_unpack("<h", frames[: len(frames) & ~1])) if abs(sample) > 1000]
+            steps = [(b - a, a) for a, b in zip(heard, heard[1:])]
+            gaps = [(step * 1000 // rate, at * 1000 // rate) for step, at in steps if rate // 500 < step < rate // 20]
+            late = [gap for gap in gaps if gap[1] >= int(both[4])]
+            assert not late, f"the tone has silences within it after its sound was queued ahead at {both[4]} ms (ms, at ms): {late[:20]} of {gaps[:20]}"
+            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone, queued ahead after {both[4]} ms, {len(gaps)} silences before that and none after")
+    print(f"PASS: a capture stick that only records (205-DRV-0170), on {'; on '.join(said)}; its left and right samples whole, and unplugged, the codec again", flush=True)
 
 
 def usbload_suite(args):
@@ -25047,6 +25284,62 @@ def usbload_suite(args):
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-usbload-{args.cpus}cpu.log").write_text(vm.log)
     print(f"PASS: usbload: with every bulk transfer answered from usb_host's loop, a 4 MiB file read off the USB stick 3 times whole while QEMU's usb-audio played {ended[2]} frames in {ended[1]} ms and the log came whole over MIND Link's FT232; {loop[0][6:]}; a minute's tally: {tally[1]} deferred, {tally[2]} answered, the longest {tally[7]} ms (000-DRV-0101)", flush=True)
+
+
+def usbpolls_suite(args):
+    """000-DRV-0177: a keyboard whose polled endpoint failed, though it is still plugged in, types again without a replug:
+    usb_hid gives the interface back and claims it anew, and usb_host polls the endpoint again. usb_host is built to take
+    each new endpoint for failed after its fourth report, once (QEMU loses no packet of its own). The same keyboard model on
+    QEMU's xHCI, EHCI and OHCI in turn: two keys before the failure and two after it arrive, each once and in order. Then a
+    hub on xHCI, whose own endpoint fails the same way: every keyboard plugged into it after that is still found."""
+    if not args.usb_poll_elf:
+        print("SKIP: usbpolls: usb_host's lose-a-poll build is not built (scripts/x86_fixtures.sh)", flush=True)
+        return
+    if not raw_tools():
+        print("SKIP: usbpolls needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import copy
+    pc = copy.copy(args)
+    pc.machine = "pc,i8042=off"
+    with tempfile.TemporaryDirectory(prefix="smoke-usbpolls-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), {"usb_host.elf": args.usb_poll_elf})
+        vm = VM(pc, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, virtio_input=False,
+                extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-ehci,id=ehci", "-device", "pci-ohci,id=ohci"])
+        try:
+            for bus, options in (("xhci", {}), ("ehci", {"usb_version": 2}), ("ohci", {"usb_version": 1})):
+                vm.qmp("device_add", driver="usb-kbd", bus=f"{bus}.0", id="lost", **options)
+                require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 KEYBOARD")
+                vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+                start = len(vm.log)
+                for pair in ("ab", "cd"):
+                    for key in pair:
+                        vm.hmp(f"sendkey {key}"); time.sleep(.3)
+                    time.sleep(2)  # past usb_hid's next look for interfaces
+                vm.collect()
+                got = re.findall(r"\[KEYS\] code=Char mods=- char=([a-d])", vm.log[start:])
+                vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+                hid, host = vm.service_logs("usb_hid"), vm.service_logs("usb_host")
+                assert got == ["a", "b", "c", "d"], (bus, got, hid, host)
+                require(hid.partition("[USB_HID] DEVICE GONE OR ITS ENDPOINT FAILED: GIVEN BACK")[2], "[USB_HID] 0627:0001 KEYBOARD")
+                again = re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), (\d+) TIMES SO FAR", host)
+                assert again == ["1"], (bus, host)
+                vm.qmp("device_del", id="lost")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+            vm.qmp("device_add", driver="usb-hub", bus="xhci.0", port="2", id="hub")
+            host = vm.service_logs("usb_host", " HUB")
+            for plugged in range(1, 5):
+                vm.qmp("device_add", driver="usb-kbd", bus="xhci.0", port="2.1", id="behind")
+                log = vm.service_logs("usb_hid", "LOCK LIGHTS")
+                assert "[USB_HID] 0627:0001 KEYBOARD" in log, (plugged, log, host + vm.service_logs("usb_host"))
+                vm.qmp("device_del", id="behind")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+                host += vm.service_logs("usb_host")
+            assert re.search(r"\[USB\] 0409:55AA ON PORT \d+ \(FULL SPEED\) HUB", host), host
+            assert len(re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), 1 TIMES SO FAR", host)) == 1, host
+        finally:
+            vm.close()
+    print("PASS: usbpolls: on QEMU's xHCI, EHCI and OHCI a keyboard whose polled endpoint was taken for failed was given back, claimed and polled again, "
+          "with every key once and in order; a hub on xHCI whose own endpoint failed still told of every keyboard plugged into it (000-DRV-0177)", flush=True)
 
 
 def listen_suite(vm, starts):
@@ -38161,6 +38454,117 @@ def trackpad_settings(vm):
     print("PASS: usb_hid: data/input/trackpad.conf read through its read-only scope, changes applied with no restart, its write refused", flush=True)
 
 
+def refused_interface_check(args, disk):
+    """211-DRV-0008: a keyboard and mouse in one device (tests/usbredir_stub.py, over QEMU's usb-redir) whose mouse interface
+    refuses every request of its setup, and one that never answers them. On an xHCI the interface is tried again five times
+    and given up, with two lines in the log and none after; on an EHCI and an OHCI its first try alone is seen. A key of the
+    hub's keyboard, on another controller there, comes within 4 s all the while: a request without an answer is given up
+    after a second, and a try after two of them. The device's own keyboard types."""
+    import usbredir_stub
+    said = []
+    for name, silent, speed in (("xHCI", False, "LOW"), ("xHCI", True, "LOW"), ("EHCI", True, "HIGH"), ("OHCI", True, "LOW")):
+        with tempfile.TemporaryDirectory(prefix="mind-half-") as short:
+            path, whole = Path(short) / "usb.sock", name == "xHCI"
+            half = usbredir_stub.HalfKeyboard(path, silent, getattr(usbredir_stub, speed))
+            half.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=half,path={path}", *([] if whole else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                hid, waits = "", []
+
+                def types(press, expected):
+                    # A key pressed while the interface fails reaches the program in front.
+                    vm.send("run keys\n")
+                    vm.expect("[KEYS] READY")
+                    time.sleep(.2)
+                    start, pressed = len(vm.log), time.monotonic()
+                    press()
+                    require(logged(vm, start, expected), expected)
+                    waits.append(time.monotonic() - pressed)
+                    vm.send_bytes(b"\x1b")
+                    vm.expect("EXITED. SHELL RESUMED.")
+                    time.sleep(.1); vm.collect(); vm.output = ""
+
+                vm.qmp("device_add", driver="usb-redir", chardev="half", id="half", **({"bus": "xhci.0", "port": "3"} if whole else {"bus": "other.0"}))
+                began = time.monotonic()
+                while half.asked == 0 and time.monotonic() < began + 20:
+                    time.sleep(.05)
+                assert half.asked, (half.error, vm.command("dmesg -s usb_host", raw=True)[-2500:])
+                types(lambda: vm.hmp("sendkey b"), "code=Char mods=- char=b")
+                hid += vm.service_logs("usb_hid", "INTERFACE 1 NOT SET UP")
+                refusal = re.search(r"\[USB_HID\] 1A81:1006 INTERFACE 1 NOT SET UP: ([^\r\n]*), TRIED AGAIN IN 5 S", hid)
+                assert refusal, hid
+                require(hid, "[USB_HID] 1A81:1006 KEYBOARD")
+                types(lambda: half.press(0x04), "code=Char mods=- char=a")
+                if whole:
+                    while "INTERFACE 1 GIVEN UP" not in hid and time.monotonic() < began + 90:
+                        types(lambda: vm.hmp("sendkey d"), "code=Char mods=- char=d")
+                        hid += vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    given_up = time.monotonic() - began
+                    require(hid, "[USB_HID] 1A81:1006 INTERFACE 1 GIVEN UP")
+                    # The first try and five more, each of three refused requests or of two without an answer. After them: not asked
+                    # again, not a line more.
+                    asked = half.asked
+                    assert asked == (12 if silent else 18), asked
+                    time.sleep(12)
+                    after = vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    assert half.asked == asked and "1A81:1006" not in after, (half.asked, asked, after)
+                    lines = [line for line in hid.splitlines() if "1A81:1006 INTERFACE 1" in line]
+                    assert len(lines) == 3, lines  # claimed, not set up, given up
+                    types(lambda: half.press(0x06), "code=Char mods=- char=c")
+                assert max(waits) < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}, {'no answer' if silent else 'a stall'}: " + (f"{half.asked} requests, given up after {given_up:.0f} s, " if whole else "") + f"{len(waits)} keys, the slowest after {max(waits):.1f} s")
+            finally:
+                vm.close()
+                half.close()
+    print("PASS: an interface that cannot be set up (211-DRV-0008): " + "; ".join(said), flush=True)
+
+
+def silent_device_check(args, disk):
+    """000-DRV-0185: a device that answers nothing from the moment it is plugged in (tests/usbredir_stub.py), on an xHCI, behind
+    the hub there, on an EHCI and on an OHCI. A root port is tried three times, a hub's twice: for a second each, the last time
+    for USB's 5 s. Then it is left alone. The hub's keyboard types between the tries: one key at most waits for the last."""
+    import usbredir_stub
+    said = []
+    for name, speed, tried in (("xHCI", "LOW", 3), ("xHCI's hub", "LOW", 2), ("EHCI", "HIGH", 3), ("OHCI", "LOW", 3)):
+        with tempfile.TemporaryDirectory(prefix="mind-mute-") as short:
+            path, port = Path(short) / "usb.sock", {"xHCI": "3", "xHCI's hub": "1.6"}.get(name)
+            mute = usbredir_stub.SilentKeyboard(path, True, getattr(usbredir_stub, speed))
+            mute.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=mute,path={path}", *([] if port else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                vm.send("run keys\n")
+                vm.expect("[KEYS] READY")
+                time.sleep(.2)
+                vm.qmp("device_add", driver="usb-redir", chardev="mute", id="mute", **({"bus": "xhci.0", "port": port} if port else {"bus": "other.0"}))
+                began, waits, last = time.monotonic(), [], None
+                # Until 8 s after the last try's request: another would come within them.
+                while time.monotonic() < (last or began + 55) + 8:
+                    start, pressed = len(vm.log), time.monotonic()
+                    vm.hmp("sendkey b")
+                    require(logged(vm, start, "char=b", timeout=60), "char=b")
+                    waits.append(time.monotonic() - pressed)
+                    if mute.asked >= tried and last is None:
+                        last = time.monotonic()
+                    time.sleep(.1)
+                assert mute.asked == tried, (mute.asked, mute.error)
+                vm.send_bytes(b"\x1b")
+                vm.expect("EXITED. SHELL RESUMED.")
+                log = vm.command("dmesg -s usb_host", raw=True)
+                tries = re.findall(r"NOT SET UP[^\r\n]*TRY (\d) OF (\d)\)", log)
+                assert tries == [(str(n + 1), str(tried)) for n in range(tried)], log[-2500:]
+                slow = sorted(waits)[-3:]
+                assert slow[-1] < 8 and slow[-2] < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}: {len(waits)} keys, the slowest after " + ", ".join(f"{wait:.1f}" for wait in reversed(slow)) + " s")
+            finally:
+                vm.close()
+                mute.close()
+    print("PASS: a device that never answers (000-DRV-0185): " + "; ".join(said), flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -39907,6 +40311,18 @@ GPT_BASIC_DATA = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"  # Microsoft basic data:
 GPT_LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"  # Linux filesystem data: another system's
 
 
+def other_disk(disk, path):
+    """Another disk with the table of `disk` under another signature and nothing in its partitions, as a second stick or a
+    second system's disk is (000-DRV-0179). Returns its path."""
+    with Path(disk).open("rb") as f:
+        table = bytearray(f.read(512))
+    table[440:444] = bytes(b ^ 0x5A for b in table[440:444])
+    with Path(path).open("wb") as f:
+        f.write(table)
+        f.truncate(Path(disk).stat().st_size)
+    return Path(path)
+
+
 def partitioned_image(path, sectors, scheme, parts, seed):
     """A raw disk of `sectors` with an MBR or a GPT (primary and backup) of `parts`, each (kind, first, count): an MBR type
     byte or a GPT type GUID. Every partition holds seeded random bytes, but one of the store's type, which holds the
@@ -39998,6 +40414,8 @@ def store_partition_disk_check(args, disk):
                 require(init, f"[INIT] THE BLOCK STORE'S PARTITION: {bus} PARTITION 2 (ITS TYPE AND SUPERBLOCK), {count} SECTORS FROM {store_first}, WINDOW 1")
                 require(ready, f"/{count} ")
                 require(ready, "DURABILITY=FLUSHED")
+                # The system was started from another bus: the controller's first disk is served, and the log says so.
+                require(vm.command("dmesg -s ahci", raw=True), " SECTORS, THE FIRST: NO DISK OF THIS CONTROLLER IS THE ONE THE SYSTEM WAS STARTED FROM")
 
             try:
                 mounted()
@@ -41315,6 +41733,7 @@ def main():
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
     parser.add_argument("--usb-defer-elf", help="test-only usb_host built with defer-every-bulk (the usbload suite, 000-DRV-0101); found where the fixture scripts put it")
+    parser.add_argument("--usb-poll-elf", help="test-only usb_host built with lose-a-poll (the usbpolls suite, 000-DRV-0177); found where the fixture scripts put it")
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
@@ -41381,6 +41800,9 @@ def main():
     # The usbload suite's usb_host, every bulk transfer answered from its loop (000-DRV-0101): x86, where the suite runs.
     defer = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-defer-target/x86_64-unknown-none/release/usb_host"
     args.usb_defer_elf = args.usb_defer_elf or (str(defer) if args.arch == "x86_64" and defer.exists() else None)
+    # The usbpolls suite's usb_host, a polled endpoint of which fails once (000-DRV-0177): x86, where the suite runs.
+    poll = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-poll-target/x86_64-unknown-none/release/usb_host"
+    args.usb_poll_elf = args.usb_poll_elf or (str(poll) if args.arch == "x86_64" and poll.exists() else None)
     probe = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-probe-target/x86_64-unknown-none/release/nvme"
     args.nvme_probe_elf = args.nvme_probe_elf or (str(probe) if args.arch == "x86_64" and probe.exists() else None)
     word = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-word-target/x86_64-unknown-none/release/nvme"
@@ -41497,6 +41919,9 @@ def main():
             continue
         if suite == "usbload":
             usbload_suite(args)
+            continue
+        if suite == "usbpolls":
+            usbpolls_suite(args)
             continue
         if suite == "cameras":
             cameras_suite(args)
@@ -41899,6 +42324,9 @@ def main():
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
                 packages_check(args)
+            if suite == "usb":  # seven machines of its own first (211-DRV-0008)
+                refused_interface_check(args, disk)
+                silent_device_check(args, disk)  # 000-DRV-0185
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
@@ -41926,7 +42354,9 @@ def main():
                     print("SKIP: ahci suite needs mkfs.fat and mtools", flush=True)
                     continue
                 image = Path(tempfile.mkdtemp(prefix="smoke-ahci-", dir=ROOT / IMAGE))
-            vm = VM(args, (raw_fat_image(image)[0] if image else disk).relative_to(ROOT).as_posix(), raw=image is not None,
+            boot_disk = raw_fat_image(image)[0] if image else disk
+            vm = VM(args, boot_disk.relative_to(ROOT).as_posix(), raw=image is not None,
+                    other=other_disk(boot_disk, image / "other.img").relative_to(ROOT).as_posix() if image else None,
                     rtc="2026-09-19T19:35:05" if suite == "dzen" else "localtime", audio=wav, ahci=suite == "ahci",
                     extra=["-nic", "user,model=virtio-net-pci"] if suite == "listen" else ["-gdb", f"tcp:127.0.0.1:{GDB_PORT}"] if suite == "storefaults"
                     else ["-drive", f"if=none,id=models,format=raw,readonly=on,file={models}", "-device", "virtio-blk-pci,drive=models"] if models else (),

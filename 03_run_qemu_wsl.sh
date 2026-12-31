@@ -44,11 +44,16 @@ USB_ROOT_PATH="$(wslpath -w "$RUN_SCRIPT_DIR/usb_root")"
 USB_ROOT_PATH="${USB_ROOT_PATH//,/,,}"
 
 printf 'Starting MIND CORE in Windows QEMU from WSL: %s\n' "$QEMU_BIN"
-# Sound through Windows (DirectSound) on the AC97 card audio_gw drives (MIND_AUDIO=none: no card); a VirtIO network
-# card (MIND_NET=none: none); RDRAND for the TLS and key services (MIND_CPU=<model> to change it).
+# Sound through Windows (DirectSound) on an AC97 card, or Intel HD Audio with MIND_AUDIO_HW=hda (MIND_AUDIO=none: no
+# card); a VirtIO network card (MIND_NET=none: none); RDRAND for the TLS and key services (MIND_CPU=<model> to change it).
 AUDIO=()
-[[ "${MIND_AUDIO:-dsound}" == none ]] || AUDIO=(-audiodev "${MIND_AUDIO:-dsound},id=snd0" -device AC97,audiodev=snd0)
-NET=()
+case "${MIND_AUDIO_HW:-ac97}" in
+    ac97) SOUND_CARD=(-device AC97,audiodev=snd0) ;;
+    hda) SOUND_CARD=(-device intel-hda -device hda-duplex,audiodev=snd0) ;;
+    *) printf 'ERROR: MIND_AUDIO_HW is ac97 or hda, not %s.\n' "$MIND_AUDIO_HW" >&2; exit 2 ;;
+esac
+[[ "${MIND_AUDIO:-dsound}" == none ]] || AUDIO=(-audiodev "${MIND_AUDIO:-dsound},id=snd0" "${SOUND_CARD[@]}")
+NET=(-nic none) # without it QEMU adds a card of its own
 [[ "${MIND_NET:-user}" == none ]] || NET=(-nic "user,model=virtio-net-pci")
 # A VirtIO tablet: the system's pointer follows the host's, so it reaches every edge of the screen and the host never
 # takes the pointer back halfway (issue 161; MIND_POINTER=ps2: the PS/2 mouse only).

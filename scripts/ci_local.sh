@@ -88,7 +88,7 @@ X86_GROUPS=(
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages,package"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
-    "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
+    "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes"
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"

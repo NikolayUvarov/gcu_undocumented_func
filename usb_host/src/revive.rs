@@ -27,3 +27,11 @@ pub const fn said(revivals: u32) -> bool { revivals < 3 || revivals.is_power_of_
 pub const fn reset_endpoint(slot: u8, dci: u8, keep_toggle: bool) -> u32 {
     14 << 10 | (keep_toggle as u32) << 9 | (dci as u32) << 16 | (slot as u32) << 24
 }
+
+static REPORTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The test build `lose-a-poll` alone (the usbpolls suite, 000-DRV-0177): whether the report just kept is taken for a
+/// failure the bus never had: the fourth of an endpoint never polled again, one such endpoint at a time.
+pub fn lost(revivals: u32) -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    cfg!(feature = "lose-a-poll") && revivals == 0 && REPORTS.fetch_add(1, Relaxed) == 3 && { REPORTS.store(0, Relaxed); true }
+}

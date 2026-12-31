@@ -34,7 +34,16 @@ pub struct Setting {
     /// The endpoint takes its sampling frequency by request (its class descriptor's bmAttributes bit 0): a device that
     /// offers several rates there is told that 48 kHz comes, or it plays at the rate it had.
     pub rated: bool,
+    /// The capture is one stream of samples cut anywhere: a packet may end within a frame, and the first
+    /// `SPLIT_LEAD` bytes belong to none (`Framer`; the MS2109, 205-DRV-0170).
+    pub split: bool,
 }
+
+/// MacroSilicon's MS2109 HDMI capture stick: it describes one channel at 96 kHz and sends two at 48 kHz
+/// (hwdocs/ms2109-hdmi-capture.md).
+pub const MS2109: (u16, u16) = (0x534D, 0x2109);
+/// The bytes before the first whole frame of a `split` capture.
+pub const SPLIT_LEAD: usize = 2;
 
 impl Setting {
     pub fn input(&self) -> bool { self.endpoint & 0x80 != 0 }
@@ -49,7 +58,9 @@ pub struct Function { pub control: u8, pub playback: Option<Setting>, pub captur
 
 /// The audio function a configuration descriptor describes, or None without a control interface and a usable setting.
 /// A usable setting carries format type I, 16-bit samples in 2 bytes, one or two channels, and 48 kHz among its rates.
-pub fn parse(config: &[u8]) -> Option<Function> {
+/// `device` is its vendor and product: the MS2109's setting is read as what it sends.
+pub fn parse(config: &[u8], device: (u16, u16)) -> Option<Function> {
+    let ms2109 = device == MS2109;
     let mut function = Function::default();
     let mut control = false;
     // The interface the descriptors at hand belong to, and what its setting has said so far.
@@ -77,6 +88,7 @@ pub fn parse(config: &[u8]) -> Option<Function> {
                 let rate = |i: usize| d.get(8 + 3 * i..11 + 3 * i).map(|r| u32::from_le_bytes([r[0], r[1], r[2], 0]));
                 let has = if rates == 0 { matches!((rate(0), rate(1)), (Some(lo), Some(hi)) if lo <= RATE && RATE <= hi) } else { (0..rates).any(|i| rate(i) == Some(RATE)) };
                 format = ((1..=2).contains(&channels) && subframe == 2 && bits == 16 && has).then_some(channels);
+                if ms2109 && channels == 1 && subframe == 2 && bits == 16 && rates == 1 && rate(0) == Some(2 * RATE) { format = Some(2); }
             }
             5 if length >= 7 && subclass == SUBCLASS_STREAMING && alternate != 0 => {
                 let (address, attributes, packet, interval) = (d[2], d[3], u16::from_le_bytes([d[4], d[5]]), d[6]);
@@ -89,7 +101,8 @@ pub fn parse(config: &[u8]) -> Option<Function> {
                 else if let Some(channels) = format {
                     if data.is_none() {
                         data = Some(Setting { interface: number, alternate, channels, endpoint: address, packet, interval, sync: attributes >> 2 & 3,
-                                              feedback: (synch != 0 && address & 0x80 == 0).then_some((synch, 0)), rated: false });
+                                              feedback: (synch != 0 && address & 0x80 == 0).then_some((synch, 0)), rated: false,
+                                              split: ms2109 && address & 0x80 != 0 });
                         last = true;
                     }
                 }
@@ -163,4 +176,28 @@ pub fn from_wire(wire: &[u8], channels: u8, out: &mut [u8]) -> usize {
         n += FRAME;
     }
     n
+}
+
+/// Whole frames of a `split` capture from its packets: the lead skipped, a frame cut by a packet's end kept for the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Framer { part: [u8; FRAME], have: usize, skip: usize }
+
+impl Framer {
+    /// At a capture's start.
+    pub fn new() -> Self { Self { part: [0; FRAME], have: 0, skip: SPLIT_LEAD } }
+    /// The whole frames `packet` completes, into `out` (room for the packet and one frame); their bytes.
+    pub fn whole(&mut self, packet: &[u8], out: &mut [u8]) -> usize {
+        let lead = self.skip.min(packet.len());
+        self.skip -= lead;
+        let mut n = 0;
+        for &b in &packet[lead..] {
+            self.part[self.have] = b;
+            self.have += 1;
+            if self.have == FRAME {
+                self.have = 0;
+                if n + FRAME <= out.len() { out[n..n + FRAME].copy_from_slice(&self.part); n += FRAME; }
+            }
+        }
+        n
+    }
 }
