@@ -159,9 +159,9 @@ fn sdc1_has_its_own_irq_pins_and_shared_radio_supplies() {
 }
 
 // 205-DRV-0141: init's SDC1 setup touches PG0..PG5, PM1 and PM3 alone, opens the gate before the clock and holds the radio
-// in reset before releasing it; Bluetooth's wake goes high after that, its level set before the pin drives (205-BLT-0017).
+// in reset before releasing it; Bluetooth's wake is low before that, its level set before the pin drives (205-BLT-0017).
 #[test]
-fn radio_setup_keeps_uart1_and_other_pins_and_wakes_bluetooth_last() {
+fn radio_setup_keeps_uart1_and_other_pins_and_bluetooths_wake_low() {
     use radio::{Block, SETUP, CLOCK, GATE, MSI_LITE1, PG_MUX, PG_DRIVE, PG_PULL, PM_MUX, PM_DATA};
     for w in SETUP {
         assert_eq!(w.value & !w.mask, 0);
@@ -169,7 +169,7 @@ fn radio_setup_keeps_uart1_and_other_pins_and_wakes_bluetooth_last() {
             (Block::Pins, PG_MUX) | (Block::Pins, PG_DRIVE) => assert_eq!(w.mask & 0xFF00_0000, 0, "PG6, PG7 are UART1's"),
             (Block::Pins, PG_PULL) => assert_eq!(w.mask, 0xFFF),
             (Block::RPins, PM_MUX) => assert!(matches!((w.mask, w.value), (0xF0, 0x10) | (0xF000, 0x1000)), "PM1 and PM3, outputs"),
-            (Block::RPins, PM_DATA) => assert!(w.mask == 1 << 1 || (w.mask, w.value) == (1 << 3, 1 << 3), "PM1, and PM3 never low"),
+            (Block::RPins, PM_DATA) => assert!(w.mask == 1 << 1 || (w.mask, w.value) == (1 << 3, 0), "PM1, and PM3 never high"),
             (Block::Ccu, CLOCK) | (Block::Ccu, GATE) => {}
             (Block::Ccu, MSI_LITE1) => assert_eq!((w.mask, w.value), (0x3_0001, 0x3_0001), "opened, never closed"),
             other => panic!("unexpected write {:?}", other),
@@ -179,8 +179,9 @@ fn radio_setup_keeps_uart1_and_other_pins_and_wakes_bluetooth_last() {
     assert!(at(Block::Ccu, MSI_LITE1, 0x3_0001) < at(Block::Ccu, CLOCK, 0), "the bridge before the controller");
     assert!(at(Block::Ccu, CLOCK, 0) < at(Block::Ccu, GATE, 0x0001_0001));
     assert!(at(Block::Ccu, GATE, 0x0001_0001) < at(Block::Ccu, CLOCK, 0x8000_0000));
-    let (low, high) = (at(Block::RPins, PM_DATA, 0), at(Block::RPins, PM_DATA, 1 << 1));
-    assert!(at(Block::RPins, PM_MUX, 0x10) < low && low + 1 == high && high == SETUP.len() - 3);
-    assert!(high + 1 == at(Block::RPins, PM_DATA, 1 << 3) && high + 2 == at(Block::RPins, PM_MUX, 0x1000));
+    let wake = SETUP.iter().position(|w| w.offset == PM_DATA && w.mask == 1 << 3).unwrap();
+    let (low, high) = (SETUP.iter().position(|w| w.offset == PM_DATA && w.mask == 1 << 1).unwrap(), at(Block::RPins, PM_DATA, 1 << 1));
+    assert!(wake + 1 == at(Block::RPins, PM_MUX, 0x1000) && wake + 1 < low, "low before it drives, and before the enable");
+    assert!(at(Block::RPins, PM_MUX, 0x10) < low && low + 1 == high && high == SETUP.len() - 1);
     assert!(SETUP[low].settle_ms >= 10 && SETUP[high].settle_ms >= 50);
 }

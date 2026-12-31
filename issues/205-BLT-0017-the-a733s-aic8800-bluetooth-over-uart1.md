@@ -1,6 +1,6 @@
 # 205-BLT-0017 — the A733's AIC8800D80 Bluetooth over UART1
 
-**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** in progress (2026-12-31: written; the first run on the board had no answer, the second is prepared) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** in progress (2026-12-31: written; the controller answers on the board since the third run, once its wake pin rises after the load) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -47,7 +47,27 @@ Then:
 - 29 HCI Resets in 60 s had no answer.
 - `bt_hci` was started again at 120.3 s, and the line refused the rate: the UART was still busy. So the bytes of the resets had stayed in its transmitter: the other end never raised CTS.
 - **The difference found then:** PM3 (Bluetooth's wake) is an output and high under Linux while the controller answers (`bluesleep`: "lpm disabled, direct set ext_wake to 1"). The firmware leaves the pin off, and MIND did not touch it. The patch table given to the chip lets it sleep (`lpm_enable: 1`).
-- **Changed, not yet run:** `init` drives PM3 high after the radio's enable (`common/a733_sdio.rs`), and the kernel's second channel empties a transmitter the other end does not take from before it sets a new rate.
+- **Changed for the next run:** `init` drove PM3 high after the radio's enable, and the kernel's second channel empties a transmitter the other end does not take from before it sets a new rate.
+
+**The second run, image BT2 (fe2766814d): no answer.** PM3 was high from 4.2 s on, before the patches went in. Again 29 resets had no answer. `bt_hci`'s second start got its rate at once, so the emptied transmitter works.
+
+**The third run, a bench image, BT3: the controller answers.** The bench build of `aic8800` stepped PM2 and PM3 at set times, and the kernel said UART1's registers after each reset.
+
+| At | Done | UART1 | The controller |
+|---|---|---|---|
+| 10 s | PM3 high since 4.2 s, PM2 off | the first resets were sent, CTS up | no answer |
+| 17 s | the chip is loaded | CTS down, the bytes stay in the transmitter | no answer |
+| 20.0 s | PM2 an output, low | the same | no answer in 10 s |
+| **30.0 s** | **PM3 low for 50 ms, then high** | **CTS up, the transmitter empties** | **answers within 20 ms** |
+| 38 and 46 s | PM2 pulsed high, then left high | | goes on |
+| 70 s | `aic8800` started again, the chip loaded anew with PM3 high all the time; `bt_hci` started again at 85 s | CTS down | no answer |
+| **100.0 s** | **PM3 low for 50 ms, then high** | **CTS up** | **answers within 20 ms** |
+
+- **So it takes the edge.** The chip's Bluetooth takes bytes only after PM3 rose while the patches were in. A level that was high before the load does nothing.
+- **PM2** had no effect that these steps could show, high, low or off.
+- HCI and LMP 5.4, revision and subversion 0x000B, manufacturer 0x0B3B (2875), as Linux reads them. One listening round heard 39 LE and 3 BR/EDR devices, the next one 42 and 3. Nothing was paired.
+
+**The mend:** `init` makes PM3 an output, low, before the radio's enable. `aic8800` holds it low while it loads the chip and raises it once the radio was started. PM2 is not touched.
 
 ## Acceptance criteria
 

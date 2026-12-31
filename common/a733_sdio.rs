@@ -13,8 +13,7 @@ pub const PG_MUX: usize = 0x380;
 pub const PG_DRIVE: usize = 0x3A0;
 pub const PG_PULL: usize = 0x3B0;
 pub use crate::a733_rails::{PM_DATA, PM_MUX, REG_ON_HIGH_MS, REG_ON_LOW_MS, R_PIO_SLOT, WLAN_REG_ON};
-/// PM3: the radio's Bluetooth half sleeps while it is low (the patch table's `lpm`), and takes no byte.
-pub const BT_WAKE: u32 = 1 << 3;
+pub use crate::a733_rails::BT_WAKE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block { Ccu, Pins, RPins }
@@ -23,8 +22,8 @@ pub enum Block { Ccu, Pins, RPins }
 pub struct Write { pub block: Block, pub offset: usize, pub mask: u32, pub value: u32, pub settle_ms: usize }
 const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
 /// Linux's state for the radio (read on this board, 2026-12-16): MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
-/// drive 1; then PM1 output, low 50 ms and high 100 ms before CMD5; then PM3, Bluetooth's wake, high and an output (Linux's
-/// state while it answers; the firmware leaves the pin off, 205-BLT-0017). PG6..9 (UART1) and the other PM pins are kept.
+/// drive 1; PM3, Bluetooth's wake, low and an output (aic8800 raises it once the chip is loaded, 205-BLT-0017); then PM1
+/// output, low 50 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
 pub const SETUP: [Write; 12] = [
     w(Block::Ccu, MSI_LITE1, 0x0003_0001, 0x0003_0001, 1),
     w(Block::Ccu, CLOCK, !0, 0, 0),
@@ -33,11 +32,11 @@ pub const SETUP: [Write; 12] = [
     w(Block::Pins, PG_MUX, 0x00FF_FFFF, 0x0022_2222, 0),
     w(Block::Pins, PG_DRIVE, 0x00FF_FFFF, 0x0000_0001, 0),
     w(Block::Pins, PG_PULL, 0xFFF, 0x555, 0),
+    w(Block::RPins, PM_DATA, BT_WAKE, 0, 0),
+    w(Block::RPins, PM_MUX, 0xF000, 0x1000, 0),
     w(Block::RPins, PM_MUX, 0xF0, 0x10, 0),
     w(Block::RPins, PM_DATA, WLAN_REG_ON, 0, REG_ON_LOW_MS),
     w(Block::RPins, PM_DATA, WLAN_REG_ON, WLAN_REG_ON, REG_ON_HIGH_MS),
-    w(Block::RPins, PM_DATA, BT_WAKE, BT_WAKE, 0),
-    w(Block::RPins, PM_MUX, 0xF000, 0x1000, 0),
 ];
 const VOLTS: [u32; 2] = [1_800_000; 2];
 const RAILS: &[u8] = b"axp8191-bldo5\0axp8191-cldo1\0";
