@@ -22,7 +22,12 @@ A standard controller also has a second E0/01/01 interface, the synchronous chan
 ## Acceptance criteria
 
 - [x] **Host model** (`tests/usb_ehci_host.rs`, `the_macbooks_bluetooth_controller_is_served_through_the_translator`): a device with this controller's own descriptors behind a hub. The HCI interface alone is offered to `bt_hci`; more event packets than the queue holds arrive whole and in order from a client that comes late; ACL data go both ways. The case fails without Apple's class and without the lossless flag.
-- [ ] **On the MacBook Pro**, with `bt_hci`: the HCI interface is claimed, and HCI Reset, Read Local Version Information and Read BD_ADDR are answered. Evidence for that machine only (MC-12.1).
+- [x] **On the MacBook Pro**, with `bt_hci`: the HCI interface is claimed, and HCI Reset, Read Local Version Information and Read BD_ADDR are answered. Evidence for that machine only (MC-12.1). Bench release 202612310009, 2026-12-31, 00:50 UTC:
+  ```
+  4.091 bt_hci: [BT] CONTROLLER 05AC:8286, INTERFACE 0, EVENTS ON 81
+  4.132 bt_hci: [BT] VERSION: HCI 6 REVISION 171E, LMP 6 SUBVERSION 229C, MANUFACTURER 000F (CORE 4.0, BROADCOM)
+  4.197 bt_hci: [BT] LOCAL NAME "Apple Bluetooth Device"
+  ```
 - [ ] QEMU's groups with USB devices on xHCI, EHCI and OHCI, on both architectures, and all host tests.
 
 **Not shown:** a USB-serial converter behind EHCI on a real machine. The code path is the same as the controller's.
