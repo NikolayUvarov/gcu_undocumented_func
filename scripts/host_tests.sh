@@ -120,6 +120,7 @@ python3 tests/build_and_write_args_test.py # the writer's --mode= refusals (751-
 bash tests/build_and_write_keep_test.sh # a damaged old disk never erases what the writer kept (800-LNK-0036)
 bash tests/build_and_write_machines_test.sh # each machine's settings kept by its identity, put on any new disk (801-LNK-0046), a board's own kind (100004-LNK-0057)
 python3 tests/gate_test.py
+python3 tests/gate_suites_test.py # every QEMU suite is run by a group, or named with the reason why not (000-ASR-0018)
 python3 tests/build_jobs_test.py
 python3 tests/mirror_test.py
 python3 tests/usb_image_test.py
