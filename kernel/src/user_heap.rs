@@ -188,7 +188,7 @@ impl Heap {
         match caching {
             Caching::Device => space.map_device(address, physical, size).ok()?,
             Caching::WriteCombining => space.map_framebuffer(address, physical, size, hw_write).ok()?,
-            Caching::Memory => space.map(address, physical, size, hw_write, false).ok()?,
+            Caching::Memory | Caching::Maintained => space.map(address, physical, size, hw_write, false).ok()?,
             Caching::Uncached => space.map_uncached(address, physical, size).ok()?,
         }
         self.insert_block(Block { address, physical, memory: None, held: Held::new(), prot: Vec::new_in(Frames), caching, size, node, writable: writable || device || private, private, device, lazy: false, sink: false });
@@ -367,6 +367,13 @@ impl Heap {
         Some((b.memory.is_some() || b.private || b.lazy, b.device))
     }
 
+    // The kernel's address of [address, address + bytes) within one mapping made with MEM_MAP_CACHED (DMA_SYNC).
+    pub fn maintained(&self, address: usize, bytes: usize) -> Option<usize> {
+        let end = address.checked_add(bytes)?;
+        let block = self.blocks.get(self.blocks.partition_point(|b| b.address <= address).checked_sub(1)?)?;
+        (bytes > 0 && block.caching == Caching::Maintained && !block.sink && end <= block.address + block.size).then(|| block.physical + (address - block.address))
+    }
+
     // Whether a foreign mapping was made from capability node `id`.
     pub fn made_from(&self, id: u64) -> bool { self.blocks.iter().any(|b| b.foreign() > 0 && b.node == id) }
 
@@ -533,6 +540,26 @@ mod tests {
         let again = heap.map_shared(&mut space, foreign.ptr() as usize, PAGE, crate::paging::Caching::Memory, false, 8).unwrap();
         assert_eq!(heap.revoke(&mut space, &[8], true, true), (true, 0));
         assert!(space.readable(again).is_none());
+    }
+
+    #[test]
+    fn only_a_mapping_made_cached_is_maintained_and_only_within_it() {
+        let mut space = Space::new().unwrap();
+        let mut heap = Heap::new();
+        let foreign = Region::task(4 * PAGE, PAGE).unwrap();
+        let at = foreign.ptr() as usize;
+        let own = heap.allocate(&mut space, PAGE, false).unwrap();
+        let plain = heap.map_shared(&mut space, at, 2 * PAGE, Caching::Memory, true, 7).unwrap();
+        let uncached = heap.map_shared(&mut space, at, 2 * PAGE, Caching::Uncached, true, 7).unwrap();
+        let cached = heap.map_shared(&mut space, at + PAGE, 2 * PAGE, Caching::Maintained, true, 8).unwrap();
+        for (address, bytes, want) in [(cached, 2 * PAGE, Some(at + PAGE)), (cached + 100, 60, Some(at + PAGE + 100)), (cached + 2 * PAGE - 1, 1, Some(at + 3 * PAGE - 1)),
+            (cached, 2 * PAGE + 1, None), (cached + 2 * PAGE - 1, 2, None), (cached + 2 * PAGE, 1, None), (cached - 1, 2, None), (cached, 0, None), (cached, usize::MAX, None),
+            (own, 64, None), (plain, 64, None), (uncached, 64, None), (0, 64, None), (usize::MAX, 1, None)] {
+            assert_eq!(heap.maintained(address, bytes), want, "{address:#x} {bytes}");
+        }
+        // Revoked, its place is a page of the task's own, or nothing.
+        assert_eq!(heap.revoke(&mut space, &[8], true, true), (true, 1));
+        assert_eq!(heap.maintained(cached, 64), None);
     }
 
     #[test]
