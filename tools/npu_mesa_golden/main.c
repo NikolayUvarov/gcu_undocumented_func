@@ -36,6 +36,8 @@ static void encode(struct etna_operation *op) {
 static uint8_t shape_weight(unsigned i, unsigned oc) { return (uint8_t)((i * 29u + oc * 7u + 3u) % 251u); }
 /* depthwise: weights [1][ky][kx][oc] as TFLite stores them; per_channel: scales (1 + oc % 4) / 256 and zero points
  * 113 + oc % 7 per output channel, requantized as Mesa does for a core without per-channel scales. */
+/* A stride of 2 is the core's own for an ordinary convolution too (golden.sh drops Mesa's `depthwise` from that condition):
+ * Mesa turns such a job into one of stride 1 with its input reshuffled, which the A733's core does not need (178-DRV-0183). */
 static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsigned k, unsigned stride, bool pad, bool relu, bool depthwise, bool per_channel) {
    struct etna_ml_subgraph g = { .screen = &screen };
    struct etna_operation op = {0};
@@ -57,14 +59,11 @@ static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsign
    op.weight_tensor = weights; op.weight_tensor_size = n;
    op.bias_tensor = (uint8_t *)bias; op.bias_tensor_size = 4 * oc;
    op.depthwise = depthwise;
-   struct pipe_tensor in = { .dims = { 1, w, w, ic } };
-   struct pipe_tensor *ins[1] = { &in };
-   struct pipe_ml_operation user = { .input_tensors = ins, .conv = { .depthwise = depthwise, .pointwise = k == 1, .stride_x = stride, .padding_bottom = pad } };
-   op.pooling_first_pixel = calc_pooling_first_pixel(&g, &user);
-   /* As etna_ml_lower_convolution: a depthwise kernel reordered, a stride becomes a stride-1 job (transposing too) but
-    * for the core's own depthwise one, else the weights are transposed; then per-channel weights requantized to one scale. */
+   op.pooling_first_pixel = stride == 2;
+   /* As etna_ml_lower_convolution: a depthwise kernel reordered, the weights transposed; then per-channel weights
+    * requantized to one scale. */
    if (depthwise && oc > 1) reorder_for_hw_depthwise(&g, &op);
-   if (stride > 1 && !op.pooling_first_pixel) strided_to_normal(&g, &op); else if (ic > 1) transpose(&g, &op);
+   if (ic > 1) transpose(&g, &op);
    if (per_channel) {
       float *scales = malloc(4 * oc), *bias_scales = malloc(4 * oc);
       int *zeros = malloc(sizeof(int) * oc);
@@ -146,6 +145,8 @@ static int large(void) {
    shape("k3s1-same-16-16-wide", 96, 16, 16, 3, 1, true, false, false, false);
    shape("dw3s2-same-16-wide", 128, 16, 16, 3, 2, true, false, true, false);
    shape("dw3s2-valid-60", 33, 60, 60, 3, 2, false, false, true, false);
+   shape("k7s2-valid-3-16", 64, 3, 16, 7, 2, false, false, false, false);
+   shape("k1s2-16-32", 32, 16, 32, 1, 2, false, false, false, false);
    return 0;
 }
 int main(int argc, char **argv) {

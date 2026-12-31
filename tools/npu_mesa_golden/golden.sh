@@ -26,7 +26,8 @@ SUMS
     sed -n '358,497p' "$WORK/etnaviv_ml_nn.c"
     sed -n '498,545p;655,876p;890,953p' "$WORK/etnaviv_ml_nn.c"
     echo 'static unsigned etna_ml_calculate_tiling(struct etna_screen *s, const struct etna_operation *o, unsigned *x, unsigned *y) { return etna_ml_calculate_tiling_v8(s, o, x, y); }'
-    sed -n '997,1301p' "$WORK/etnaviv_ml_nn.c"
+    # The native stride without Mesa's `depthwise` condition (main.c's `shape` says why).
+    sed -n '997,1301p' "$WORK/etnaviv_ml_nn.c" | sed 's/operation->pooling_first_pixel && operation->depthwise &&/operation->pooling_first_pixel \&\&/'
     cat "$HERE/main.c"
 } > "$WORK/golden.c"
 cc -std=gnu11 -O1 -Wno-unused-function -o "$WORK/golden" "$WORK/golden.c" -lm

@@ -22,14 +22,15 @@ The A733's NPU has run single layers and jobs of up to four, with made-up weight
 
 1. **Stride 2 of a depthwise layer: the core's own.** Mesa's merge request [!47528](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47528) (MIT, open, commit `69aed5970669`) reports the same hang on the T527 and replaces the pooling by one bit of the descriptor, for cores with `NN_NATIVE_STRIDE_TWO`; this core's row of the hardware database has it. The golden vectors are extended with it.
 2. **The weights' scales.** Measured on the host first against TFLite's reference kernels: one scale a layer, several jobs a layer, a correction of the biases, 16-bit weights over 8-bit tensors. What the core takes of these is asked of the board by probes of one layer each.
-3. **`npu.wit` 3.0** in place of 2.0: a job of many layers, described in parts; each layer names where its tensors lie in the job's activation memory, so the client reuses it.
+3. **`npu.wit` 3.0** in place of 2.0: a job of up to 64 layers; each layer names where its tensors lie in the job's activation memory, so the client reuses it.
 4. **The converter,** from the `.tflite` file to the job's layers and parameters, with the integer reference; the average pooling, the last layer and the softmax on the CPU.
 5. **A client** (`tests/npu_stub`) runs the network on the board and compares every layer with the CPU's, with both times.
 
 ## Bounds, declared before the board runs it (2026-12-31)
 
 - **NPU against the CPU's integer reference** (the core's arithmetic: one float scale, halves to even): every byte of every layer's output equal.
-- **The reference against TFLite** (its reference kernels, the file's own per-channel weights), on the host, 202 images that no choice was made on: the same class for at least 196, a mean difference of at most 4 steps of the last layer's output (127 steps are 1.59) and at most 25.
+- **The reference against TFLite** (its reference kernels, the file's own per-channel weights), on the host, 202 images: the same class for at least 196, a mean difference of at most 4 steps of the last layer's output (127 steps are 1.59) and at most 25.
+- The four ways of plan 2 were compared on the same 202 images, so they are not an untouched set; the way chosen (16-bit weights) has nothing tuned to them. Corrections of the biases were fitted on 100 others.
 - For information, not a bound: the core's rounding alone, with TFLite's own weights, gives another class for 1 image of 302, and a mean difference of 1.3 steps.
 
 ## Acceptance criteria

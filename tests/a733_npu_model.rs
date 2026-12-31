@@ -140,15 +140,14 @@ impl Exec {
         let (pad_x, pad_y) = (-(field(2, 0, 3) | field(4, 16, 1) << 3) & 15, -(field(2, 3, 3) | field(4, 17, 1) << 3) & 15);
         let (relu, border, depthwise) = (field(2, 24, 1) == 1, field(15, 2, 16), field(22, 17, 1) == 1);
         let kz = if depthwise { 1 } else { nz };
-        // The job's shape as the encoder had it: a fully connected one's kernel is over the builder's 7; the tiling's stride
-        // is the one that gives the descriptor's tiles.
+        // The job's shape as the encoder had it: a fully connected one's kernel is over the builder's 7.
         let fc = k > 7;
         let q = |zero: i64| job::Quant { scale: 1.0, zero: zero as u8 };
-        let shape = |tiling_stride: u32| job::Conv { width: if fc { k * kyn * kz } else { w } as u32, height: if fc { 1 } else { h } as u32, in_ch: if fc { 1 } else { nz } as u32, out_ch: out_ch as u32,
-            kernel: if fc { 1 } else { k } as u32, pad: !fc && if step == 2 { ow == (w + 1) / 2 } else { ow == w && k > 1 }, relu, tiling_stride, depthwise, fc,
-            input: q(border), weight: q(field(22, 0, 8)), output: q(0), weights: &[], bias: &[] };
-        let Some(shape) = [step as u32, 2].map(shape).into_iter().find(|c| { let (x, y, blocks) = job::tiling(&job::A733, c);
-            (x as i64, y as i64) == (field(4, 18, 7), field(4, 25, 7)) && (out_ch as u32).div_ceil(8).div_ceil(blocks) as i64 == field(0, 20, 7) }) else { return false };
+        let shape = job::Conv { width: if fc { k * kyn * kz } else { w } as u32, height: if fc { 1 } else { h } as u32, in_ch: if fc { 1 } else { nz } as u32, out_ch: out_ch as u32,
+            kernel: if fc { 1 } else { k } as u32, pad: !fc && if step == 2 { ow == (w + 1) / 2 } else { ow == w && k > 1 }, relu, stride: step as u32, depthwise, fc,
+            input: q(border), weight: q(field(22, 0, 8)), output: q(0), weights: job::Weights::Bits8(&[]), bias: &[] };
+        let (tile_x, tile_y, blocks) = job::tiling(&job::A733, &shape);
+        assert_eq!((tile_x as i64, tile_y as i64, (out_ch as u32).div_ceil(8).div_ceil(blocks) as i64), (field(4, 18, 7), field(4, 25, 7), field(0, 20, 7)), "the descriptor's tiles");
         if self.byte(coef) & 2 != 0 && !self.w16 { return false; }
         let Some((weights, bias_start)) = stream_weights(&shape, &|at| self.byte(coef + at)) else { return false };
         let bias: Vec<i64> = (0..out_ch).map(|oc| if in16 || kernel_type == 4 {
@@ -175,7 +174,7 @@ impl Exec {
                 acc += weights[(((oc * kz + z) * kyn + a) * k + b) as usize] * (v - 128);
             } } }
             // This core rounds a half step to even (the seventh board run).
-            let mut q = job::round_half_even(acc as f64 * scale) + oz as f64;
+            let mut q = job::requantize_sum(acc, scale as f32) as f64 + oz as f64;
             if relu { q = q.max(oz as f64); }
             if out16 {
                 let v = (q.clamp(-32768.0, 32767.0) as i16).to_le_bytes();

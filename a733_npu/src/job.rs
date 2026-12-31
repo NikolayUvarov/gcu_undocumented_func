@@ -1,8 +1,9 @@
 // The A733 NPU's jobs: k x k convolutions with bias, per-tensor uint8, planar tensors, as Mesa's etnaviv builds them (178-DRV-0155).
 // Ported from Mesa main 5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346 (MIT): etnaviv_ml_nn.c's NN descriptor and
 // etnaviv_ml_nn_v8.c's tiling and coefficient stream; the command words from etnaviv_ml.c, state.xml.h and vipcore. See THIRD_PARTY.md.
-// One change for this core: its y strides are channel distances in bytes (`Core::y_strides_in_bytes`, 178-DRV-0154). The
-// depthwise stride of 2 is Mesa's merge request 47528 (69aed5970669630bc305f8a003dcc0e1298e5845, MIT; 178-DRV-0183).
+// Changes for this core: its y strides are channel distances in bytes (`Core::y_strides_in_bytes`, 178-DRV-0154); the stride
+// of 2 is Mesa's merge request 47528 (69aed5970669630bc305f8a003dcc0e1298e5845, MIT), made for depthwise jobs, here for all
+// (178-DRV-0183); 16-bit weights are ACUITY's form of them (facts only, 178-DRV-0154).
 
 /// The core's numbers Mesa's hwdb row `vip9000nano-di+` (customer 0x1000003b) gives, and how it reads the descriptor's
 /// y strides: Mesa writes rows per plane; the A733's core took them as the distance between channels in bytes on the
@@ -11,22 +12,30 @@
 pub struct Core { pub nn_cores: u32, pub input_depth: u32, pub accum_depth: u32, pub sram: u32, pub float_post_mult: bool, pub y_strides_in_bytes: bool }
 pub const A733: Core = Core { nn_cores: 8, input_depth: 9, accum_depth: 32, sram: 0x80000, float_post_mult: true, y_strides_in_bytes: true };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Quant { pub scale: f32, pub zero: u8 }
+
+/// A layer's weights: bytes, their zero point the weight quantization's; or signed 16-bit ones, two little-endian bytes each,
+/// their zero point 0 (the A733's core takes them with uint8 tensors too: the board's run of 2026-12-31, 178-DRV-0183).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weights<'a> { Bits8(&'a [u8]), Bits16(&'a [u8]) }
+impl Weights<'_> {
+    pub fn count(&self) -> usize { match self { Weights::Bits8(w) => w.len(), Weights::Bits16(w) => w.len() / 2 } }
+    pub fn wide(&self) -> bool { matches!(self, Weights::Bits16(_)) }
+}
 
 /// One convolution as the NN core runs it: `weights[((oc * in_ch + ic) * kernel + ky) * kernel + kx]`, tensors
 /// planar (x fastest, then y, then channel). `pad` keeps the size ("same", odd kernels from 3); without it the output
 /// is `kernel - 1` smaller. `relu` clamps below the output zero point. `depthwise`: each output channel convolves its
-/// own input channel (in_ch == out_ch), `weights[(oc * kernel + ky) * kernel + kx]`. `tiling_stride` is 1 but for two: a
-/// depthwise job of 2 has the core step by 2 itself, padded as TFLite pads ("same": more after the image than before);
-/// another of 2 is the stride-1 job a stride-2 convolution becomes (`lower_stride2`), which Mesa tiles for its stride.
+/// own input channel (in_ch == out_ch), `weights[(oc * kernel + ky) * kernel + kx]`. `stride` 1 or 2: the core steps by 2
+/// itself, padded as TFLite pads ("same": more after the image than before).
 #[derive(Clone, Copy, Debug)]
 pub struct Conv<'a> {
-    pub width: u32, pub height: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub pad: bool, pub relu: bool, pub tiling_stride: u32, pub depthwise: bool,
+    pub width: u32, pub height: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub pad: bool, pub relu: bool, pub stride: u32, pub depthwise: bool,
     /// Fully connected (Mesa's etna_ml_lower_fully_connected): `width` inputs (height 1, one channel) to `out_ch`
     /// outputs, `weights[oc * width + i]`; the descriptor views the inputs as at most 15 x 15 x c, as Mesa does.
     pub fc: bool,
-    pub input: Quant, pub weight: Quant, pub output: Quant, pub weights: &'a [u8], pub bias: &'a [i32],
+    pub input: Quant, pub weight: Quant, pub output: Quant, pub weights: Weights<'a>, pub bias: &'a [i32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +55,11 @@ impl Conv<'_> {
         // one input channel into 2x2, which this builder does not.
         if self.fc && (self.height != 1 || self.in_ch != 1 || self.depthwise || self.pad || self.width < 2 || self.width > 8191) { return Err(Refused::Shape); }
         if !self.fc && (!(1..=7).contains(&self.kernel) || self.kernel > self.width || self.kernel > self.height || (self.pad && self.kernel != 3 && self.kernel != 5)
-            || (self.kernel == 1 && self.in_ch == 1) || !(1..=2).contains(&self.tiling_stride) ) { return Err(Refused::Shape); }
+            || (self.kernel == 1 && self.in_ch == 1)) { return Err(Refused::Shape); }
+        if !(1..=2).contains(&self.stride) || (self.fc && self.stride != 1) { return Err(Refused::Shape); }
         if self.depthwise && self.in_ch != self.out_ch { return Err(Refused::Shape); }
-        if self.weights.len() != (self.out_ch * self.kernel_size()) as usize { return Err(Refused::Weights); }
+        if self.weights.count() != (self.out_ch * self.kernel_size()) as usize { return Err(Refused::Weights); }
+        if let Weights::Bits16(w) = self.weights { if w.len() % 2 != 0 || self.weight.zero != 0 { return Err(Refused::Weights); } }
         if self.bias.len() != self.out_ch as usize { return Err(Refused::Bias); }
         let s = self.conv_scale();
         if !(s.is_finite() && s > 0.0 && s < 1.0) || [self.input, self.weight, self.output].iter().any(|q| !(q.scale.is_finite() && q.scale > 0.0)) { return Err(Refused::Scale); }
@@ -61,17 +72,17 @@ impl Conv<'_> {
     pub fn kernel_size(&self) -> u32 { if self.fc { self.width } else { (if self.depthwise { 1 } else { self.in_ch }) * self.kernel * self.kernel } }
     /// The kernel's width and height as Mesa's operation has them (a fully connected one is `width` x 1).
     fn kernel_wh(&self) -> (u32, u32) { if self.fc { (self.width, 1) } else { (self.kernel, self.kernel) } }
-    /// The core steps by 2 itself: a depthwise job only.
-    pub fn native_stride2(&self) -> bool { self.depthwise && self.tiling_stride == 2 }
-    fn out_side(&self, n: u32) -> u32 { if self.native_stride2() { if self.pad { n.div_ceil(2) } else { (n - self.kernel) / 2 + 1 } } else if self.pad { n } else { n + 1 - self.kernel } }
+    /// Weight `i` less the zero point: what the core multiplies by.
+    pub fn weight_at(&self, i: usize) -> i32 { match self.weights { Weights::Bits8(w) => w[i] as i32 - self.weight.zero as i32, Weights::Bits16(w) => i16::from_le_bytes([w[2 * i], w[2 * i + 1]]) as i32 } }
+    fn out_side(&self, n: u32) -> u32 { if self.stride == 2 { if self.pad { n.div_ceil(2) } else { (n - self.kernel) / 2 + 1 } } else if self.pad { n } else { n + 1 - self.kernel } }
     pub fn out_width(&self) -> u32 { if self.fc { 1 } else { self.out_side(self.width) } }
     pub fn out_height(&self) -> u32 { if self.fc { 1 } else { self.out_side(self.height) } }
     /// Rows or columns of padding before a side of `n`: TFLite's "same", the odd one of the padding after the image.
-    pub fn pad_before(&self, n: u32) -> u32 { if !self.pad { 0 } else if self.native_stride2() { before_stride2(n, self.kernel) } else { self.kernel / 2 } }
+    pub fn pad_before(&self, n: u32) -> u32 { if !self.pad { 0 } else if self.stride == 2 { before_stride2(n, self.kernel) } else { self.kernel / 2 } }
     pub fn out_bytes(&self) -> usize { (self.out_width() * self.out_height() * self.out_ch) as usize }
     /// A 1x1 convolution of a `width` x `height` image.
     pub fn pointwise<'a>(width: u32, height: u32, in_ch: u32, out_ch: u32, q: [Quant; 3], weights: &'a [u8], bias: &'a [i32]) -> Conv<'a> {
-        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false, input: q[0], weight: q[1], output: q[2], weights, bias }
+        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, stride: 1, depthwise: false, fc: false, input: q[0], weight: q[1], output: q[2], weights: Weights::Bits8(weights), bias }
     }
 }
 
@@ -86,8 +97,8 @@ fn log2(v: u32) -> u32 { if v == 0 { 0 } else { 31 - v.leading_zeros() } }
 /// etna_ml_calculate_tiling_v8 (calc_interleave_mode, calc_superblocks): tile width, tile height, superblocks.
 pub fn tiling(core: &Core, c: &Conv) -> (u32, u32, u32) {
     const MAX_TILE_WIDTH: u32 = 64;
-    let step = if c.native_stride2() { 2 } else { 1 }; // Mesa's sizes before the step by 2
-    let (output_width, output_height) = (c.out_height() * step, c.out_width() * step); // Mesa's operation width is TFLite's H
+    // Mesa's sizes before the step by 2.
+    let (output_width, output_height) = (c.out_height() * c.stride, c.out_width() * c.stride); // Mesa's operation width is TFLite's H
     let (kw, k) = c.kernel_wh(); // Mesa's weight_width and weight_height
     let tile_width = div_up(output_width, div_up(output_width, 64));
     let interleave = {
@@ -99,12 +110,12 @@ pub fn tiling(core: &Core, c: &Conv) -> (u32, u32, u32) {
         }
     };
     let mut tile_height = (core.input_depth * interleave + 1).saturating_sub(k).min(interleave * core.accum_depth).min(output_height).min(4);
-    if c.tiling_stride > 1 && tile_height % 2 > 0 { tile_height -= 1; }
+    if c.stride > 1 && tile_height % 2 > 0 { tile_height -= 1; }
     let tile_height = tile_height.max(1);
     let kernels = div_up(c.out_ch, core.nn_cores);
     let per_tile = if kw == 1 { core.accum_depth / div_up(tile_height, interleave) } else {
-        let tile_size = div_up(div_up(tile_height * tile_width, c.tiling_stride), 64);
-        core.accum_depth / (tile_size * c.tiling_stride)
+        let tile_size = div_up(div_up(tile_height * tile_width, c.stride), 64);
+        core.accum_depth / (tile_size * c.stride)
     };
     let tiles = per_tile.min(core.accum_depth * 6 / 9).min(kernels).min(127);
     let kernels_per_core = div_up(c.out_ch, core.nn_cores * tiles);
@@ -188,10 +199,11 @@ impl Encoder<'_> {
         self.push(Code { part2: (v as u8) as u16 | c.part2 << 8, len: c.len + 8, ..c })
     }
     fn reset(&mut self) { self.start = self.bits.word; self.bits.buffer = 0; self.bits.held = 0; self.read = 0; self.code = [Code::default(); 6]; }
-    // Remaining pairs and bits out, padded to 512 bits; the stream's length in bits before the padding.
-    fn flush(&mut self) -> Result<u32, Refused> {
+    // Remaining pairs and bits out, padded to 512 bits; the stream's length in bits before the padding. An odd stream's last
+    // pair is filled with a zero, a 16-bit one with its raw bits: a reader of pairs takes them (178-DRV-0183).
+    fn flush(&mut self, wide: bool) -> Result<u32, Refused> {
         let flush = (self.read & 1) as u8 + 4;
-        if self.read & 1 != 0 { self.byte(0)?; }
+        if self.read & 1 != 0 { if wide { self.word(0)?; } else { self.byte(0)?; } }
         let code = Code { part0: (flush & 1) << 2, ..Code::default() };
         for _ in 0..2 { self.code[self.read % 6] = code; self.read += 1; self.code[self.read % 6] = code; self.read += 1; self.emit_pair()?; }
         let total = ((self.bits.word - self.start) * 32) as u32 + self.bits.held;
@@ -214,17 +226,6 @@ fn symbol_map(bytes: impl Iterator<Item = u8>) -> [u8; 8] {
 }
 
 pub const HEADER_BYTES: usize = 64;
-/// Bytes Mesa reserves for the coefficients: header, two copies of each core's padded body, a tail.
-pub fn coefficient_room(core: &Core, c: &Conv) -> usize {
-    let cores = c.out_ch.min(core.nn_cores);
-    (64 + cores * align(div_up(c.out_ch, cores) * (c.kernel_size() + 8), 64) * 2 + 64) as usize
-}
-/// Bytes Mesa would reserve for a stream of 16-bit weights: two a weight, six a bias.
-pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
-    let cores = c.out_ch.min(core.nn_cores);
-    (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
-}
-
 /// How many kernels core `core_index` of `cores` codes, and its weights in Mesa's order (encode_superblock): blocks of 9
 /// weights (a depthwise kernel whole, padded to 9), the kernels of a superblock in turn; a depthwise core takes every
 /// nn_cores-th channel, from the last core's first. `visit` gets each weight's output channel and place, or none for padding.
@@ -257,6 +258,7 @@ pub fn order(core: &Core, c: &Conv, core_index: u32, mut visit: impl FnMut(Optio
 // The header and one weight stream per core: `wide` codes 16-bit values, else bytes; `weight(oc, i)` is weight i of
 // output channel oc less the zero point. The bytes used, the biases' place.
 fn streams(core: &Core, c: &Conv, wide: bool, symbols: [u8; 8], weight: impl Fn(u32, u32) -> i16, out: &mut [u8]) -> Result<usize, Refused> {
+    if out.len() < HEADER_BYTES { return Err(Refused::Room); }
     let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
     out[0] = 1 << 4 | (wide as u8) << 1; // version 1, bit16; run-length size 0
     out[20..24].copy_from_slice(&packed.to_le_bytes());
@@ -270,21 +272,21 @@ fn streams(core: &Core, c: &Conv, wide: bool, symbols: [u8; 8], weight: impl Fn(
         e.reset();
         if wide { e.word(kernels as i16)?; } else { e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?; }
         order(core, c, core_index, |at| { let w = at.map_or(0, |(oc, i)| weight(oc, i)); if wide { e.word(w) } else { e.byte(w as u8) } })?;
-        let bits = e.flush()?;
+        let bits = e.flush(wide)?;
         header[28 + 4 * core_index as usize..32 + 4 * core_index as usize].copy_from_slice(&bits.to_le_bytes());
     }
     Ok(HEADER_BYTES + e.bits.word * 4)
 }
 
 /// etna_ml_create_coeffs_v8: header, one weight stream per core, then each channel's bias with the zero-point
-/// correction. `out` must be zeroed and `coefficient_room` long; returns the bytes the SRAM cache takes.
+/// correction. `out` must be zeroed; returns the bytes the SRAM cache takes, or Refused::Room where they do not fit.
 pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refused> {
     c.check()?;
-    if out.len() < coefficient_room(core, c) { return Err(Refused::Room); }
+    let Weights::Bits8(weights) = c.weights else { return coefficients16(core, c, |i| c.weight_at(i) as i16, |oc| c.bias[oc] as i64, out) };
     let (size, wz) = (c.kernel_size(), c.weight.zero);
-    let mut at = streams(core, c, false, symbol_map(c.weights.iter().copied()), |oc, i| c.weights[(oc * size + i) as usize].wrapping_sub(wz) as i16, out)?;
+    let mut at = streams(core, c, false, symbol_map(weights.iter().copied()), |oc, i| weights[(oc * size + i) as usize].wrapping_sub(wz) as i16, out)?;
     let correction = 128i32 - c.input.zero as i32;
-    for (oc, kernel) in c.weights.chunks_exact(size as usize).enumerate() {
+    for (oc, kernel) in weights.chunks_exact(size as usize).enumerate() {
         let sum = kernel.iter().fold(0i32, |acc, &w| acc.wrapping_add((w as i32 - wz as i32).wrapping_mul(correction)));
         out.get_mut(at..at + 4).ok_or(Refused::Room)?.copy_from_slice(&c.bias[oc].wrapping_add(sum).to_le_bytes());
         at += 4;
@@ -296,16 +298,15 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
 /// header's run-length size 0), as read from its int16 compiles of 2026-12-17 (facts only, 178-DRV-0154): the header's
 /// bit16 flag set; each core's kernel count, then its weights in Mesa's order and blocks of nine, each value its low byte
 /// as 8 raw bits and then its high byte (v >> 8) as Mesa's byte coder codes a byte; the symbol map from the high bytes'
-/// bit lengths; each bias plus the core's zero-point correction as six bytes. Weights `weights[oc * kernel_size + i]`,
-/// zero point 0; a depthwise layer's in the order of Mesa's 8-bit one (178-DRV-0183: a guess until the board ran it).
-/// `out` zeroed; returns the bytes the SRAM cache takes.
-pub fn coefficients16(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], out: &mut [u8]) -> Result<usize, Refused> {
-    let ks = c.kernel_size();
-    if weights.len() != (c.out_ch * ks) as usize || bias.len() != c.out_ch as usize { return Err(Refused::Weights); }
-    if out.len() < coefficient_room16(core, c) { return Err(Refused::Room); }
-    let mut at = streams(core, c, true, symbol_map(weights.iter().map(|&w| if w >> 8 == -1 { 0 } else { (w >> 8) as u8 })), |oc, i| weights[(oc * ks + i) as usize], out)?;
-    for (kernel, &b) in weights.chunks_exact(ks as usize).zip(bias) {
-        let b = b + (128 - c.input.zero as i64) * kernel.iter().map(|&w| w as i64).sum::<i64>();
+/// bit lengths; each bias plus the core's zero-point correction as six bytes. `c`'s shape with weights
+/// `weight(oc * kernel_size + i)` and biases `bias(oc)`, which may be longer than a Conv's; a depthwise layer's are in the
+/// order of Mesa's 8-bit one (the board's run of 2026-12-31). As `coefficients` otherwise.
+pub fn coefficients16(core: &Core, c: &Conv, weight: impl Fn(usize) -> i16, bias: impl Fn(usize) -> i64, out: &mut [u8]) -> Result<usize, Refused> {
+    let ks = c.kernel_size() as usize;
+    let high = |i: usize| { let h = weight(i) >> 8; if h == -1 { 0 } else { h as u8 } };
+    let mut at = streams(core, c, true, symbol_map((0..c.out_ch as usize * ks).map(high)), |oc, i| weight(oc as usize * ks + i as usize), out)?;
+    for oc in 0..c.out_ch as usize {
+        let b = bias(oc) + (128 - c.input.zero as i64) * (0..ks).map(|i| weight(oc * ks + i) as i64).sum::<i64>();
         out.get_mut(at..at + 6).ok_or(Refused::Room)?.copy_from_slice(&b.to_le_bytes()[..6]);
         at += 6;
     }
@@ -327,7 +328,7 @@ pub fn widen_biases(out: &mut [u8], end: usize, out_ch: u32) -> Result<usize, Re
 pub const DESCRIPTOR_WORDS: usize = 34;
 /// Device addresses of the job's buffers in the pool.
 #[derive(Clone, Copy, Debug)]
-pub struct Addresses { pub descriptor: u32, pub coefficients: u32, pub input: u32, pub output: u32 }
+pub struct Addresses { pub coefficients: u32, pub input: u32, pub output: u32 }
 
 /// create_nn_config for this convolution: Mesa's etna_nn_params as 34 little-endian words.
 pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Result<[u32; DESCRIPTOR_WORDS], Refused> {
@@ -349,18 +350,18 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     // word 0: conv, no z offset (v8), k x k kernel, z, kernels per core, no pooling (xy size 1), layer flush
     set(0, 1, 1, 1); set(0, 2, 4, k); set(0, 6, 14, kz); set(0, 20, 7, div_up(div_up(c.out_ch, core.nn_cores), superblocks));
     set(0, 27, 2, 0); set(0, 29, 1, 1); set(0, 31, 1, 1);
-    // word 1: int8 kinds (Mesa's 0), input size
+    // word 1: int8 kinds (Mesa's 0; 16-bit weights are kind 4, its bit 2 in word 15), input size
+    set(15, 19, 1, c.weights.wide() as u32);
     set(1, 6, 13, in_x); set(1, 19, 13, in_y);
     // word 2: the input's offset for "same" padding (minus the rows before it in 4 bits; bit 3 in word 4), relu, the
     // multiplier's bit 0 and the shift's low bits
     let (before_x, before_y) = if c.fc { (0, 0) } else { (c.pad_before(c.width), c.pad_before(c.height)) };
     let (offset_x, offset_y) = (before_x.wrapping_neg() & 15, before_y.wrapping_neg() & 15);
-    let step = if c.native_stride2() { 2 } else { 1 }; // its output sizes are those before the step
     let bits = c.conv_scale().to_bits();
     let shift = if core.float_post_mult { (bits >> 23) & 0x7f } else { (127 + 31 - 32 - (bits >> 23)) + 1 };
     set(2, 0, 3, offset_x); set(2, 3, 3, offset_y); set(2, 24, 1, c.relu as u32); set(2, 26, 1, bits & 1); set(2, 27, 5, shift & 0x1f);
-    // word 3: no flush (v8), output size
-    set(3, 3, 1, 1); set(3, 6, 13, out_x * step); set(3, 19, 13, out_y * step);
+    // word 3: no flush (v8), output size (before the step by 2)
+    set(3, 3, 1, 1); set(3, 6, 13, out_x * c.stride); set(3, 19, 13, out_y * c.stride);
     // word 4: output channels, rounding mode 1, tiles
     set(4, 0, 14, c.out_ch); set(4, 14, 2, 1); set(4, 16, 1, offset_x >> 3); set(4, 17, 1, offset_y >> 3); set(4, 18, 7, tile_x); set(4, 25, 7, tile_y);
     set(5, 0, 26, at.coefficients >> 6);
@@ -382,7 +383,7 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     // word 18: Mesa's v8 marks for an offset input (its x and y padding modes)
     set(18, 0, 26, 0); set(18, 29, 1, (before_x > 0) as u32); set(18, 30, 2, (before_y > 0) as u32); set(19, 0, 26, 0xffff_ffff >> 6); set(20, 0, 26, 0);
     // word 20's bit 30: the core steps by 2 itself (Mesa's native_stride_2, with no pooling)
-    set(20, 30, 1, c.native_stride2() as u32);
+    set(20, 30, 1, c.stride - 1);
     set(21, 0, 26, 0xffff_ffff >> 6);
     set(22, 0, 8, c.weight.zero as u32); set(22, 8, 8, c.output.zero as u32); set(22, 17, 1, c.depthwise as u32); set(22, 18, 8, (bits >> 15) & 0xff);
     // further1..8
@@ -450,54 +451,49 @@ pub fn build(core: &Core, c: &Conv, base: u64, l: &Layout, pool_bytes: usize, he
 /// One job of a submit: its convolution and where its parts lie in the pool.
 #[derive(Clone, Copy, Debug)]
 pub struct Op<'a> { pub conv: Conv<'a>, pub layout: Layout }
-pub const MAX_OPS: usize = 4;
+/// The most jobs of one submit: their commands take the pool's first page at most.
+pub const MAX_OPS: usize = 64;
 
-/// Several jobs in one submit, each written at its layout into `head` (zeroed, the pool's first bytes up to every
-/// descriptor's and coefficients' end; device address `base`); a job's input may be the one before's output. Returns
-/// the command bytes. The tensors' bytes are the caller's; a tensor must lie in the pool and clear of the head's parts.
-pub fn build_ops(core: &Core, ops: &[Op], base: u64, pool_bytes: usize, head: &mut [u8]) -> Result<u32, Refused> {
-    if ops.is_empty() || ops.len() > MAX_OPS { return Err(Refused::Shape); }
+/// One job's descriptor and coefficients written at its layout into `head` (zeroed, the pool's first bytes up to every
+/// coefficient's end; device address `base`): the offset past its coefficients. The tensors' bytes are the caller's; a
+/// tensor must lie in the pool's `pool_bytes` and clear of the head.
+pub fn write_op(core: &Core, op: &Op, base: u64, pool_bytes: usize, head: &mut [u8]) -> Result<usize, Refused> {
     if base % 0x1000 != 0 || base + pool_bytes as u64 > 1 << 32 { return Err(Refused::Address); }
-    let words = command_words(ops.len());
-    let mut descriptors = [0u32; MAX_OPS];
-    for (n, op) in ops.iter().enumerate() {
-        let (c, l) = (&op.conv, &op.layout);
-        c.check()?;
-        let room = coefficient_room(core, c);
-        if l.descriptor % 64 != 0 || l.coefficients % 64 != 0 || l.descriptor < words * 4 || l.descriptor + DESCRIPTOR_WORDS * 4 > head.len()
-            || l.coefficients + room > head.len() { return Err(Refused::Address); }
-        if l.input + c.tensor_bytes(c.in_ch) > pool_bytes || l.output + c.out_bytes() > pool_bytes || l.input < head.len() || l.output < head.len() { return Err(Refused::Room); }
-        let b = base as u32;
-        let at = Addresses { descriptor: b + l.descriptor as u32, coefficients: b + l.coefficients as u32, input: b + l.input as u32, output: b + l.output as u32 };
-        let cache = coefficients(core, c, &mut head[l.coefficients..l.coefficients + room])?;
-        for (i, w) in descriptor(core, c, &at, cache as u32)?.iter().enumerate() { head[l.descriptor + 4 * i..l.descriptor + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
-        descriptors[n] = at.descriptor;
-    }
+    let (c, l) = (&op.conv, &op.layout);
+    c.check()?;
+    if l.descriptor % 64 != 0 || l.coefficients % 64 != 0 || l.descriptor + DESCRIPTOR_WORDS * 4 > l.coefficients { return Err(Refused::Address); }
+    if l.input + c.tensor_bytes(c.in_ch) > pool_bytes || l.output + c.out_bytes() > pool_bytes || l.input < head.len() || l.output < head.len() { return Err(Refused::Room); }
+    let b = base as u32;
+    let at = Addresses { coefficients: b + l.coefficients as u32, input: b + l.input as u32, output: b + l.output as u32 };
+    let cache = coefficients(core, c, head.get_mut(l.coefficients..).ok_or(Refused::Room)?)?;
+    for (i, w) in descriptor(core, c, &at, cache as u32)?.iter().enumerate() { head[l.descriptor + 4 * i..l.descriptor + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    Ok(l.coefficients + cache)
+}
+/// The commands of the jobs whose descriptors lie at `descriptors` of the pool, at the pool's start; their bytes.
+pub fn write_commands(descriptors: &[usize], base: u64, head: &mut [u8]) -> Result<u32, Refused> {
+    if descriptors.is_empty() || descriptors.len() > MAX_OPS { return Err(Refused::Shape); }
+    if descriptors.iter().any(|&d| d < COMMANDS_AT + 4 * command_words(descriptors.len())) { return Err(Refused::Address); }
+    let mut at = [0u32; MAX_OPS];
+    for (slot, &d) in at.iter_mut().zip(descriptors) { *slot = base as u32 + d as u32; }
     let mut cmd = [0u32; command_words(MAX_OPS)];
-    let n = commands_for(&descriptors[..ops.len()], &mut cmd).ok_or(Refused::Room)?;
+    let n = commands_for(&at[..descriptors.len()], &mut cmd).ok_or(Refused::Room)?;
     for (i, w) in cmd[..n].iter().enumerate() { head[COMMANDS_AT + 4 * i..COMMANDS_AT + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
     Ok((n * 4) as u32)
 }
-
-/// Mesa's strided_to_normal for stride 2: the stride-1 job a stride-2 k x k convolution `c` becomes, its weights written
-/// into `weights` (4 * in_ch input channels of ceil(k/2) kernels). Its input is `reshuffle2`'s; with `c.pad` ("same") the
-/// input grows by k/2. This core has no TP unit, so the CPU reshuffles.
-pub fn lower_stride2<'a>(c: &Conv<'a>, weights: &'a mut [u8]) -> Result<Conv<'a>, Refused> {
-    c.check()?;
-    let (k, k2, ic) = (c.kernel as usize, c.kernel.div_ceil(2) as usize, c.in_ch as usize);
-    let n = c.out_ch as usize * 4 * ic * k2 * k2;
-    if weights.len() < n { return Err(Refused::Room); }
-    for oc in 0..c.out_ch as usize { for z in 0..ic { for p in 0..4 { for ky in 0..k2 { for kx in 0..k2 {
-        let (y, x) = (2 * ky + p / 2, 2 * kx + p % 2);
-        let w = if y < k && x < k { c.weights[((oc * ic + z) * k + y) * k + x] } else { c.weight.zero };
-        weights[(((oc * 4 * ic) + 4 * z + p) * k2 + ky) * k2 + kx] = w;
-    } } } } }
-    let grow = if c.pad { c.kernel / 2 } else { 0 };
-    if c.depthwise { return Err(Refused::Shape); }
-    let lowered = Conv { width: c.width.div_ceil(2) + grow, height: c.height.div_ceil(2) + grow, in_ch: 4 * c.in_ch, kernel: k2 as u32, pad: false, tiling_stride: 2, weights: &weights[..n], ..*c };
-    lowered.check()?;
-    Ok(lowered)
+/// Several jobs in one submit, their descriptors below their coefficients and those in the jobs' order; a job's input may
+/// be the output of one before. Returns the command bytes.
+pub fn build_ops(core: &Core, ops: &[Op], base: u64, pool_bytes: usize, head: &mut [u8]) -> Result<u32, Refused> {
+    if ops.is_empty() || ops.len() > MAX_OPS { return Err(Refused::Shape); }
+    let mut descriptors = [0usize; MAX_OPS];
+    let mut end = 0;
+    for (slot, op) in descriptors.iter_mut().zip(ops) {
+        if op.layout.coefficients < end { return Err(Refused::Address); }
+        end = write_op(core, op, base, pool_bytes, head)?;
+        *slot = op.layout.descriptor;
+    }
+    write_commands(&descriptors[..ops.len()], base, head)
 }
+
 /// Per-channel weight quantization, as TFLite gives it: a scale and a zero point per output channel; the biases are then
 /// in units of the input scale times the channel's weight scale.
 pub struct PerChannel<'a> { pub scales: &'a [f32], pub zeros: &'a [u8] }
@@ -505,10 +501,11 @@ pub struct PerChannel<'a> { pub scales: &'a [f32], pub zeros: &'a [u8] }
 /// are requantized to one scale over all channels (lossy), into `weights` and `bias`. Returns that scale and zero point.
 pub fn requantize(c: &Conv, pc: &PerChannel, weights: &mut [u8], bias: &mut [i32]) -> Result<Quant, Refused> {
     let (n, per) = (c.out_ch as usize, c.kernel_size() as usize);
-    if pc.scales.len() != n || pc.zeros.len() != n || c.weights.len() != n * per || c.bias.len() != n || weights.len() < n * per || bias.len() < n { return Err(Refused::Weights); }
+    let Weights::Bits8(from) = c.weights else { return Err(Refused::Weights) };
+    if pc.scales.len() != n || pc.zeros.len() != n || from.len() != n * per || c.bias.len() != n || weights.len() < n * per || bias.len() < n { return Err(Refused::Weights); }
     let deq = |oc: usize, v: u8| pc.scales[oc] * (v as i32 - pc.zeros[oc] as i32) as f32; // float times int, in single precision
     let (mut max, mut min) = (0.0f32, f32::MAX);
-    for oc in 0..n { for &v in &c.weights[oc * per..(oc + 1) * per] { let d = deq(oc, v); if d > max { max = d; } if d < min { min = d; } } }
+    for oc in 0..n { for &v in &from[oc * per..(oc + 1) * per] { let d = deq(oc, v); if d > max { max = d; } if d < min { min = d; } } }
     // calc_quant_params
     if max < min { core::mem::swap(&mut max, &mut min); }
     let diff = max - if min < 0.0 { min } else { 0.0 };
@@ -517,7 +514,7 @@ pub fn requantize(c: &Conv, pc: &PerChannel, weights: &mut [u8], bias: &mut [i32
     let zero = to_u8(libm_round(-(min / scale) as f64));
     for oc in 0..n { for i in 0..per {
         // C's (uint8_t) of the rounded double, then the zero point added in 8 bits, as Mesa's code does on aarch64 and x86.
-        let r = libm_round(deq(oc, c.weights[oc * per + i]) as f64 / scale as f64) as i64;
+        let r = libm_round(deq(oc, from[oc * per + i]) as f64 / scale as f64) as i64;
         weights[oc * per + i] = (r as u8).wrapping_add(zero);
     } }
     let bias_scale = scale * c.input.scale;
@@ -553,21 +550,10 @@ pub fn lower_add<'a>(width: u32, height: u32, ch: u32, a: Quant, b: Quant, out: 
     let b_scale = b.scale as f64 / factor;
     let value = ((a.zero as i32 - b.zero as i32) as f64 * libm_round(b_scale)) as i32;
     for slot in bias[..ch as usize].iter_mut() { *slot = value; }
-    let c = Conv { width, height, in_ch: 2 * ch, out_ch: ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false,
-        input: a, weight: Quant { scale, zero }, output: out, weights: &weights[..n], bias: &bias[..ch as usize] };
+    let c = Conv { width, height, in_ch: 2 * ch, out_ch: ch, kernel: 1, pad: false, relu: false, stride: 1, depthwise: false, fc: false,
+        input: a, weight: Quant { scale, zero }, output: out, weights: Weights::Bits8(&weights[..n]), bias: &bias[..ch as usize] };
     c.check()?;
     Ok(c)
-}
-
-/// The input `lower_stride2`'s job reads: channel 4z + p at (y, x) is input channel z at (2y + p/2, 2x + p%2) less the
-/// padding `before` (rows, columns), the input zero point past the image. `input(z, y, x)` reads the original image.
-pub fn reshuffle2(lowered: &Conv, before: (usize, usize), input: impl Fn(usize, usize, usize) -> Option<u8>, mut out: impl FnMut(usize, u8)) {
-    let (w, h) = (lowered.width as usize, lowered.height as usize);
-    for c in 0..lowered.in_ch as usize { for y in 0..h { for x in 0..w {
-        let (z, p) = (c / 4, c % 4);
-        let at = (2 * y + p / 2).checked_sub(before.0).zip((2 * x + p % 2).checked_sub(before.1));
-        out((c * h + y) * w + x, at.and_then(|(y, x)| input(z, y, x)).unwrap_or(lowered.input.zero));
-    } } }
 }
 
 // --- The first job's data: the affine transform of the aquarium's points as this convolution (178-MOB-0024) ---
@@ -604,6 +590,16 @@ pub fn dequantize(v: u8, q: Quant) -> f64 { (v as f64 - q.zero as f64) * q.scale
 /// C's round: half away from zero.
 /// How this core rounds a requantized value halfway between two steps with Mesa's rounding field (1): to even. The
 /// seventh board run (2026-12-16) matched it at every output of nine shapes; the field's 0 rounds away from zero.
+/// `acc` times `scale` to the nearest whole number, a half to the even one, as this core requantizes: without the rounding a
+/// double's product has where 16-bit weights make a sum of more than 29 bits.
+pub fn requantize_sum(acc: i64, scale: f32) -> i64 {
+    let bits = scale.to_bits();
+    let (exponent, mantissa) = ((bits >> 23 & 0xff) as i32, (bits & 0x7f_ffff | 0x80_0000) as i128);
+    let (product, shift) = (acc as i128 * mantissa, 150 - exponent); // scale = mantissa / 2^shift; below 1, so shift is 24 at least
+    if exponent == 0 || shift > 120 { return 0; }
+    let (whole, rest, half) = (product >> shift, product & ((1 << shift) - 1), 1i128 << (shift - 1));
+    (whole + (rest > half || (rest == half && whole & 1 == 1)) as i128) as i64
+}
 pub fn round_half_even(v: f64) -> f64 {
     let r = libm_round(v);
     let t = v as i64 as f64;

@@ -1,4 +1,4 @@
-# Mesa's v8 encoder (5ebfd870, its merge request 47528 for a depthwise stride of 2) on the layers of real size of tools/npu_mesa_golden/main.c: lengths and FNV-1a hashes (golden.sh DIR large; 178-DRV-0155, 178-DRV-0183)
+# Mesa's v8 encoder (5ebfd870; the stride of 2 as its merge request 47528 has the core do it) on the layers of real size of tools/npu_mesa_golden/main.c: lengths and FNV-1a hashes (golden.sh DIR large; 178-DRV-0155, 178-DRV-0183)
 shape k3s1-same-32-64-relu
 lowered 64 32 3 64 64
 weights 18432 9384817cbd6ad827
@@ -21,12 +21,12 @@ coef_cache_size 1344 bo_size 3200
 coefficients 1344 7181a9e792e19468
 descriptor 136 84e5ac99ef9e9fd5
 shape k3s2-same-16-64
-lowered 33 64 2 32 64
-weights 16384 b665a41f7f69660a
-tiling 32 4 superblocks 1
-coef_cache_size 15680 bo_size 33920
-coefficients 15680 4462ce42fe0b8ab5
-descriptor 136 386c3e36ed90452b
+lowered 64 16 3 32 64
+weights 9216 50e67843ef513eea
+tiling 64 4 superblocks 1
+coef_cache_size 10048 bo_size 19584
+coefficients 10048 aaa0df86623c2c40
+descriptor 136 a9802a4860cc2eef
 shape k5s1-same-16-32
 lowered 64 16 5 64 32
 weights 12800 bafd2eea468715c4
@@ -42,12 +42,12 @@ coef_cache_size 2368 bo_size 5248
 coefficients 2368 9ada437b8fbf93ba
 descriptor 136 342c1e2db0141e50
 shape k3s2-same-1-8-relu
-lowered 49 4 2 48 8
-weights 128 813c9029f5b6cd61
+lowered 96 1 3 48 8
+weights 72 cc36212e6e601645
 tiling 48 4 superblocks 1
 coef_cache_size 608 bo_size 1152
-coefficients 608 fcc5039b05e9b8eb
-descriptor 136 36bc41ea8ba84d65
+coefficients 608 b1c860d8e3ed272c
+descriptor 136 32c92a397edf4302
 shape dw3-same-8-relu
 lowered 48 8 3 48 8
 weights 72 358c051f4b8d2bef
@@ -153,3 +153,17 @@ tiling 32 4 superblocks 1
 coef_cache_size 1328 bo_size 3200
 coefficients 1328 abdabba19da54083
 descriptor 136 6e611dfa9e4b4c8e
+shape k7s2-valid-3-16
+lowered 64 3 7 29 16
+weights 2352 cab389c43e350f3e
+tiling 58 2 superblocks 1
+coef_cache_size 2688 bo_size 5248
+coefficients 2688 16c98f2578219b7d
+descriptor 136 9c6ea58db29b7ba2
+shape k1s2-16-32
+lowered 32 16 1 16 32
+weights 512 6405769e4066f803
+tiling 32 4 superblocks 1
+coef_cache_size 1216 bo_size 2176
+coefficients 1216 88777c3f4e2c68f2
+descriptor 136 57b91e49dd7464e0

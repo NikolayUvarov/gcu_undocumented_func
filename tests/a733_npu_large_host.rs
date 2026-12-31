@@ -27,10 +27,10 @@ fn run(len: usize, setup: impl FnOnce(&mut Exec)) -> (large::Report, Vec<String>
 #[test]
 fn every_layer_is_exact_on_the_model_core() {
     let (r, lines, e) = run(large::POOL_BYTES, |_| {});
-    assert_eq!((r.jobs, r.exact), (7, 7));
+    assert_eq!((r.jobs, r.exact), (10, 10));
     // 3x3 32>64 alone is 75.5 million multiplications; the last job is two layers.
     let macs: Vec<u64> = large::LAYERS.iter().map(|l| l.iter().map(large::macs).sum()).collect();
-    assert_eq!(macs, [75_497_472, 16_777_216, 2_359_296, 9_437_184, 52_428_800, 6_642_432, 19_136_512]);
+    assert_eq!(macs, [75_497_472, 16_777_216, 2_359_296, 9_437_184, 52_428_800, 6_642_432, 19_136_512, 165_888, 331_776, 2_359_296]);
     assert_eq!(r.macs, macs.iter().sum::<u64>());
     // Outputs at 0 or 255 say little of the arithmetic: they are few.
     for l in lines.iter().filter(|l| l.contains("AT A LIMIT")) {
@@ -38,14 +38,14 @@ fn every_layer_is_exact_on_the_model_core() {
         assert!(number(" AT A LIMIT") * 5 < number(", MAX ERROR"), "{l}");
         assert!(l.ends_with(": PASS"), "{l}");
     }
-    assert_eq!(e.starts, 35); // each job five times
+    assert_eq!(e.starts, 50); // each job five times
     assert!(e.refused.get().is_none());
 }
 
 #[test]
 fn a_core_one_step_off_or_reading_strides_as_mesa_does_fails() {
     let (r, lines, _) = run(large::POOL_BYTES, |e| e.skew = 1);
-    assert_eq!((r.jobs, r.exact, r.macs), (7, 0, 0));
+    assert_eq!((r.jobs, r.exact, r.macs), (10, 0, 0));
     assert!(lines.iter().any(|l| l.contains("MAX ERROR 1 STEPS") && l.ends_with(": FAIL")));
     let (r, ..) = run(large::POOL_BYTES, |e| e.kind = Kind::Mesa);
     assert_eq!(r.exact, 0);
@@ -55,13 +55,13 @@ fn a_core_one_step_off_or_reading_strides_as_mesa_does_fails() {
 fn a_pool_of_todays_size_runs_none_and_says_so() {
     let (r, lines, e) = run(first::POOL_BYTES, |_| {});
     assert_eq!((r, e.starts, e.regs.len()), (large::Report::default(), 0, 0));
-    assert_eq!(lines, [format!("64X64 LAYERS: NOT RUN, THE POOL HAS {} BYTES OF THE {} THEY NEED", first::POOL_BYTES, large::POOL_BYTES)]);
+    assert_eq!(lines, [format!("LARGE LAYERS: NOT RUN, THE POOL HAS {} BYTES OF THE {} THEY NEED", first::POOL_BYTES, large::POOL_BYTES)]);
 }
 
 #[test]
 fn a_job_that_never_ends_is_reported_and_the_next_one_runs() {
     let (r, lines, e) = run(large::POOL_BYTES, |e| e.hangs = Some(1));
-    assert_eq!((r.jobs, r.exact), (7, 6));
+    assert_eq!((r.jobs, r.exact), (10, 9));
     assert!(lines[0].starts_with("64X64: 3X3 SAME 32>64 RELU: Reset"), "{}", lines[0]);
     assert!(e.resets >= 3);
 }
