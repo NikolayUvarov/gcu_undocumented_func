@@ -47,8 +47,6 @@ use discover::{Rails, Setup};
 const TAG: &str = "[AIC8800]";
 // The firmware's directory, which init lends as the scope's root (205-KRN-0388): files are named from it.
 const DIR: &str = "data/firmware/aic8800d80/";
-// Four lines at divider 1: 12 MHz or less under both controller clock models from a 24 MHz input.
-const DATA_DIVIDER: u8 = 1;
 const SCAN_NS: u64 = 20_000_000_000;
 // How long the firmware is given after its start before the first request, and how many of its records are said.
 const FIRMWARE_WAIT_NS: u64 = 500_000_000;
@@ -334,8 +332,9 @@ fn run(args: &str) {
     say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}, BLOCK {}, SPEED {:#04x}",
         card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device, card.block_max, card.speed));
     say(format_args!("FUNCTIONS: {} IS C8A1:0082 (WI-FI), {} IS C8A1:0182 (BSP), CLASS 07; IN {} MS", d80.wlan, d80.bsp, (mind::time::monotonic_ns() - start) / 1_000_000));
-    match discover::widen(&mut port, &card, DATA_DIVIDER) {
-        Ok(four) => say(format_args!("BUS: {} LINE(S) AT DIVIDER {}", if four { 4 } else { 1 }, DATA_DIVIDER)),
+    match discover::raise(&mut port, &card, setup.card_base_hz) {
+        Ok(speed) => say(format_args!("BUS: {} LINE(S) AT {} KHZ, {} SPEED{}", if speed.four { 4 } else { 1 }, speed.hz / 1000, if speed.high { "HIGH" } else { "DEFAULT" },
+            if speed.fell_back { "; THE CARD DID NOT ANSWER ALIKE AT HIGH SPEED" } else { "" })),
         Err(e) => { say(format_args!("BUS WIDTH OR CLOCK NOT SET ({:?}): NO FIRMWARE LOAD", e)); return; }
     }
     if let Err(e) = bus::init(&mut port) { say(format_args!("FUNCTION 1 SET-UP FAILED: {:?}", e)); return; }

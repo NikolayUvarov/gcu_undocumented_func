@@ -1,0 +1,48 @@
+# 205-DRV-0193: the A733's radio bus runs from PLL-PERI0, at 50 MHz where the card answers there
+
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** KRN's word on the clock's source in `init` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
+
+## Problem
+
+The A733's Wi-Fi chip is read and written over SDC1. `init` gives that controller the 24 MHz oscillator, and the driver divides it, for 12 MHz or less. The real clock was never measured. It is 6 MHz: the controller halves its module clock, then divides by twice the divider.
+
+A frame of 1400 bytes therefore takes 0.63 ms to hand to the chip, and as long to fetch. Linux runs the same bus at 200 MHz (SDR104, 1.8 V, tuned).
+
+## Plan
+
+1. `init` gives SDC1 the CCU's parent 1, PLL-PERI0's 400 MHz, over 4: 50 MHz at the card with divider 0. It reads the PLL's control first and never writes it. A PLL that is off, not locked or at another rate leaves the oscillator, and the log says so. The source and the dividers are written with the gate closed.
+2. After identification `aic8800` takes four lines at 25 MHz or less. A card that says it can run at high speed is told to (CCCR 0x13), and is then read 256 times at 50 MHz. Every byte must be what the slower clock gave. Otherwise the bus goes back to 25 MHz and default speed, and the log says so.
+3. Above 26 MHz the controller drives command and data half a clock late and samples one phase on, as the vendor's driver does.
+4. `BUS:` names the clock in kHz and the speed, not a divider.
+
+SDR104 with tuning is not part of this. It needs the 1.8 V signalling of the host, a tuning loop and a PLL faster than this one's 400 MHz over 4.
+
+## Acceptance criteria
+
+- [x] On the board (image RI10, 2026-12-31): `BUS: 4 LINE(S) AT 50000 KHZ, HIGH SPEED`, the firmware loaded and running, a network joined at 5 GHz and then at 2.4 GHz, with no bus error in the log.
+- [x] No loss that the slower bus did not have: 1 of 9350 pings of 1400 bytes lost at 5 GHz and none of 3350 at 2.4 GHz.
+- [x] The clocks measured, not reckoned: 80 clocks timed by the controller at four dividers, 0.197, 12.45, 24.7 and 49.6 MHz (image RI8).
+- [x] Host tests: the clock chosen from the PLL's control as read, one that is off, unlocked or at another rate refused; the module clock never open while its source changes; high speed taken, a card that cannot, and a card that answers wrongly at 50 MHz brought back to 25.
+- [ ] KRN's word on `init`: it writes SDC1's own clock register with another source, and reads PLL-PERI0's control.
+
+## What it brought
+
+The gateway pinged with 1400 bytes over 5 GHz, one after another, on one board and one evening. 205-DRV-0192 is in every row, 205-NET-0146 in the last three.
+
+| Image | Bus | 5 GHz, mean of each round | Bytes to a running firmware |
+|---|---|---|---|
+| RI1 | 6 MHz | 13.8 to 16.3 ms | not noted |
+| RI4 (a prototype of 205-NET-0146) | 6 MHz | 6.5, 6.5, 6.6 ms | not noted |
+| RI8 | 25 MHz | 9.2, 11.3, 9.6 ms | 1652 ms |
+| RI10 | 50 MHz | 5.6, 5.3, 7.7 ms | 1336 ms |
+
+The air differs from run to run: RI8, on a faster bus than RI4, was slower than it. So the table shows that nothing got worse, and it does not say how much of an answer the bus is. What can be said of the bus alone is the driver's own time for handing a frame of 1400 bytes to the chip: 0.63 ms at 6 MHz and 0.20 ms at 25 MHz (RI4 and RI6). It was not measured at 50 MHz.
+
+## Not covered
+
+- **The trial reads, it does not write.** A bus that reads well and writes badly at 50 MHz would fail while the firmware is loaded, and the driver would report that and end. It would do so at every start: there is no way back to 25 MHz from there yet. An SDIO card answers each written block with the result of its CRC, so a wrong write should be an error and not wrong bytes in the chip. That was not provoked here.
+- **One board.** Another A733 board, or this one under a firmware that leaves PLL-PERI0 otherwise, has not been tried.
+
+## Related
+
+[205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.md), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).

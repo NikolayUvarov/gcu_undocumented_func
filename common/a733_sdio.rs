@@ -2,13 +2,17 @@
 use crate::{a733_mmc, fdt::{Node, Tree}, nodes};
 
 pub const BASE: u64 = 0x0402_1000;
-/// The card clock at divider 0: the 24 MHz oscillator with M and N of 1.
-pub const CARD_HZ: u64 = 24_000_000;
 /// SMHC1's module clock and its bus gate and reset in the CCU; PG's mux, drive and pull; PM's mux and data in R_PIO.
 pub const CLOCK: usize = 0xD10;
 /// MSI-lite1, SDC1's bus bridge (the tree's `mmc_msi_lite`): its gate (bit 0) and its AHB and MBUS resets (bits 16, 17).
 pub const MSI_LITE1: usize = 0x59C;
 pub const GATE: usize = 0xD1C;
+/// PLL-PERI0's control in the CCU, read and never written: the firmware's own, the system's other clocks come from it.
+pub const PLL_PERI0: usize = 0xA0;
+// Its enable, its LDO, its lock's enable and status, its three outputs; then N, stored less 1, and the double output's divider, less 1.
+const PLL_RUNS: u32 = 0xFE00_0000;
+const PLL_N: u32 = 0xFF << 8;
+const PLL_DOUBLE: u32 = 7 << 20;
 pub const PG_MUX: usize = 0x380;
 pub const PG_DRIVE: usize = 0x3A0;
 pub const PG_PULL: usize = 0x3B0;
@@ -20,15 +24,31 @@ pub enum Block { Ccu, Pins, RPins }
 /// One masked write, read back under `mask`, then a pause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Write { pub block: Block, pub offset: usize, pub mask: u32, pub value: u32, pub settle_ms: usize }
+
+/// SMHC1's module clock: CLOCK's value with the gate open (parent in bits 24..26, N and M less 1 in 8..12 and 0..4), and the card
+/// clock it gives at CLKCR divider 0, half of it (205-DRV-0193).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock { pub select: u32, pub card_hz: u64 }
+pub const CLOCK_OPEN: u32 = 1 << 31;
+/// The 24 MHz oscillator undivided, and parent 1, PLL-PERI0's 400 MHz, divided by 4. Linux takes parent 3, PLL-PERI1's, which this board's
+/// firmware leaves off: the controller's reset never ended with it.
+pub const OSCILLATOR: Clock = Clock { select: CLOCK_OPEN, card_hz: 12_000_000 };
+pub const PERIPHERALS: Clock = Clock { select: CLOCK_OPEN | 1 << 24 | 3, card_hz: 50_000_000 };
+/// The clock for PLL-PERI0's control as read: its 400 MHz only where it runs, locked, and N and its divider make 24 MHz x 100 / 2 of the
+/// double output, a third of which it is.
+pub const fn clock(pll: u32) -> Clock {
+    if pll & PLL_RUNS == PLL_RUNS && pll & PLL_N == 99 << 8 && pll & PLL_DOUBLE == 1 << 20 { PERIPHERALS } else { OSCILLATOR }
+}
 const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
-/// Linux's state for the radio (read on this board, 2026-12-16): MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
+/// Linux's state for the radio (read on this board, 2026-12-16), its clock's source aside: MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
 /// drive 1; PM3, Bluetooth's wake, low and an output (aic8800 raises it once the chip is loaded, 205-BLT-0017); then PM1
 /// output, low 50 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
-pub const SETUP: [Write; 12] = [
+pub const fn setup(clock: Clock) -> [Write; 13] { [
     w(Block::Ccu, MSI_LITE1, 0x0003_0001, 0x0003_0001, 1),
     w(Block::Ccu, CLOCK, !0, 0, 0),
     w(Block::Ccu, GATE, 0x0001_0001, 0x0001_0001, 1),
-    w(Block::Ccu, CLOCK, !0, 0x8000_0000, 1),
+    w(Block::Ccu, CLOCK, !0, clock.select & !CLOCK_OPEN, 0),
+    w(Block::Ccu, CLOCK, !0, clock.select, 1),
     w(Block::Pins, PG_MUX, 0x00FF_FFFF, 0x0022_2222, 0),
     w(Block::Pins, PG_DRIVE, 0x00FF_FFFF, 0x0000_0001, 0),
     w(Block::Pins, PG_PULL, 0xFFF, 0x555, 0),
@@ -37,7 +57,7 @@ pub const SETUP: [Write; 12] = [
     w(Block::RPins, PM_MUX, 0xF0, 0x10, 0),
     w(Block::RPins, PM_DATA, WLAN_REG_ON, 0, REG_ON_LOW_MS),
     w(Block::RPins, PM_DATA, WLAN_REG_ON, WLAN_REG_ON, REG_ON_HIGH_MS),
-];
+] }
 const VOLTS: [u32; 2] = [1_800_000; 2];
 const RAILS: &[u8] = b"axp8191-bldo5\0axp8191-cldo1\0";
 
