@@ -4,10 +4,13 @@
 // Ring 3 primary-channel ATA driver: PIO LBA28 without interrupts (nIEN), block protocol for vfs_server: READ SECTORS,
 // WRITE SECTORS and the flush IDENTIFY calls for, as ahci's (ahci/src/cache.rs; writes only for clients with the write
 // badge, see mind::block_protocol). Every wait ends at a deadline and fails the request, which the log names once
-// (000-DRV-0064, ide.rs); a flush's outcome is said once of each kind (307-DRV-0055).
+// (000-DRV-0064, ide.rs), and the channel is reset before the next, as is one the last instance left in the middle of a
+// command (000-DRV-0174); a flush's outcome is said once of each kind (307-DRV-0055).
 #[path = "../../ahci/src/cache.rs"]
 mod cache;
 mod ide;
+#[path = "../../ahci/src/model.rs"]
+mod model;
 
 use cache::{Flush, Said};
 use ide::{Bus, Fault, Ide};
@@ -29,8 +32,9 @@ impl Bus for Channel {
 
 // `failing`: the fault the last request ended with, so that a run of them is logged once, and the drive's return;
 // `cache`: what a flush does, from IDENTIFY.
+// `model`: the drive's own name for itself, for the installer's list (352-DRV-0118).
 // `refused`: the drive refused its flush command (ABRT), until the driver restarts (block.wit 2.2, for 307-STO-0055).
-struct Ata { ide: Ide<Channel>, failing: Option<Fault>, cache: Flush, said: Said, refused: bool }
+struct Ata { ide: Ide<Channel>, failing: Option<Fault>, cache: Flush, said: Said, refused: bool, model: [u8; 40] }
 
 impl Ata {
     fn done(&mut self, what: &str, lba: u64, count: usize, result: Result<(), Fault>) -> Outcome {
@@ -40,7 +44,7 @@ impl Ata {
             Err(fault) => {
                 if self.failing.replace(fault) != Some(fault) {
                     mind::println!("[ATA] {} AT {} FAILED: {}", what, lba, match fault {
-                        Fault::Busy => "THE DRIVE STAYED BUSY PAST ITS DEADLINE", Fault::NoData => "NO DATA CAME IN TIME", _ => "THE DRIVE REPORTED AN ERROR" });
+                        Fault::Busy => "THE DRIVE STAYED BUSY PAST ITS DEADLINE; THE CHANNEL WAS RESET", Fault::NoData => "NO DATA CAME IN TIME; THE CHANNEL WAS RESET", _ => "THE DRIVE REPORTED AN ERROR" });
                 }
                 Err(DriverError::Io)
             }
@@ -77,11 +81,12 @@ impl Driver for Ata {
         match self.cache { Flush::Send(_) if self.refused => mind::idl::block::Flushing::Refused, Flush::Send(_) => mind::idl::block::Flushing::Cache, _ => mind::idl::block::Flushing::None }
     }
     fn read_only(&self) -> bool { false }
+    fn model(&self) -> &[u8] { &self.model }
 }
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let mut disk = Ide::probe(Channel { io: Ports(SLOT_DEV0), control: Ports(SLOT_DEV1) }).map(|ide| Ata { cache: cache::flush(|i| ide.identify[i]), ide, failing: None, said: Said::new(), refused: false });
+    let mut disk = Ide::probe(Channel { io: Ports(SLOT_DEV0), control: Ports(SLOT_DEV1) }).map(|ide| Ata { cache: cache::flush(|i| ide.identify[i]), model: model::model(|i| ide.identify[i]), ide, failing: None, said: Said::new(), refused: false });
     match &disk {
         Some(d) => mind::println!("[ATA] PRIMARY MASTER: {} SECTORS", d.ide.sectors),
         None => mind::println!("[ATA] NO DISK ON PRIMARY CHANNEL"),
