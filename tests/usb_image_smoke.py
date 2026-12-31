@@ -95,6 +95,7 @@ def other_stick_check(args, work):
             log = vm.service_logs("usb_storage", "[USB] MASS STORAGE: ").replace("\r", "")
             assert re.search(r"\[USB\] STORAGE: \w{4}:\w{4}, \d+ SECTORS, IS NOT THE DISK THE SYSTEM WAS STARTED FROM; THE NEXT DEVICE\n"
                              r"(?:.*\n)*\[USB\] MASS STORAGE: .*, THE DISK THE SYSTEM WAS STARTED FROM\n", log), log
+            return log
         chosen()
         vfs = vm.command("dmesg -s vfs_server", raw=True)
         require(vfs, "[VFS] MOUNTED FAT16 FROM USB")
@@ -112,7 +113,7 @@ def other_stick_check(args, work):
             time.sleep(1)
             vm.qmp("block_set_io_throttle", device="usbdisk", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
             require(vm.service_logs("init", "usb_storage RESTARTED"), "usb_storage RESTARTED")
-            chosen()
+            assert "WAS HELD BY A DRIVER THAT ENDED: ITS PORT IS RESET BEFORE ANYTHING IS ASKED OF IT" in chosen()  # 000-DRV-0181
             # vfs_server compares the medium first, and asks a drive that did not answer in time again after 10 s.
             for _ in range(20):
                 if "SECOND-STICK-CHECK" in (read := vm.command("cat log:beside.txt", raw=True, timeout=30)):
