@@ -327,6 +327,8 @@ struct Wlan {
     // The queue's room for a FullMAC radio's frames, and the counts the minute's line last named with its time (100004-NET-0109).
     room: service_turn::Room,
     minute: (u64, u64, u64, u64),
+    // The access point's fragments and aggregates the log named last, and when (550-NET-0148).
+    pieces: (u32, u64),
     sends: fullmac::SendMinutes,
 }
 
@@ -784,11 +786,21 @@ impl Wlan {
         if let Some(bss) = self.station.network() { kept.1 = bss.ssid().len(); kept.0[..kept.1].copy_from_slice(bss.ssid()); }
         let now = mind::time::uptime_ms() as u64;
         let _ = self.station.receive(&frame[..frame_len], channel, weakness, now, &random, &mut kept, &mut out, &mut self.tx, &mut self.rx);
+        self.say_pieces(now);
         self.apply(out);
         if self.offered.is_some() && self.station.state() == State::Joined && self.station.both_keys() {
             if let Some(bss) = self.station.network() { self.remember_link(bss.bssid); }
         }
         true
+    }
+
+    // Fragments and aggregates refused: a line when there are more, once a minute at most (550-NET-0148).
+    fn say_pieces(&mut self, now: u64) {
+        let (count, (mut said, at)) = (self.station.pieces(), self.pieces);
+        if count < said { said = 0; } // The station started anew.
+        if count == said || (at != 0 && now.saturating_sub(at) < 60_000) { return; }
+        mind::println!("[WLAN] {} FRAGMENTS AND AGGREGATES FROM THE ACCESS POINT NOT TAKEN SINCE THE STATION STARTED ({} MORE)", count, count - said);
+        self.pieces = (count, now.max(1));
     }
 
     // One frame a FullMAC radio received (100004-NET-0103), for the stack once joined; false when none was waiting.
@@ -1364,7 +1376,7 @@ fn main(_info: &'static BootInfo) {
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
                           tuned_to: 0, again: None, had_radio: false, seen: seen::Seen::default(), try_began: 0, nothing_kept: false, keystore_failed: false,
-                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0),
+                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0), pieces: (0, 0),
                           sends: fullmac::SendMinutes::default() };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
