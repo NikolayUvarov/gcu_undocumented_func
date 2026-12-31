@@ -13396,7 +13396,7 @@ def write_paper_check(args):
         fsck_volume(image, start, sectors)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert raw("card.md").startswith(b"---\nwrite: 2 paper=100x150 margins=10,12,20,14\n---\n\n# A card\n"), raw("card.md")[:80]
-        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("card.pdf"), re.S))
+        held = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("card.pdf"), re.S))
         box = re.search(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)
         assert abs(float(box[1]) - 283.46) < .1 and abs(float(box[2]) - 425.2) < .1, box
         # Another paper in every section or layout that had the old one, and nothing else.
@@ -14682,7 +14682,7 @@ def write_sheets_check(args):
             kinds = dict(re.findall(r'<style:master-page style:name="([^"]+)" style:page-layout-name="([^"]+)"', styles))
             wide = {kind for kind, layout in kinds.items() if 'print-orientation="landscape"' in re.search(rf'<style:page-layout style:name="{layout}".*?</style:page-layout>', styles, re.S)[0]}
             assert len(kinds) == 2 and len(wide) == 1 and set(re.findall(r'style:master-page-name="([^"]+)"', part(name, "content.xml"))) == set(kinds), (name, kinds, wide)
-        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("a.pdf"), re.S))
+        held = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("a.pdf"), re.S))
         boxes = [(round(float(wide)), round(float(high))) for wide, high in re.findall(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)]
         # Pages that say no size have the first sheet's, which is said for all of them.
         assert sorted(boxes) == [(420, 595), (842, 595)] and b"/Count 3/MediaBox[0 0 419.53 " in held, boxes
