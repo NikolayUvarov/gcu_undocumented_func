@@ -17758,6 +17758,87 @@ def tones_avi(seconds, fps=10, rate=22050):
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
+def gallery_moving_check(args):
+    """267-APP-0389: gallery shows the pictures of a moving GIF one after another by their pauses, as often as the file says,
+    and stands at the last; stepped by hand and enlarged each is, dot by dot, what ImageMagick and ffmpeg show; stopped it
+    stands at the one it names; one that does not move is left as it was, and a slide show goes on from one that moves."""
+    if not raw_tools():
+        print("SKIP: gallery's moving GIFs need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    seen = (data / "moves.gif.rgb").read_bytes()
+    across, down = 24, 16
+    pictures = [[seen[at + 3 * across * row:][:3 * across] for row in range(down)] for at in range(0, len(seen), 3 * across * down)]
+    with tempfile.TemporaryDirectory(prefix="smoke-moves-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, when in (("moves.gif", "2026-12-31 12:00"), ("few.gif", "2026-12-31 11:00")):
+            path = Path(temp) / "data/photos" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((data / name).read_bytes())
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(Path(temp) / "data/photos"), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen = Painted(vm)
+            since = len(vm.log)
+            vm.send("gallery data/photos/moves.gif\n")
+            vm.logged("[GALLERY] MOVES: 6 PICTURES, 4 TIMES", since, timeout=30)
+            began = time.monotonic()
+            vm.logged("[GALLERY] ENDED", since, timeout=60)
+            took = time.monotonic() - began
+            # Four times 1.5 s, without what passed before the line that it moves was read here.
+            assert took > 5.5, took
+            time.sleep(.3)
+            vm.collect()
+            left, top = map(int, re.search(r"SHOWN data/photos/moves\.gif: 1 OF 2, 24x16 AT (\d+),(\d+)", vm.log[since:]).groups())
+            middle = (2 * left + across, 2 * top + down)
+            ground = screen.rows(left - 2, top, 1, 1)[0]
+
+            def shows(number, times=1):
+                x, y = (middle[0] - across * times) // 2, (middle[1] - down * times) // 2
+                there = screen.rows(x, y, across * times, down * times)
+                want = [b"".join((ground if row[at:at + 3] == b"\x33\x66\x99" else row[at:at + 3]) * times for at in range(0, len(row), 3)) for row in pictures[number - 1] for _ in range(times)]
+                wrong = [row for row, (one, other) in enumerate(zip(there, want, strict=True)) if bytes(one) != other]
+                assert not wrong, ("another picture", number, times, wrong)
+
+            shows(6)
+            state = screen.words(middle[1] + 2)
+            assert state.startswith(canon("1/2   moves.gif   24×16 GIF, picture 6 of 6   100 %")), state
+            for keys, number in ((b".", 1), (b",", 6), (b",", 5), (b".", 6), (b".", 1), (b".", 2), (b".", 3), (b".", 4), (b",", 3)):
+                screen.asked(keys, f"[GALLERY] STANDS AT PICTURE {number}")
+                shows(number)
+            for keys, times in ((b"+", 2), (b"+", 4)):
+                screen.asked(keys, f"[GALLERY] AT {times * 100} %: ")
+                shows(3, times)
+            screen.asked(b".", "[GALLERY] STANDS AT PICTURE 4")
+            shows(4, 4)
+            screen.asked(b"0", "[GALLERY] AT 100 %: ")
+            # On, and stopped somewhere: the picture it names is the one that is shown.
+            stood = []
+            for wait in (.2, .9):
+                screen.asked(b"p", "[GALLERY] MOVES FROM PICTURE ")
+                time.sleep(wait)
+                stood.append(int(re.findall(r"STANDS AT PICTURE (\d)", screen.asked(b"p", "[GALLERY] STANDS AT PICTURE "))[-1]))
+                shows(stood[-1])
+            text = screen.asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/few.gif: 2 OF 2, 13x7 AT ") + screen.asked(b"p", "")
+            assert "MOVES" not in text and "STANDS" not in text, text
+            text = screen.asked(b"\x1b[D", "[GALLERY] MOVES: 6 PICTURES, 4 TIMES")
+            require(text, "[GALLERY] SHOWN data/photos/moves.gif: 1 OF 2, 24x16 AT ")
+            # In a slide show it has its 5 s, though it would move for 6.
+            since = len(vm.log)
+            vm.send_bytes(b"s")
+            vm.logged("[GALLERY] SHOWN data/photos/few.gif: 2 OF 2, ", since, timeout=40)
+            assert "[GALLERY] ENDED" not in vm.log[since:], vm.log[since:]
+            screen.asked(b" ", "")
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-moving.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: gallery shows moving GIFs (267-APP-0389): six pictures four times in {took:.1f} s, each dot by dot, stepped round the ends, enlarged, stopped at {stood[0]} and {stood[1]}, passed on by a slide show", flush=True)
+
+
 def gallery_film_check(args):
     """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
     frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
@@ -40435,6 +40516,7 @@ def main():
             gallery_check(args)
             gallery_reading_check(args)
             gallery_film_check(args)
+            gallery_moving_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

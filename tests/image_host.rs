@@ -282,6 +282,56 @@ fn a_gif_picture_has_a_place_on_its_screen() {
     } }
 }
 
+/// The pictures of a GIF that moves (267-APP-0389) lie one over another as ImageMagick and ffmpeg lay them, in whatever order
+/// they are asked for.
+#[test]
+fn the_pictures_of_a_moving_gif_follow_one_another() {
+    let (data, all) = (file("moves.gif"), as_pillow("moves.gif"));
+    let want: Vec<&[u32]> = all.chunks(24 * 16).collect();
+    let stage = |data: &[u8]| gif::Stage::new(data, GROUND, 24 * 16);
+    assert_eq!((gif::count(&data), gif::count(&file("moving.gif")), gif::count(&file("few.gif")), gif::count(b"GIF8")), ((6, Some(3)), (2, Some(0)), (1, None), (0, None)));
+    assert_eq!(gif(&data).unwrap(), (24, 16, want[0].to_vec()));
+    let pauses = [200, 50, 100, 700, 120, 330];
+    for first in 0..6 { for then in 0..6 {
+        let mut stage = stage(&data).unwrap();
+        for number in [first, then, then, 5, 0] { assert_eq!((stage.show(&data, number), &stage.dots[..] == want[number]), (Ok(pauses[number]), true), "{number} of {first} and {then}"); }
+    } }
+    // A picture there is not leaves it empty, and it begins anew.
+    let mut whole = stage(&data).unwrap();
+    assert_eq!((whole.show(&data, 6), whole.dots.iter().all(|&dot| dot == GROUND)), (Err("a GIF of fewer pictures"), true));
+    assert_eq!((whole.show(&data, 3), &whole.dots[..] == want[3]), (Ok(700), true));
+    assert_eq!((whole.show(&file("moving.gif"), 4), whole.show(b"GIF", 0)), (Err("another GIF"), Err("not a GIF")));
+    assert_eq!((gif::Stage::new(&data, 0, 383).err(), stage(b"GIF89a\x01\0\x01\0").err()), (Some("too large a moving GIF"), Some("a GIF cut short")));
+    // Cut anywhere it has those that are whole; every byte changed in turn: never a panic.
+    for cut in 0..data.len() {
+        let (count, _) = gif::count(&data[..cut]);
+        let Ok(mut stage) = stage(&data[..cut]) else { assert_eq!(count, 0); continue };
+        for number in 0..=count { if stage.show(&data[..cut], number).is_ok() { assert!(number < count && stage.dots == want[number], "{number} of {cut} bytes"); } else { assert!(number + 1 >= count, "{number} of {count} in {cut} bytes"); } }
+        for value in [0, 1, 0xFF, data[cut] ^ 0x11, data[cut] ^ 0x80] {
+            let mut changed = data.clone();
+            changed[cut] = value;
+            let Ok(mut stage) = gif::Stage::new(&changed, GROUND, 1 << 22) else { continue };
+            for number in (0..gif::count(&changed).0.min(9)).rev().chain(0..3) { let _ = stage.show(&changed, number); }
+        }
+    }
+}
+
+/// Real files: MIND_FILES names a list of GIF files, MIND_TO the directory their pictures go to, dot by dot (0xRRGGBB).
+#[test]
+#[ignore]
+fn moving_gifs_are_drawn() {
+    let (list, to) = (std::env::var("MIND_FILES").unwrap(), std::env::var("MIND_TO").unwrap());
+    for (nth, name) in std::fs::read_to_string(list).unwrap().lines().enumerate() {
+        let data = std::fs::read(name).unwrap();
+        let (count, repeats) = gif::count(&data);
+        let mut stage = match gif::Stage::new(&data, GROUND, 1 << 26) { Ok(stage) => stage, Err(why) => { println!("{nth} {name}: {why}"); continue; } };
+        let (mut out, mut ms, mut drawn, since) = (Vec::new(), 0, 0, std::time::Instant::now());
+        for number in 0..count { match stage.show(&data, number) { Ok(pause) => { ms += pause; drawn += 1; out.extend(stage.dots.iter().flat_map(|dot| dot.to_be_bytes())); } Err(why) => { println!("{nth} {name}: {number}: {why}"); break; } } }
+        println!("{nth} {}x{} {drawn} of {count}, {ms} ms, {repeats:?}, in {} ms: {name}", stage.width, stage.height, since.elapsed().as_millis());
+        std::fs::write(format!("{to}/{nth}.rgb0"), out).unwrap();
+    }
+}
+
 // The rows of a picture as an interlaced PNG stores them, in one block that is not packed.
 fn woven(depth: u8, colour: u8, w: usize, h: usize, sample: &dyn Fn(usize, usize, usize) -> u32) -> Vec<u8> {
     let channels = [1, 0, 3, 1, 2, 0, 4][colour as usize];

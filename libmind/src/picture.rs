@@ -108,6 +108,15 @@ impl<'b> Shrink<'b> {
     }
 }
 
+/// Shrinks a picture's dots to fit in `most` across and down, into the first of `to`; returns how many there are of them.
+pub fn shrink(dots: &[u32], size: (usize, usize), most: (usize, usize), to: &mut [u32]) -> Result<(usize, usize), &'static str> {
+    if size.0 == 0 || size.1 == 0 { return Err("an empty picture"); }
+    let none = &mut || {};
+    let mut whole = Shrink::new(size, most, to, none)?;
+    for (y, row) in dots.chunks_exact(size.0).take(size.1).enumerate() { whole.row(y, row); }
+    whole.drawn("", size).map(|drawn| (drawn.width, drawn.height))
+}
+
 /// What `data` is, "JPEG", "PNG", "GIF" or "BMP", and the size it is stored at; its beginning is enough.
 pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> {
     let of = |kind, size: Option<(usize, usize)>| size.map(|size| (kind, size));
