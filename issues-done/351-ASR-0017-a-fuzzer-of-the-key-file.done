@@ -1,12 +1,12 @@
-# 351-ASR-0017 — A fuzzer of the update's key file and of the signature lines
+# 351-ASR-0017 — A fuzzer of the update's key file and of the signature lines — done
 
-**Type:** assurance (host test) · **Owner:** `ASR` · **Priority:** P2 · **Status:** open (2026-11-28) · **Blocked by:** — · **Main task:** [351](351-self-update.md), for [351-UPD-0026](../issues-done/351-UPD-0026-root-keys-and-a-signed-key-file.done) · **Constitution:** MC-9.6, MC-12.2
+**Type:** assurance (host test) · **Owner:** `ASR` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [351](../issues/351-self-update.md), for [351-UPD-0026](351-UPD-0026-root-keys-and-a-signed-key-file.done) · **Constitution:** MC-9.6, MC-12.2
 
 ## Problem
 
-UPD asked on 2026-11-13 ([requests-ASR.md](requests-ASR.md)) for a fuzz target of `mind::release::parse_keys` and of
+UPD asked on 2026-11-13 ([requests-ASR.md](../issues/requests-ASR.md)) for a fuzz target of `mind::release::parse_keys` and of
 `parse_channel`'s signature lines (`libmind/src/release.rs`). Until now, `tests/release_host.rs` changes every byte of a
-key file to nine values, and that is not a fuzzer. The harness of [351-ASR-0006](351-ASR-0006-update-threat-model.md),
+key file to nine values, and that is not a fuzzer. The harness of [351-ASR-0006](../issues/351-ASR-0006-update-threat-model.md),
 named in the request, is on a branch of 2026-10-10 that never reached `main`. So the fuzzer is a host test of its own
 that the host tests run.
 
@@ -41,7 +41,7 @@ that the host tests run.
 - [x] A mutation check: a `parse_keys` whose hex also takes upper-case digits is caught on its first finding, with the
       input that made it.
 - [x] All of `scripts/host_tests.sh` passes with the new file in it.
-- [ ] Any finding goes to UPD, the owner of `release.rs`, as a message. This fuzzer changes no parser.
+- [x] (no finding to send) Any finding goes to UPD, the owner of `release.rs`, as a message. This fuzzer changes no parser.
 
 ## Progress (2026-11-28)
 
@@ -57,4 +57,8 @@ was refused. The made-up signature sets' case is the one that would catch it.
 
 ## Related
 
-- [351-UPD-0026](../issues-done/351-UPD-0026-root-keys-and-a-signed-key-file.done) (the key file), [351-ASR-0006](351-ASR-0006-update-threat-model.md) (the threat model), [500](500-fuzzing-abi-and-idl.md).
+- [351-UPD-0026](351-UPD-0026-root-keys-and-a-signed-key-file.done) (the key file), [351-ASR-0006](../issues/351-ASR-0006-update-threat-model.md) (the threat model), [500](../issues/500-fuzzing-abi-and-idl.md).
+
+## Resolution
+
+In `main` since the round of 2026-11-28 (f4b6fc61), and run by `scripts/host_tests.sh` in every gate since. It found nothing in the parsers as they are, so no message went to UPD. A test, not a proof (MC-12.2).

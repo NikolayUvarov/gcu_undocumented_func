@@ -11,6 +11,7 @@ pub fn exit_with(code: u32) -> ! {
 }
 
 fn end(code: u32) -> ! {
+    crate::output::finish();
     call(SYSCALL_EXIT, code as usize & 0xFF_FFFF, 0);
     loop { core::hint::spin_loop(); }
 }

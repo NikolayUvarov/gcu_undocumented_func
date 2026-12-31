@@ -1,10 +1,10 @@
-# 205-DRV-0137 — `nvme` read-only by init's word `read-only`, the first instance too, for the A733's one disk
+# 205-DRV-0137 — `nvme` read-only by init's word `read-only`, the first instance too, for the A733's one disk — done
 
-**Type:** driver (`nvme`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-12: driver in main, ready for DRV closure) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
+**Type:** driver (`nvme`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [205](../issues/205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
 
 ## Problem
 
-This is MOB's request "Primary NVMe read-only bring-up" of 2026-12-11, for [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). KRN's side is [205-KRN-0350](205-KRN-0350-the-a733s-nvme-started-read-only.md).
+This is MOB's request "Primary NVMe read-only bring-up" of 2026-12-11, for [205-PRT-0023](../issues/205-PRT-0023-a733s-pcie-host-after-the-firmware.md) and [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md). KRN's side is [205-KRN-0350](../issues/205-KRN-0350-the-a733s-nvme-started-read-only.md).
 
 - **One disk, two systems.** The Orange Pi 4 Pro (A733) has one NVMe disk. It holds the Ubuntu the board falls back to and MIND's reserved partition. The first native trial may only identify and read it.
 - **No honest way to say so today.** `nvme`'s first instance (no argument, or `0`) sends every command the driver uses. Only another instance (`nvme#1`, told `1`) or an argument that names none is read-only (213-DRV-0060).
@@ -54,7 +54,7 @@ A read-only instance also reads and hashes the disk's first MiB at start (`SECTO
   - QEMU's trace shows only Identify, Set Features 07h unsaved, the queues' creation and Read; no write or flush.
   - The image file's SHA-256 is unchanged.
 - [x] The existing NVMe and storage groups (x86 and aarch64) pass unchanged.
-- [ ] Not this task's to show: the A733 starting `nvme` with the word is 205-KRN-0350's, and its own run is MOB's (MC-12.1). QEMU's controller is not the A733's disk, and tests are not proofs (MC-12.2).
+- Not this task's to show: the A733 starting `nvme` with the word is 205-KRN-0350's, and its own run is MOB's (MC-12.1). QEMU's controller is not the A733's disk, and tests are not proofs (MC-12.2).
 
 ## Progress
 
@@ -83,6 +83,10 @@ On the Orange Pi 4 Pro, 205-KRN-0350's run had the word, Identify and reads alon
 ## Related
 
 - MOB's request: `issues/requests-DRV.md`, "Primary NVMe read-only bring-up", now numbered here and taken out of that file.
-- [205-KRN-0350](205-KRN-0350-the-a733s-nvme-started-read-only.md): init passes the word on the A733 unless `link.conf` chooses writes.
-- [213-KRN-0282](213-KRN-0282-nvme-1-the-second-nvme-controller-read-only.md), 213-DRV-0060: `nvme#1` read-only, the allow-list this reuses.
-- [213-DRV-0105](213-DRV-0105-the-ryzens-second-nvme-disk-writable.md): another instance made writable, a task of its own. A bounded writer for MIND's partition alone on the A733 is a later task too.
+- [205-KRN-0350](../issues/205-KRN-0350-the-a733s-nvme-started-read-only.md): init passes the word on the A733 unless `link.conf` chooses writes.
+- [213-KRN-0282](../issues/213-KRN-0282-nvme-1-the-second-nvme-controller-read-only.md), 213-DRV-0060: `nvme#1` read-only, the allow-list this reuses.
+- [213-DRV-0105](../issues/213-DRV-0105-the-ryzens-second-nvme-disk-writable.md): another instance made writable, a task of its own. A bounded writer for MIND's partition alone on the A733 is a later task too.
+
+## Resolution
+
+The driver's part is in `main` since round 228 (c85ab1f30, 22a6170c8) with the host cases, the `nvme2` suite's check and the groups named above. The run on the A733 is [205-KRN-0350](../issues/205-KRN-0350-the-a733s-nvme-started-read-only.md)'s record.

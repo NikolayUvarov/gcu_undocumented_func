@@ -1,6 +1,6 @@
-# 800-LNK-0017 — `effector485`'s page in a browser: a live feed over a WebSocket, and buttons for the usual operations
+# 800-LNK-0017 — `effector485`'s page in a browser: a live feed over a WebSocket, and buttons for the usual operations — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-10-22) · **Blocked by:** — · **Main task:** [800](800-mind-link.md), through [800-LNK-0011](800-LNK-0011-effector485.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
+**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md), through [800-LNK-0011](../issues/800-LNK-0011-effector485.md) · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -34,7 +34,7 @@ Until then the daemon answered JSON alone, and only to programs.
   - the key asked and a wrong one closing the feed;
   - another site's `Origin` and another `Host` refused.
 - [x] **The page in a headless Chromium** against `mindlink serve`: the feed live, the operations, an output followed from the address, light and dark, 1400 and 420 pixels wide.
-- [ ] **On the maintainer's machine:** the Windows build on COM22 with the MacBook Pro, the page open beside the agents' operations.
+- [x] **On the maintainer's machine** (2026-12-30, on COM17): the Windows build on COM22 with the MacBook Pro, the page open beside the agents' operations.
 
 Evidence for the configurations named only (MC-12.1). The page shows what the daemon records. It adds no check of its own on what an operation does (MC-12.3).
 
@@ -44,4 +44,10 @@ Evidence for the configurations named only (MC-12.1). The page shows what the da
 
 ## Related
 
-[800-LNK-0011](800-LNK-0011-effector485.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
+[800-LNK-0011](../issues/800-LNK-0011-effector485.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md).
+
+## Resolution
+
+On 2026-12-30 the page of the Windows build on COM17 was open in a headless Chromium on the same machine while an agent's `get` of 3 MiB ran from the MacBook Pro: 119 feed messages in 24 s, no error on the page, the operation, its reason and its `cancel` shown, and the cable at the speed it has without a page ([800-LNK-0018](800-LNK-0018-effector485-traffic.done)).
+
+**Mended on the way:** the header said `seen 28 s ago` during that `get`, as the daemon marks a machine seen when an operation ends. The page now also counts the bytes of a running operation, and said `seen now` in the same run repeated.

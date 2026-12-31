@@ -8741,6 +8741,42 @@ def link_fetch_check(vm, link, port, web_port, body, back):
         link(port, "rm", name, ok=None)
 
 
+def link_busy_shell_check(vm, link, port, mindlink):
+    """000-LNK-0069: while the shell runs a line from the cable that takes 24 seconds, the cable is served: the
+    runs, files each way and a program with its output, each answered at its first try. A second line waits for the first
+    one's end, a third is refused, and a line is not stopped."""
+    common = [str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port]
+    def give(line):  # the master leaves once the line is taken; its run goes on: the runs of that word still running
+        master = subprocess.Popen([*common, "sh", *line.split()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        master.kill()
+        master.wait()
+        return re.findall(rf"^(\d+)\t0\trunning\tsh: {line.split()[0]}$", link(port, "runs"), re.M)
+    began = time.monotonic()
+    [pinging] = give("ping -c 25 -i 1 -w 0.5 10.0.2.77")  # nobody there: 24 s at least
+    once = lambda *command, ok=True: _once(mindlink, port, command, ok)
+    require(once("ls"), "sent.bin")
+    require(once("stat", "sent.bin"), "65536")
+    require(once("run", "memtest"), "USAGE: MEMTEST ALLOC")
+    require(once("stop", pinging, ok=False), "does not serve this")
+    [waiting] = give("ps")
+    require(once("sh", "free", ok=False), "busy")
+    runs = once("runs")
+    served = time.monotonic() - began
+    assert f"{pinging}\t0\trunning\t" in runs and f"{waiting}\t0\trunning\t" in runs, (served, runs)
+    # The first line's own output and end, then the second's.
+    require(link(port, "out", pinging, "-f"), "PING: 25 SENT, 0 RECEIVED")
+    assert time.monotonic() - began >= 24, "the line took its time"
+    require(link(port, "out", waiting, "-f"), "link")
+    print(f"PASS: link: the cable served for {served:.1f} s while the shell ran a line; the next line waited, a third was refused", flush=True)
+
+
+def _once(mindlink, port, command, ok):
+    r = subprocess.run([str(mindlink), "--tries", "1", "--timeout", "4000", "--payload", "256", port, *command], capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, (command, r.returncode, r.stdout + r.stderr)
+    return r.stdout + r.stderr
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -8750,7 +8786,7 @@ def link_suite(args):
     refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
-    grant, saying which. 256-byte
+    grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
     frames: the emulated chip keeps 384 bytes and is filled again from the pseudo-terminal only when QEMU's main loop
     wakes (docs/link/mindlink.md). Skipped until init starts `link` (it is in BOOT_SERVICES)."""
     services = re.search(r"BOOT_SERVICES[^=]*=\s*\[(.*?)\];", (ROOT / "common/abi.rs").read_text(), re.S)[1]
@@ -8786,19 +8822,14 @@ def link_suite(args):
                                                        "netpolicy.txt": f"netcheck 10.0.2.2 icmp\nget 10.0.2.2 tcp {web_port} 600 {1 << 20}\n".encode()})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc",  # UTC: the certificates start at the host's time
                 extra=(*(["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []),  # TLS takes random bytes from RDRAND only
-                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link",
+                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link",  # the converter is plugged in later
                        # A network card, for the developer mode's netcheck (800-LNK-0012).
                        "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"))
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
-            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            said = link(port, "hello")
-            require(said, '"MIND Core link"')
-            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
-            assert "note: files" not in said, said
-            # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
-            # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
-            # the put below works.
+            # 801-LNK-0047: no converter for more than a minute, as on the Ryzen of 2026-11-14 for 34. 000-KRN-0287: link's
+            # scopes are its own from its start, so a new scope elsewhere meanwhile (the loader's for `check`'s own directory,
+            # as on the Ryzen's boot 104 bt_hci's) ends neither. The converter then comes, and the files below work.
             files = vm.command("dmesg -s vfs_server", raw=True)
             ours = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) FOR :/(?:link|firmware) \(WRITABLE\)", files)
             assert len(ours) >= 2, files[-2000:]
@@ -8809,6 +8840,14 @@ def link_suite(args):
             assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR :/check \(WRITABLE\)", files), files[-2000:]
             for badge in ours:
                 assert f"[VFS] SCOPE {badge} ENDED" not in files, (badge, files[-2000:])
+            waited = vm.command("dmesg -s link", raw=True)
+            assert "[LINK] WAITING FOR A SERIAL CONVERTER" in waited and "[LINK] SERVING" not in waited, waited[-2000:]
+            vm.qmp("device_add", driver="usb-serial", bus="linkxhci.0", chardev="link", id="linkserial")
+            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             sent = Path(temp) / "sent.bin"
             sent.write_bytes(os.urandom(64 * 1024))
             require(link(port, "put", str(sent)), "put ")
@@ -8960,6 +8999,7 @@ def link_suite(args):
             ip = link(port, "sh", "ip", timeout=200)
             assert re.search(r"^CARD \d", ip, re.M), ip
             require(link(port, "sh", "ps"), "link")
+            link_busy_shell_check(vm, link, port, mindlink)
             # 000-APP-0123: the machine's name, set from the link's client in developer mode at once, as the shell's other
             # changes are, and logged; the console reads it back, and the file goes again.
             require(link(port, "sh", "hostname", "DEXP-LINK"), "THE MACHINE'S NAME: dexp-link, KEPT IN data/machine/name")
@@ -9003,8 +9043,13 @@ def link_suite(args):
                 keys_in_order("code=F(7) mods=CA", "code=Char mods=A char=0 U+0030", "code=Char mods=S char=A U+0041")
                 require(link(port, "type", "hi"), "events posted, 2 characters")
                 keys_in_order("code=Char mods=- char=h U+0068", "code=Char mods=- char=i U+0069")
+                # 800-LNK-0035: the pointer over the link, as a mouse's events: a move, a drag with the right button, the wheel.
+                start = len(vm.log)
+                require(link(port, "pointer", "move", "10", "5", "down", "right", "move", "-300", "0", "up", "right", "wheel", "-2"), "6 events posted, 6 of the pointer")
+                keys_in_order("pointer buttons=0 dx=10 dy=5 wheel=0", "pointer buttons=2 dx=0 dy=0 wheel=0", "pointer buttons=2 dx=-150 dy=0 wheel=0",
+                              "pointer buttons=0 dx=0 dy=0 wheel=0", "pointer buttons=0 dx=0 dy=0 wheel=-2")
             else:
-                require(keyed.stderr, "takes no keys")
+                require(keyed.stderr, "takes no input")
                 time.sleep(1.5)
                 vm.collect()
                 assert "[KEYS] code=" not in vm.log[start:], vm.log[start:]

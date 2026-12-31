@@ -1,6 +1,6 @@
 # 307-DRV-0055 — What a flush reaches, stated by each block driver
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Main task:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-30: the Ryzen's boot stick and the MacBook Pro's say their flush is done; the DEXP's stick left) · **Blocked by:** — · **Main task:** [307](307-the-stores-own-partition.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
 
 Numbered from STO's request of 2026-10-27 in `requests-DRV.md`, its second half. The first half is [307-DRV-0054](../issues-done/307-DRV-0054-a-block-client-bounded-to-a-window.done).
 
@@ -101,6 +101,12 @@ the Ryzen's line for this criterion is its boot stick's. The MacBook Pro's stick
 The recovery's tries gave up (`THE DEVICE IS GONE`) 1.9 s after the missed READ, and usb_host enumerated the stick again
 0.8 s later. Run alone again, the group passed. The race is between `recovery::reclaim`'s tries and the enumeration. It
 is noted here for 000-DRV-0058, whose case it is.
+
+**The MacBook Pro's stick** (2026-12-30, release 202612130732, its boot log read through the Effector server):
+- `[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) SENT (ITS CACHE NOT ASKED), THE DEVICE SAID DONE` at 2.095 s;
+- `[RAMDISK] FLUSH: NOTHING TO REACH …`, and the store started with `DURABILITY=FLUSHED`.
+
+So this stick takes the command. The DEXP's is left.
 
 ## Related
 

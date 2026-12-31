@@ -21,11 +21,11 @@ pub const RUN_TIMEOUT_MAX: u64 = 86_400;
 const ENDED_KEPT: usize = 500;
 
 /// The kinds, and the fields each needs besides `kind`, `idempotency_key` and `reason`.
-pub const KINDS: [(&str, &[&str]); 18] = [
+pub const KINDS: [(&str, &[&str]); 19] = [
     ("hello", &[]), ("put", &["file"]), ("get", &["name", "file"]), ("list", &[]), ("stat", &["name"]), ("mkdir", &["name"]),
     ("move", &["from", "to"]), ("delete", &["name"]), ("rmdir", &["name"]), ("run", &["name"]), ("install", &["file"]),
     ("uninstall", &["name"]), ("log", &[]), ("reboot", &[]), ("shell", &["line"]), ("replace", &["unit"]),
-    ("key", &["names"]), ("type", &["text"]),
+    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]),
 ];
 /// The kinds that only read the other end: they pass a lease that is not theirs.
 pub const READS: [&str; 5] = ["hello", "log", "list", "stat", "get"];
@@ -229,8 +229,8 @@ pub struct Link { pub agent: String, pub address: u8, pub port: String, pub onli
 pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Link>, dirty: bool, pub changes: Arc<AtomicU64>, pub leases: Vec<Lease>,
                    pub consoles: Vec<crate::console::Console>, pub hello_held: Option<&'static str> }
 
-/// Why a machine that is online answers nothing for now (000-LNK-0066).
-const BUSY: &str = "its shell runs a line, and it answers nothing until the line ends";
+/// Why a machine that is online is given nothing but reads for now (000-LNK-0066, 000-LNK-0069).
+const BUSY: &str = "its shell runs a line: until it ends only reads are asked of the machine";
 
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";

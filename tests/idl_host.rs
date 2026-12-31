@@ -220,6 +220,39 @@ fn word_calls_with_enums_options_and_system_errors() {
 }
 
 #[test]
+fn a_threads_timeout_and_answer_are_its_own() {
+    // 000-LNK-0069: `link` asks the shell with a limit of a minute on one thread and serves its cable on the other.
+    // Both are registered: the first thread's place is every other test's in this process, which this limit would reach.
+    let endpoint = serve(server);
+    let here = 0usize;
+    let at = std::ptr::addr_of!(here) as usize;
+    let first = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
+    ipc::WAITED.with(|w| w.borrow_mut().clear());
+    assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+    assert_eq!(wire::replied_by(), 1);
+    wire::with_timeout(60_000, || {
+        std::thread::spawn(|| {
+            // As `mind::thread::spawn` registers a thread's stack: this one's lies around the frame's address.
+            let here = 0usize;
+            let at = std::ptr::addr_of!(here) as usize;
+            let place = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
+            assert_eq!(sys::thread_index(), place + 1);
+            assert_eq!(wire::replied_by(), 0, "no answer of its own yet");
+            let endpoint = serve(server);
+            assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+            assert_eq!(wire::with_timeout(100, || sample::ping(endpoint, 1, false)), Ok(1));
+            assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [0, 100], "not the other thread's minute");
+            assert_eq!(wire::replied_by(), 1);
+            sys::unregister_stack(place);
+        }).join().unwrap();
+        assert_eq!(sys::thread_index(), first + 1);
+        assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
+    });
+    assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [0, 60_000], "nor this one's lost to the other's");
+    sys::unregister_stack(first);
+}
+
+#[test]
 fn strings_records_lists_and_enum_errors() {
     let endpoint = serve(server);
     assert_eq!(sample::find(endpoint, 4, "Документы"), Ok(Ok(40)));
