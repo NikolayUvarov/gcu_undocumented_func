@@ -19,8 +19,8 @@ No interface changes, and no new right: the loop looks every millisecond while a
 
 ## Acceptance criteria
 
-- [ ] Host tests: a frame decoded beside the loop, two at once, a stream closed meanwhile, a frame that does not decode, no memory or no thread.
-- [ ] The suites `cameras` and `svckill` on x86-64.
+- [x] Host tests (`tests/video_gw_beside_host.rs`): a frame decoded beside the loop, two at once, a stream closed meanwhile, a frame that does not decode, no memory or no thread.
+- [x] The suites `cameras` and `svckill` on x86-64, on 4 CPUs; the new check also on 1. `cameras` has two cameras of Motion JPEG now (`motion_cameras_check`, over `tests/usbredir_stub.py`): every picture of both is whole and its own camera's, the frames cut short are dropped, and a program killed in a read leaves the other alone. With threads that cannot be started, the gateway decodes in its loop, and the check says so.
 - [ ] On the A733: one camera decoded by the CPU beside three by the engine, and the three keep the rate they have alone, to within a tenth.
 - [ ] On the A733 with its engine left out: four cameras by the CPU, before and after.
 

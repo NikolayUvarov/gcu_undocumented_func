@@ -11124,6 +11124,79 @@ def cameras_suite(args):
              f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
 
+def motion_cameras_check(args):
+    """158-DRV-0203: two cameras of Motion JPEG (tests/usbredir_stub.py, over QEMU's usb-redir), whose pictures have one
+    colour each, another every time, one camera's red and the other's blue; each ninth of the second is cut short. Both are read
+    at once: every picture given is whole, of its own camera, and was decoded by a thread, none in the gateway's loop. A
+    program killed while its picture is decoded leaves the other's stream alone, and its camera opens again."""
+    import usbredir_stub
+    args = with_usb_redir(args)
+    width, height, rate = 640, 480, 15
+    red = [usbredir_stub.plain_jpeg(width, height, (60 + 4 * n, 100, 200)) for n in range(25)]
+    blue = [usbredir_stub.plain_jpeg(width, height, (60 + 4 * n, 200, 100), 2400 if n % 9 == 8 else None) for n in range(25)]
+    with tempfile.TemporaryDirectory(prefix="smoke-motion-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-camera-") as short:
+        image, _, _ = raw_fat_image(Path(temp), extra={"videostub.elf": Path(args.video_elf).read_bytes()})
+        extra, cameras = ["-device", "qemu-xhci,id=mxhci"], []
+        for name, frames in (("red", red), ("blue", blue)):
+            cameras.append(usbredir_stub.MotionCamera(Path(short) / name, f"{name} camera", frames, width, height, rate))
+            cameras[-1].start()
+            extra += ["-chardev", f"socket,id={name},path={Path(short) / name}", "-device", f"usb-redir,chardev={name},bus=mxhci.0,id={name}"]
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+        try:
+            # The cameras in the gateway's order, which is usb_host's.
+            listed = ""
+            for _ in range(40):
+                listed = vm.command("videostub 9 1", timeout=30)
+                if "(2 CAMERAS LISTED)" in listed:
+                    break
+                time.sleep(.5)
+            require(listed, "(2 CAMERAS LISTED)")
+            vm.service_logs("video_gw")
+            plain = re.compile(r"VIDEO STUB: CAMERA (\d): (\d+) FRAMES IN \d+ MS, SEQUENCE \d+\.\.\d+, FIRST AFTER \d+ MS, THE LONGEST READ (\d+) MS, 640X480, (\d+) OF ONE COLOUR, (\d+) NOT, (\d+) CHANGES, (\d+) RED")
+            def read(text):
+                got = plain.search(text.replace("\r", ""))
+                assert got, text
+                camera, frames, longest, whole, mixed, changes, reds = map(int, got.groups())
+                name = re.search(rf'OPENED CAMERA {camera} "(red|blue) camera" 640X480 AT 15/S: MODE 0, MJPEG 640X480 AT 15/S\n', text.replace("\r", ""))
+                assert name and mixed == 0 and whole == frames >= 10 and changes >= frames - 1 - frames // 4 and reds == (frames if name[1] == "red" else 0), text
+                return name[1], frames, longest
+            started = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 0 10 640x480 15 &"))
+            assert started, vm.log[-1500:]
+            beside = read(vm.command("videostub plain 1 6 640x480 15", timeout=60))
+            alone = read(vm.program_logs(started[1], "RED", tries=120))
+            assert beside[0] != alone[0], (beside, alone)
+            # Killed in the middle of a read, which waits for a picture that a thread decodes.
+            killed = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 0 60 640x480 15 &"))
+            other = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 1 12 640x480 15 &"))
+            assert killed and other, vm.log[-1500:]
+            log = ""
+            for _ in range(60):
+                log += vm.service_logs("video_gw")
+                if log.count("FIRST FRAME AFTER") >= 4:
+                    break
+                time.sleep(.25)
+            vm.command(f"kill {killed[1]}")
+            again = read(vm.command("videostub plain 0 4 640x480 15", timeout=60))
+            went_on = read(vm.program_logs(other[1], "RED", tries=120))
+            assert again[0] == alone[0] and went_on[0] == beside[0], (again, went_on)
+            for _ in range(40):
+                log += vm.service_logs("video_gw")
+                if log.count("; MJPEG: ") >= 5:
+                    break
+                time.sleep(.25)
+            decoded = re.findall(r"; MJPEG: (\d+) DECODED IN (\d+) MS EACH, THE LONGEST (\d+) MS, (\d+) DROPPED", log)
+            assert len(decoded) == 5 and "IN THE GATEWAY'S LOOP" not in log, log
+            dropped = sum(int(d[3]) for d in decoded)
+            assert dropped and re.search(r'\[VIDEO\] "blue camera": A FRAME DROPPED: ', log), log
+            assert not [c.error for c in cameras if c.error and vm.process.poll() is None], [c.error for c in cameras]
+        finally:
+            vm.close()
+            for camera in cameras:
+                camera.close()
+    print(f"PASS: cameras of Motion JPEG: two read at once, {alone[1]} and {beside[1]} pictures of 640x480, each whole and of its own camera, decoded by threads beside the gateway's loop "
+          f"({'/'.join(d[1] for d in decoded)} ms each), {dropped} cut frames dropped; a program killed in a read left the other's stream going, and its camera opened again (158-DRV-0203)", flush=True)
+
+
 def cameras_modes_check(vm):
     """158-DRV-0083: video.wit 1.1's `modes` and `opened` on the second pattern, through tests/video_stub: its three
     modes listed and offered, each opened in turn for 2 s with frames of its size and its own pattern, and a size none
@@ -44333,6 +44406,7 @@ def main():
             continue
         if suite == "cameras":
             cameras_suite(args)
+            motion_cameras_check(args)
             continue
         if suite == "link":
             link_suite(args)
