@@ -19,6 +19,7 @@ mod iso_ring;
 mod isoch;
 mod ohci;
 mod pending;
+mod pool;
 mod revive;
 mod spill;
 mod words;
@@ -1723,7 +1724,7 @@ fn main(_info: &'static BootInfo) {
         let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
         // A deferred bulk transfer is looked at every millisecond (000-DRV-0101).
         let wait = if host.pending_bulks() { 1 } else if streaming { STREAM_MS } else { SCAN_MS as u32 };
-        // A request that took long is not followed by the wait's 2 ms as well: a wide stream's ring lasts 4 (205-DRV-0167).
+        // A request that took long is not followed by the wait's 2 ms as well: a camera beside a busy service needs its ring full (205-DRV-0167).
         if streaming && mind::time::monotonic_ns() >= looked + LATE_NS {
             for root in host.roots.iter_mut().flatten() { root.xhci.pump(); root.xhci.spill_streams(); }
             for bus in host.ehci.iter_mut().flatten() { bus.hc.pump(); }
