@@ -107,8 +107,8 @@ def require(text, fragment):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-aarch64")
-    parser.add_argument("--code", default="/usr/share/AAVMF/AAVMF_CODE.fd")
-    parser.add_argument("--vars", default="/usr/share/AAVMF/AAVMF_VARS.fd")
+    parser.add_argument("--code", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_CODE.fd")
+    parser.add_argument("--vars", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_VARS.fd")
     args = parser.parse_args()
     log = Path(tempfile.gettempdir()) / "mind-core-aarch64.log"
 

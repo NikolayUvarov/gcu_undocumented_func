@@ -83,7 +83,8 @@ HOST_GROUPS=(
 X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
     "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dma,dzen,power,i2chid"
-    "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
+    "x86: network|$X86 --suites net,hub,hubupdate"
+    "x86: TLS and Effector|$X86 --suites tls,effector"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
     # A clone, an edit built on the host, MindVM's and Marain's programs (000-ASR-0018): in no group before.
@@ -94,7 +95,9 @@ X86_GROUPS=(
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,syscalls,ladybird_kernel,svckill"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
-    "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults,drvkill"
+    "x86: files and block writes|$X86 --suites vfs,disk,block,store,storefaults,drvkill"
+    "x86: the editor, tables and readers|$X86 --suites edit,read"
+    "x86: the documents of write|$X86 --suites write"
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
     "x86: power lost during an update|$X86 --suites powerloss"
     "x86: the cable with no words|$X86 --suites cable"
@@ -130,7 +133,8 @@ A64_GROUPS=(
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults,drvkill"
-    "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector,svckill"
+    "aarch64: network|$A64 --suites net,svckill"
+    "aarch64: TLS and Effector|$A64 --suites tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "aarch64: git, builds and portable programs|$A64 --suites mgit,mbuild,mindvm,mrnpilot"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"
@@ -189,7 +193,7 @@ want host && selected "models (TLC)" && { command -v java >/dev/null || missing+
 SSHD_PATH=${MIND_SSHD:-/usr/sbin/sshd}
 want host && { selected "host tests" || selected "host tests, crates"; } && { [[ $SSHD_PATH == /* && -f $SSHD_PATH && -x $SSHD_PATH ]] || missing+=("sshd (openssh-server or MIND_SSHD: $SSHD_PATH)"); } # the SSH client's host tests (351-NET-0026)
 { want x86 || want host; } && { command -v qemu-system-x86_64 >/dev/null || missing+=(qemu-system-x86_64); [[ -f $OVMF ]] || missing+=("$OVMF"); }
-want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); [[ -f /usr/share/AAVMF/AAVMF_CODE.fd ]] || missing+=(AAVMF); }
+want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); { MIND_AAVMF=$(scripts/fetch_aavmf.sh) && export MIND_AAVMF; } || missing+=(AAVMF); } # Ubuntu 26.04's own does not start (000-KRN-0485)
 want host && selected "host tests" && { PATH=$HOST_TESTS_PATH python3 -c 'import tomllib' 2>/dev/null || missing+=("Python 3.11 or later (tomllib): sudo scripts/setup_build_env.sh --only python $(id -un)"); } # scripts/models.py and tests/models_host.rs; "build (x86)" of the host part does not need it
 if [[ $LADYBIRD == 1 ]]; then
     want x86 && { command -v clang++ >/dev/null || command -v g++ >/dev/null || missing+=("g++ >= 13 or clang++ >= 19"); }
