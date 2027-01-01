@@ -50,6 +50,9 @@ pub const DMA_ENABLE: u32 = 1 << 5;
 pub const DDR: u32 = 1 << 10;
 pub const BY_CPU: u32 = 1 << 31;
 
+// IMASK and RINT: the card's own interrupt (SDIO: DAT1 held low between transfers), a level while the card has a reason.
+pub const CARD_INTERRUPT: u32 = 1 << 16;
+
 // CLKCR: the card clock is the module clock divided by twice the divider (0: undivided).
 pub const DIVIDER: u32 = 0xFF;
 pub const CARD_CLOCK: u32 = 1 << 16;
@@ -320,6 +323,17 @@ impl<B: Bus, C: Clock> Host<B, C> {
         let rint = self.bus.read(RINT);
         self.bus.write(RINT, rint);
         Ok(())
+    }
+
+    /// The card's own interrupt on the controller's line (true), or kept back (205-DRV-0192). What RINT remembers of an
+    /// earlier one is cleared first; a card that still asks sets it again. Nothing else is let through: commands are polled,
+    /// and a reset after a failed one keeps this back too, until it is asked for again.
+    pub fn card_interrupt(&mut self, on: bool) {
+        if !on { return self.bus.write(IMASK, 0); }
+        self.bus.write(RINT, CARD_INTERRUPT);
+        self.bus.write(IMASK, CARD_INTERRUPT);
+        let gctrl = self.bus.read(GCTRL);
+        if gctrl & INT_ENABLE == 0 { self.bus.write(GCTRL, gctrl | INT_ENABLE); }
     }
 
     /// Four data lines, or one.
