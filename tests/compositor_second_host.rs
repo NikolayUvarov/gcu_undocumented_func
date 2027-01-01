@@ -7,7 +7,7 @@ mod display;
 use display::placed;
 #[path = "../compositor/src/second.rs"]
 mod second;
-use second::{Budget, Shape};
+use second::{Budget, Shape, Told};
 
 const RYZEN: (usize, usize) = (2560, 1600); // the first screen on the bench
 
@@ -63,4 +63,27 @@ fn the_budget_says_twenty_four_lines_then_one_a_minute_and_counts_the_rest() {
     // A quiet day refills it to the full 24, no more.
     for _ in 0..Budget::LINES { assert_eq!(budget.take(24 * 3_600_000), Some(0)); }
     assert_eq!(budget.take(24 * 3_600_000), None);
+}
+
+// 000-KRN-0493: the Effector's mark went off and lit again within a minute, and the log's last word was `OFF` from then on.
+#[test]
+fn the_state_that_stands_is_told_once_the_budget_has_a_line() {
+    let (mut budget, mut told) = (Budget::new(), Told::new(0));
+    for state in 1..=Budget::LINES { assert_eq!(told.now(state, true, &mut budget, 9_000), Some(0)); }
+    assert_eq!(told.now(1, false, &mut budget, 9_000), None, "no line left");
+    // A minute on `off` is told; the light after it is not, and no pass asks for it in vain.
+    assert_eq!(told.now(0, true, &mut budget, 61_000), Some(0));
+    assert_eq!(told.now(7, true, &mut budget, 62_000), None);
+    for now in (62_000..120_000).step_by(1000) { assert_eq!(told.now(7, false, &mut budget, now), None); }
+    // With the next line it is told by itself, and did not hold back another before it.
+    assert_eq!(told.now(7, false, &mut budget, 120_000), Some(0));
+    assert_eq!(told.now(7, false, &mut budget, 200_000), None, "once");
+    // Many changes in one minute: the last one, and how many others there were.
+    assert_eq!(told.now(0, true, &mut budget, 200_001), Some(0));
+    for state in [1, 2, 3] { assert_eq!(told.now(state, true, &mut budget, 200_002), None); }
+    assert_eq!(told.now(3, false, &mut budget, 260_000), Some(2));
+    // Back where the log left it: there is nothing to tell, and the next line counts them.
+    for state in [4, 3] { assert_eq!(told.now(state, true, &mut budget, 260_001), None); }
+    assert_eq!(told.now(3, false, &mut budget, 400_000), None);
+    assert_eq!(told.now(5, true, &mut budget, 400_001), Some(2));
 }
