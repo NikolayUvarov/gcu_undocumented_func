@@ -24,6 +24,7 @@ pub mod station {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Secret { Pmk([u8; 32]), Kept }
     pub const REJOIN_MS: u64 = 3000;
+    pub const ETHERNET_MAX: usize = 1514;
 }
 /// `dot11::Error`, as `dot11/src/lib.rs` has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,10 @@ pub enum Error { Malformed, Unexpected, Space, Busy, NoDevice, NotFound, Unsuppo
 
 #[path = "../wlan/src/fullmac.rs"]
 mod fullmac;
+#[path = "../libmind/src/netring.rs"]
+mod netring;
+#[path = "../wlan/src/ring.rs"]
+mod ring;
 
 use fullmac::{Cause, Event, Fault, Happened, Heard, Join, Note, Pmks, Radio, Station, HELD_FRAMES, HOLD_MS, JOIN_MS, SCAN_MS};
 use scan::Security;
@@ -787,4 +792,97 @@ fn an_old_busy_mark_cannot_delay_a_fresh_link_or_a_new_radio() {
         assert_eq!(radio.sent.last(), Some(&ethernet(OWN, 60, 3)));
         assert_eq!(s.holding(), 0);
     }
+}
+
+// The stack's frame ring in a region of the test's own (205-NET-0149).
+#[repr(align(4096))]
+struct Region([u8; netring::BYTES]);
+fn region() -> Box<Region> { Box::new(Region([0; netring::BYTES])) }
+fn shared(region: &mut Region) -> netring::Ring { unsafe { netring::Ring::new(region.0.as_mut_ptr()) } }
+
+#[test]
+fn the_rings_frames_go_in_order_and_wait_there_while_the_radio_is_busy() {
+    let (mut radio, mut region) = (Fake::default(), region());
+    let mut s = joined(&mut radio, &mut keys(&[b"HOME"]));
+    let r = shared(&mut region);
+    let frame = |tag| ethernet(OWN, 60, tag);
+    for tag in 0..20 { assert!(r.send(&frame(tag), 0, 0)); }
+    // A turn takes a bounded number of them.
+    assert_eq!(ring::send(&r, &mut s, 300, &mut radio), ring::Sent { sent: ring::SEND_FRAMES, ..Default::default() });
+    // Busy at the ninth: it is held, and nothing overtakes it from the ring, not even once the radio takes frames again.
+    radio.busy = 2;
+    assert_eq!(ring::send(&r, &mut s, 301, &mut radio), ring::Sent { sent: 1, ..Default::default() });
+    assert_eq!((s.holding(), radio.sent.len()), (1, ring::SEND_FRAMES));
+    assert_eq!(ring::send(&r, &mut s, 301, &mut radio), ring::Sent::default());
+    assert!(!s.flush(302, &mut radio));
+    while r.sending() { ring::send(&r, &mut s, 303, &mut radio); }
+    assert_eq!(radio.sent, (0..20).map(frame).collect::<Vec<_>>());
+    // A radio that does not answer ends the turn at once.
+    for tag in 0..3 { assert!(r.send(&frame(tag), 0, 0)); }
+    radio.send_fault = Some(Fault::Gone);
+    assert_eq!(ring::send(&r, &mut s, 304, &mut radio), ring::Sent { sent: 0, dropped: 1, gone: true });
+    assert!(r.sending());
+}
+
+#[test]
+fn a_ring_written_with_nonsense_sends_nothing_but_the_stations_own_frames() {
+    let (mut radio, mut region) = (Fake::default(), region());
+    let mut s = joined(&mut radio, &mut keys(&[b"HOME"]));
+    let r = shared(&mut region);
+    // Another's address, a checksum asked for, and lengths no frame has.
+    assert!(r.send(&ethernet([9; 6], 60, 1), 0, 0) && r.send(&ethernet(OWN, 60, 2), 34, 16));
+    for _ in 0..3 { assert!(r.send(&ethernet(OWN, 60, 3), 0, 0)); }
+    for (slot, len) in [(2, 0u16), (3, 13), (4, u16::MAX)] { region.0[4096 + slot * netring::SLOT..][..2].copy_from_slice(&len.to_le_bytes()); }
+    assert_eq!(ring::send(&r, &mut s, 300, &mut radio), ring::Sent { sent: 0, dropped: 5, gone: false });
+    assert!(radio.sent.is_empty());
+    // Every byte of it at random, the counters too: a turn stays bounded, and what goes out has the station's address and a frame's length.
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    for round in 0..200u64 {
+        for bytes in region.0.chunks_exact_mut(8) { bytes.copy_from_slice(&random().to_le_bytes()); }
+        // Half of the rounds with a head the ring takes, and some slots with a length and an address it takes.
+        if round % 2 == 0 { let tail = random() as u32; region.0[64..68].copy_from_slice(&tail.to_le_bytes()); region.0[..4].copy_from_slice(&tail.wrapping_add(1 + random() as u32 % 32).to_le_bytes()); }
+        for slot in 0..netring::SLOTS { if random() % 2 == 0 {
+            let at = 4096 + slot * netring::SLOT;
+            region.0[at..at + 2].copy_from_slice(&(random() as u16 % 1600).to_le_bytes());
+            region.0[at + 2..at + 6].fill(0);
+            region.0[at + 14..at + 20].copy_from_slice(&OWN);
+        } }
+        radio.sent.clear();
+        let turn = ring::send(&r, &mut s, 400 + round, &mut radio);
+        assert!(turn.sent + turn.dropped <= ring::SEND_FRAMES && radio.sent.len() == turn.sent);
+        assert!(radio.sent.iter().all(|f| (14..=1514).contains(&f.len()) && f[6..12] == OWN));
+        assert!(ring::forget(&r) <= netring::SLOTS);
+    }
+    assert!(s.state() == State::Joined && s.holding() == 0);
+}
+
+#[test]
+fn frames_left_in_the_ring_do_not_go_to_the_next_network() {
+    let (mut radio, mut region) = (Fake::default(), region());
+    let mut s = joined(&mut radio, &mut keys(&[b"HOME"]));
+    let r = shared(&mut region);
+    for tag in 0..netring::SLOTS as u8 { assert!(r.send(&ethernet(OWN, 60, tag), 0, 0)); }
+    s.leave(&mut radio);
+    assert_eq!(ring::send(&r, &mut s, 300, &mut radio), ring::Sent { sent: 0, dropped: netring::SLOTS, gone: false });
+    assert!(!r.sending() && radio.sent.is_empty());
+}
+
+#[test]
+fn received_frames_reach_the_ring_in_order_and_wait_for_room() {
+    let mut region = region();
+    let r = shared(&mut region);
+    let mut queue = ring::Queue::<40>::new();
+    let frame = |tag| ethernet(OWN, 60 + tag as usize, tag);
+    for tag in 0..40 { assert!(queue.push(&frame(tag))); }
+    assert!(!queue.push(&frame(40)));
+    assert_eq!((queue.deliver(&r), queue.count()), (netring::SLOTS, 40 - netring::SLOTS));
+    let mut out = [0u8; 1514];
+    for tag in 0..40 {
+        if tag == 5 { assert_eq!(queue.deliver(&r), 5); }
+        if tag == 20 { assert_eq!(queue.deliver(&r), 3); }
+        let got = r.receive(&mut out).unwrap();
+        assert_eq!(&out[..got.len], &frame(tag)[..]);
+    }
+    assert!(queue.count() == 0 && r.receive(&mut out).is_none());
 }
