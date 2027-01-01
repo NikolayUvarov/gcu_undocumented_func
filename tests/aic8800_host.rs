@@ -125,7 +125,7 @@ fn no_controller_access_before_radio_and_shared_reset_ownership() {
 #[test]
 fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
     for register in [
-        (host::VERSION, !0), (host::GCTRL, host::DMA_ENABLE), (host::GCTRL, host::INT_ENABLE),
+        (host::VERSION, !0), (host::GCTRL, host::DMA_ENABLE), (host::IMASK, host::CARD_INTERRUPT | 1),
         (host::IMASK, 1), (host::IDIE, 1),
         (host::GCTRL, host::DDR), (host::GCTRL, host::SOFT_RESET), (host::DMAC, 1 << 7),
         (host::DMAC, 1), (host::CMD, host::START), (host::STATUS, host::CARD_BUSY | host::FIFO_EMPTY),
@@ -137,6 +137,29 @@ fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
         if register.0 == host::VERSION { assert_eq!(found, Err(Start::Controller(!0))); } else { assert!(matches!(found, Err(Start::Active(_))), "{found:?}"); }
         assert_eq!(s.writes, 0);
     }
+}
+
+#[test]
+fn the_cards_interrupt_alone_is_let_through_and_the_next_start_takes_it_back() {
+    let (mut host, _) = selected();
+    host.card_interrupt(true);
+    assert_eq!(host.bus.imask, host::CARD_INTERRUPT);
+    assert_ne!(host::Bus::read(&mut host.bus, host::GCTRL) & host::INT_ENABLE, 0);
+    sdio::read_byte(&mut host, 0, 0).unwrap(); // a command beside it leaves it let through
+    assert_eq!(host.bus.imask, host::CARD_INTERRUPT);
+    host.card_interrupt(false);
+    assert_eq!(host.bus.imask, 0);
+    // A command that failed resets the controller, and the interrupt stays back until it is asked for again.
+    host.card_interrupt(true);
+    host.bus.faults.stuck = Some(52);
+    sdio::read_byte(&mut host, 0, 0).unwrap_err();
+    assert_eq!((host.bus.imask, host::Bus::read(&mut host.bus, host::GCTRL) & host::INT_ENABLE), (0, 0));
+    // A driver stopped while it listened: its next start goes on, and begins with nothing let through.
+    let (mut s, mut t) = port(Default::default());
+    host::Bus::write(&mut s.model, host::GCTRL, host::BY_CPU | host::INT_ENABLE);
+    s.model.imask = host::CARD_INTERRUPT;
+    assert_eq!(discover(&mut s, &mut t, SETUP), Ok(D80 { wlan: 1, bsp: 2 }));
+    assert_eq!((s.model.imask, host::Bus::read(&mut s.model, host::GCTRL) & host::INT_ENABLE), (0, 0));
 }
 
 #[test]

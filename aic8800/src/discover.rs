@@ -59,7 +59,8 @@ pub fn idle<B: Bus>(bus: &mut B) -> Result<u32, Error> {
     let version = bus.read(host::VERSION);
     if !VERSIONS.contains(&version) { return Err(Error::Controller(version)); }
     let words = [bus.read(host::GCTRL), bus.read(host::IMASK) | bus.read(host::IDIE), bus.read(host::DMAC), bus.read(host::CMD), bus.read(host::STATUS)];
-    if words[0] & (host::DMA_ENABLE | host::DDR | host::RESETS | host::INT_ENABLE) != 0 || words[1] != 0
+    // The card's interrupt let through is what this driver leaves when it is stopped (205-DRV-0192); its next start's reset ends it.
+    if words[0] & (host::DMA_ENABLE | host::DDR | host::RESETS) != 0 || words[1] & !host::CARD_INTERRUPT != 0
         || words[2] & (1 << 7 | 1) != 0 || words[3] & host::START != 0
         || words[4] & (host::CARD_BUSY | host::FIFO_EMPTY) != host::FIFO_EMPTY {
         return Err(Error::Active(words));

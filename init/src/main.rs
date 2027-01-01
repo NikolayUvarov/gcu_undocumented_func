@@ -2079,7 +2079,7 @@ impl Init {
             // The A733's AIC8800D80 on SDC1 (205-KRN-0388, for 205-DRV-0141): only once init read BLDO5 and CLDO1 on at
             // 1.8 V through sunxi_i2c#1 (205-KRN-0389); SDC1's clock, reset and PG0..PG5 set as Linux leaves them, PM1
             // (WLAN_REG_ON) pulsed, then SDC1's page and the driver's own read-only client of the PMIC. Its firmware comes in a read-only scope of data/firmware/aic8800d80
-            // (`scopes_of`). Polled: no line.
+            // (`scopes_of`). SDC1's line, for the chip's own interrupt (205-DRV-0192).
             "aic8800" => {
                 let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
                 // Nothing drives the pins into a chip whose supplies MIND has not read on (205-KRN-0389).
@@ -2089,6 +2089,11 @@ impl Init {
                 // A wlanfm 1.1 server for wlan, as bcm_fmac's (205-KRN-0400); without it the driver keeps its bench scans.
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "aic8800")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
+                // A line the kernel refuses leaves the driver polling, said once.
+                match minted.mint(PLATFORM_NODE_IRQ, b.sdc1, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] aic8800: SDC1'S SPI 162 NOT LENT ({:?}): THE DRIVER POLLS", e),
+                }
                 // Its own read of the same three registers before CMD5.
                 grants.add(a733_rails::PMIC_SLOT, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
                 // R_PIO's page, for the driver's own WLAN_REG_ON pulse at each start: init holds no platform privilege by a
