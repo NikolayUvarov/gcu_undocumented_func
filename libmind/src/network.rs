@@ -9,7 +9,9 @@ pub const BADGE_APP_LAST: u16 = 0xFEFF;
 /// Boot-service flow grants (prepared by `init`, PID 1) use badges from this one up to `BADGE_GRANT_LAST` (264-NET-0118).
 pub const BADGE_BOOT_FIRST: u16 = 0xFF00;
 /// Flow grants of the broker use badges from 1 up to this one.
-pub const BADGE_GRANT_LAST: u16 = 0xFFFD;
+pub const BADGE_GRANT_LAST: u16 = 0xFFFC;
+/// The stack's own calls to itself, from the threads that hold its cards' `wait` (205-NET-0146): given to nobody.
+pub const BADGE_LOOP: u16 = 0xFFFD;
 
 /// Whether a stack client with `badge` belongs to a boot service or the operator, so it may draw on the boot-service
 /// reserve (264-NET-0118, MC-5.2).
@@ -82,6 +84,8 @@ pub const BADGE_COUNTERS: u16 = 1;
 /// also join, leave and forget. A station client without BADGE_WIFI is the network stack's card (idl/net.wit).
 pub const BADGE_WIFI: u16 = 0x0100;
 pub const BADGE_WIFI_CHANGE: u16 = 0x0300;
+/// The station's own calls to itself, from the thread that holds its radio's `wait` (205-NET-0146): given to nobody.
+pub const BADGE_WIFI_LOOP: u16 = 0x0400;
 /// A radio's bands (idl/wlanhw.wit 1.1 `info`): 2.4 GHz, 5 GHz, and OFDM on 2.4 GHz (802.11g; without it 802.11b there).
 pub const BAND_2GHZ: u8 = 1;
 pub const BAND_5GHZ: u8 = 2;

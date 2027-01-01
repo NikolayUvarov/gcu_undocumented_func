@@ -82,7 +82,7 @@ HOST_GROUPS=(
 )
 X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
-    "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dzen,power,i2chid"
+    "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dma,dzen,power,i2chid"
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
@@ -91,10 +91,10 @@ X86_GROUPS=(
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages,package"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes"
-    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,syscalls,ladybird_kernel"
+    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,syscalls,ladybird_kernel,svckill"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
-    "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults"
+    "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults,drvkill"
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
     "x86: power lost during an update|$X86 --suites powerloss"
     "x86: the cable with no words|$X86 --suites cable"
@@ -126,11 +126,11 @@ A64_GROUPS=(
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
     # The image written to a stick, booted from xHCI, its log partition read on the host (000-KRN-0336): GitHub alone ran it.
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
-    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,syscalls,usb,usbaudio,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
+    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,syscalls,dma,usb,usbaudio,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
-    "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
-    "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
+    "aarch64: files and the block store|$A64 --suites vfs,store,storefaults,drvkill"
+    "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector,svckill"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "aarch64: git, builds and portable programs|$A64 --suites mgit,mbuild,mindvm,mrnpilot"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"

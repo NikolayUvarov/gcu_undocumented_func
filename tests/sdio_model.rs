@@ -58,6 +58,10 @@ pub struct Faults {
     pub base_hz: Option<u64>,
     /// Bus accesses after the FIFO reset's bit reads clear while the FIFO, still in reset inside, drops what is written.
     pub fifo_lag: u32,
+    /// Above 25 MHz every answer comes with a wrong checksum, whatever the card's mode and the phases.
+    pub slow_only: bool,
+    /// The card does not take high speed: its mode field stays 0.
+    pub no_high_speed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +83,7 @@ pub struct Card {
     pub deaf_after_reset: u32,
     deaf: u32,
     asked_rca: u32,
+    fixed_speed: bool,
 }
 
 impl Card {
@@ -99,7 +104,7 @@ impl Card {
         list.extend(functions.into_iter().map(Some));
         while list.len() < 8 { list.push(None); }
         let _ = count;
-        Card { state: State::Init, tries: 0, ready_after: 3, cccr, fbr: [[0; 0x100]; 8], cis, functions: list, aborts: Vec::new(), resets: 0, deaf_after_reset: 0, deaf: 0, asked_rca: 0 }
+        Card { state: State::Init, tries: 0, ready_after: 3, cccr, fbr: [[0; 0x100]; 8], cis, functions: list, aborts: Vec::new(), resets: 0, deaf_after_reset: 0, deaf: 0, asked_rca: 0, fixed_speed: false }
     }
     pub fn count(&self) -> u8 { self.functions.iter().filter(|f| f.is_some()).count() as u8 }
     pub fn four(&self) -> bool { self.cccr[0x07] & 3 == 2 }
@@ -140,6 +145,7 @@ impl Card {
                 if let Some(f) = self.functions[n as usize].as_mut() { f.abort(); }
             }
             0x03 | 0x05 | 0x08..=0x0B => {}
+            0x13 if self.fixed_speed => {}
             a if a < 0x100 => self.cccr[a as usize] = value,
             a if a < 0x800 => self.fbr[(a >> 8) as usize][(a & 0xFF) as usize] = value,
             _ => {}
@@ -152,7 +158,7 @@ pub struct Model {
     gctrl: u32, resetting: u32, reset_reads: u32,
     pub clkcr: u32, pub latched: u32, update_reads: u32,
     pub tmout: u32, pub width: u32, blksz: u32, bytcnt: u32, arg: u32, cmd: u32, resp: [u32; 4], rint: u32, pub imask: u32,
-    ntsr: u32, thldc: u32, samp_dl: u32, pub dmac: u32, idie: u32,
+    pub ntsr: u32, pub drv_dl: u32, thldc: u32, samp_dl: u32, pub dmac: u32, idie: u32,
     fifo: VecDeque<u32>, outgoing: VecDeque<u32>, incoming: Vec<u32>, expected: usize, target: (u8, u32, bool), reading: bool,
     busy: u32,
     pub card: Card, pub faults: Faults, pub seen: Vec<Seen>, pub fifo_writes_while_full: u32,
@@ -165,11 +171,12 @@ pub struct Model {
 impl Model {
     pub fn new(mut card: Card, faults: Faults) -> Self {
         if faults.low_speed { card.cccr[0x08] = card.cccr[0x08] & !0x80 | 0x40; }
+        card.fixed_speed = faults.no_high_speed;
         // What U-Boot's probe of the controller leaves: its module clock, its reset, the card clock off.
         Model {
             gctrl: BY_CPU, resetting: 0, reset_reads: 0, clkcr: 0, latched: 0, update_reads: 0,
             tmout: 0xFFFF_FF40, width: 0, blksz: 0x200, bytcnt: 0x200, arg: 0, cmd: 0, resp: [0; 4], rint: 0, imask: 0,
-            ntsr: 1 << 31, thldc: 0, samp_dl: 0, dmac: 0, idie: 0,
+            ntsr: 1 << 31, drv_dl: 0, thldc: 0, samp_dl: 0, dmac: 0, idie: 0,
             fifo: VecDeque::new(), outgoing: VecDeque::new(), incoming: Vec::new(), expected: 0, target: (0, 0, false), reading: false,
             busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0, fifo_hold: 0, fifo_dropped: 0, elapsed: Rc::default(),
         }
@@ -218,8 +225,12 @@ impl Model {
         if self.faults.stuck == Some(index) { return; }
         // Before its address the card answers at 400 kHz or less only.
         if self.card.state < State::Standby && index != 0 && self.hz() > 400_000 { self.rint |= RESPONSE_TIMEOUT | COMMAND_DONE; return; }
+        // Over 25 MHz the card answers in high speed alone, and the controller hears it with the phases of a fast clock alone.
+        if self.hz() > 25_000_000 && flags & RESPONSE != 0 && (self.faults.slow_only || self.card.cccr[0x13] & 0x0E != 2 || (self.drv_dl, self.ntsr & 0x330) != (0x3_0000, 0x110)) {
+            self.rint |= RESPONSE_CRC | COMMAND_DONE; return;
+        }
         let reply = self.reply(index, arg, flags);
-        let data_ok = |m: &Model| m.width == m.card.four() as u32 && m.hz() <= 25_000_000;
+        let data_ok = |m: &Model| m.width == m.card.four() as u32;
         match reply {
             Reply::Silent => { assert_eq!(flags & RESPONSE, 0, "CMD{index} has no response"); self.rint |= COMMAND_DONE; }
             Reply::Timeout => self.rint |= RESPONSE_TIMEOUT | COMMAND_DONE,
@@ -331,6 +342,7 @@ impl Bus for Model {
             IDIE => self.idie,
             THLDC => self.thldc,
             SAMP_DL => self.samp_dl,
+            DRV_DL => self.drv_dl,
             FIFO => {
                 let word = self.fifo.pop_front().expect("a FIFO read while it is empty");
                 if self.reading && self.fifo.is_empty() && self.outgoing.is_empty() { self.reading = false; self.rint |= DATA_OVER; }
@@ -361,6 +373,7 @@ impl Bus for Model {
             IDIE => self.idie = value,
             THLDC => self.thldc = value,
             SAMP_DL => self.samp_dl = value,
+            DRV_DL => self.drv_dl = value,
             FIFO if held => self.fifo_dropped += 1,
             FIFO => { if self.fifo.len() >= DEPTH { self.fifo_writes_while_full += 1; self.rint |= FIFO_RUN; } else { self.fifo.push_back(value); } }
             _ => {}

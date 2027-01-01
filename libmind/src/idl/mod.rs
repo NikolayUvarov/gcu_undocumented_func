@@ -22,6 +22,7 @@ pub mod netpolicy;
 pub mod nn;
 pub mod npu;
 pub mod parse;
+pub mod picture;
 pub mod pmic;
 pub mod rtc;
 pub mod serial;

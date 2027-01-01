@@ -1,24 +1,9 @@
 # Requests for the Bluetooth track (BLT), not numbered yet
 
-**Owner:** Bluetooth track · **Status:** two requests (MOB, 2026-12-16)
+**Owner:** Bluetooth track · **Status:** one request (MOB, 2026-12-16). The other, the A733's Bluetooth over UART, is [205-BLT-0017](205-BLT-0017-the-a733s-aic8800-bluetooth-over-uart1.md): it answers, and stays open for an address of its own before any pairing
 
 The owning track numbers its tasks and removes a request once it links to the
 numbered task. This file is kept while empty.
-
-## A733 AIC8800 UART Bluetooth transport
-
-**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, 700 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
-
-The maintainer asks for the Orange Pi 4 Pro's remaining hardware support.
-Ubuntu exposes an HCI UART and aic8800_btlpm; pairing and traffic have not
-been qualified. Please number the UART/power/firmware transport work or
-explicitly delegate its board portion to MOB. Establish the UART, baud/flow
-control, reset/wake GPIOs, patch format/source/license and suspend/recovery
-before claiming reuse of another AIC controller. KRN grants and DRV's SDIO
-Wi-Fi task must coordinate any shared power/reset line. Acceptance requires
-native HCI identity, discovery/pairing and bounded traffic/reconnect without
-stalling USB remote control; no USB-only assumption about this UART radio.
-MOB can collect missing board facts and perform the physical run.
 
 ## POCO C40 onboard Bluetooth input
 

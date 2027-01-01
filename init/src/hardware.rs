@@ -235,6 +235,8 @@ pub struct Nodes {
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
     pub a733_npu: Option<crate::a733_npu::Binding>,
+    /// The A733's video engine with the same three nodes, for its own steps (205-KRN-0477).
+    pub a733_ve: Option<crate::a733_ve::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -273,6 +275,8 @@ pub struct Nodes {
     pub a733_twi: Option<crate::a733_twi::Binding>,
     /// The A733's S_TWI0, the AXP8191's bus, for sunxi_i2c#1 (205-KRN-0389).
     pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's ES8389 on TWI7 and I2S4 with the DMA engine, for sunxi_i2c#2 and audio_gw (205-KRN-0399).
+    pub a733_audio: Option<crate::a733_audio::Binding>,
     /// The A733's display engine, read at boot for its layer and blender (205-DRV-0142).
     pub a733_de: Option<usize>,
     /// The A733's HDMI node and TCON TV 0, for sunxi_display's re-timing (205-DRV-0142).
@@ -385,6 +389,11 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
                 Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
             };
             if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
+            found.a733_ve = match crate::a733_ve::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 VIDEO ENGINE BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.a733_ve { for node in crate::a733_ve::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
@@ -416,6 +425,10 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 S_TWI0 BINDING REFUSED, {}", reason); None }
+            };
+            found.a733_audio = match crate::a733_audio::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 AUDIO BINDING REFUSED: {}", reason); None }
             };
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
@@ -458,7 +471,7 @@ static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::Ato
 
 static KEPT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
 fn keep_for_init(node: usize) { if node < 128 { KEPT[node / 64].fetch_or(1 << (node % 64), core::sync::atomic::Ordering::Relaxed); } }
-/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341: the A733 NPU's PCK-600 and R_CCU).
+/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341, 205-KRN-0477: the PCK-600 and R_CCU of the A733's NPU and video engine).
 pub fn kept_by_init(node: usize) -> bool {
     node < 128 && KEPT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
 }
@@ -519,6 +532,15 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
 
 pub fn halt_a733_npu(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_npu::halt(&mut UsbRegisters(map)))
+}
+
+pub fn halt_a733_ve(slot: usize) -> bool {
+    use crate::a733_ve::Picture;
+    // Said before the reset: should it hang the machine, the log ends with its cause.
+    Mapping::new(slot).is_ok_and(|map| crate::a733_ve::halt(&mut UsbRegisters(map), |picture| match picture {
+        Picture::Ended(ms) => mind::println!("[INIT] A733 VIDEO ENGINE: THE PICTURE IN WORK ENDED AFTER {ms} MS"),
+        Picture::Stuck => mind::println!("[INIT] A733 VIDEO ENGINE: A PICTURE IN WORK FOR 100 MS, TAKEN FOR STUCK: RESET"),
+    }))
 }
 
 /// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.

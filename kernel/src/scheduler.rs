@@ -1258,14 +1258,14 @@ impl Scheduler {
                 unsafe { crate::arch::serial::console_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
                 Ok(Capability::Console(0))
             }
-            // The second channel (ABI 47, 100004-KRN-0378): the H5's UART1, opened by the kernel the first time; ERR_IO
-            // when APB2 is not the 24 MHz oscillator undivided or the UART stays busy.
+            // The second channel (ABI 47, 100004-KRN-0378): the H5's or the A733's UART1, opened by the kernel the first
+            // time; ERR_IO when its clock is not the 24 MHz oscillator undivided or the UART stays busy.
             PLATFORM_CONSOLE if a == 1 => {
                 let line = platform::second_line().ok_or(ERR_NOT_FOUND)?;
                 if self.second.is_some() { return Err(ERR_BUSY); }
                 let ring = || alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| ERR_NO_MEMORY);
                 let channel = Console { rx: ring()?, tx: ring()?, reader: None, overruns: 0, lost: 0 };
-                if !unsafe { crate::arch::serial::second_open() } { return Err(ERR_IO); }
+                if !unsafe { crate::arch::serial::second_open(&mut |line| self.say(line)) } { return Err(ERR_IO); }
                 self.second = Some(channel);
                 unsafe { crate::arch::serial::second_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
                 Ok(Capability::Console(1))
@@ -2562,15 +2562,17 @@ impl Scheduler {
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_MEM_MAP => if request.arg2 & !MEM_MAP_PRIVATE != 0 { Err(ERR_INVALID) } else {
+            SYSCALL_MEM_MAP => if request.arg2 > MEM_MAP_CACHED { Err(ERR_INVALID) } else {
                 // The mapping remembers the capability's node: revoking that capability unmaps it.
-                let private = request.arg2 & MEM_MAP_PRIVATE != 0;
+                let (private, cached) = (request.arg2 == MEM_MAP_PRIVATE, request.arg2 == MEM_MAP_CACHED);
                 let (cap, node) = (self.cap(leader, request.arg1), self.index(leader, request.arg1).map_or(0, |i| task.nodes[i].id));
                 let through = self.index(leader, request.arg1).map(|i| (task.nodes[i], At::Slot { task: leader, pid: task.pid, index: i }));
                 // The boot framebuffer, or a part of it, is mapped write-combining (000-KRN-0081).
                 let (fb, fb_bytes) = (self.boot.fb_ptr as usize, frame_bytes(&self.boot));
                 let screen = |physical: usize, size: usize| fb != 0 && physical >= fb && physical.saturating_add(size) <= fb + fb_bytes;
                 let (physical, size, writable, caching) = match cap {
+                    Some(Capability::Dma(physical, size)) if cached => (physical, size, true, paging::Caching::Maintained),
+                    Some(_) if cached => return { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_INVALID); sp },
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
                     Some(Capability::Dma(physical, size)) if !private => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
@@ -2593,6 +2595,14 @@ impl Scheduler {
                     if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, leader, task.pid); }
                     mapped
                 }
+            },
+            SYSCALL_DMA_SYNC => match (request.msg[0], task.heap.maintained(request.arg1, request.arg2)) {
+                // Through the kernel's own mapping, so nothing rests on the caller's page tables; bounded, as the kernel is not left meanwhile.
+                (direction @ (DMA_TO_DEVICE | DMA_FROM_DEVICE), Some(at)) if request.arg2 <= DMA_SYNC_MAX => {
+                    if !platform::dma_coherent() { if direction == DMA_TO_DEVICE { cpu::write_back(at, request.arg2) } else { cpu::write_back_and_drop(at, request.arg2) } }
+                    Ok(0)
+                }
+                _ => Err(ERR_INVALID),
             },
             SYSCALL_MEM_PROTECT => match task.heap.protect(&mut task.space, request.arg1, request.arg2, request.msg[0]) {
                 Err(e) => Err(e),

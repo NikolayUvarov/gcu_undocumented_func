@@ -3,15 +3,15 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 72;
+pub const BOOT_IMAGES: usize = 73;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "i2c_hid.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "sunxi_ve", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "i2c_hid.elf", "sunxi_ve.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 // sunxi_mmc#1: the H5's eMMC, always read-only, in no list of the system's disks (100004-KRN-0379).
-pub const SERVICE_INSTANCES: [&str; 10] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1", "sunxi_i2c#1", "battery#1"]; // sunxi_i2c#1: the A733's S_TWI0, its PMIC read only (205-KRN-0389); ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
+pub const SERVICE_INSTANCES: [&str; 11] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1", "sunxi_i2c#1", "battery#1", "sunxi_i2c#2"]; // sunxi_i2c#1: the A733's S_TWI0, its PMIC read only (205-KRN-0389); sunxi_i2c#2: its TWI7, the audio codec's registers (205-KRN-0399); ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
 // The largest task or endpoint quota SPAWN can delegate (16 bits): the root quota init holds (issue 171).
 pub const QUOTA_MAX: usize = 0xFFFF;
 pub const NAME_MAX: usize = 16; // task name in ps and in spawn requests
@@ -92,7 +92,7 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 45 adds BOOT_LAST_END_HARDWARE: the chipset recorded a fault's or a watchdog's end of the last run (213-KRN-0329).
 // ABI 46: WORKER_START lets a program have two live workers on one online CPU, as on two, so that one can wait while the
 // other works (801-KRN-0333: the Effector agent's stop notice and its heartbeat).
-// ABI 47: PLATFORM_CONSOLE takes an index, 1 the H5's UART1 as a second console channel the kernel opens and drives, and
+// ABI 47: PLATFORM_CONSOLE takes an index, 1 UART1 (the H5's; the A733's, 205-KRN-0390) as a second console channel the kernel opens and drives, and
 // CONSOLE_RATE sets its rate and reads its counts; CAP_INFO's arg2 is a console channel's index (100004-KRN-0378: the
 // AP6212A's Bluetooth); and KEY_MENU, a device's menu key (100005-KRN-0382).
 // ABI 48: a task that ends has its own memory revoked as CAP_REVOKE would: every capability to it goes from every task,
@@ -124,11 +124,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // (205-KRN-0429).
 // ABI 59 adds PLATFORM_NODE and CAP_KIND_NODE, the registers of one node for NODE_UPDATE, which init keeps past READY for the
 // services whose restart writes them (100004-KRN-0464).
+// ABI 60 adds MEM_MAP_CACHED, a DMA region mapped cached where the bus is not coherent, and DMA_SYNC (76), by which its
+// driver writes lines back or drops them (205-KRN-0476).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 59;
+pub const ABI_VERSION: u32 = 60;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -175,7 +177,9 @@ pub const ABI_VERSION: u32 = 59;
 // Handoff 63: `i2c_hid`, a HID-over-I2C touch screen on an Intel LPSS I2C function (UN-F9B's Goodix GDIX1002), after
 // `aic8800` and last before the shell (100006-KRN-0417, for DRV's 100006-DRV-0159), adds an image (first written as 53). 61
 // and 62 are the POCO C40's bench branches', so that no loader of theirs passes for this one.
-pub const BOOT_HANDOFF_VERSION: u32 = 63;
+// Handoff 65: `sunxi_ve`, the A733's video engine, after `i2c_hid` and last before the shell (205-KRN-0477, for
+// 205-DRV-0186), adds one image. 64 is what the engine's bench images were numbered, without `i2c_hid`.
+pub const BOOT_HANDOFF_VERSION: u32 = 65;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -285,8 +289,11 @@ pub const SYSCALL_ENDPOINT_CREATE: usize = 12;
 pub const SYSCALL_SPAWN: usize = 13;
 pub const SYSCALL_CAP_DROP: usize = 14;
 pub const SYSCALL_MEM_SHARE: usize = 15;
-pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
+pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY, MEM_MAP_CACHED a DMA region cached; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
 pub const MEM_MAP_PRIVATE: usize = 1;
+// A DMA region alone (ABI 60, 205-KRN-0476): mapped cached also where the bus is not coherent, and DMA_SYNC is then the
+// driver's to call. ERR_INVALID for any other capability and with MEM_MAP_PRIVATE.
+pub const MEM_MAP_CACHED: usize = 2;
 pub const SYSCALL_PORT_IN: usize = 17;
 pub const SYSCALL_PORT_OUT: usize = 18;
 pub const SYSCALL_IRQ_WAIT: usize = 19;
@@ -1008,6 +1015,15 @@ pub const SYSCALL_MEM_DISCARD: usize = 74;
 // UD_SAVE_OFFSET in rdi, its stack pointer unchanged and rflags 0x202; one inside the runtime ends the task as ever.
 pub const SYSCALL_UD_ENTRY: usize = 75;
 pub const UD_SAVE_OFFSET: usize = 2048;
+// DMA_SYNC (ABI 60, 205-KRN-0476): arg1 = address, arg2 = bytes (1 to DMA_SYNC_MAX) in one mapping of the caller's made with
+// MEM_MAP_CACHED, msg[0] = DMA_TO_DEVICE or DMA_FROM_DEVICE -> 0, else ERR_INVALID. On a coherent bus nothing more is done.
+// TO_DEVICE writes the range's cache lines back: before the device reads it. FROM_DEVICE writes them back and drops them:
+// before the device writes there, or an old line may be written over its data later, and again before the CPU reads
+// that, as it may have fetched lines meanwhile. Lines have 64 bytes: what the device writes begins and ends on one.
+pub const SYSCALL_DMA_SYNC: usize = 76;
+pub const DMA_TO_DEVICE: usize = 1;
+pub const DMA_FROM_DEVICE: usize = 2;
+pub const DMA_SYNC_MAX: usize = 256 * 1024;
 pub const PROT_NONE: usize = 0;
 pub const PROT_READ: usize = 1;
 pub const PROT_WRITE: usize = 2;

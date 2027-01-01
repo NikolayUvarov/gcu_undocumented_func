@@ -18,6 +18,7 @@ mod poll;
 mod questions;
 mod repeats;
 mod sends;
+mod stream;
 mod turn;
 
 use alloc::boxed::Box;
@@ -26,6 +27,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_DEV1, SLOT_LOADER};
 use mind::deadline::Deadline;
+use mind::held_wait::HeldWaits;
 use mind::idl::codec::List;
 use mind::idl::{net, socket, wire};
 use mind::ipc::{self, Endpoint};
@@ -46,7 +48,8 @@ const RECEIVED: usize = 9;
 const FRAME_MAX: usize = 1514;
 const SOCKETS: usize = SOCKETS_TOTAL; // all clients together, with SOCKETS_BOOT_RESERVE kept for boot services (264-NET-0118)
 const CLOSING_MAX: usize = 16; // closing TCP sockets kept before the oldest is aborted, staying inside the 16 MiB quota
-const TCP_BUFFER: usize = 8192;
+// A listening socket receives into 8 KiB: up to 32 of them wait for a peer, and it keeps its buffers once connected.
+const TCP_LISTEN: usize = 8192;
 // A connection a client opens receives into 128 KiB, a window scaled past 64 KiB: 8 KiB a round trip held the DEXP's downloads
 // to about 54 KB/s (801-NET-0088), and the Ryzen's sender waited on a 19 to 65 KB window a third of the time (801-NET-0092).
 const TCP_RECEIVE: usize = 128 * 1024;
@@ -57,6 +60,7 @@ const STALL_MS: u64 = 5000;
 const UDP_PACKETS: usize = 8;
 const UDP_BUFFER: usize = 8192;
 const POLL_MS: u32 = 10;
+const DISCOVER_AGAIN: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(4); // RFC 2131, 4.1; smoltcp's own is 10 s (550-NET-0147)
 const FALLBACK_MS: u64 = 3000; // without a DHCP lease by then: QEMU user networking's static setup
 const HOLD_MS: u64 = 30_000; // a lease held through a link down this long at most, while its connections wait (801-NET-0089)
 // QEMU's own MAC prefix (52:54:00), its default for a card: that setup is for such a card alone, never a real one on a real
@@ -66,6 +70,9 @@ const ICMP_IDENT: u16 = 0x4D49;
 const PINGS: usize = 16; // echo requests waiting for their replies, all clients together
 const ECHO_MAX: u16 = 1472; // an echo's data bytes: one frame on a 1500-byte MTU (socket.wit 2.6)
 const EPHEMERAL: u16 = 49152;
+// The first local port of this start, any of them (RFC 6056): a stack started anew that began at the same one met the
+// peers' ends of the connections its predecessor left, and its first connections waited out their time.
+fn first_port() -> u16 { EPHEMERAL + (mind::random::u64().unwrap_or_else(mind::time::rdtsc) % (u16::MAX - EPHEMERAL) as u64) as u16 }
 const SLOT_STATION: usize = 4; // the Wi-Fi station's client when one runs (550-NET-0018, 550-KRN-0097)
 const CARDS: usize = 3; // SLOT_DEV0, SLOT_DEV1 (one virtio_net instance per card) and the station, which answers once joined
 const DRIVERS: [usize; CARDS] = [SLOT_DEV0, SLOT_DEV1, SLOT_STATION];
@@ -79,15 +86,20 @@ static OFFLOAD: AtomicBool = AtomicBool::new(false);
 
 // The same whole-ms clock as Turn charges, including a failed or late card call.
 static IPC_MS: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
+// The longest of them since the last minute's line.
+static LONGEST_MS: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
 
 #[derive(Clone, Copy)]
 struct CardDeadline { index: usize, deadline: Deadline }
 impl CardDeadline {
-    fn remaining(self, now: u64) -> Option<u32> { self.deadline.remaining(now) }
+    // No call is begun with less time than a card may take to answer: one given up on is a frame lost, and TCP is silent for a second after it.
+    fn remaining(self, now: u64) -> Option<u32> { self.deadline.remaining(now).filter(|left| *left >= turn::CALL_MS) }
     fn call<T>(self, f: impl FnOnce() -> mind::sys::Result<T>) -> mind::sys::Result<T> {
         let start = now_ms();
         let value = self.deadline.call(f);
-        IPC_MS[self.index].fetch_add(now_ms().saturating_sub(start), Ordering::Relaxed);
+        let took = now_ms().saturating_sub(start);
+        IPC_MS[self.index].fetch_add(took, Ordering::Relaxed);
+        LONGEST_MS[self.index].fetch_max(took, Ordering::Relaxed);
         value
     }
 }
@@ -217,7 +229,7 @@ impl Card {
         if !self.wake.due(now.saturating_sub(self.kicked), shared.ring.sending(), shared.answered && !self.silent) { return; }
         self.kicked = now;
         let left = self.deadline.remaining(now);
-        match self.deadline.call(|| net::kick(self.endpoint)) {
+        match left.ok_or(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)).and_then(|_| self.deadline.call(|| net::kick(self.endpoint))) {
             Ok(Ok(())) if !shared.answered => { shared.answered = true; self.silent = false; mind::println!("[NETSTACK] CARD {}: THE DRIVER HAS OUR RING (A LATE ANSWER)", self.index); }
             Ok(Ok(())) => self.silent = false,
             Ok(Err(_)) => { self.silent = false; mind::println!("[NETSTACK] CARD {}: DRIVER WITHOUT OUR RING, ATTACHING AGAIN", self.index); self.attach(); }
@@ -401,7 +413,7 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 }
 
 struct Stack {
-    links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>,
+    links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>, visited: u8,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
     minute: u64, counted: [(Tally, [u64; 5]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
@@ -441,6 +453,9 @@ impl Link {
         let mut sockets = SocketSet::new(Vec::new());
         let mut client = dhcpv4::Socket::new();
         client.set_outgoing_options(options);
+        let mut retry = client.get_retry_config();
+        retry.discover_timeout = DISCOVER_AGAIN;
+        client.set_retry_config(retry);
         let dhcp = sockets.add(client);
         let ring = match card.ring.as_ref() { Some(shared) if shared.answered => " (FRAME RING)", Some(_) => " (FRAME RING LENT, NO ANSWER YET)", None => "" };
         mind::println!("[NETSTACK] CARD {} READY{}{}, WAITING FOR DHCP", index, ring, if offers { " (CHECKSUM OFFLOAD AVAILABLE)" } else { "" });
@@ -513,8 +528,8 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
-               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), visited: 0, minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+               sequence: 0, next_port: first_port(), default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
     fn link(&mut self, index: usize) -> &mut Link { self.links[index].as_mut().expect("sockets live only on present links") }
@@ -691,8 +706,10 @@ impl Stack {
             if self.name.refresh(now) { self.apply_name(); }
         }
         self.turn.begin(now_ms());
+        self.visited = 0;
         while let Some(visit) = self.turn.next(now_ms()) {
             let (index, now) = (visit.index, visit.started_ms);
+            self.visited |= 1 << index;
             let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
             if self.links[index].is_none() && turn::look(self.tried[index], now) {
                 self.tried[index] = Some(now); self.links[index] = Link::new(index, deadline, self.name.options());
@@ -894,7 +911,7 @@ impl Stack {
             listen::Refusal::Limit => Error::Limit,
         })?;
         self.check_room(owner)?;
-        let listener = Listener::new(self.sockets(link), port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
+        let listener = Listener::new(self.sockets(link), port, backlog, TCP_LISTEN).ok_or(Error::Invalid)?;
         // take() drops the first handle if it fails; the others go with it.
         let index = match self.take(owner, Kind::Listen, link, listener.listening[0]) {
             Ok(index) => index,
@@ -924,7 +941,7 @@ impl Stack {
             let (Some(slot), Some(listener)) = (self.slots[index], self.listeners[index].as_mut()) else { continue };
             let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { continue };
             let (owner, port, closing) = (slot.owner, listener.port, &mut self.closing);
-            listener.turn(sockets, TCP_BUFFER, |address| admits(owner, port, address), |handle, address, peer| {
+            listener.turn(sockets, TCP_LISTEN, |address| admits(owner, port, address), |handle, address, peer| {
                 closing.push((slot.link, handle, now));
                 let [a, b, c, d] = address.to_be_bytes();
                 mind::println!("[NETSTACK] PORT {} REFUSED {}.{}.{}.{}:{} (BADGE {}): NOT A NETWORK ITS GRANT NAMES", port, a, b, c, d, peer, owner.1);
@@ -1038,6 +1055,8 @@ impl Stack {
                                card, minute, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
             }
             // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
+            let longest = LONGEST_MS[card].swap(0, Ordering::Relaxed);
+            if longest >= turn::CALL_MS as u64 / 2 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: A CALL TO ITS DRIVER TOOK {} MS (NONE IS BEGUN WITH LESS THAN {} MS LEFT)", card, longest, turn::CALL_MS); }
             if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
@@ -1295,7 +1314,7 @@ impl Stack {
     // A TCP connection to `address`:`port` begun for `owner`: its slot, set up once its state is established.
     fn begin(&mut self, address: u32, port: u16, owner: (u64, u16)) -> Result<usize, Error> {
         let link = if loopback(address) { LOOP } else { self.route(address).ok_or(Error::NoNetwork)? };
-        let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RECEIVE]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        let socket = stream::socket(TCP_RECEIVE).ok_or(Error::Limit)?;
         let local = self.port();
         let (iface, sockets) = if link == LOOP { (&mut self.lo.iface, &mut self.lo.sockets) } else { let l = self.link(link); (&mut l.iface, &mut l.sockets) };
         let handle = sockets.add(socket);
@@ -1336,10 +1355,26 @@ fn main(_info: &'static BootInfo) {
     let mut reaped = 0u64;
     let mut policy = Policy::default();
     let mut questions = questions::Questions::default();
+    // Each card's own `wait` is held by a thread, so that a frame is read when it comes and not at the next look (205-NET-0146).
+    let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, mind::network::BADGE_LOOP, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
+    let (mut read, mut woken) = ([(0u64, 0u64); CARDS], [false; CARDS]);
     loop {
         // One shared driver budget, then a client receive opportunity (550-NET-0032).
         stack.poll();
-        let now = now_ms();
+        let read_ns = mind::time::monotonic_ns();
+        for card in 0..CARDS {
+            if waits.want(card, stack.links[card].as_ref().is_some_and(|link| !link.off)).is_err() { mind::println!("[NETSTACK] CARD {}: NO THREAD FOR ITS WAIT, LOOKED AT EVERY {} MS", card, POLL_MS); }
+            // A card passed over, its budget spent, keeps its thread waiting until its next visit.
+            if stack.visited & 1 << card != 0 {
+                let (frames, sent) = (RECEIVED_FRAMES[card].load(Ordering::Relaxed), SENDS[card].taken());
+                let (before, sent_before) = core::mem::replace(&mut read[card], (frames, sent));
+                waits.moved(card, (frames - before + sent - sent_before) as u32, read_ns);
+                let brought = frames != before;
+                if brought && waits.held(card) && !core::mem::replace(&mut woken[card], true) { mind::println!("[NETSTACK] CARD {}: WOKEN BY ITS DRIVER WHEN A FRAME COMES", card); }
+                waits.read(card, brought);
+            }
+        }
+        let now = read_ns / 1_000_000;
         // Connections peers set up on listening sockets: the operator's from anywhere, a grant's from its networks.
         stack.listen_turn(&|owner: (u64, u16), port: u16, peer: u32| match policy::access(owner.1) {
             Access::Operator => true,
@@ -1355,7 +1390,8 @@ fn main(_info: &'static BootInfo) {
         }
         // A short batch never waits the idle poll interval when its sender stops.
         let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else { continue };
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait, read_ns)) else { waits.quiet(); continue };
+        if waits.take(&request) { continue; }
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let now = now_ms();

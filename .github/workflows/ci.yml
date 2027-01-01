@@ -68,7 +68,7 @@ jobs:
         include:
           # The long groups are split so that none runs much past 15 minutes on the landing gate's machines (2026-10-29).
           - name: boot, display, shell, memory, clock
-            args: --suites boot,display,normal,memory,dzen,power
+            args: --suites boot,display,normal,memory,dma,dzen,power
           - name: network, TLS and Effector
             args: --suites net,tls,effector
           - name: the communication clients and the agents
@@ -82,13 +82,13 @@ jobs:
           - name: services, storage, audio
             args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes
           - name: scheduling, isolation, heap
-            args: --suites busy,smp,isolation,heap,ladybird_kernel
+            args: --suites busy,smp,isolation,heap,ladybird_kernel,svckill
           - name: keys, shell, tools
             args: --suites keys,shell,tools,bench,windows,tablet,usb,ehci,nnd,cameras
           - name: the window manager
             args: --suites wm
           - name: files and block writes
-            args: --suites vfs,edit,disk,block,store,storefaults
+            args: --suites vfs,edit,disk,block,store,storefaults,drvkill
           - name: the updater and an update through the link
             args: --suites updater,linkupdate
           - name: power lost during an update
@@ -192,14 +192,14 @@ jobs:
             smoke: true
           - group: programs, shell and four CPUs
             # devicetree: virt without ACPI (210-KRN-0029); efivar: UEFI variables through AAVMF (351-KRN-0028); ehci: usb_host's EHCI on aarch64 (100004-DRV-0067)
-            suites: normal,shell,bench,smp,busy,usb,ehci,devicetree,efivar,nnd,ladybird_kernel
+            suites: normal,shell,bench,smp,busy,dma,usb,ehci,devicetree,efivar,nnd,ladybird_kernel
           - group: tools
             # the tools as virt shows them (000-APP-0137, 000-KRN-0240)
             suites: tools
           - group: files and the block store
-            suites: vfs,store,storefaults
+            suites: vfs,store,storefaults,drvkill
           - group: network, TLS and Effector
-            suites: net,tls,effector
+            suites: net,tls,effector,svckill
           - group: the communication clients and the agents
             suites: msg,mail,tgtxt,www,mast,ask,agent
           - group: a developer's release through the Effector agent
