@@ -59,6 +59,20 @@ NET's conditions are in the message named above.
 - [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 28700 at 5 GHz, one of 15100 at 2.4 GHz. RI13's image then ran an hour at 2.4 GHz (RI14): 3 of 261400 lost, no visit passed over.
 - [x] What an idle machine spends, before and after (below).
 
+## What is paid for what
+
+The details are in the two sections after this one.
+
+| | Before | With this change |
+|---|---|---|
+| **Gained:** a frame's wait for the loop. An answer to a flood ping, one CPU, by the instruction clock, the mean of 300 | 9.9 to 10.0 ms | 0.8 to 0.9 ms |
+| The A733's quickest answers, by wire and at 5 GHz | 5.5 and 11.4 ms | 1.3 to 1.4 and 2.8 to 2.9 ms |
+| **Neither gained nor lost:** an idle machine, switches of every CPU a second over a minute, on 4 CPUs and on 1 | 672, 653; 565, 571 | 653, 652; 566 |
+| **Paid:** 2 MiB down by a client that asks without a pause, one CPU, by the instruction clock | 550 ms | 706 ms, 28 % more |
+| 2 MiB up, likewise | 1198 ms | 1431 ms, 19 % more |
+
+An idle machine gains nothing that could be measured, since the look every 10 ms stays. NET looks at this again once 000-KRN-0490 to 0492, which make every call cheaper, are in (`DRV/2026-12-31T2333Z-NET-0151-0152-and-the-ring.md`).
+
 ## What it costs a busy loop
 
 `netbench` asks without a pause while it waits, so a wake saves it nothing. This is the worst case, not the common one.
