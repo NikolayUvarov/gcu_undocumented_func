@@ -602,6 +602,9 @@ mod tests {
         asking.passed();
         assert!(asking.due(12, 10), "a request passed to the radio: due at once");
         asking.asked(false, 12);
+        assert!(asking.due(12, 10), "an ask for frames alone, at the stack's call, leaves what followed the request to be asked for (205-NET-0149)");
+        assert!(asking.events(true, 12, 10));
+        asking.asked(false, 12);
         assert!(!asking.due(13, 10), "the passed request answered for by that ask");
         assert!(asking.due(5, 10), "a clock that went back asks rather than waits");
     }
@@ -616,6 +619,25 @@ mod tests {
         asking.asked(true, 2); asking.asked(false, 3);
         assert_eq!((asking.told(), asking.told()), (Some(true), None));
         assert!(!asking.due(4, 10), "telling changes nothing of when the radio is asked");
+    }
+
+    #[test]
+    fn a_joined_station_asks_for_an_event_when_one_is_named_and_a_period_after_the_last_ask() {
+        // 205-NET-0149: an ask for an event before every frame found none and took more of the radio's time than the frames did.
+        let mut asking = wlan_turn::Asking::default();
+        assert!(asking.events(false, 0, 10) && asking.events(false, 1, 10), "not joined: at every turn, before the frames");
+        asking.woken(false); asking.asked(true, 2);
+        assert!(asking.due(3, 10) && !asking.events(true, 3, 10), "joined, frames alone: they are asked for, an event is not");
+        assert!(asking.events(true, 11, 10), "a period since the last ask: a wait that names frames may keep silent about an event");
+        assert!(!asking.events(true, 12, 10));
+        asking.asked(false, 12); asking.woken(true);
+        assert!(asking.due(12, 10) && asking.events(true, 12, 10), "the wait answered for an event alone");
+        asking.asked(false, 12); asking.event_came();
+        assert!(asking.due(13, 10) && asking.events(true, 13, 10), "after an event the next turn asks for another");
+        asking.asked(false, 13); asking.passed();
+        assert!(asking.events(true, 14, 10), "a request passed to the radio may have caused one");
+        asking.woken(true); asking.asked(false, 15);
+        assert!(asking.due(16, 10) && asking.events(true, 16, 10), "an ask for frames alone does not take a named event for asked");
     }
 
     // A FullMAC turn as `wlan`'s `pump_full` makes it: its events while due, then frames while the queue has room.

@@ -24,12 +24,15 @@ use mind::held_wait::HeldWaits;
 use mind::idl::codec::{List, Text};
 use mind::idl::{keystore, net, wifi, wire, wlanfm, wlanhw};
 use mind::ipc::Endpoint;
+use mind::mem::Mapping;
+use mind::netring::{self, Ring};
 use mind::network::{BADGE_COUNTERS, BADGE_WIFI, BADGE_WIFI_CHANGE, BADGE_WIFI_LOOP};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod auto;
 mod fullmac;
 mod service_turn;
 mod remember;
+mod ring;
 mod seen;
 use remember::Held;
 
@@ -134,6 +137,10 @@ struct Fm(Deadline);
 // Set when a request went to a FullMAC radio, for the next turn to ask it what followed (100004-NET-0108).
 static PASSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 fn passed() { PASSED.store(true, core::sync::atomic::Ordering::Relaxed); }
+// The radio's `wait` is held in its driver and has answered before: what follows a sent frame wakes the service, so none is asked after each (205-NET-0149).
+static AWAITED: AtomicBool = AtomicBool::new(false);
+// That `wait` answered for an event alone.
+static EVENT: AtomicBool = AtomicBool::new(false);
 
 // A wlanfm answer as the station takes it: no answer, or a driver that ended, is `Gone`.
 fn answered<T>(answer: mind::sys::Result<Result<T, wlanfm::Error>>) -> Result<T, fullmac::Fault> {
@@ -163,7 +170,7 @@ impl fullmac::Radio for Fm {
         answered(radio_call(self.0, || wlanfm::join(RADIO, ssid, bssid, channel, security, pmk)))
     }
     fn leave(&mut self) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::leave(RADIO))) }
-    fn send(&mut self, frame: &[u8]) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::send(RADIO, frame))) }
+    fn send(&mut self, frame: &[u8]) -> Result<(), fullmac::Fault> { if !AWAITED.load(Ordering::Relaxed) { passed(); } answered(radio_call(self.0, || wlanfm::send(RADIO, frame))) }
 }
 
 // A wlanfm event as the station takes it.
@@ -236,27 +243,8 @@ fn remembered(deadline: Deadline) -> Result<List<keystore::WifiNetwork, 16>, &'s
     }
 }
 
-// Received Ethernet frames for the stack, oldest first (on the heap: 48 KiB would not fit the 64 KiB stack).
-struct Queue { frames: Vec<u8>, lens: [usize; QUEUE], head: usize, count: usize }
-
-impl Queue {
-    fn push(&mut self, frame: &[u8]) -> bool {
-        if self.count == QUEUE { return false; }
-        let at = (self.head + self.count) % QUEUE;
-        self.frames[at * ETHERNET_MAX..at * ETHERNET_MAX + frame.len()].copy_from_slice(frame);
-        self.lens[at] = frame.len();
-        self.count += 1;
-        true
-    }
-    fn pop(&mut self, out: &mut [u8; ETHERNET_MAX]) -> Option<usize> {
-        if self.count == 0 { return None; }
-        let len = self.lens[self.head];
-        out[..len].copy_from_slice(&self.frames[self.head * ETHERNET_MAX..self.head * ETHERNET_MAX + len]);
-        self.head = (self.head + 1) % QUEUE;
-        self.count -= 1;
-        Some(len)
-    }
-}
+// The frame ring the stack lent (net.wit 1.2, 205-NET-0149): its mapping, the PID that lent it and when that last kicked.
+struct Lent { _mapping: Mapping, ring: Ring, owner: u64, kicked: u64 }
 
 // An automatic try under way: its scan, then its join of a remembered network (its name), and its number.
 #[derive(Clone, Copy)]
@@ -276,7 +264,11 @@ struct Wlan {
     tx: [u8; FRAME_MAX],
     rx: [u8; ETHERNET_MAX],
     radio_frame: [u8; FRAME_MAX + RADIO_HEADER],
-    queue: Queue,
+    // Received frames for the stack, on the heap: 48 KiB would not fit the 64 KiB stack.
+    queue: ring::Queue<QUEUE>,
+    lent: Option<Lent>,
+    // Whether the log named a slot of the ring that cannot be sent.
+    ring_said: bool,
     counters: net::Counters,
     waiters: [Option<wire::Call>; WAITERS],
     scans: [Option<wire::Call>; WAITERS],
@@ -807,7 +799,7 @@ impl Wlan {
     // One frame a FullMAC radio received (100004-NET-0103), for the stack once joined; false when none was waiting.
     fn full_frame(&mut self) -> bool {
         // No frame is taken that the queue has no room for: it waits in the radio until the stack takes one (100004-NET-0109).
-        if !self.room.take(self.queue.count, QUEUE) { return false; }
+        if !self.room.take(self.queue.count(), QUEUE) { return false; }
         let deadline = self.deadline;
         let len = match radio_call(deadline, || wlanfm::receive(RADIO, &mut self.rx)) { Ok(Ok(len)) => len.min(ETHERNET_MAX), _ => return false };
         self.busy_ms = mind::time::uptime_ms() as u64;
@@ -836,14 +828,17 @@ impl Wlan {
                 if full.flush(now, &mut radio) { return; }
             }
         }
-        for _ in 0..if due { EVENTS } else { 0 } {
+        if self.ring_out(now) { return; }
+        let events = due && { let joined = self.state() == State::Joined; self.asking.events(joined, now, POLL_MS as u64) };
+        for _ in 0..if events { EVENTS } else { 0 } {
             let Ok(Ok(event)) = radio_call(self.deadline, || wlanfm::event(RADIO)) else { break };
             brought = true;
+            self.asking.event_came();
             let Some(full) = self.full.as_mut() else { break };
             let note = full.event(&event_of(&event), now, &mut radio);
             let up = matches!(note, fullmac::Note::Up(_, _));
             say(note);
-            if up { self.remember_link(mac(event.bssid)); }
+            if up { if let Some(lent) = &self.lent { self.counters.dropped += ring::forget(&lent.ring) as u64; } self.remember_link(mac(event.bssid)); }
         }
         if let Some(full) = self.full.as_mut() {
             let dropped = full.dropped();
@@ -856,14 +851,40 @@ impl Wlan {
         if due {
             service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| { let came = wlan.pump_frame(); brought |= came; came });
             // A full queue stopped the ask, not an empty radio: it is due again as soon as the stack takes a frame.
-            self.asking.asked(brought || self.queue.count == QUEUE, now);
+            self.asking.asked(brought || self.queue.count() == QUEUE, now);
         }
+        self.ring_in(now);
         self.say_minute(now);
         if self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_none() { return; }
         let now = mind::time::uptime_ms() as u64;
         if let Some(full) = self.full.as_mut() { say(full.tick(now, &mut Fm(self.deadline), &mut KeptPmk(self.deadline))); }
         self.waiting(now);
     }
+
+    // The ring the stack still uses: one whose lender ended is let go before it is read again.
+    fn ring(&mut self, now: u64) -> Option<Ring> {
+        if self.lent.as_ref().is_some_and(|l| !mind::process::alive(l.owner)) { self.lent = None; mind::println!("[WLAN] FRAME RING DROPPED: ITS CLIENT ENDED"); }
+        self.lent.as_ref().filter(|l| now.saturating_sub(l.kicked) < ring::IDLE_MS).map(|l| l.ring)
+    }
+
+    // The stack's frames from its ring to the radio; true once the radio did not answer.
+    fn ring_out(&mut self, now: u64) -> bool {
+        let Some(shared) = self.ring(now) else { return false };
+        let deadline = self.deadline;
+        let Some(full) = self.full.as_mut() else { return false };
+        let out = ring::send(&shared, full, now, &mut Fm(deadline));
+        self.counters.sent += out.sent as u64;
+        self.counters.dropped += out.dropped as u64;
+        if out.sent > 0 { self.busy_ms = now; }
+        if out.dropped > 0 && !core::mem::replace(&mut self.ring_said, true) { mind::println!("[WLAN] {} FRAMES OF THE STACK'S RING NOT SENT: NO LINK, OR NOT A FRAME OF OURS", out.dropped); }
+        out.gone
+    }
+
+    // The frames received for the stack into its ring.
+    fn ring_in(&mut self, now: u64) { if let Some(shared) = self.ring(now) { self.queue.deliver(&shared); } }
+
+    // Frames waiting for the stack: those held here, and one for a ring that holds some, as the wired drivers count (205-NET-0146).
+    fn arrived(&self) -> u32 { self.queue.count() as u32 + self.lent.as_ref().is_some_and(|l| l.ring.receiving()) as u32 }
 
     // A FullMAC station's minute, when frames came: received, dropped, stops for a full queue, highest fill (100004-NET-0109).
     fn say_minute(&mut self, now: u64) {
@@ -874,7 +895,7 @@ impl Wlan {
             mind::println!("[WLAN] A MINUTE OF THE STATION'S FRAMES: {} RECEIVED, {} DROPPED, {} STOPS FOR A FULL QUEUE, AT MOST {} OF {} QUEUED", r, d, s, self.room.highest, QUEUE);
         }
         self.minute = (now.max(1), self.counters.received, self.counters.dropped, self.room.stops);
-        self.room.highest = self.queue.count;
+        self.room.highest = self.queue.count();
     }
 
     // Yield between radio frames; the time slice never shortens a started frame's radio/key-store calls.
@@ -893,8 +914,9 @@ impl Wlan {
 
     // The clients waiting: for frames, for the scan's end, and a join held for it.
     fn waiting(&mut self, now: u64) {
-        if self.queue.count > 0 {
-            for waiter in self.waiters.iter_mut() { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, self.queue.count as u32); } }
+        let arrived = self.arrived();
+        if arrived > 0 {
+            for waiter in self.waiters.iter_mut() { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, arrived); } }
         }
         if self.state() != State::Scanning {
             for scan in 0..WAITERS { if let Some(call) = self.scans[scan].take() { let _ = wifi::reply_scan(call, Ok(self.networks().as_slice())); } }
@@ -917,7 +939,7 @@ impl Wlan {
         list
     }
 
-    fn net(&mut self, request: net::Request, call: wire::Call, badge: u16) {
+    fn net(&mut self, request: net::Request, call: wire::Call, badge: u16, sender: u64) {
         let reader = badge & BADGE_COUNTERS != 0;
         let joined = self.state() == State::Joined;
         let info = net::Info { mac: mac64(&self.own), mtu: 1500, link: joined };
@@ -965,16 +987,17 @@ impl Wlan {
                 let now = mind::time::uptime_ms() as u64;
                 if self.full.is_some() && PASSED.swap(false, core::sync::atomic::Ordering::Relaxed) { self.asking.passed(); }
                 let ask = self.full.is_none() || self.asking.due(now, POLL_MS as u64);
-                if self.queue.count == 0 && self.radio && ask && self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some() {
+                if self.queue.count() == 0 && self.radio && ask && self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some() {
                     let mut brought = false;
-                    for _ in 0..RECEIVE_FIRST { let came = self.pump_frame(); brought |= came; if !came || self.queue.count > 0 { break; } }
+                    for _ in 0..RECEIVE_FIRST { let came = self.pump_frame(); brought |= came; if !came || self.queue.count() > 0 { break; } }
                     if self.full.is_some() { self.asking.asked(brought, now); }
                 }
                 let mut frame = [0u8; ETHERNET_MAX];
                 match self.queue.pop(&mut frame) { Some(len) => net::reply_receive(call, Ok(&frame[..len])), None => net::reply_receive(call, Err(net::Error::Empty)) }
             }
             net::Request::Wait => {
-                if self.queue.count > 0 { net::reply_wait(call, self.queue.count as u32) } else {
+                let arrived = self.arrived();
+                if arrived > 0 { net::reply_wait(call, arrived) } else {
                     let mut call = call;
                     match (self.waiters.iter().position(Option::is_none), call.defer()) {
                         (Some(index), Ok(())) => { self.waiters[index] = Some(call); Ok(()) }
@@ -982,10 +1005,27 @@ impl Wlan {
                     }
                 }
             }
-            // No checksum offload and no shared ring: frames go by call (net.wit 1.0).
+            // No checksum offload (net.wit 1.0).
             net::Request::SendPartial { .. } => net::reply_send_partial(call, Err(net::Error::Invalid)),
+            // The frame ring over a FullMAC radio alone (205-NET-0149); a new one replaces the old, whose mapping goes with it.
+            net::Request::Attach { ring } if self.full.is_some() => {
+                let result = match Mapping::new(ring) {
+                    Ok(mapping) if mapping.len() >= netring::BYTES && mapping.address() % 64 == 0 => {
+                        let shared = unsafe { Ring::new(mapping.as_ptr::<u8>()) };
+                        self.lent = Some(Lent { _mapping: mapping, ring: shared, owner: sender, kicked: mind::time::uptime_ms() as u64 });
+                        mind::println!("[WLAN] FRAME RING ATTACHED: {} SLOTS EACH WAY", netring::SLOTS);
+                        Ok(netring::SLOTS as u32)
+                    }
+                    _ => Err(net::Error::Invalid),
+                };
+                net::reply_attach(call, result)
+            }
             net::Request::Attach { ring } => { let _ = mind::ipc::drop_cap(ring); net::reply_attach(call, Err(net::Error::Invalid)) }
-            net::Request::Kick => net::reply_kick(call, Err(net::Error::Invalid)),
+            net::Request::Kick => match self.lent.as_mut() {
+                None => net::reply_kick(call, Err(net::Error::Invalid)),
+                Some(lent) if lent.owner != sender => net::reply_kick(call, Err(net::Error::Denied)),
+                Some(lent) => { lent.kicked = mind::time::uptime_ms() as u64; net::reply_kick(call, Ok(())) }
+            },
         };
     }
 
@@ -1372,7 +1412,7 @@ fn main(_info: &'static BootInfo) {
     let mut wlan = Wlan { station: Station::new([0; 6], &[], false), busy_ms: 0, asking: service_turn::Asking::default(),
                           backlog: Backlog { frames: alloc::vec![0; HELD_FRAMES * FRAME_MAX], slots: [(0, 0, false, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, said: 0, said_ms: 0 }, deadline: Deadline::after(0, 0), radio: false, own: [0; 6], tx: [0; FRAME_MAX], rx: [0; ETHERNET_MAX],
                           radio_frame: [0; FRAME_MAX + RADIO_HEADER],
-                          queue: Queue { frames: alloc::vec![0; QUEUE * ETHERNET_MAX], lens: [0; QUEUE], head: 0, count: 0 }, counters: net::Counters::default(),
+                          queue: ring::Queue::new(), lent: None, ring_said: false, counters: net::Counters::default(),
                           waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None,
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
@@ -1385,7 +1425,7 @@ fn main(_info: &'static BootInfo) {
     let (mut asked, mut waited) = (0u64, false);
     // A FullMAC radio's `wait` is held by a thread, so that an event or a frame is read when it comes (205-NET-0146); an event alone
     // answers it with no frames.
-    let mut waits = HeldWaits::<1>::new(Endpoint::SERVICE, BADGE_WIFI_LOOP, |_| wlanfm::wait(RADIO).is_ok());
+    let mut waits = HeldWaits::<1>::new(Endpoint::SERVICE, BADGE_WIFI_LOOP, |_| wlanfm::wait(RADIO).map(|frames| if frames == 0 { EVENT.store(true, Ordering::Release) }).is_ok());
     let mut woken = false;
     loop {
         let now = mind::time::uptime_ms() as u64;
@@ -1420,14 +1460,15 @@ fn main(_info: &'static BootInfo) {
                 }
             }
         }
-        let busy = now.saturating_sub(wlan.busy_ms) < BUSY_MS || wlan.holding() > 0;
+        let busy = now.saturating_sub(wlan.busy_ms) < BUSY_MS || wlan.holding() > 0 || wlan.lent.as_ref().is_some_and(|l| l.ring.sending());
         if waits.want(0, wlan.radio && wlan.full.is_some()).is_err() { mind::println!("[WLAN] NO THREAD FOR THE RADIO'S WAIT: ASKED EVERY {} MS", POLL_MS); }
+        AWAITED.store(woken && !waits.held(0), Ordering::Relaxed);
         let mut received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if busy { BUSY_POLL_MS } else { POLL_MS });
-        if received.as_ref().is_ok_and(|request| waits.take(request)) { passed(); wlan.asking.told(); received = Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)); }
+        if received.as_ref().is_ok_and(|request| waits.take(request)) { wlan.asking.woken(EVENT.swap(false, Ordering::Acquire)); wlan.asking.told(); received = Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)); }
         // Dispatch accepted calls before bulk work; a long handler cannot renew the shared two-second deadline.
         service_turn::run(&mut wlan, received, |wlan, received| {
             let Ok(request) = received else { return };
-            let badge = request.badge;
+            let (badge, sender) = (request.badge, request.sender);
             if badge & BADGE_WIFI != 0 {
                 match wifi::decode(&request, RECEIVED_CAP) {
                     Ok((request, call)) => wlan.wifi(request, call, badge),
@@ -1435,13 +1476,13 @@ fn main(_info: &'static BootInfo) {
                 }
             } else {
                 match net::decode(&request, RECEIVED_CAP, &mut scratch) {
-                    Ok((request, call)) => wlan.net(request, call, badge),
+                    Ok((request, call)) => wlan.net(request, call, badge, sender),
                     Err(reason) => if request.is_call { let _ = wire::reject(reason); },
                 }
             }
         }, |wlan| wlan.radio && wlan.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some(), Wlan::pump);
         // Answered once the radio was asked and while there is room: a full queue leaves its frames in the radio, and the thread here.
-        if waits.held(0) && wlan.queue.count < QUEUE { if let Some(brought) = wlan.asking.told() {
+        if waits.held(0) && wlan.queue.count() < QUEUE { if let Some(brought) = wlan.asking.told() {
             if brought && !core::mem::replace(&mut woken, true) { mind::println!("[WLAN] WOKEN BY THE RADIO WHEN AN EVENT OR A FRAME COMES"); }
             waits.read(0, brought);
         } }
