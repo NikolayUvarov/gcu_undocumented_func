@@ -1092,6 +1092,8 @@ impl Wlan {
         let kept = self.network().is_some_and(|bss| held.confirm(bss.ssid(), bssid, |ssid, pmk| {
             match self.deadline.call(|| keystore::wifi_remember(KEYSTORE, ssid, pmk)) {
                 Ok(Ok(())) => true,
+                // It has the network, and could not write it: a boot on trial, say (550-NET-0153).
+                Ok(Err(keystore::Error::NoKey)) => { why = "KEYSTORE KEEPS IT FOR THIS BOOT ONLY"; false }
                 Ok(Err(_)) => { why = "KEYSTORE REFUSED"; false }
                 Err(_) => { why = "KEYSTORE DID NOT ANSWER"; false }
             }

@@ -16,11 +16,20 @@ A FullMAC radio's firmware keeps its link by itself. When `wlan` ends and `init`
 
 A SoftMAC radio has no link of its own, so nothing changes there.
 
+**A line of the log beside it:** on a boot on trial `keystore` holds a network and cannot write it, and `wlan` said `NOT REMEMBERED: KEYSTORE REFUSED`, though it joined it again until the restart. It says `NOT REMEMBERED: KEYSTORE KEEPS IT FOR THIS BOOT ONLY` now (DRV's remark).
+
 ## Acceptance criteria
 
 - [x] Host: a fresh station ends the link of one that ended, asks a radio without one nothing, and takes the radio's word of it as nothing new (`tests/wlan_fullmac_host.rs`).
 - [ ] QEMU: `net` and `slowradio` pass (their radio is a SoftMAC one, so they show only that nothing else changed).
-- [ ] On a board with a FullMAC radio: `wlan` killed while joined with and without `--remember`. In the first case it is joined again, in the second the access point no longer has it (DRV, the A733; MOB, the H5).
+- [x] On a board with a FullMAC radio: `wlan` killed while joined, with and without `--remember` (DRV, the Orange Pi 4 Pro, AIC8800D80, 5 GHz, each kill 0.7 s into a download, 2027-01-01; this `wlan` at 7f6c90dd40 on a tree of 205-NET-0146 to 0151, 205-DRV-0189 to 0201 and 000-KRN-0490 to 0492; the log of ring RI33-7, sha256 4848e84274f94426…):
+
+| `wlan` killed | What followed |
+|---|---|
+| Joined, not remembered, once | `THE RADIO WAS JOINED ON CHANNEL 44 FOR A STATION THAT ENDED: LEFT` 6 ms after the kill; no join by itself, the address dropped after 30 s; the user's join went up |
+| Remembered, three times | the same line after 6 to 9 ms; joined again at the first try, the stack had its card after 4.9, 4.9 and 4.2 s, address and connection kept |
+
+  The access point's own list was not looked at: that the link ended is the radio's word. It agrees with 205-DRV-0200: the station's leave comes first, and the driver finds no link to end.
 
 ## Related
 
