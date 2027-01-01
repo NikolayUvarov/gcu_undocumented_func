@@ -16,7 +16,7 @@ const LOOK_MS: u32 = 250;
 const WAIT_MS: u64 = 500;
 
 /// What the updater had found when last asked, whether that is still to be said and from when, when it is asked next, and how
-/// many looks it gave no answer to since.
+/// many looks gave nothing since.
 pub struct Seen { found: Option<Found>, unsaid: bool, say: u64, due: u64, missed: u32 }
 
 impl Seen { pub const fn new() -> Seen { Seen { found: None, unsaid: false, say: 0, due: 0, missed: 0 } } }
@@ -24,13 +24,13 @@ impl Seen { pub const fn new() -> Seen { Seen { found: None, unsaid: false, say:
 /// Whether this shell holds a client of the updater.
 pub fn holds() -> bool { mind::dev::cap_info(mind::abi::SLOT_UPDATE).0 == mind::abi::CAP_KIND_ENDPOINT }
 
-// What there is to look at now; None while the updater is busy or gone.
+// What there is to look at now; None while the updater is busy or gone, and while the running slot is on trial.
 fn look() -> Option<Found> {
     if !holds() { return None; }
     mind::idl::wire::with_timeout(LOOK_MS, || {
         let (state, held) = (update::status(UPDATER).ok()?, update::metadata(UPDATER).ok()?);
-        // Nothing while the running slot is on trial: the other one is its fallback until then.
-        if updates::refused(&view(&state)).is_some() { return Some(Found::default()); }
+        // The slot before reads the same file if the trial is refused, so nothing is written until it is confirmed (801-UPD-0041, S3).
+        if updates::on_trial(&view(&state)) { return None; }
         Some(Found::new(state.slot, state.running, held.version, held.checked && !held.expired, state.staged))
     })
 }
