@@ -1,6 +1,6 @@
 # 000-KRN-0493 — The log names a remote mark's state within a minute; the boot test starts a stopped firmware again as the suites do
 
-**Type:** `compositor`, tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** none · **Roadmap:** I / 000 · **Constitution:** MC-7.3, MC-12.2
+**Type:** `compositor`, tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** none · **Roadmap:** I / 000 · **Constitution:** MC-10.2, MC-12.2
 
 Two groups failed on acc-2 on 2027-01-01, on a trial tree of the next round (0308d91da3). Neither fault is that tree's: both were in `main` before.
 
