@@ -28,6 +28,8 @@ pub const JOIN_NS: u64 = 10_000_000_000;
 pub const SCAN_NS: u64 = 10_000_000_000;
 /// How long an EAPOL answer's transmit confirm is waited for.
 pub const CONFIRM_NS: u64 = 1_000_000_000;
+/// SM_CONNECT_IND's status where the firmware ended the join itself, with no BSS named: no access point's refusal (205-DRV-0194).
+pub const NOT_ANSWERED: u16 = 1;
 /// 802.11 reason 3: the station leaves.
 pub const REASON_LEAVING: u16 = 3;
 const EAPOL: [u8; 2] = [0x88, 0x8E];
@@ -223,6 +225,8 @@ pub struct Radio<S: Sdio> {
     sendable: [(u8, u8); CHANNELS_MAX],
     sendable_len: usize,
     handshake: Option<Supplicant>,
+    /// The join's request, kept until it is repeated or the join is over: it holds no key.
+    request: Option<[u8; msg::CONNECT_PARAM]>,
     pmk: Zeroizing<[u8; 32]>,
     /// The firmware's indexes of the keys installed for this association: the pairwise one, then the group ones by id.
     keys: [Option<u8>; 5],
@@ -246,7 +250,7 @@ impl<S: Sdio> Radio<S> {
             frames: [[0; data::FRAME_MAX]; FRAMES_MAX], frame_len: [0; FRAMES_MAX], frame_head: 0, frame_count: 0, dropped: 0,
             eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, moved: false, confirmed: None, scan_end: false, note, traced: 0,
         };
-        Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None,
+        Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None, request: None,
                 pmk: Zeroizing::new([0; 32]), keys: [None; 5], broken: false, random, next_id: 1, tx: [0; 2048] }
     }
 
@@ -340,7 +344,7 @@ impl<S: Sdio> Radio<S> {
         let asked = self.ask(msg::SM_CONNECT_REQ, &param, &mut cfm);
         self.st.trace(format_args!("JOIN TRACE: SM_CONNECT_CFM {:?} {:02x?}", asked.as_ref().map(|n| *n).map_err(|_| ()), cfm));
         match asked {
-            Ok(n) if n >= 1 && cfm[0] == 0 => Ok(()),
+            Ok(n) if n >= 1 && cfm[0] == 0 => { self.request = Some(param); Ok(()) }
             _ => {
                 (self.st.link, self.st.connected) = (Link::Idle, None);
                 self.wipe();
@@ -456,7 +460,7 @@ impl<S: Sdio> Radio<S> {
             self.st.push(Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 });
         }
         if let Some(c) = self.st.connected.take() {
-            if matches!(self.st.link, Link::Joining { .. }) { self.end(Cause::Refused, c.status, false); }
+            if matches!(self.st.link, Link::Joining { .. }) && !self.asked_again(&c) { self.end(Cause::Refused, c.status, false); }
         }
         if let Some(reason) = self.st.left.take() {
             if self.st.link != Link::Idle { self.end(Cause::Deauthenticated, reason, false); }
@@ -467,6 +471,17 @@ impl<S: Sdio> Radio<S> {
         if let Link::Joining { since, .. } | Link::Keys { since, .. } = self.st.link {
             if now.saturating_sub(since) >= JOIN_NS { self.end(Cause::Timeout, 0, true); }
         }
+    }
+
+    // A join the firmware ended itself, with no access point's word, is asked for once more, under the same deadline: whether it
+    // was. At 5 GHz one join in four ended so 0.41 s after its start, and the next one went (hwdocs/aic8800.md, 205-DRV-0194).
+    fn asked_again(&mut self, c: &msg::Connected) -> bool {
+        if c.status != NOT_ANSWERED || c.bssid != [0; 6] { return false; }
+        let Some(param) = self.request.take() else { return false };
+        let mut cfm = [0u8; 4];
+        let asked = self.ask(msg::SM_CONNECT_REQ, &param, &mut cfm);
+        self.st.trace(format_args!("JOIN TRACE: NOT ANSWERED: SM_CONNECT_REQ ONCE MORE, SM_CONNECT_CFM {:?} {:02x?}", asked.as_ref().map(|n| *n).map_err(|_| ()), cfm));
+        matches!(asked, Ok(n) if n >= 1 && cfm[0] == 0)
     }
 
     fn up(&mut self, ap: [u8; 6], channel: u8, sta: u8) {
@@ -611,7 +626,7 @@ impl<S: Sdio> Radio<S> {
 
     fn wipe(&mut self) {
         self.pmk.zeroize();
-        self.handshake = None;
+        (self.handshake, self.request) = (None, None);
         self.st.eapol.zeroize();
     }
 }
