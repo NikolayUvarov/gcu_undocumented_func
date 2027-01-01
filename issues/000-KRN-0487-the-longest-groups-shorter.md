@@ -31,10 +31,12 @@ What a group spends on each of its suites was not known: the logs had no times.
 
 **The files, x86-64,** in the same run, 4099 s in all: `vfs` 254, `edit` 2527, `disk` 31, `block` 200, `store` 1019, `storefaults` 68. `edit` held the checks of four programs, those of `write` alone 34 of 55. It is three suites now: `edit` (the editor and `calc`), `write`, and `read` (`read`, `gallery` and `camera`'s window), in two groups of their own, "x86: the editor, tables and readers" and "x86: the documents of write". On `un-i9` alone (8158131ca6, 2026-12-31) `write` took 1386 s, `edit` 460 s and `read` 672 s. So the 4099 s are three groups of 1572, 1134 and 1387 s. All passed, `read` on its second run: the first stopped at a check that reads half a line of the log, which APP is told.
 
+**The reproducible build** became the longest group once the others were split: 3307 s on acc-2 in round 264, as it is two clean builds one after the other. On x32-128 it took 748 s (0308d91da3, 2027-01-01, beside the other lane's suites), so acc-1, acc-2 and the slower machines leave it alone.
+
 ## Acceptance criteria
 
 - [x] The suites' times of the two x86-64 groups, measured on one machine (`un-i9`, 2026-12-31, above).
-- [ ] `host tests` passes the new way on the gate's machines, and how long it takes.
+- [x] `host tests` passes the new way on x32-128, the only machine of the gate that runs it: 588 s, where round 264's gate took 1179 s (0308d91da3, a trial tree of the next round, 2027-01-01).
 - [ ] The split groups pass, and every suite is still run (`tests/gate_suites_test.py`).
 - [ ] A gate with them, and its longest group.
 
