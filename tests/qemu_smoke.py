@@ -21643,6 +21643,9 @@ def effector485_batch(mindlink, port, program, temp):
         assert first["status"] == "completed", first  # the operation of that key, not a second run
         require(submit("mkdir", "run", "name=batch/apps", want=1), "was used for a run")
         require(submit("log", "log"), "[LINK] RECEIVED batch/mt.elf")
+        # 800-LNK-0072: without `from` the log's end is given, from a line's beginning; with it, the log from there on.
+        whole, end = submit("log", "log-whole", "from=0", "max_bytes=262144").splitlines(), submit("log", "log-end", "max_bytes=1500").splitlines()
+        assert end[0] in whole[1:] and sum(len(line) + 1 for line in end) <= 1500 + 200, (whole[:3], end)
         held = json.loads(submit("run", "hold", "name=batch/apps/mt.elf", "args=hold 1", wait=False))["id"]
         for _ in range(60):
             if "HELD 16 MiB" in call("output", held):
