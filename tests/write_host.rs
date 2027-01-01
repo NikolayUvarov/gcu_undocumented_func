@@ -269,6 +269,26 @@ fn a_file_of_our_own_says_more() {
     assert!(!plain.own && plain.paragraphs[0].text() == "{.title}\nReport" && plain.paragraphs[1].text().contains("[middle]{.underline color=#c00000}"));
 }
 
+/// Words shown as capitals, or as small ones (000-APP-0410): the letters stay as they were written.
+#[test]
+fn capitals_are_a_look() {
+    let text = "---\nwrite: 2\n---\n\nA [word]{.caps}, [Another **one**]{.smallcaps color=#c00000} and [x]{.underline .caps}.\n";
+    let document = read(text);
+    let p = &document.paragraphs[0];
+    assert_eq!(p.text(), "A word, Another one and x.");
+    let look = |word: &str| p.rich.look(p.text().find(word).unwrap()).marks;
+    assert_eq!((look("word"), look("Another"), look("one"), look("x.")), (CAPITALS, SMALL, SMALL | STRONG, CAPITALS | UNDERLINE));
+    assert_eq!(writing::write(&document).text, text);
+    let mut other = document.clone();
+    other.paragraphs[0].origin = None;
+    other.source = Source::default();
+    assert_eq!(writing::write(&other).text, text);
+    let page = Html::new(&document, false).body();
+    for part in ["<span style=\"text-transform:uppercase\">word</span>", "<span style=\"font-variant:small-caps\">", "Another <strong>one</strong>"] { assert!(page.contains(part), "{part}: {page}"); }
+    // In a text of others the same signs are words.
+    assert_eq!(read("[word]{.caps}\n").paragraphs[0].text(), "[word]{.caps}");
+}
+
 #[test]
 fn another_version_is_refused_by_its_number() {
     for version in [1, 3] { assert_eq!(blocks::read(&format!("---\nwrite: {version}\n---\n\na\n")).err(), Some(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT 2"))); }
@@ -539,6 +559,8 @@ fn looks_are_put_on_and_off() {
     turns("‹One\n\n*tw¦o*", |e| e.mark(EMPHASIS), "‹*One*\n\n*tw¦o*");
     turns("One¦", |e| { e.mark(STRONG)?; types(e, "x")?; e.mark(STRONG)?; types(e, "y") }, "One**x**y¦");
     turns("H‹2¦O", |e| { e.mark(RAISED)?; e.mark(LOWERED) }, "H‹[2]{.sub}¦O");
+    turns("One ‹two¦", |e| { e.mark(CAPITALS)?; e.mark(SMALL) }, "One ‹[two]{.smallcaps}¦");
+    turns("One ‹[two]{.smallcaps}¦", |e| { e.mark(CAPITALS)?; e.mark(CAPITALS) }, "One ‹two¦");
     turns("One ‹two¦", |e| e.set_link("/u", "t"), "One ‹[two](/u \"t\")¦");
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");

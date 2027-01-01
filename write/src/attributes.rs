@@ -13,14 +13,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
     pub fn of_table(spread: &Spread) -> Attributes { Attributes { columns: spread.columns.clone(), part: spread.part, align: spread.align, indent: spread.indent, ..Attributes::default() } }
 }
 
-const MARKS: [(&str, u8); 6] = [(".strong", STRONG), (".emphasis", EMPHASIS), (".struck", STRUCK), (".underline", UNDERLINE), (".super", RAISED), (".sub", LOWERED)];
+const MARKS: [(&str, Marks); 8] = [(".strong", STRONG), (".emphasis", EMPHASIS), (".struck", STRUCK), (".underline", UNDERLINE), (".super", RAISED), (".sub", LOWERED), (".caps", CAPITALS), (".smallcaps", SMALL)];
 const ALIGNS: [(&str, Align); 4] = [("left", Align::Left), ("center", Align::Centre), ("right", Align::Right), ("justify", Align::Both)];
 
 pub(crate) fn colour(text: &str) -> Option<[u8; 3]> {

@@ -1172,8 +1172,8 @@ impl<'a> Writer<'a> {
             if right(outer.with(parent(parts)).with(styles.own(parts))) { return; }
             for (name, value) in own { put(&mut parts.words, name, value); }
         };
-        let mark = |mark: u8| look.marks & mark != 0;
-        let is = |of: u8| move |says: Says| ground.marked(&says, look, of);
+        let mark = |mark: Marks| look.marks & mark != 0;
+        let is = |of: Marks| move |says: Says| ground.marked(&says, look, of);
         let lettered = |parts: &Parts| ground.letters(&outer.with(styles.said(parts)), look);
         if !lettered(&parts) {
             drop(&mut parts.words, &FONTS);
@@ -1193,6 +1193,7 @@ impl<'a> Writer<'a> {
         let line = if mark(STRUCK) { &[("style:text-line-through-style", "solid"), ("style:text-line-through-type", "single")][..] } else { &[("style:text-line-through-style", "none"), ("style:text-line-through-type", "none")][..] };
         says(&mut parts, &["style:text-line-through-style", "style:text-line-through-type", "style:text-line-through-width", "style:text-line-through-color", "style:text-line-through-mode", "style:text-line-through-text"], &is(STRUCK), line);
         says(&mut parts, &["style:text-position"], &is(RAISED | LOWERED), &[("style:text-position", if mark(RAISED) { "super 58%" } else if mark(LOWERED) { "sub 58%" } else { "0% 100%" })]);
+        says(&mut parts, &["fo:text-transform", "fo:font-variant"], &is(CAPITALS | SMALL), &[("fo:font-variant", if mark(SMALL) { "small-caps" } else { "normal" }), ("fo:text-transform", if mark(CAPITALS) { "uppercase" } else { "none" })]);
         let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
         let ink = ground.ink(look).map_or(("style:use-window-font-color", "true".to_string()), |ink| ("fo:color", hex(ink)));
         if !ground.inked(&outer.with(styles.said(&parts)), look) { parts.within.clear(); }

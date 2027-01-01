@@ -32,7 +32,7 @@ pub type Has<'a> = &'a dyn Fn(&str) -> bool;
 
 /// What is said of how words look; `off`: marks that they do not have. A font whose letters are of one width is `CODE`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>>, pub font: Option<Font>, /** In 20ths of a point. */ pub size: Option<u16> }
+pub struct Says { pub on: Marks, pub off: Marks, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>>, pub font: Option<Font>, /** In 20ths of a point. */ pub size: Option<u16> }
 impl Says {
     /// With what another one says over it.
     pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind), font: if over.on & CODE != 0 { None } else { over.font.or(self.font) }, size: over.size.or(self.size) } }

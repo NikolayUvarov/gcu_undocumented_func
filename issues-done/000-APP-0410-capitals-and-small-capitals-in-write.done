@@ -1,0 +1,52 @@
+# 000-APP-0410 — Words in capitals and small capitals in `write` — done
+
+**Type:** task, tools (`write/`, `libmind/src/css.rs`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+Word and LibreOffice can show words in capitals, or in small ones, while their letters stay as they were typed (`w:caps`, `w:smallCaps`; `fo:text-transform`, `fo:font-variant`). `write` did not know of it. Of the 1986 real `.docx` files here 25 have words in capitals and 13 in small ones in their text: they stood there in small letters. Nothing was lost when such a file was saved, but nobody could see these looks, take them away or give them to other words.
+
+## Plan
+
+1. Two more looks of words, of which a word has one at most, for the pages, the view of lines and the PDF.
+2. Read and written in every kind of file, without a change of the letters.
+3. In the menu Words and in the dialog of all looks.
+
+## Acceptance criteria
+
+- [x] Words in capitals and small ones of `.docx`, `.odt` and web files are shown so, and their letters stay as the file has them.
+- [x] They are chosen and taken away in the menu and in the dialog, undone and done again, and come back from each kind of file that is saved.
+- [x] A file nobody changed stays as it is.
+
+## Resolution
+
+**For the user:** the menu Words has "Capitals" and "Small capitals", and so has the dialog of all looks (F2). The text keeps the letters as they were typed: finding, counting, the spelling and the words copied are of those. In the view of lines capitals are shown as such, and small ones by the colour that underlined words have. In `write`'s own files it is `[words]{.caps}` and `[words]{.smallcaps}`.
+
+**In the program:**
+
+- `write/src/doc.rs`: the looks of words that are on or off are 16 bits now (`Marks`). `CAPITALS` and `SMALL` are opposite to each other, as raised and lowered are. A letter that has no capital of one letter stays (`capital`; "ß").
+- `write/src/pages/text.rs`: small capitals are capitals at four fifths of the size. A letter that is a capital itself keeps the whole size. A line under or through the words goes by the whole size too. The pages on the screen and the PDF have it from the same place.
+- `write/src/docx/`, `write/src/odt/`: read from the words' own looks and from styles of words, and written there. Both at once are all capitals, as in Word.
+- `libmind/src/css.rs`: `text-transform: uppercase` and `font-variant: small-caps` (`font-variant-caps` too).
+- The form of documents kept from crashes and sent to the worker has another number (`packed::FORM` 28): one of a version before is refused.
+- **Mended by the way:** when changes were refused, an empty paragraph that had been put before a table in a table's cell, such as a caption, stayed (`write/src/changes.rs`). One before a table in the text was taken out already.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 482 in all. New ones: `tests/write_docx_capitals.rs` and `tests/write_odt_capitals.rs` (two each), `capitals_are_a_look`, `capitals_are_shown` (in a PDF), `capitals_are_chosen_in_the_menu`. The random documents of these tests have the two looks as well. With them four rare old cases were met, none of which has to do with capitals: the one mended above, and three where the test asked for what a file cannot say (a line told lower than its letters; a first paragraph on paper of its own in `.odt`; a comment with a hole in it in `.odt`).
+- **Real files:** the same 1971 of 1986 are read. Left as they were, written anew, and changed in three places each and read again, with the code before and after: both lists of what differs are the same, line by line.
+- **Against LibreOffice 24.2.7.2:** the pages of eight files with such words (0065, 0140, 0200, 0290, 0312, 0326, 0450, 0566): every word in capitals of ours is one there too. In 0065 and 0140 LibreOffice has more of them, those of styles of paragraphs (below).
+- **In QEMU** (without KVM, 4 CPUs): `write_check` and the 36 `write_…_check`s pass with this program. `write_capitals_check` is new: both looks chosen in the dialog, seen on the screen, saved and read again in each kind of file. `write_check` and `write_letters_check` go through the dialog of looks by its rows, of which there are two more now; they were mended for that, the second after it had failed. Five others (`pdf`, `desk`, `spelling`, `recording`, `comments`) failed in the first run, as `write` had not started in time while tests were being compiled on the same four CPUs; run again with nothing beside them, they pass.
+- `write` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- Capitals that a *style of paragraphs* says (a heading's for the most part, in about 30 of the real files) are not shown yet, nor is its underlining. They are a property of the kind of paragraphs, not of the words: the next task.
+- `text-transform: lowercase` and `capitalize` are kept in `.odt` files and not shown.
+- `read` shows capitals of `.doc` and `.docx` files, and still none of style sheets.
+
+## Related
+
+[258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [000-APP-0409](000-APP-0409-words-of-text-boxes-take-their-shapes-colour.done), [docs/write/format.md](../docs/write/format.md)

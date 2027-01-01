@@ -52,7 +52,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 - **A head that says nothing** of where its words stand is aligned as its column is, if all cells of that are alike.
 - **A table that only puts things beside each other is none:** one with another table in it, with `role="presentation"`, or of one cell.
 - **Styles** in the page's `style` elements and `style` values count for what a document has: bold, slanted, underlined, struck out,
-  raised, colours, alignment, new pages, spaces kept as they stand, and what is not shown (`display: none`). Sheets of other files,
+  raised, in capitals or small ones (`text-transform: uppercase`, `font-variant: small-caps`), colours, alignment, new pages, spaces kept as they stand, and what is not shown (`display: none`). Sheets of other files,
   what stands in `@media`, and all other properties do not. White words on no colour of their own are not white on paper, and a
   link's blue is not said twice.
 

@@ -229,8 +229,9 @@ struct Piece { from: usize, to: usize, sign: u8, signs: usize, code: bool, objec
 /// A run of `*`, `_` or `~`.
 struct Signs { piece: usize, sign: u8, count: usize, opens: bool, closes: bool, before: usize, after: usize, gone: bool }
 struct Bracket { piece: usize, /** Where its text begins. */ at: usize, image: bool, signs: usize }
+const BITS: usize = Marks::BITS as usize;
 #[derive(Default)]
-struct Span { from: usize, to: usize, marks: u8, /** Its colours, letters and size. */ ink: Look, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
+struct Span { from: usize, to: usize, marks: Marks, /** Its colours, letters and size. */ ink: Look, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
 
 const NONE: usize = usize::MAX;
 
@@ -587,7 +588,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut changes = Changes::default();
         // How many spans of each kind begin and end before each piece.
         let count = self.pieces.len() + 1;
-        let mut marks = [(); 8].map(|_| Vec::new());
+        let mut marks = [(); BITS].map(|_| Vec::new());
         for (bit, turns) in marks.iter_mut().enumerate() { if self.spans.iter().any(|span| span.marks >> bit & 1 != 0) { *turns = alloc::vec![0i32; count]; } }
         for span in &self.spans { for (bit, turns) in marks.iter_mut().enumerate() { if span.marks >> bit & 1 != 0 { turns[span.from] += 1; turns[span.to] -= 1; } } }
         let mut links = alloc::vec![0 as Id; count];
@@ -597,7 +598,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         coloured.sort_by_key(|span| span.from);
         let mut coloured = coloured.into_iter().peekable();
         let mut held: Vec<(usize, Look, [Option<usize>; 2])> = Vec::new();
-        let mut open = [0; 8];
+        let mut open = [0; BITS];
         let mut rich = Rich::default();
         for (nth, piece) in self.pieces.iter().enumerate() {
             let mut look = Look { link: links[nth], object: piece.object, ..Look::default() };

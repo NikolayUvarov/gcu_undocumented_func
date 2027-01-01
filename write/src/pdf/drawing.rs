@@ -256,7 +256,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     // Some words by themselves.
     fn words(&mut self, to: &mut Canvas, chars: &[char], (way, ink): (Way, u32), x: i32, y: i32, element: Option<(&str, u32)>) {
         let sets = self.fonts.set(chars, &|_| way).0;
-        let dress = Dress { way, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
+        let dress = Dress { way, full: way.size, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
         to.marked(element, true);
         let mut run = None;
         for (nth, set) in sets.iter().enumerate() {
@@ -278,7 +278,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 (Font::Cells { nth, wide: if fixed { set.advance } else { 0 }, joins: fixed && matches!(ch, '\u{2500}'..='\u{259F}') }, format!("{code:02X}"), CELL)
             }
         };
-        let dress = Dress { way: Way { size: set.size, ..dress.way }, ..dress };
+        let dress = Dress { way: Way { size: set.size, ..dress.way }, full: if dress.full == dress.way.size { set.size } else { dress.full }, ..dress };
         if run.as_ref().is_none_or(|run| (run.font, run.dress, run.up) != (font, dress, set.up)) {
             let old = run.replace(Run { font, dress, size: set.size, up: set.up, x: x + set.x, pen: 0, end: 0, shown: String::new(), open: false });
             self.shows(to, old, y, tall);
@@ -324,12 +324,13 @@ impl<'a, 'f> Drawing<'a, 'f> {
         // What is behind the letters and under them, or through them.
         let (up, below) = if dress.tall[0] > tall.0 { tall } else { lead(self.of_line(dress)) };
         if let Some(colour) = dress.behind { to.fill(run.x, y - up, run.end - run.x, up + below, colour); }
+        let em = dress.full as i64 * PIXEL as i64;
         let thick = (em / 16) as i32;
         if dress.under { to.fill(run.x, stands + (em / 9) as i32, run.end - run.x, thick, dress.ink); }
         if dress.struck { to.fill(run.x, stands - (em * 27 / 100) as i32, run.end - run.x, thick, dress.ink); }
     }
     // The size of the letters beside small ones, which what is behind them is as high as.
-    fn of_line(&self, dress: Dress) -> u16 { if dress.up != 0 { dress.way.size * 8 / 5 } else { dress.way.size } }
+    fn of_line(&self, dress: Dress) -> u16 { if dress.up != 0 { dress.full * 8 / 5 } else { dress.full } }
 
     fn line(&mut self, to: &mut Canvas, text: &Text, line: &Line, x: i32, y: i32, again: bool) -> Result<(), String> {
         let (chars, sets) = text.glyphs(line, &mut self.fonts);

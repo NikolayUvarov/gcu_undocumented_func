@@ -287,6 +287,7 @@ fn words_and_their_looks() {
         ("<p><font color=red>a</font> <font color=\"00ff00\" face=\"Courier New\">b</font> <mark>c</mark> <big>d</big> <tt>e</tt>", "[a]{color=#ff0000} [`b`]{color=#00ff00} [c]{background=#ffff00} d `e`"),
         ("<p><span style='font-weight:700;font-style:italic;color:rgb(0,0,255)'>a</span><span style=\"text-decoration:line-through\">b</span><span style='vertical-align:super'>c</span>", "[***a***]{color=#0000ff}~~b~~[c]{.super}"),
         ("<p><b>a <span style='font-weight:normal'>b</span></b> <i style='font-style:normal'>c</i>", "**a** b c"),
+        ("<p><span style='text-transform:uppercase'>a<i style='text-transform:none'>b</i><i style='font-variant:small-caps'>c</i></span> <span style='font-variant-caps:small-caps'>d<b style='text-transform:uppercase'>e</b></span>", "[a]{.caps}*b[c]{.caps .smallcaps}* [&#100;**[e]{.caps}**]{.smallcaps}"),
         // Nothing of the page's design, and nothing that would not be seen on paper.
         ("<body style='color:#333;background:#eee'><p style='font-size:9pt'><span style='color:#fff'>a</span> <a href=x style='color:red;text-decoration:none'>b</a>", "a [b](x)"),
         ("<h1>a <small>b</small></h1><h2 style='font-weight:normal'>c</h2><h7>d</h7>", "# a b\n\n## c\n\nd"),

@@ -32,7 +32,7 @@ pub const LEAST: i32 = 72 * POINT;
 
 /// How a character is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dress { pub way: Way, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
+pub struct Dress { pub way: Way, /** The size of its capitals: a small one is as large as its line is for these. */ pub full: u16, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
 
 /// A picture among the characters: which it is of them, its own size here, and the thing it is; `site`: where it stands, if it is none
 /// of the words: then `x` and `y` are that, from where the first line begins and from its top on; `fixed`: `y` is from the sheet's upper
@@ -133,7 +133,7 @@ impl Text {
             look.marks |= tags;
             let from = text.chars.len();
             let mut dress = text.changed(set, look.change, text.dress_of(look));
-            let at = range.start as u32;
+            let (at, mut little) = (range.start as u32, false);
             match set.document.get(look.object) {
                 Some(Thing::Image { from, words, width, site, pose, .. }) => match (set.size)(from).filter(|&(w, h)| w > 0 && h > 0) {
                     Some(own) => text.picture(own, (*width, pose), *site, look.object, at, set, if site.is_some() && loose { room.max(set.sheet.width) } else { room }),
@@ -174,11 +174,19 @@ impl Text {
                 }
                 // What a page has no place for: places of comments, charts.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
+                _ if look.marks & (CAPITALS | SMALL) != 0 => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() {
+                    // Small letters are capitals, which are smaller than the others where those are wanted.
+                    let small = look.marks & CAPITALS == 0 && !c.to_uppercase().eq([c]);
+                    if small != little { text.dressed_to(from, if little { Dress { way: Way { size: dress.way.size * 4 / 5, ..dress.way }, ..dress } } else { dress }); little = small; }
+                    for one in c.to_uppercase() { text.put(one, at + nth as u32, c.len_utf8() as u32); }
+                },
                 _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
             }
+            if look.object != 0 && look.marks & (CAPITALS | SMALL) != 0 { for c in &mut text.chars[from..] { *c = capital(*c); } }
+            if little { dress.way.size = dress.way.size * 4 / 5; }
             let to = text.chars.len();
             if to > from && look.object != 0 { text.after = range.end as u32; }
-            if to > from { match text.dresses.last_mut() { Some(last) if last.1 == dress => last.0 = to, _ => text.dresses.push((to, dress)) } }
+            text.dressed_to(from, dress);
         }
         text.hole(count as u32);
         text.varied = text.dresses.iter().any(|(_, dress)| dress.tall != [style.up, style.down]);
@@ -190,6 +198,12 @@ impl Text {
             text.dresses.push((text.chars.len(), dress));
         }
         text
+    }
+
+    // The last characters, those behind `from` of which nothing is said yet, look so.
+    fn dressed_to(&mut self, from: usize, dress: Dress) {
+        let (to, said) = (self.chars.len(), self.dresses.last().map_or(0, |last| last.0));
+        if to > from.max(said) { match self.dresses.last_mut() { Some(last) if last.1 == dress => last.0 = to, _ => self.dresses.push((to, dress)) } }
     }
 
     // Words that were put in or taken out: in the colour of who did it, a line under them or through them.
@@ -210,13 +224,13 @@ impl Text {
         let mut size = around;
         if has(CODE) { (face, size) = (Face::Mono, if look.size.is_some() { size } else { size * 7 / 8 }); }
         let ink = look.colour.map_or(if look.link != 0 { LINK } else { self.style.ink }, rgb);
-        let dress = Dress { way: Way { face, size, ..Way::default() }, tall, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
+        let dress = Dress { way: Way { face, size, ..Way::default() }, full: size, tall, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
         if has(RAISED) { self.raised(dress, around) } else if has(LOWERED) { Dress { up: -(around as i32 * PIXEL * 14 / 100), ..self.raised(dress, around) } } else { dress }
     }
     /// The size of words that look so, in 16ths of a point.
     fn size_of(&self, look: Look) -> u16 { look.size.filter(|_| !self.fixed).map_or(self.style.size, |size| (size as u32 * 4 / 5) as u16) }
     /// `around`: the size of the letters beside it.
-    fn raised(&self, dress: Dress, around: u16) -> Dress { Dress { way: Way { size: dress.way.size * 5 / 8, ..dress.way }, up: around as i32 * PIXEL * 33 / 100, ..dress } }
+    fn raised(&self, dress: Dress, around: u16) -> Dress { Dress { way: Way { size: dress.way.size * 5 / 8, ..dress.way }, full: dress.way.size * 5 / 8, up: around as i32 * PIXEL * 33 / 100, ..dress } }
 
     // How the characters look, one after another; for no characters how the one there does, or the last.
     fn over(&self, range: Range<usize>) -> impl Iterator<Item = &Dress> + '_ {
@@ -248,7 +262,9 @@ impl Text {
     // Before a character of the byte `at`.
     fn hole(&mut self, at: u32) { if at > self.after { self.begins.push((self.chars.len(), self.after)); self.after = at; } }
     fn push(&mut self, words: &str, at: u32) { for c in words.chars() { self.add(c, at); } }
-    fn add(&mut self, c: char, at: u32) {
+    fn add(&mut self, c: char, at: u32) { self.put(c, at, c.len_utf8() as u32); }
+    // `len`: how many bytes of the text it is.
+    fn put(&mut self, c: char, at: u32, len: u32) {
         match c {
             '\n' if self.fixed => {}
             // To the next of its columns, which are 4 wide.
@@ -259,7 +275,7 @@ impl Text {
             }
             _ => {}
         }
-        let after = at + c.len_utf8() as u32;
+        let after = at + len;
         let c = match c { '\n' if self.fixed => '\n', SOFT => ' ', HARD => '\n', '\t' if self.fixed => ' ', '\t' => TAB, TAB => ' ', OBJECT => return, c if c.is_control() => return, c => c };
         self.hole(at);
         if c == TAB { self.tabs.push(Tab { at: self.chars.len(), wide: 0, lead: Lead::None, side: Side::Left, over: false, told: None }); }

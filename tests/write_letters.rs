@@ -223,7 +223,7 @@ fn a_dialog_and_keys_change_them() {
     press(&mut s, f(2));
     let rows = draw(&mut s, 100, 40).0.join("\n");
     assert!(rows.contains("Letters") && rows.contains("Their size, in points; empty: as usual"), "{rows}");
-    for _ in 0..9 { press(&mut s, KEY_DOWN); }
+    for _ in 0..11 { press(&mut s, KEY_DOWN); }
     for _ in 0..2 { press(&mut s, KEY_RIGHT); }
     press(&mut s, KEY_DOWN);
     typed(&mut s, "14,5\n");
@@ -231,7 +231,7 @@ fn a_dialog_and_keys_change_them() {
     assert!(s.status().contains("LOOK=sans,_14.5_pt") || s.status().contains("LOOK=sans, 14.5 pt") || s.status().contains("LOOK=sans"), "{}", s.status());
     // What cannot be is said.
     press(&mut s, f(2));
-    for _ in 0..10 { press(&mut s, KEY_DOWN); }
+    for _ in 0..12 { press(&mut s, KEY_DOWN); }
     for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
     typed(&mut s, "0\n");
     assert!(s.status().contains("DIALOG=FORM") && draw(&mut s, 100, 40).0.join("\n").contains("the size is a number of points, 2 to 200"), "{}", s.status());
@@ -248,7 +248,7 @@ fn a_dialog_and_keys_change_them() {
     s.key(letter('c', MOD_ALT));
     assert_eq!((words(&s), s.editor.marked(CODE)), (String::from("<10>one <>two|head|code"), true));
     press(&mut s, f(2));
-    for _ in 0..9 { press(&mut s, KEY_DOWN); }
+    for _ in 0..11 { press(&mut s, KEY_DOWN); }
     press(&mut s, KEY_RIGHT);
     press(&mut s, KEY_ENTER);
     assert_eq!((words(&s), s.editor.marked(CODE)), (String::from("<S10>one <>two|head|code"), false));

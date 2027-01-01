@@ -775,7 +775,7 @@ impl Editor {
         self.selected = selected;
     }
     /// Whether all that is selected has a mark, or what is typed next.
-    pub fn marked(&self, mark: u8) -> bool {
+    pub fn marked(&self, mark: Marks) -> bool {
         let Some((from, to)) = self.selection() else { return self.look().marks & mark != 0 };
         let mut any = false;
         for nth in from.paragraph..=to.paragraph {
@@ -786,10 +786,9 @@ impl Editor {
         any
     }
     /// A mark on what is selected or typed next, or off it.
-    pub fn mark(&mut self, mark: u8) -> Done {
+    pub fn mark(&mut self, mark: Marks) -> Done {
         let on = !self.marked(mark);
-        let other = match mark { RAISED => LOWERED, LOWERED => RAISED, _ => 0 };
-        self.looks(|look| look.marks = if on { look.marks & !other | mark } else { look.marks & !mark })
+        self.looks(|look| look.marks = if on { look.marks & !opposite(mark) | mark } else { look.marks & !mark })
     }
     /// What is selected, or typed next, looks otherwise.
     pub fn looks(&mut self, change: impl Fn(&mut Look)) -> Done { self.lettered(|_, look| change(look)) }

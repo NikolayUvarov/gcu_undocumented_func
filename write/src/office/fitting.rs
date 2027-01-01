@@ -426,7 +426,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
     // Where a section ends is said of a paragraph, and once.
     let mut section = None;
     for (range, mut look) in from.spans() {
-        if look.marks & (RAISED | LOWERED) == RAISED | LOWERED { look.marks &= !LOWERED; }
+        for (one, other) in [(RAISED, LOWERED), (CAPITALS, SMALL)] { if look.marks & (one | other) == one | other { look.marks &= !other; } }
         look.colour = look.colour.filter(|ink| *ink != [0; 3]);
         look.font = look.font.filter(|_| look.marks & CODE == 0);
         look.size = look.size.map(|size| sized(size, told));
