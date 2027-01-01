@@ -1,6 +1,6 @@
-# 000-KRN-0486 — A disk whose driver died in the middle of a write is not taken for another one
+# 000-KRN-0486 — A disk whose driver died in the middle of a write is not taken for another one — done
 
-**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** accepted (2026-12-31), waits for the landing round · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
+**Type:** defect (`vfs_server`) · **Owner:** `KRN`, written by `DRV` for `ASR` · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-6.3, MC-6.6
 
 ## Problem
 
@@ -12,7 +12,7 @@ When a disk's driver was started again, `vfs_server` compares the medium before 
 [VFS] THE ... DRIVE CAME BACK WITH ANOTHER MEDIUM: ITS VOLUMES ARE CLOSED
 ```
 
-On the boot disk no file could be read and no program started until the machine was restarted. The suite `drvkill` ([500-ASR-0004](500-ASR-0004-drivers-killed-in-the-middle-of-io.md)) found it: at the second stop on AHCI, at the eighth on IDE.
+On the boot disk no file could be read and no program started until the machine was restarted. The suite `drvkill` ([500-ASR-0004](500-ASR-0004-drivers-killed-in-the-middle-of-io.done)) found it: at the second stop on AHCI, at the eighth on IDE.
 
 The same copies did a second harm. After a request that failed halfway with its driver alive, they were read as the file's data, though the medium already held other data.
 
@@ -47,8 +47,14 @@ A medium that really was changed while its driver was away is still closed: the 
 - [x] KRN's review (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`): accepted.
 - [x] `tests/vfs_cache_host.rs`, an eighth new case, which fails without the repeats: a driver killed once, twice and three times by the same write. The write succeeds. Killed a fourth time, the write is an error, and the next read has its data. A driver that takes a second over the write before it ends is followed by one more, not three.
 - [x] KRN's word on the repeats (`DRV/2026-12-31T1854Z-KRN-0486-repeats-accepted.md`): accepted, as a part of this task.
-- [ ] The gate's groups with `drvkill`.
+- [x] The gate's groups with `drvkill`. Passed on 6673e7a500, 2027-01-01.
 
 ## Related
 
-[000-KRN-0079](../issues-done/000-KRN-0079-a-returning-drive-is-checked-to-be-the-same-medium.done), [000-KRN-0085](000-KRN-0085-a-returned-device-reported-to-its-block-client.md), [000-KRN-0078](000-KRN-0078-changed-sectors-written-in-runs.md), [500-ASR-0004](500-ASR-0004-drivers-killed-in-the-middle-of-io.md).
+[000-KRN-0079](000-KRN-0079-a-returning-drive-is-checked-to-be-the-same-medium.done), [000-KRN-0085](../issues/000-KRN-0085-a-returned-device-reported-to-its-block-client.md), [000-KRN-0078](../issues/000-KRN-0078-changed-sectors-written-in-runs.md), [500-ASR-0004](500-ASR-0004-drivers-killed-in-the-middle-of-io.done).
+
+## Resolution
+
+**2027-01-01.** `vfs_server` repeats a write whose driver died under it, up to three times, and no longer takes its own unfinished write for a medium that somebody changed.
+
+**Evidence** (MC-12.1): eight new cases in `tests/vfs_cache_host.rs`, four of which fail without the change; `drvkill` on every kind of disk, x86-64 and aarch64 (500-ASR-0004); every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text. KRN reviewed both parts.

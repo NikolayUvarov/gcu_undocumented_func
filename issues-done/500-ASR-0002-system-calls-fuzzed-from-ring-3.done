@@ -1,10 +1,10 @@
-# 500-ASR-0002 — System calls of random numbers and arguments, from ring 3
+# 500-ASR-0002 — System calls of random numbers and arguments, from ring 3 — done
 
-**Type:** tests (`tests/syscall_fuzz_app.rs`, the suite `syscalls` of `tests/qemu_smoke.py`) · **Owner:** `ASR` · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** Assurance, "fuzzing of syscalls and IDL decoders" · **Constitution:** MC-12.2, MC-2.3, MC-3.1, MC-6.1
+**Type:** tests (`tests/syscall_fuzz_app.rs`, the suite `syscalls` of `tests/qemu_smoke.py`) · **Owner:** `ASR` · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** Assurance, "fuzzing of syscalls and IDL decoders" · **Constitution:** MC-12.2, MC-2.3, MC-3.1, MC-6.1
 
 ## Problem
 
-Every program may give the kernel any number and any arguments. The suites give it chosen ones (`isolation`, `memory`, `heap`); nothing gave it arbitrary ones (main task [500](500-fuzzing-abi-and-idl.md)).
+Every program may give the kernel any number and any arguments. The suites give it chosen ones (`isolation`, `memory`, `heap`); nothing gave it arbitrary ones (main task [500](../issues/500-fuzzing-abi-and-idl.md)).
 
 ## What it does
 
@@ -58,4 +58,10 @@ The suite's groups on the gate's machines.
 
 ## Related
 
-Main task [500](500-fuzzing-abi-and-idl.md), [500-ASR-0001](../issues-done/500-ASR-0001-idl-decoder-fuzzing.done), `tests/isolation_app.rs`.
+Main task [500](../issues/500-fuzzing-abi-and-idl.md), [500-ASR-0001](500-ASR-0001-idl-decoder-fuzzing.done), `tests/isolation_app.rs`.
+
+## Resolution
+
+**2027-01-01.** The suite `syscalls`: several programs make system calls of random numbers and arguments, with a fixed seed and a stated count.
+
+**Evidence** (MC-12.1, MC-12.2): on x86 with four CPUs and with one, several seeds, and on aarch64 with the gate's seed; its groups passed in the gate of round 264. This is a test, not a proof: nothing is said of other counts, kernels or processors.

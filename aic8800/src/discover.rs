@@ -31,7 +31,7 @@ pub enum Error {
     Clock,
     /// The revision read: neither v5p3x revision this driver knows.
     Controller(u32),
-    /// GCTRL, IMASK, DMAC, CMD and STATUS as read: a transfer or DMA under way, or a reset not done.
+    /// GCTRL, IMASK, DMAC, CMD and STATUS as read: DMA on, a reset not done, or a transfer under way that is not this driver's.
     Active([u32; 5]),
     Selection(sdio::Failure),
     Identity(identify::Error),
@@ -56,18 +56,23 @@ pub fn divider(base: u64, limit: u64) -> Option<u8> { if base <= limit { Some(0)
 /// The v5p3x revisions: the SD slot's (SDC0) and SDC1's, which Linux reads as 0x04050530 on this board (2026-12-16).
 pub const VERSIONS: [u32; 2] = [host::V5P3X_VERSION, 0x0405_0530];
 
-/// Refuses a controller that is not v5p3x or is mid-transfer, before any write; the error carries what was read.
-pub fn idle<B: Bus>(bus: &mut B) -> Result<u32, Error> {
+/// The controller as a start finds it: its revision, and, where the driver before this one was stopped in the middle of a
+/// command or its data, the five registers `Error::Active` has as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found { pub version: u32, pub stopped: Option<[u32; 5]> }
+
+/// Refuses a controller that is not v5p3x, or whose DMA, reset or interrupts are another's, before any write; the error carries
+/// what was read. A command or data cut short is refused too, unless the FIFO is the CPU's: so this driver leaves it when it is
+/// stopped there (205-DRV-0201). Such a transfer reaches no memory, and the next start's reset and the card's end it.
+pub fn found<B: Bus>(bus: &mut B) -> Result<Found, Error> {
     let version = bus.read(host::VERSION);
     if !VERSIONS.contains(&version) { return Err(Error::Controller(version)); }
     let words = [bus.read(host::GCTRL), bus.read(host::IMASK) | bus.read(host::IDIE), bus.read(host::DMAC), bus.read(host::CMD), bus.read(host::STATUS)];
     // The card's interrupt let through is what this driver leaves when it is stopped (205-DRV-0192); its next start's reset ends it.
-    if words[0] & (host::DMA_ENABLE | host::DDR | host::RESETS) != 0 || words[1] & !host::CARD_INTERRUPT != 0
-        || words[2] & (1 << 7 | 1) != 0 || words[3] & host::START != 0
-        || words[4] & (host::CARD_BUSY | host::FIFO_EMPTY) != host::FIFO_EMPTY {
-        return Err(Error::Active(words));
-    }
-    Ok(version)
+    let other = words[0] & (host::DMA_ENABLE | host::DDR | host::RESETS) != 0 || words[1] & !host::CARD_INTERRUPT != 0 || words[2] & (1 << 7 | 1) != 0;
+    let cut = words[3] & host::START != 0 || words[4] & (host::CARD_BUSY | host::FIFO_EMPTY) != host::FIFO_EMPTY;
+    if other || cut && words[0] & host::BY_CPU == 0 { return Err(Error::Active(words)); }
+    Ok(Found { version, stopped: cut.then_some(words) })
 }
 
 /// Selection on one line at identification speed, then both functions' identities; the host stays for the next stage.
@@ -80,7 +85,7 @@ pub fn select<B: Bus, C: Clock>(port: &mut Host<B, C>, clocks: sdio::Clocks) -> 
 // Check ownership before the common selection code resets the host and sends the SDIO reset.
 pub fn discover<B: Bus, C: Clock>(bus: &mut B, clock: &mut C, setup: Setup) -> Result<identify::D80, Error> {
     let clocks = setup.clocks()?;
-    idle(bus)?;
+    found(bus)?;
     let mut port = Host::new(Registers(bus), Timer(clock), true);
     select(&mut port, clocks).map(|(_, d80)| d80)
 }

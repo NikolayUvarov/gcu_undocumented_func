@@ -1,12 +1,12 @@
-# 500-NET-0145 — A network stack that is started again is told the grants again
+# 500-NET-0145 — A network stack that is started again is told the grants again — done
 
-**Type:** defect (`netpolicy`, `netstack`; `socket.wit` 2.19) · **Owner:** `NET` (numbered by it, written by the assurance track, `ASR/2026-12-31T1504Z-NET-the-grants-told-again-500-net-0145.md` on `internal-dev-messages`) · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** Assurance, "fault injection" · **Constitution:** MC-3.1, MC-6.3, MC-6.6
+**Type:** defect (`netpolicy`, `netstack`; `socket.wit` 2.19) · **Owner:** `NET` (numbered by it, written by the assurance track, `ASR/2026-12-31T1504Z-NET-the-grants-told-again-500-net-0145.md` on `internal-dev-messages`) · **Priority:** P1 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** Assurance, "fault injection" · **Constitution:** MC-3.1, MC-6.3, MC-6.6
 
 ## Problem
 
 `netstack` keeps the grants of `netpolicy` in its own memory. When it was started again, the broker told it the preferred card and the resolver, but no grant. So every program that was already running was refused each new connection (`denied`) for the rest of its run. For a boot service that meant no network until the next boot.
 
-`docs/network/policy.md` said so, from the code. [500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.md)'s suite `svckill` showed it: no connection in 60 s.
+`docs/network/policy.md` said so, from the code. [500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.done)'s suite `svckill` showed it: no connection in 60 s.
 
 ## What is done
 
@@ -60,8 +60,16 @@ In `svckill`'s runs of 33 stops, 6 of them `netstack`'s, the next whole connecti
 - [x] `policy-set` keeps the tie, and a dropped grant leaves none (`tests/netstack_policy_host.rs`).
 - [x] A helper's grant goes back to its task, ends with it, or waits for the name (`tests/netpolicy_tie_host.rs`, `tests/netstack_policy_host.rs`).
 - [x] NET's review (`ASR/2026-12-31T1533Z-NET-0145-reviewed-a-helpers-grant.md`): accepted, with the helper's grant changed as it asked; the new form accepted too (`ASR/2026-12-31T1711Z-KRN-0486-and-0145-accepted.md` on `internal-dev-messages`).
-- [ ] The gate's groups with `svckill`, `net` and `tls`.
+- [x] The gate's groups with `svckill`, `net` and `tls`. Passed on 6673e7a500, 2027-01-01.
 
 ## Related
 
-[500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.md) (the suite `svckill`); [750-NET-0014](../issues-done/750-NET-0014-the-bounds-of-a-flow.done); [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done); [264-NET-0117](../issues-done/264-NET-0117-resolve-under-a-browse-grant.done) and [264-LBD-0003](../issues-done/264-LBD-0003-ladybird-in-wm-and-requestserver.done) (a grant tied to a process or a helper).
+[500-ASR-0020](500-ASR-0020-services-stopped-under-their-clients.done) (the suite `svckill`); [750-NET-0014](750-NET-0014-the-bounds-of-a-flow.done); [000-NET-0049](000-NET-0049-a-flow-grant-asked-at-run-time.done); [264-NET-0117](264-NET-0117-resolve-under-a-browse-grant.done) and [264-LBD-0003](264-LBD-0003-ladybird-in-wm-and-requestserver.done) (a grant tied to a process or a helper).
+
+## Resolution
+
+**2027-01-01.** `netpolicy` tells a `netstack` that was started again the grants in force, so a running program connects again under its own grant. A grant revoked while the stack was down does not come back.
+
+**Evidence** (MC-12.1): `svckill` on x86-64 and aarch64; the host tests of the policy and of a package helper's grant; every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text. NET reviewed it.
+
+**Limit:** connections and questions of the stopped stack end with it, and their programs ask again.
