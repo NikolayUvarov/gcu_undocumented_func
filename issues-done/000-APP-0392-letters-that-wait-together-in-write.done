@@ -38,6 +38,8 @@
 **Tested here** (the same machine):
 - `letters_that_came_together_need_no_picture_between_them` in `tests/write_screen_host.rs`: 40 random runs, and once 1500. All nine host tests of `write` pass.
 - `write_letters_check` sends 60 letters at once: 11 pictures.
+  - On a fast machine fewer letters wait. On `x32-128` with KVM the same 60 took about 46 pictures, and the program did not fall behind (KRN's trial of 2027-01-01). The check counted the lines of the status, mostly two for each picture, and asked for fewer than 30, so it failed there.
+  - Since 2027-01-01 it asks for what holds on any machine: the last letter is drawn within 10 s, and if each letter had a picture of its own, within one second. Here it took 10 pictures, and the last letter was drawn 0.07 s after it came.
 - The other 34 QEMU checks of `write` pass. One failed at first: `write_contents_files_check` waited for the cursor at 14 of 14, which was a state on the way while every letter had its picture. It now waits for the end, 16 of 16 in the Word file and 15 of 15 in the OpenDocument text.
 - All of them ran a second time with a look at the last picture after each wait: no other one waits for a state on the way.
 
