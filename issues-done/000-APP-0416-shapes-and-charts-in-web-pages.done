@@ -34,7 +34,7 @@ What a `.docx` file has drawn is on the pages of `write` and in its PDF files si
 
 - **On the host:** the nine tests of `write`, 510 in all. New: a figure as a picture dot by dot, on two grounds, with its line beyond its edges and as far below the line of words as it says; beside, over and behind the words, its place read again from the page; its words, and a ground half seen through; room above the text; what is told before the page is made.
 - **Real files:** web pages of the 1973 `.docx` files here that `write` opens have 760 such pictures in 454 files, each made in less than 0.3 s. Seventeen were looked at in Chromium, twelve of them beside what LibreOffice makes of the file. What stands elsewhere there is named below.
-- **In QEMU** (without KVM, 4 CPUs): `write_figures_check`, `write_charts_check` and `write_metafiles_check` also save a web page and look at the dots of its pictures. The other 34 checks of `write` and `write_check` pass with this program.
+- **In QEMU** (without KVM, 4 CPUs): `write_figures_check`, `write_charts_check` and `write_metafiles_check` also save a web page and look at the dots of its pictures. The other 35 checks of `write` and `write_check` pass with this program.
 - `write` is built for x86-64 and aarch64 without warnings.
 
 **Not run:** the suites on aarch64; a real machine; browsers other than Chromium.

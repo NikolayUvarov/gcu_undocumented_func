@@ -15317,7 +15317,8 @@ def write_figures_check(args):
     """000-APP-0406: what a `.docx` file has drawn is on the pages of `write`: a group of shapes at its place, one of which lets half
     of what is behind it through, a turned triangle in the line of words, and a line across half of the text. A press takes one where
     something of it is, and asks nothing; a key takes it out. The file has it as it was after the words were changed, and a PDF file
-    draws it. 000-APP-0407: the words in a shape are on its ground, those of a turned one go down, and a picture of the group is turned."""
+    draws it. 000-APP-0407: the words in a shape are on its ground, those of a turned one go down, and a picture of the group is turned. 000-APP-0417: a shape over the group that the file hides is
+    not there."""
     if not raw_tools():
         print("SKIP: write's check of drawn shapes needs mkfs.fat and mtools", flush=True)
         return
@@ -15345,6 +15346,8 @@ def write_figures_check(args):
     second += (said(0, 0, 60, 60, "30D0D0", 0) + said(60, 15, 60, 30, "D0D030", 90)
         + f'<pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="two"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdTwo"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="5400000"><a:off x="{emu(130)}" y="{emu(20)}"/><a:ext cx="{emu(40)}" cy="{emu(20)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
         + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    # It would cover the first group.
+    hidden = group[:group.index("</wpg:grpSpPr>") + 14].replace('id="1" name="Group"', 'id="4" name="Cover" hidden="1"') + shape(0, 0, 120, 60, "rect", fill("F010F0") + bare) + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>'
     # Its left half and its right one: turned by a quarter, the upper one and the lower one.
     part = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
     two = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 40, 20, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes((0xF0, 0x80, 0x10)) * 20 + bytes((0x80, 0x10, 0xF0)) * 20) * 20)) + part(b"IEND", b"")
@@ -15352,7 +15355,7 @@ def write_figures_check(args):
     across = '<w:pict><v:rect id="_x0000_i1025" style="width:0;height:3pt" o:hrpct="500" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="#804020" stroked="f"/></w:pict>'
     words = " ".join(["Some words of a paragraph with what is drawn over it."] * 14)
     text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
-    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}</w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p><w:r>{second}</w:r>{text("The end.")}</w:p>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}<w:r>{hidden}</w:r></w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p><w:r>{second}</w:r>{text("The end.")}</w:p>'
         '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
     package = io.BytesIO()
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
@@ -15454,7 +15457,7 @@ def write_figures_check(args):
         fsck_volume(image, start, sectors)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         saved = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
-        assert group in saved and second in saved and turned in saved and across in saved and "The end. More." in saved, saved
+        assert group in saved and hidden in saved and second in saved and turned in saved and across in saved and "The end. More." in saved, saved
         pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
         # A quarter of a turn of the words and of the picture; both boxes say the same letters.
         assert len(re.findall(rb"q 0 -1 1 0 [\d.]+ [\d.]+ cm", pages)) == 2 and pages.count(b" Do") == 1, pages[:3000]
@@ -15469,7 +15472,7 @@ def write_figures_check(args):
         close = lambda one, wanted: all(abs(a - b) <= 3 for a, b in zip(one, wanted))
         seen = [dot(20, 20), dot(60, 40), dot(100, 40), dot(100, 10), dot(130, 40)]
         assert len(pictures) == 4 and "position:absolute" in said and all(map(close, seen, ((0xE0, 0x10, 0x10, 255), (0x78, 0x10, 0x78, 255), (0x10, 0x10, 0xE0, 128), (0, 0, 0, 0), (0x10, 0xB0, 0x10, 255)))), (len(pictures), said, seen)
-    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned; a web page has each as a picture, clear where nothing is drawn", flush=True)
+    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned; a web page has each as a picture, clear where nothing is drawn; a shape that the file hides is nowhere", flush=True)
 
 
 def write_charts_check(args):

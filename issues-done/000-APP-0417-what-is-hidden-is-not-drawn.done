@@ -1,0 +1,46 @@
+# 000-APP-0417 — Shapes that a file hides are not drawn — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A drawing in a `.docx` file can say that it is not to be shown: `hidden="1"` beside its name, or `visibility:hidden` in the older way. Word does not show it, nor does LibreOffice, but for one file (below). `write` did not ask, and drew it on its pages since [000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done), in PDFs, and in web pages since [000-APP-0416](000-APP-0416-shapes-and-charts-in-web-pages.done). Five of the 1986 real files here have such shapes. In one of them, `1098.docx`, the hidden shape is a white box which covers the words.
+
+## Plan
+
+1. What is hidden becomes a figure with nothing in it, which takes no room among the words. A box of words or a picture that is hidden is such a figure too, none that can be edited.
+2. A part of a group that is hidden is left out of the group.
+3. Nothing is written for it into a web page, and nobody is told that it is missing. The file keeps it.
+
+## Acceptance criteria
+
+- [x] Shapes, boxes of words, pictures and parts of groups that the file hides, in both ways of drawing, are not on the pages, in a PDF or in a web page.
+- [x] The same things without the word, or with one that says they are shown, are there as before.
+- [x] The file has them byte by byte after a save.
+
+## Resolution
+
+**For the user:** what Word hides in a file is hidden in `write` as well. It stays in the file.
+
+**In the program:**
+
+- `write/src/docx/figures.rs`: `hidden` asks for `hidden` of `wp:docPr` and of the `cNvPr` of a shape, a picture, a line or a group within a group; `unseen` for `visibility` in the style of a `v:` shape. Such a figure has no parts, is whole, so that nothing is told of it, and stands over the words (`Wrap::Over`) if it is none of them.
+- `write/src/docx/boxes.rs` and `reading.rs`: a hidden box and a hidden picture are kept as things and not read as the document's own.
+- `write/src/desk/paint.rs`: a figure with nothing in it makes no picture for a web page.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 511 in all. New: `what_is_hidden_is_not_drawn` in `tests/write_docx_figures.rs`: both ways of drawing, in the line of words and beside it, boxes of words, pictures, parts of groups, each hidden and not; the file as it was, though something else in it was changed.
+- **Real files:** the same 1971 of 1986 are read. Four boxes of words that are hidden were read as the document's own, and are now things that are kept. Left as they were, written anew, changed and turned into the other format, the lists of what differs are as before. The first pages of all five were looked at beside LibreOffice 24.2.7.2: the white box of `1098.docx` is gone and its words are seen. In `0726.docx` LibreOffice draws an empty square that the file hides in the older way (`visibility:hidden`); `write` goes by what the file says.
+- **In QEMU** (without KVM, 4 CPUs): `write_figures_check` has a hidden shape that would cover its first group; it fails with the program before this task. The other 37 checks of `write` pass.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- The view of lines shows a grey word for it, as for all things that it does not draw: there it can be found and taken out.
+- Words that are hidden (`w:vanish`) are another matter: they are kept as things with the name "hidden words".
+
+## Related
+
+[000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done), [000-APP-0407](000-APP-0407-words-and-pictures-in-shapes.done), [000-APP-0416](000-APP-0416-shapes-and-charts-in-web-pages.done).
