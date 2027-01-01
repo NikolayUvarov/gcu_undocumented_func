@@ -55,6 +55,9 @@ pub fn codec_rail(switches: u8, selector: u8) -> CodecRail {
 pub const PM_MUX: usize = 0x30;
 pub const PM_DATA: usize = 0x40;
 pub const WLAN_REG_ON: u32 = 1 << 1;
+/// PM3, Bluetooth's wake: the chip's Bluetooth takes bytes on its UART only after this pin rose with the patches loaded
+/// (205-BLT-0017). init makes it an output, low; aic8800 holds it low while it loads the chip, and raises it then.
+pub const BT_WAKE: u32 = 1 << 3;
 pub const R_PIO_SLOT: usize = 9;
 /// Low, then high, as Linux's aicbsp waits: 50 ms each way at least.
 pub const REG_ON_LOW_MS: usize = 50;

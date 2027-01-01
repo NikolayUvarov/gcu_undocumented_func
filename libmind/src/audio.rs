@@ -6,6 +6,7 @@ use crate::ipc::Endpoint;
 use crate::mem::Pages;
 use crate::sys::{Error, Result};
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const CHUNK: usize = 16 * 1024;
 
@@ -109,21 +110,28 @@ fn microphone() -> Result<Endpoint> {
     if crate::dev::cap_info(SLOT_MICROPHONE).0 == CAP_KIND_ENDPOINT { Ok(Endpoint(SLOT_MICROPHONE)) } else { Err(Error::Rights) }
 }
 
+// Whether this program's capture runs, as far as it knows: a gateway started anew has none (audio.wit 1.5).
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
 /// Starts microphone capture (48 kHz stereo); Err(Rights) for a program that was lent no microphone
 /// (`mind::request!(…, more: more::MICROPHONE)`), Err(NotFound) without a capture-capable device.
-pub fn record_start() -> Result<()> { idl::record_start(microphone()?) }
+pub fn record_start() -> Result<()> { idl::record_start(microphone()?).inspect(|()| CAPTURING.store(true, Ordering::Relaxed)) }
 
 /// Stops microphone capture.
-pub fn record_stop() -> Result<()> { idl::record_stop(microphone()?) }
+pub fn record_stop() -> Result<()> { CAPTURING.store(false, Ordering::Relaxed); idl::record_stop(microphone()?) }
 
 /// Copies captured interleaved L/R samples into `out`; returns (samples, overflow). 0 samples means nothing new yet.
+/// When the gateway was started anew, the capture is started again and the gap is told as an overflow (000-DRV-0191).
 pub fn record_read(out: &mut [i16]) -> Result<(usize, bool)> {
     let microphone = microphone()?;
     let channel = channel()?;
     let capacity = (out.len() * 2).min(CHUNK) & !4095;
     if capacity == 0 { return Ok((0, false)); }
     let before = idl::overflows(Endpoint::AUDIO)?;
-    let bytes = lend(channel, true, |buffer| idl::record_read(microphone, capacity as u32, buffer))? as usize;
+    let bytes = match lend(channel, true, |buffer| idl::record_read(microphone, capacity as u32, buffer)) {
+        Err(Error::Invalid) if CAPTURING.load(Ordering::Relaxed) => { idl::record_start(microphone)?; return Ok((0, true)); }
+        read => read? as usize,
+    };
     let overflow = idl::overflows(Endpoint::AUDIO)? != before;
     let samples = (bytes / 2).min(out.len());
     let data = channel.pages.as_slice();

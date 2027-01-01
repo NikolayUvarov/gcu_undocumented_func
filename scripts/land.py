@@ -279,9 +279,11 @@ POOL_PARTS = {"i9": {"x86"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch6
               "x32": {"host", "x86", "aarch64"}, "uni9": {"x86", "aarch64"}, "dev26": {"x86", "aarch64"}, "ms7808": {"x86", "aarch64"}}
 # Two lanes on x32-128 (32 threads, PL1 = PL2 = 200 W), each its own clone; the Ryzen's were retired on 2026-12-20
 # (000-KRN-0422).
+# un-MS-7808 and dev-ubuntu26 since their groups and hour of load of 2026-12-31 and root's look (the maintainer, 2027-01-01,
+# 000-KRN-0485).
 POOLS = {
-    "pool": ["i9", "acc1", "acc2", "pcu", "x32", "x32-2"],
-    "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2"],
+    "pool": ["i9", "acc1", "acc2", "pcu", "x32", "x32-2", "ms7808", "dev26"],
+    "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2", "ms7808", "dev26"],
 }
 BUILT_BY = {"host": "x86", "x86": "x86", "aarch64": "aarch64"}  # the image a part's groups read
 # A clean build of each image (and the x86 test programs), 2026-12-30 and 31, both lanes' at once on x32-128 (000-KRN-0487);

@@ -13,17 +13,18 @@
 //!   the listening rounds `data/bt-listen.txt` (or `data/inbox/bt-listen.txt`) asks for. A device the owner names in
 //!   `data/inbox/bt-pair.txt` gets a pairing window of five minutes (700-BLT-0015).
 //!
-//! Started with the word `uart` and a byte channel in its first device slot (100004-BLT-0016: the kernel's second 16550
-//! in the console's page, the H5's UART1 to its AP6212A, which KRN is asked for), it runs the same driver over that line
-//! in H4 framing (bt_host::uart) instead; without both, the USB path above, unchanged.
+//! Started with the word `uart` and a byte channel in its first device slot (100004-BLT-0016: the kernel's second 16550,
+//! the H5's UART1 to its AP6212A, the A733's to its AIC8800D80, 205-BLT-0017), it runs the same driver over that line in
+//! H4 framing (bt_host::uart) instead; without both, the USB path above, unchanged. `rate=BAUD` sets the line's rate
+//! first; `wait=S` asks a controller that does not answer again for that long: another driver may still be loading it.
 
 use bt_host::devices::PairAsks;
 use bt_host::buf::Addr;
-use bt_host::driver::{self, Bring, Firmware, Next, Port, PortError};
+use bt_host::driver::{self, Bring, Fail, Firmware, Next, Port, PortError};
 use bt_host::stack::{Stack, Up};
 use bt_host::uart::{Channel, H4};
 use mind::abi::{BootInfo, CAP_KIND_CONSOLE, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, ERR_BUSY, ERR_NOT_FOUND, ERR_PEER, SLOT_AUDIO, SLOT_DEV0, SLOT_FILE, SLOT_PRIV, SLOT_VFS,
-    SYSCALL_TEXT_READ, SYSCALL_TEXT_WRITE, TEXT_NOWAIT};
+    SYSCALL_CONSOLE_RATE, SYSCALL_TEXT_READ, SYSCALL_TEXT_WRITE, TEXT_NOWAIT};
 use mind::ipc::Endpoint;
 use mind::mem::Pages;
 use mind::sys::{syscall, Error};
@@ -187,14 +188,24 @@ impl core::fmt::Display for Acl {
     }
 }
 
-/// The bring-up, its scratch freed after it; idle for good if it stops.
-fn bring_up(port: &mut dyn Port, bring: &mut Bring) -> Addr {
+/// The bring-up, its scratch freed after it; idle for good if it stops. A reset not answered is sent again for `wait_ms`.
+fn bring_up(port: &mut dyn Port, bring: &mut Bring, wait_ms: u64) -> Addr {
     let Some(mut scratch) = Pages::new(driver::SCRATCH) else { say(format_args!("NO MEMORY FOR THE PATCH")); idle() };
-    match bring.up(port, scratch.as_mut_slice()) {
-        Ok(a) => a,
-        Err(e) => { say(format_args!("BRING-UP STOPPED: {:?}", e)); idle() }
+    let (started, mut unanswered) = (now(), 0);
+    loop {
+        match bring.up(port, scratch.as_mut_slice()) {
+            Ok(a) => {
+                if unanswered > 0 { say(format_args!("ANSWERED {} MS AFTER THE FIRST RESET, {} RESETS WITHOUT AN ANSWER", now() - started, unanswered)); }
+                return a;
+            }
+            Err(Fail::Timeout(bt_host::hci::RESET)) if now() - started < wait_ms => unanswered += 1,
+            Err(e) => { say(format_args!("BRING-UP STOPPED: {:?} AFTER {} RESETS WITHOUT AN ANSWER", e, unanswered)); idle() }
+        }
     }
 }
+
+/// The number after `key` among the words the service was started with.
+fn number(key: &str) -> Option<usize> { mind::process::args_str().split_whitespace().find_map(|w| w.strip_prefix(key)?.parse().ok()) }
 
 /// A text file whole into `buf`, if it is there and fits.
 fn read_text<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
@@ -237,9 +248,13 @@ fn main(_info: &'static BootInfo) {
     let uart = mind::process::args_str().split_whitespace().any(|w| w == UART);
     if uart && mind::dev::cap_info(SLOT_DEV0).0 == CAP_KIND_CONSOLE {
         say(format_args!("CONTROLLER ON A UART: THE KERNEL'S BYTE CHANNEL, H4 (100004-BLT-0016)"));
+        if let Some(rate) = number("rate=") {
+            if let Err(e) = mind::sys::check(syscall(SYSCALL_CONSOLE_RATE, SLOT_DEV0, rate, [0; 4]).result) { say(format_args!("THE LINE DOES NOT TAKE {} BAUD ({:?})", rate, e)); idle(); }
+            say(format_args!("THE LINE AT {} BAUD", rate));
+        }
         let mut line = H4::new(Line { slot: SLOT_DEV0 });
         let mut bring = Bring::new();
-        let local = bring_up(&mut line, &mut bring);
+        let local = bring_up(&mut line, &mut bring, number("wait=").unwrap_or(0) as u64 * 1000);
         let (skipped, rejected, stalled, lost) = line.losses();
         say(format_args!("H4 SO FAR: {} BYTES SKIPPED, {} HEADERS REJECTED, {} PACKETS STALLED, {} LOST", skipped, rejected, stalled, lost));
         serve(&mut line, bring, local, Acl::Uart);
@@ -261,7 +276,7 @@ fn main(_info: &'static BootInfo) {
     let (bulk_in, bulk_out) = (endpoint(&info, |e| e.is_bulk() && e.is_in()), endpoint(&info, |e| e.is_bulk() && !e.is_in()));
     let mut usb = Usb { host, handle, number: info.number, events_ep: events_ep.address, bulk_in: bulk_in.map_or(0, |e| e.address), bulk_out: bulk_out.map_or(0, |e| e.address) };
     let mut bring = Bring::new();
-    let local = bring_up(&mut usb, &mut bring);
+    let local = bring_up(&mut usb, &mut bring, 0);
     let acl = match (bulk_in, bulk_out) { (Some(i), Some(o)) => Acl::Usb(i.address, o.address, i.packet as usize), _ => Acl::None };
     serve(&mut usb, bring, local, acl)
 }

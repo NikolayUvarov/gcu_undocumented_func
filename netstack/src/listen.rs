@@ -1,7 +1,6 @@
 //! A listening TCP port's sockets (socket.wit 2.9, 110-NET-0052): smoltcp sockets listening on the port, as many as the
 //! backlog leaves room for, and the connections peers set up on them that wait to be accepted. A peer outside the grant's
 //! networks is reset, a connection left half set up goes after HALF_OPEN_MS, and the backlog is filled again each turn.
-use alloc::vec;
 use alloc::vec::Vec;
 use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::tcp;
@@ -39,9 +38,9 @@ pub fn admit(port: u16, backlog: u8, others: impl Iterator<Item = (u16, usize)>)
 
 pub struct Listener { pub port: u16, pub backlog: usize, pub listening: Vec<SocketHandle>, pub ready: Vec<(SocketHandle, u32, u16)> }
 
-// A socket listening on `port` with buffers of `buffer` bytes; one set up no further than HALF_OPEN_MS is dropped.
+// A socket listening on `port` that receives into `buffer` bytes; one set up no further than HALF_OPEN_MS is dropped.
 fn socket(port: u16, buffer: usize) -> Option<tcp::Socket<'static>> {
-    let mut socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; buffer]), tcp::SocketBuffer::new(vec![0; buffer]));
+    let mut socket = crate::stream::socket(buffer)?;
     socket.set_timeout(Some(smoltcp::time::Duration::from_millis(HALF_OPEN_MS)));
     socket.listen(port).ok()?;
     Some(socket)

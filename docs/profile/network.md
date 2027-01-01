@@ -22,6 +22,20 @@ The stack still processes at most 64 incoming packets per visited card,
 followed by an egress pass if time remains. A pending frame waits until the
 next loop's poll; there is no second full poll between client receives.
 
+A frame ends that client receive wait where the card's driver answers `wait`
+(205-NET-0146): a thread of the stack holds the call, one a card in use, and
+then calls the stack's own endpoint. It carries no frame. The loop knows the
+call by its badge, `BADGE_LOOP`, on a client that the stack mints for its threads
+and hands to nobody. The call is answered after the card's next visit, so a card
+passed over because its budget is spent is not asked for again meanwhile.
+A failed `wait`, or four wakes in a row that found nothing, is followed by a
+10 ms pause. `wlan` holds a FullMAC radio's `wait` in the same way.
+While its clients ask without a pause, the stack reads its cards at each
+request. A call that then finds it waiting for less than a millisecond, after two
+or more requests since the call before, is left unanswered. The client receive
+wait is a millisecond at most as long as such a call is held, and the first one
+without a request ends that: the call is answered after the card's next visit.
+
 A driver that acknowledged its shared ring can receive one wake for up to
 four successive large TCP payloads (at least 1024 bytes each) within the
 same millisecond as the previous wake. The next tick, a smaller or control
@@ -37,6 +51,9 @@ of a visit until its bucket is fully five seconds old (retention is 5–5.5 s
 from completion). Work spanning a bucket boundary is charged entirely to its
 completion bucket. There is no fixed-window reset or idle credit. The next
 IPC gets at most the remainder of both this quota and the global turn.
+No call is begun with less than 20 ms left of either (205-NET-0151): one that
+a driver cannot answer in time is a frame lost. So a card at its limit stops
+up to 20 ms early.
 Backwards/wrapped monotonic time fails closed instead of renewing allowance.
 
 The per-card minute report splits the visit total into elapsed milliseconds
@@ -45,6 +62,8 @@ around driver calls (including timeout handling) and the rest of the visit
 number measures driver CPU time (205-NET-0120).
 Each call contributes only whole milliseconds, so `MS CARD IPC` is a
 lower bound and the remaining `MS INTERFACE` is an upper bound.
+A minute in which one call took 10 ms or longer has a line of its own with that
+call's time.
 
 **Segments sent again (000-NET-0140).** The stack counts each TCP segment that begins before the highest
 sequence number already handed to the card for its connection. When there were any:
@@ -177,7 +196,7 @@ The rates doubled and the stack's and the drivers' CPU time per MiB fell by abou
 - **Segmentation offloads** are not used. Frames still cost about 110 µs of stack time each, and much of that is the client calls (`tcp-receive` moves 4 KiB per call) and smoltcp itself. Larger frames would need a frame size beyond 1514 bytes in the ring and TCP segmentation that smoltcp does not do. Decide again with a measurement on hardware with KVM.
 - **The frame ring** is used whenever the driver offers it (`net.wit` 1.2).
 - **The receive window** (801-NET-0088):
-  - **Sizes:** a TCP connection a client opens receives into 128 KiB, its window scaled past 64 KiB (801-NET-0092); the connections of a listening socket receive into 8 KiB. Above, on the tap, the round trip is short, and the tables were measured with 8 KiB.
+  - **Sizes:** a TCP connection a client opens receives into 128 KiB, its window scaled past 64 KiB (801-NET-0092); the connections of a listening socket receive into 8 KiB. Every connection sends from 32 KiB, under Reno's congestion control; one made when memory is short gets 8 KiB for the buffer that cannot be had whole (205-NET-0150). Above, on the tap, the round trip is short, and the tables were measured with 8 KiB.
   - **Why:** over a long round trip 8 KiB a round trip is the limit. On the DEXP's Wi-Fi to the Effector server a 29 MB release took about 9 minutes, and six of ten such downloads were cut by a 10 s stall.
   - **With 64 KiB:** six in a row were taken, each in 132 to 194 s from the command to the restart (2026-11-19; MC-12.1: that machine and network, not a property of the stack).
   - **A stall:** a stream whose client keeps reading and gets nothing for 5 s is named in the log with smoltcp's state and queue.

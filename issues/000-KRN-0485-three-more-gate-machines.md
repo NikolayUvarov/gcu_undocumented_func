@@ -56,9 +56,22 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 
 **`un-i9`, x86:** four groups of eight failed at timed waits while the second lane built beside them (a load of 42 on 16 threads). The gate never does that (000-KRN-0397). `dev-ubuntu26`, with the same system, passed three of those kinds of groups alone. Run again alone, they passed (below).
 
+**Root's look and 20 minutes of load, the maintainer, 2027-01-01** (`gater_diag.sh` as root, then `--load 20`):
+
+| Machine | The look | The load |
+|---|---|---|
+| `un-MS-7808` | no fault; 25 CRC errors of the disk's cable over its life | no late request, no fault, the processor 62 C at most, not slowed down |
+| `un-i7-930`, its cable in another port and new thermal paste since its failure | no fault, one late request in 15 hours | no fault, no new late request, 85 C at most |
+| `un-i9`, BIOS F17a of 2025-06-12, microcode still 0xf8, both limits of power still 95 W | no fault | no fault, not slowed down, but **the board's fifth sensor reached 119 C**, 10 more than before the update |
+| `dev-ubuntu26` | `gater` not in the group `kvm`; its clock 89 s behind, as the machine's own firewall refused what went out to the time servers (the maintainer mended both: 0.3 ms at 08:25 UTC); the processor slowed down for its heat for 38 minutes in 38 hours; the faults in the kernel's log are our own host test's, which makes them on purpose | 20 minutes from 08:17 UTC beside its hour of 2026-12-31: no fault in the kernel's log, the processor at its 100 C and slowed down for a third of the time (399 s); a file of 4 GB written and read back 15 times, 173 s at most, as the disk is a hard one. Its verdict stays `FAILED` until the next start, for errors of 2026-12-31 14:28 to 14:30 (+05) on `sdc`, the disk of `/work`, which the gate does not use |
+
+**`un-MS-7808` and `dev-ubuntu26` join the gate** from the round of 2027-01-02 (the maintainer, 2027-01-01): the lanes `ms7808` and `dev26`, x86 and aarch64, neither with the reproducible build, `ms7808` without the sound group too. `un-i7-930` stays out, as its system lies on a hard disk and it takes 1.6 times acc-1's time.
+
 **`un-i9` before its BIOS update** (the maintainer's plan, 2026-12-31): Gigabyte B360M D3H-CF, BIOS F15 of 2021-11-05, microcode 0xf8, Linux 7.0.0-56, the clock source `tsc`, the governor `powersave`. 9f02a02697 alone, passed: the network, TLS and Effector 3128 s, the files 4099 s, keys, shell and tools 1701 s, the window manager 1430 s; build (aarch64) 1327 s, aarch64's programs 1044 s, boot 220 s, USB image 316 s, NVMe 210 s. "x86: services, storage, audio" failed in its last but one suite, `link`, for the check's own fault: `effector485`'s `log` gives the first 64 KiB of a log that was longer by then (LNK is told).
 
-- [ ] After the update: nothing runs there before the maintainer's word. Then `gater_diag.sh` as `gater` with 20 minutes of load, the board's fifth sensor beside the 109 C of before, and one group whose time is above. A BIOS update puts the settings back to the maker's, so the limits of power and the fans are looked at anew.
+**`un-i9` after the update,** 2027-01-01, 16bc576146 alone: build (x86) 1030 s, the x86 test programs 451 s, keys, shell and tools 1725 s, where it took 1701 s before, so the update changed nothing in its pace. The board's fifth sensor, every 5 s: 96 C at most in the build, 90 or more for nine minutes, never 100; 45 C in the suites. The board's third sensor shows the processor's own heat, so the fifth is another place; on Gigabyte's boards of that time it is mostly the voltage regulators (`VRM MOS` in the BIOS), which is a guess here.
+
+- [ ] `un-i9` in the gate: after the maintainer's fan, the same build and 20 minutes of load once more, beside 96 C and 119 C.
 
 **`un-MS-7808`,** 2026-12-31: its hour of load passed (62 C at most, the file written and read back 59 times, no slowing down), as `gater`; root's look is still to come. 6add330e08 (a trial tree), alone: boot, display, shell, memory and clock 1972 s, the window manager 1694 s, NVMe 315 s, the USB image 434 s passed. "x86: services, storage, audio" failed in `rec`: the sound broke up into pieces of 0.1 to 0.5 s, as on PCU, so the group is kept off it.
 

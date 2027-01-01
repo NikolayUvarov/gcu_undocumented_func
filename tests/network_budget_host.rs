@@ -389,8 +389,8 @@ mod tests {
         let mut slots = Vec::new();
         while let Some(visit) = turn.next(0) { slots.push(visit.index); turn.finish(0); }
         assert_eq!(slots, [0, 1, 2], "idle slots cannot cycle forever without consuming time");
-        turn.begin(u64::MAX - 1);
-        assert_eq!(turn.next(u64::MAX - 1).unwrap().remaining_ms, 1);
+        turn.begin(u64::MAX - 20);
+        assert_eq!(turn.next(u64::MAX - 20).unwrap().remaining_ms, 20);
         turn.finish(u64::MAX);
         assert_eq!(turn.next(u64::MAX), None);
         turn.begin(u64::MAX);
@@ -444,15 +444,52 @@ mod tests {
         time::MS.set(0);
         let mut turn = turn::Turn::<3>::new();
         let mut visits = Vec::new();
-        for _ in 0..8 { run_turn(&mut turn, [240, 0, 0], &mut visits); }
-        assert_eq!(time::MS.get(), 1920);
+        for _ in 0..8 { run_turn(&mut turn, [230, 0, 0], &mut visits); }
+        assert_eq!(time::MS.get(), 1840);
         let start = visits.len();
         run_turn(&mut turn, [240, 0, 0], &mut visits);
-        assert_eq!(time::MS.get(), 2000, "only the 80 ms card allowance remains");
+        assert_eq!(time::MS.get(), 2000, "only the 160 ms card allowance remains");
         assert_eq!(visits[start].2, Err(sys::Error::Other(abi::ERR_TIMEOUT)));
         let start = visits.len();
         run_turn(&mut turn, [1, 1, 1], &mut visits);
         assert!(visits[start..].iter().all(|v| v.0 != 0));
+    }
+
+    #[test]
+    fn a_card_that_answers_in_some_ms_is_never_given_up_on_at_the_end_of_its_time() {
+        // On the A733 the last calls before the limit had 1 or 2 ms, `wlan` answers in up to 5: 25 frames lost in a minute of an upload.
+        time::MS.set(0);
+        let mut turn = turn::Turn::<3>::new();
+        let mut visits = Vec::new();
+        while time::MS.get() < 1990 && turn.passed[0] == 0 { run_turn(&mut turn, [3, 0, 0], &mut visits); }
+        assert!(turn.passed[0] > 0 && time::MS.get() > 2000 - turn::CALL_MS as u64, "passed over only with less than a call's time left: {} ms", time::MS.get());
+        assert!(visits.iter().all(|v| v.2.is_ok()), "no call was given less time than the card takes");
+        let start = visits.len();
+        run_turn(&mut turn, [turn::TURN_MS as u64 - 5, 10_000, 0], &mut visits);
+        assert_eq!(visits[start].0, 1, "the others go on");
+    }
+
+    #[test]
+    fn a_call_needs_20_ms_of_its_cards_time_and_the_other_cards_keep_their_turn() {
+        for (left, begun) in [(19u64, false), (20, true), (21, true)] {
+            let mut turn = turn::Turn::<2>::new();
+            // Card 0 spends all but `left` ms of its time, card 1 none.
+            let mut now = 0;
+            while now < 2000 - left {
+                turn.begin(now);
+                assert_eq!(turn.next(now).unwrap().index, 0);
+                now = (now + 200).min(2000 - left);
+                turn.finish(now);
+                assert_eq!(turn.next(now).unwrap().index, 1);
+                turn.finish(now);
+            }
+            turn.begin(now);
+            let first = turn.next(now).unwrap();
+            assert_eq!((first.index == 0, turn.passed[0]), (begun, !begun as u64), "{} ms left", left);
+            if begun { assert_eq!(first.remaining_ms as u64, left); turn.finish(now); }
+            let other = if begun { turn.next(now).unwrap() } else { first };
+            assert_eq!((other.index, other.remaining_ms), (1, turn::TURN_MS), "card 1 has its whole turn with {} ms left of card 0's time", left);
+        }
     }
 
     #[test]
@@ -543,8 +580,8 @@ mod tests {
         turn.begin(10_000);
         assert_eq!(turn.next(10_000), None);
         let mut wrapped = turn::Turn::<1>::new();
-        wrapped.begin(u64::MAX - 1);
-        wrapped.next(u64::MAX - 1).unwrap();
+        wrapped.begin(u64::MAX - 20);
+        wrapped.next(u64::MAX - 20).unwrap();
         wrapped.finish(0);
         wrapped.begin(5000);
         assert_eq!(wrapped.next(5000), None);
@@ -565,8 +602,42 @@ mod tests {
         asking.passed();
         assert!(asking.due(12, 10), "a request passed to the radio: due at once");
         asking.asked(false, 12);
+        assert!(asking.due(12, 10), "an ask for frames alone, at the stack's call, leaves what followed the request to be asked for (205-NET-0149)");
+        assert!(asking.events(true, 12, 10));
+        asking.asked(false, 12);
         assert!(!asking.due(13, 10), "the passed request answered for by that ask");
         assert!(asking.due(5, 10), "a clock that went back asks rather than waits");
+    }
+
+    #[test]
+    fn the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought() {
+        // 205-NET-0146: no ask, nothing to tell; several between two tellings count as one that brought something if any did.
+        let mut asking = wlan_turn::Asking::default();
+        assert_eq!(asking.told(), None);
+        asking.asked(false, 1);
+        assert_eq!((asking.told(), asking.told()), (Some(false), None));
+        asking.asked(true, 2); asking.asked(false, 3);
+        assert_eq!((asking.told(), asking.told()), (Some(true), None));
+        assert!(!asking.due(4, 10), "telling changes nothing of when the radio is asked");
+    }
+
+    #[test]
+    fn a_joined_station_asks_for_an_event_when_one_is_named_and_a_period_after_the_last_ask() {
+        // 205-NET-0149: an ask for an event before every frame found none and took more of the radio's time than the frames did.
+        let mut asking = wlan_turn::Asking::default();
+        assert!(asking.events(false, 0, 10) && asking.events(false, 1, 10), "not joined: at every turn, before the frames");
+        asking.woken(false); asking.asked(true, 2);
+        assert!(asking.due(3, 10) && !asking.events(true, 3, 10), "joined, frames alone: they are asked for, an event is not");
+        assert!(asking.events(true, 11, 10), "a period since the last ask: a wait that names frames may keep silent about an event");
+        assert!(!asking.events(true, 12, 10));
+        asking.asked(false, 12); asking.woken(true);
+        assert!(asking.due(12, 10) && asking.events(true, 12, 10), "the wait answered for an event alone");
+        asking.asked(false, 12); asking.event_came();
+        assert!(asking.due(13, 10) && asking.events(true, 13, 10), "after an event the next turn asks for another");
+        asking.asked(false, 13); asking.passed();
+        assert!(asking.events(true, 14, 10), "a request passed to the radio may have caused one");
+        asking.woken(true); asking.asked(false, 15);
+        assert!(asking.due(16, 10) && asking.events(true, 16, 10), "an ask for frames alone does not take a named event for asked");
     }
 
     // A FullMAC turn as `wlan`'s `pump_full` makes it: its events while due, then frames while the queue has room.

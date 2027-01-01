@@ -84,13 +84,13 @@ jobs:
           - name: services, storage, audio
             args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes
           - name: scheduling, isolation, heap
-            args: --suites busy,smp,isolation,heap,ladybird_kernel
+            args: --suites busy,smp,isolation,heap,ladybird_kernel,svckill
           - name: keys, shell, tools
             args: --suites keys,shell,tools,bench,windows,tablet,usb,ehci,nnd,cameras
           - name: the window manager
             args: --suites wm
           - name: files and block writes
-            args: --suites vfs,disk,block,store,storefaults
+            args: --suites vfs,disk,block,store,storefaults,drvkill
           - name: the editor, tables and readers
             args: --suites edit,read
           - name: the documents of write
@@ -203,9 +203,9 @@ jobs:
             # the tools as virt shows them (000-APP-0137, 000-KRN-0240)
             suites: tools
           - group: files and the block store
-            suites: vfs,store,storefaults
+            suites: vfs,store,storefaults,drvkill
           - group: network
-            suites: net
+            suites: net,svckill
           - group: TLS and Effector
             suites: tls,effector
           - group: the communication clients and the agents

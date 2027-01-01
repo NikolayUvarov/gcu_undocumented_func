@@ -109,7 +109,9 @@ pub fn receive(endpoint: Endpoint, out: &mut [u8]) -> Result<core::result::Resul
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<1514>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
 }
 
-/// Answers once a received frame is waiting (the reply comes from the interrupt); returns how many are waiting.
+/// Answers once a received frame is waiting, in the driver or in the ring lent to it (205-NET-0146; the reply comes from the
+/// interrupt); returns how many are waiting, a ring that holds some counting as one. 0: the card does not run, or the call
+/// could not be held.
 pub fn wait(endpoint: Endpoint) -> Result<u32> {
     let words = [4 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
