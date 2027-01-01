@@ -41,8 +41,41 @@ Two bench images one after the other: RI16 polls, RI17 listens to the line (its 
 | `netbench` up, KiB/s | 1589, 1514, 1431 | 1540, 1438, 1522 |
 | 500 UDP round trips, ms | 1889, 3033, 2414 | 1931, 2044, 2035 |
 
-- The download is slower by the line. A full frame takes 123 us on this link, so nearly every frame had a wake of the driver and one of the stack of its own. In the busiest minute the stack's calls to the card cost 0.069 ms a frame, against 0.029 when the card is polled. Point 6 is meant to answer this; the board has not shown yet that it does.
+- The download is slower by the line. A full frame takes 123 us on this link, so nearly every frame had a wake of the driver and one of the stack of its own. In the busiest minute the stack's calls to the card cost 0.069 ms a frame, against 0.029 when the card is polled. Point 6 answers this, as the next section shows.
 - The line never rang for nothing eight times in a row.
+
+## The three ways in one boot, 2027-01-01
+
+Image RI29: one boot of 28 slots, one after another. The driver changed its way every 20 s; the stack turned its own rule for streams (205-NET-0146) on and off as well, which made no difference to the figures and is not split here. A slot is four downloads of 8 MiB, one upload of 2 MiB, 500 UDP round trips and 50 pings of the gateway, one after another. Medians, with the lowest and the highest.
+
+| | Polled | By the line | By the line, with the rule of point 6 |
+|---|---|---|---|
+| Downloads | 40 | 36 | 36 |
+| down, KiB/s | 10756 (6457 to 11117) | 10115 (9328 to 10415) | 10651 (6801 to 11153) |
+| up, KiB/s | 1688 (1583 to 1795) | 750 (685 to 891) | 1849 (1573 to 1937) |
+| UDP round trips a second, none lost | 240 | 275 | 270 |
+| a ping: least, mean, most, us | 671, 949, 1916 | 454, 560, 1249 | 464, 514, 1184 |
+| how often the driver ran in a slot | 13400 | 14000 | 11600 |
+| its processor time in a slot, ticks of 10 ms | 136 | 235 | 136 |
+| interrupts in a slot | 0 | about 21000 | about 3000 |
+
+- **With the rule the download is as quick as polled and the answers come in about half to two thirds of the time.** So point 6 does what it is for.
+- Without the rule the upload is less than half. Why is not known; no one looked further, since the rule takes it away.
+- The line never rang for nothing.
+- One evening, one board, one link of 100 Mbit/s. The server ran in WSL on a computer on Wi-Fi; the rare low downloads may be its own ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)).
+
+
+## The driver killed under a download, 2026-12-31
+
+Image RI22, with the rule of point 6 and the frame ring. A download ran from a server on the local network while the board's script stopped the driver, every five seconds or so.
+
+| Kill | What `init` did | The driver has its line and the stack's ring again after | The first ping of the gateway answered after |
+|---|---|---|---|
+| 1, 2, 3 | started it again within 2 ms | 31 to 35 ms | 1102, 1102, 1103 ms (the script asks once a second) |
+| 4 | held it back for 60 s: three restarts in a minute is its limit | 60 s later | when it was started again |
+
+- The stack kept its address and its connections through the first three. After the fourth it held them for its 30 s and then dropped them, as it is written to do.
+- After the last start: 18750 small pings in 12 s, none lost, and 50 more one after another: 485, 531, 1390 us. So the line works after a kill in the middle of a stream, and after a minute without a driver.
 
 ## Not covered
 
