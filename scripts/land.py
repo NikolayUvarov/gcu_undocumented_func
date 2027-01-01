@@ -295,7 +295,7 @@ DEFAULT_SECONDS = 600
 # their suites' times on un-i9. A gate's records replace them, but only records of the same set of groups (estimates), so a
 # gate after groups are added or split plans from these (000-KRN-0364).
 SECONDS = {
-    "NRL checks": 75, "POSIX and cross-toolchain on x86": 28, "host tests": 1190, "host tests, crates": 128,
+    "NRL checks": 75, "POSIX and cross-toolchain on x86": 28, "host tests": 590, "host tests, crates": 128,
     "models (TLC)": 205, "network driver without legacy": 7, "x86: 16 CPUs": 116, "x86: AVX state": 121,
     "x86: AVX state, one CPU": 72, "x86: Linux programs under linuxrt": 74, "x86: NVMe boot disk": 187,
     "x86: RAM above 4 GiB": 1812, "x86: Secure Boot with our keys": 22, "x86: TLS and Effector": 1600,
@@ -305,7 +305,7 @@ SECONDS = {
     "x86: boot, display, shell, memory, clock": 1697, "x86: files and block writes": 1560,
     "x86: git, builds and portable programs": 142, "x86: keys, shell, tools": 1586, "x86: network": 1480,
     "x86: network benchmark": 72, "x86: no PIT": 140, "x86: one CPU": 304, "x86: padded vector area": 176,
-    "x86: power lost during an update": 278, "x86: protection probes": 54, "x86: reproducible build": 1200,
+    "x86: power lost during an update": 278, "x86: protection probes": 54, "x86: reproducible build": 750,
     "x86: scheduling, isolation, heap": 268, "x86: services, storage, audio": 2094,
     "x86: the cable with no words": 1169, "x86: the communication clients and the agents": 463,
     "x86: the documents of write": 1387, "x86: the editor, tables and readers": 1134,
