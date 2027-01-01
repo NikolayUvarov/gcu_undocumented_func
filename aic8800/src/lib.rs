@@ -13,5 +13,6 @@ pub mod data;
 pub mod fw;
 pub mod line;
 pub mod msg;
+pub mod queue;
 pub mod radio;
 pub mod scan;

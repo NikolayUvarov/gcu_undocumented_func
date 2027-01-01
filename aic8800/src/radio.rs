@@ -10,6 +10,7 @@
 //! behaviour on a board (MC-12.1).
 use crate::bus::{self, Record, Sdio};
 use crate::msg::{self, Channel, Control};
+use crate::queue::{self, Queue};
 use crate::{data, scan};
 use dot11::scan::{own_rsne, security, Security as RsnSecurity};
 use wpa::handshake::{Supplicant, REPLY_MAX};
@@ -19,7 +20,9 @@ pub const HEARD_MAX: usize = 48;
 /// The RSN and WPA elements kept of a network; a longer one keeps its first bytes and its own length byte.
 pub const ELEMENT_MAX: usize = 80;
 pub const EVENTS_MAX: usize = 8;
-pub const FRAMES_MAX: usize = 8;
+/// The bytes received frames are kept in until the station takes them. While a longest read has no room there the chip is
+/// not read, and keeps what it has.
+pub const FRAMES_BYTES: usize = 128 * 1024;
 pub const CHANNELS_MAX: usize = 64;
 /// The longest EAPOL frame taken from the access point.
 pub const EAPOL_MAX: usize = 512;
@@ -76,18 +79,19 @@ enum Link {
 }
 
 /// What arrives from the chip, kept apart from the bus so that a record is taken while a request awaits its confirm.
-struct State {
+struct State<'b> {
     mac: [u8; 6],
     heard: [Bss; HEARD_MAX],
     heard_len: usize,
     scanning: Option<u64>,
     link: Link,
     events: [Option<Happening>; EVENTS_MAX],
-    frames: [[u8; data::FRAME_MAX]; FRAMES_MAX],
-    frame_len: [usize; FRAMES_MAX],
-    frame_head: usize,
-    frame_count: usize,
-    dropped: u32,
+    frames: Queue<'b>,
+    /// The association is WPA2's: a data frame that no key protected is not taken.
+    sealed: bool,
+    /// Frames not taken for that, and aggregates taken apart.
+    bare: u32,
+    aggregates: u32,
     eapol: [u8; EAPOL_MAX],
     eapol_len: usize,
     connected: Option<msg::Connected>,
@@ -100,7 +104,7 @@ struct State {
     traced: u16,
 }
 
-impl State {
+impl State<'_> {
     // One line of the join's trace, up to TRACE_MAX a join.
     fn trace(&mut self, args: core::fmt::Arguments) {
         if self.traced < TRACE_MAX { self.traced += 1; (self.note)(args); }
@@ -110,8 +114,6 @@ impl State {
         if let Some(slot) = self.events.iter_mut().find(|e| e.is_none()) { *slot = Some(h); }
         else { self.events.rotate_left(1); self.events[EVENTS_MAX - 1] = Some(h); }
     }
-
-    fn clear_frames(&mut self) { (self.frame_head, self.frame_count) = (0, 0); }
 
     // One record from the chip.
     fn take(&mut self, record: Record<'_>) {
@@ -137,30 +139,35 @@ impl State {
                     let word = |at: usize| bytes.get(at..at + 4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()));
                     let fc = bytes.get(bus::RX_HW_HEADER..bus::RX_HW_HEADER + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
                     let parsed = data::receive(bytes);
-                    let what = match &parsed { Ok(Some(rx)) => (1u8, rx.ethertype, rx.payload.len(), rx.transmitter == rx.src), Ok(None) => (0, [0; 2], 0, false), Err(_) => (2, [0; 2], 0, false) };
+                    let what = match parsed.map(|mut frames| frames.next()) { Ok(Some(rx)) => (1u8, rx.ethertype, rx.payload.len(), rx.transmitter == rx.src), Ok(None) => (0, [0; 2], 0, false), Err(_) => (2, [0; 2], 0, false) };
                     // The first records' RX headers whole: PHY metadata, no payload.
                     if self.traced < 24 { let n = bytes.len().min(bus::RX_HW_HEADER); self.trace(format_args!("JOIN TRACE: RX HEADER {:02x?}", &bytes[..n])); }
                     self.trace(format_args!("JOIN TRACE: DATA {} BYTES, LENGTH {}, FLAGS {:#010x}, STATUS {:#010x}, FC {:#06x}: {} TYPE {:02x}{:02x}, {} BYTES, FROM THE AP {}",
                         bytes.len(), word(0) & 0xFFFF, word(data::RX_FLAGS_AT), word(data::RX_STATUS_AT), fc, ["NOT TAKEN", "TAKEN", "REFUSED"][what.0 as usize], what.1[0], what.1[1], what.2, what.3));
                 }
-                let Ok(Some(rx)) = data::receive(bytes) else { return };
+                let Ok(frames) = data::receive(bytes) else { return };
                 let (ap, up) = match self.link { Link::Keys { ap, .. } => (ap, false), Link::Up { ap, .. } => (ap, true), _ => return };
-                if rx.transmitter != ap { return; }
-                if rx.ethertype == EAPOL {
-                    // An EAPOL-Key's key information word, no key material.
-                    let info = rx.payload.get(5..7).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
-                    self.trace(format_args!("JOIN TRACE: EAPOL FROM {:02x?} TO {:02x?}, {} BYTES, KEY INFORMATION {:#06x}", rx.src, rx.dst, rx.payload.len(), info));
-                    // Only the access point's own exchange with this station reaches the supplicant.
-                    if rx.src != ap || rx.dst != self.mac || rx.payload.len() > EAPOL_MAX { return; }
-                    self.eapol[..rx.payload.len()].copy_from_slice(rx.payload);
-                    self.eapol_len = rx.payload.len();
-                } else if up && (rx.dst == self.mac || rx.dst[0] & 1 != 0) {
-                    if self.frame_count == FRAMES_MAX { self.dropped += 1; return; }
-                    let at = (self.frame_head + self.frame_count) % FRAMES_MAX;
-                    if let Some(n) = rx.ethernet(&mut self.frames[at]) { self.frame_len[at] = n; self.frame_count += 1; }
-                }
+                if frames.transmitter != ap { return; }
+                self.aggregates = self.aggregates.saturating_add(frames.aggregate as u32);
+                for rx in frames { self.frame(&rx, frames.aggregate, ap, up); }
             }
             _ => {}
+        }
+    }
+
+    // A data frame from `ap`, the access point of the join under way or of the link that is up.
+    fn frame(&mut self, rx: &data::Received<'_>, aggregate: bool, ap: [u8; 6], up: bool) {
+        if rx.ethertype == EAPOL {
+            // An EAPOL-Key's key information word, no key material.
+            let info = rx.payload.get(5..7).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+            self.trace(format_args!("JOIN TRACE: EAPOL FROM {:02x?} TO {:02x?}, {} BYTES, KEY INFORMATION {:#06x}", rx.src, rx.dst, rx.payload.len(), info));
+            // Only the access point's own exchange with this station reaches the supplicant, in a frame of its own.
+            if aggregate || rx.src != ap || rx.dst != self.mac || rx.payload.len() > EAPOL_MAX { return; }
+            self.eapol[..rx.payload.len()].copy_from_slice(rx.payload);
+            self.eapol_len = rx.payload.len();
+        } else if up && (rx.dst == self.mac || rx.dst[0] & 1 != 0) {
+            if self.sealed && !rx.protected { self.bare = self.bare.saturating_add(1); return; }
+            self.frames.push(rx);
         }
     }
 
@@ -211,9 +218,9 @@ impl State {
 }
 
 /// The radio over the chip's message channel `ctl`, after the firmware's load and the radio's start (fw::start).
-pub struct Radio<S: Sdio> {
-    pub ctl: Control<S>,
-    st: State,
+pub struct Radio<'b, S: Sdio> {
+    pub ctl: Control<'b, S>,
+    st: State<'b>,
     vif: u8,
     five: bool,
     channels: [u8; CHANNELS_MAX],
@@ -238,16 +245,17 @@ pub struct Radio<S: Sdio> {
     tx: [u8; 2048],
 }
 
-impl<S: Sdio> Radio<S> {
+impl<'b, S: Sdio> Radio<'b, S> {
     /// `mac` and `vif` from the radio's start; `channels` those it may use (each 2.4 GHz channel 1-14 or a 5 GHz one);
     /// `random` fills a fresh value for each handshake's SNonce, or says it cannot.
-    pub fn new(ctl: Control<S>, vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool, note: Note) -> Self {
+    /// `frames`: FRAMES_BYTES for the received ones.
+    pub fn new(ctl: Control<'b, S>, frames: &'b mut [u8], vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool, note: Note) -> Self {
         let mut supported = [0u8; CHANNELS_MAX];
         let n = channels.len().min(CHANNELS_MAX);
         supported[..n].copy_from_slice(&channels[..n]);
         let st = State {
             mac, heard: [NO_BSS; HEARD_MAX], heard_len: 0, scanning: None, link: Link::Idle, events: [None; EVENTS_MAX],
-            frames: [[0; data::FRAME_MAX]; FRAMES_MAX], frame_len: [0; FRAMES_MAX], frame_head: 0, frame_count: 0, dropped: 0,
+            frames: Queue::new(frames), sealed: false, bare: 0, aggregates: 0,
             eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, moved: false, confirmed: None, scan_end: false, note, traced: 0,
         };
         Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None, request: None,
@@ -258,7 +266,10 @@ impl<S: Sdio> Radio<S> {
     pub fn linked(&self) -> bool { matches!(self.st.link, Link::Up { .. }) }
     /// Whether the radio holds anything of an association: a handshake, a PMK, a key in the firmware.
     pub fn holds_keys(&self) -> bool { self.handshake.is_some() || *self.pmk != [0; 32] || self.keys.iter().any(Option::is_some) }
-    pub fn dropped(&self) -> u32 { self.st.dropped }
+    /// For the log: the most frames kept at once, those dropped, those without protection not taken, the aggregates.
+    pub fn received(&self) -> (usize, u32, u32, u32) { (self.st.frames.most, self.st.frames.dropped, self.st.bare, self.st.aggregates) }
+    /// Whether the frames of a longest read would find room: the chip is read only then.
+    pub fn room(&self) -> bool { self.st.frames.free() >= msg::RX_MAX + queue::ONE }
 
     pub fn info(&self) -> Info {
         let channel = match self.st.link { Link::Up { channel, .. } => channel, _ => 0 };
@@ -333,7 +344,8 @@ impl<S: Sdio> Radio<S> {
         };
         let param = msg::connect(&connect).map_err(|_| Refusal::Invalid)?;
         (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
-        self.st.clear_frames();
+        self.st.frames.clear();
+        self.st.sealed = wpa;
         // Joining before the request: its indication may come with its confirm.
         self.handshake = handshake;
         if wpa { *self.pmk = *pmk; }
@@ -366,7 +378,7 @@ impl<S: Sdio> Radio<S> {
     }
 
     /// Events and received frames waiting.
-    pub fn waiting(&self) -> (usize, usize) { (self.st.events.iter().filter(|e| e.is_some()).count(), self.st.frame_count) }
+    pub fn waiting(&self) -> (usize, usize) { (self.st.events.iter().filter(|e| e.is_some()).count(), self.st.frames.count()) }
 
     /// One Ethernet frame (14 to 1514 bytes) over the link.
     pub fn send(&mut self, frame: &[u8]) -> Result<(), Refusal> {
@@ -384,12 +396,10 @@ impl<S: Sdio> Radio<S> {
 
     /// The oldest received Ethernet frame into `out`: its length.
     pub fn receive(&mut self, out: &mut [u8]) -> Result<usize, Refusal> {
-        if self.st.frame_count == 0 { return Err(Refusal::Empty); }
-        let at = self.st.frame_head;
-        let n = self.st.frame_len[at];
-        if out.len() < n { return Err(Refusal::Invalid); }
-        out[..n].copy_from_slice(&self.st.frames[at][..n]);
-        (self.st.frame_head, self.st.frame_count) = ((at + 1) % FRAMES_MAX, self.st.frame_count - 1);
+        let frame = self.st.frames.first().ok_or(Refusal::Empty)?;
+        let n = frame.len();
+        out.get_mut(..n).ok_or(Refusal::Invalid)?.copy_from_slice(frame);
+        self.st.frames.drop_first();
         Ok(n)
     }
 
@@ -426,10 +436,11 @@ impl<S: Sdio> Radio<S> {
     /// The chip's interrupt let through to the CPU's line, or kept back.
     pub fn listen(&mut self, on: bool) { self.ctl.sdio.card_interrupt(on) }
 
-    /// One read of the chip, what it brought handled, and the deadlines: whether anything was read.
+    /// One read of the chip if its frames have room, what it brought handled, and the deadlines: whether anything was read.
     pub fn pump(&mut self) -> Result<bool, Refusal> {
+        let room = self.room();
         let st = &mut self.st;
-        let read = self.ctl.poll(&mut |r| st.take(r)).map_err(|_| Refusal::Failed)?;
+        let read = room && self.ctl.poll(&mut |r| st.take(r)).map_err(|_| Refusal::Failed)?;
         self.settle();
         Ok(read)
     }
@@ -620,7 +631,7 @@ impl<S: Sdio> Radio<S> {
         if !clean { self.broken = true; }
         // What the chip said of the ended association no longer applies.
         (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
-        self.st.clear_frames();
+        self.st.frames.clear();
         self.st.push(Happening { happened: Happened::LinkDown, bssid, channel, cause, reason });
     }
 
