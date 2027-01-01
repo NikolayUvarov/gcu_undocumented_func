@@ -159,6 +159,7 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
             b"mc:Fallback" | b"v:shapetype" => if !tag.empty { past(&mut reader, tag.name); },
             b"mc:Choice" => if said(&tag, "Requires") != Some("wps") { return None; },
             b"wp:anchor" => stands = true,
+            b"wp:docPr" => if yes(said(&tag, "hidden")) { return None; },
             b"wp:inline" | b"wps:linkedTxbx" | b"v:group" | b"v:imagedata" | b"pic:pic" | b"w:object" => return None,
             name if name.starts_with(b"wpg:") || name.starts_with(b"wpc:") => return None,
             b"wps:wsp" => shapes += 1,
@@ -170,7 +171,7 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
                 let style = owned(&tag, "style");
                 shapes += 1;
                 (stands, straight) = (told(&style, "position") == Some("absolute"), tag.name == b"v:rect" || said(&tag, "type").is_some_and(|kind| matches!(kind.trim_start_matches('#'), "_x0000_t202" | "_x0000_t1")));
-                if told(&style, "rotation").is_some_and(|by| by != "0") || told(&style, "flip").is_some_and(|flip| flip.contains('y')) { return None; }
+                if super::figures::unseen(&style) || told(&style, "rotation").is_some_and(|by| by != "0") || told(&style, "flip").is_some_and(|flip| flip.contains('y')) { return None; }
                 names = ["id", "spid"].iter().filter_map(|name| said(&tag, name)).map(|name| format!("#{name}")).collect();
             }
             b"v:textbox" => {

@@ -38,7 +38,7 @@ pub fn painting<R>(document: &Document, load: Load, dir: &str, then: impl FnOnce
     let (downs, above) = downs(document, &set, &mut fonts);
     let tools = RefCell::new((fonts, shelf));
     let of = |id: Id, kept: &Kept| {
-        let Some(figure) = &kept.drawn else { return (None, unseen(kept, format)) };
+        let Some(figure) = kept.drawn.as_ref().filter(|figure| !figure.parts.is_empty() || !figure.inner.is_empty()) else { return (None, unseen(kept, format)) };
         let (fonts, shelf) = &mut *tools.borrow_mut();
         match painted(figure, &set, fonts, shelf) { Some(painted) => (Some(Painted { down: downs.get(&id).copied(), ..painted }), unseen(kept, format)), None => (None, Some("drawings that there is no memory for")) }
     };
