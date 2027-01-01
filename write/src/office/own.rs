@@ -234,11 +234,11 @@ pub fn settled(styles: &Styles, all: &mut [Paragraph], there: &[bool], spaced: &
 
 /// How letters look. Black is a colour here.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Voice { font: Font, typeface: Option<String>, size: u16, colour: [u8; 3], marks: Marks }
+struct Voice { font: Font, typeface: Option<String>, size: u16, apart: i16, colour: [u8; 3], marks: Marks }
 impl Voice {
     fn of(shown: &Shown) -> Voice {
-        let Says { font, size, colour, .. } = shown.says;
-        Voice { font: font.unwrap_or(Font::Serif), typeface: shown.typeface.clone(), size: size.unwrap_or(200), colour: colour.unwrap_or_default(), marks: shown.says.gives() }
+        let Says { font, size, apart, colour, .. } = shown.says;
+        Voice { font: font.unwrap_or(Font::Serif), typeface: shown.typeface.clone(), size: size.unwrap_or(200), apart: apart.unwrap_or(0), colour: colour.unwrap_or_default(), marks: shown.says.gives() }
     }
 }
 
@@ -258,7 +258,7 @@ impl Ground {
     /// style says none.
     pub fn of(styles: &Styles, paragraph: &Paragraph, style: &Shown, typeface: Option<&String>, ink: Option<[u8; 3]>) -> Ground {
         let (kind, own) = (styles.of(sort(paragraph)), allowed(paragraph, paragraph.own));
-        let voice = Voice { font: kind.font, typeface: typeface.cloned(), size: usual::size(styles, paragraph), colour: kind.colour.unwrap_or_default(), marks: styles.all[sort(paragraph)].over(styles.all[BODY]).gives() };
+        let voice = Voice { font: kind.font, typeface: typeface.cloned(), size: usual::size(styles, paragraph), apart: kind.apart, colour: kind.colour.unwrap_or_default(), marks: styles.all[sort(paragraph)].over(styles.all[BODY]).gives() };
         let mut style = if noted(paragraph) { voice.clone() } else { Voice::of(style) };
         let ink = ink.filter(|_| style.colour == [0; 3]);
         style.colour = ink.unwrap_or(style.colour);
@@ -277,6 +277,7 @@ impl Ground {
         if says.on & CODE != 0 { if self.kind.font == Font::Mono && self.style.font != Font::Mono { look.marks &= !CODE; } }
         else if says.font.is_none() && !self.lettered() { if self.style.font != Font::Mono { look.font = Some(self.style.font); } else if self.kind.font != Font::Mono { look.marks |= CODE; } }
         if says.size.is_none() && self.kind.size != self.style.size { look.size = Some(self.style.size); }
+        if says.apart.is_none() && self.kind.apart != self.style.apart { look.apart = Some(self.style.apart); }
         look.colour = self.tint(says, &look);
         for mark in GIVEN {
             let on = self.held(says) & mark;
@@ -322,12 +323,15 @@ impl Ground {
     pub fn large(&self, says: &Said, look: &Look) -> bool { says.size.unwrap_or(if self.kind.size == self.style.size { self.usual(look) } else { self.style.size }) == self.size(look) }
     /// The size that is to be said for them.
     pub fn size(&self, look: &Look) -> u16 { look.size.unwrap_or(self.usual(look)) }
+    /// Whether they are as far apart as `look` has them, and how far that is.
+    pub fn spaced(&self, says: &Said, look: &Look) -> bool { says.apart.unwrap_or(self.style.apart) == self.apart(look) }
+    pub fn apart(&self, look: &Look) -> i16 { look.apart.unwrap_or(self.kind.apart) }
     pub fn inked(&self, says: &Said, look: &Look) -> bool { if look.link != 0 { says.colour.flatten() == look.colour } else { says.colour.map_or(self.style.colour, Option::unwrap_or_default) == self.ink(look).unwrap_or_default() } }
     /// Their colour; none: black, or as links are.
     pub fn ink(&self, look: &Look) -> Option<[u8; 3]> { if look.link != 0 { look.colour } else { Some(look.colour.unwrap_or(self.kind.colour)).filter(|ink| *ink != [0; 3]) } }
     /// All of it.
     pub fn fits(&self, says: &Said, look: &Look) -> bool {
-        self.letters(says, look) && self.large(says, look) && self.inked(says, look) && says.behind.flatten() == look.behind && [STRONG, EMPHASIS, STRUCK, UNDERLINE, RAISED | LOWERED, CAPITALS | SMALL].iter().all(|mark| self.marked(says, look, *mark))
+        self.letters(says, look) && self.large(says, look) && self.spaced(says, look) && self.inked(says, look) && says.behind.flatten() == look.behind && [STRONG, EMPHASIS, STRUCK, UNDERLINE, RAISED | LOWERED, CAPITALS | SMALL].iter().all(|mark| self.marked(says, look, *mark))
     }
 }
 

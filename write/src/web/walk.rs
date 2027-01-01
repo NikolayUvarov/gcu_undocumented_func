@@ -14,7 +14,7 @@ use crate::hypertext::{harmless, standing, HEAD, NUMBER, ON, REFER, STANDS, BOX}
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
-use crate::styles::{allowed, from_points, Font, Says as Stands, SIZES};
+use crate::styles::{allowed, from_between, from_points, Font, Says as Stands, APART, SIZES};
 use crate::walls::Known;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -72,15 +72,15 @@ fn breaks_out(name: &str) -> bool { matches!(role(name), Role::Block | Role::Hea
 
 /// How words look where the page is now.
 #[derive(Clone, Copy)]
-struct Style { marks: Marks, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, `TITLE` and the levels of a list of contents, `CAPTION`, or 0. */ head: u8, white: White, hidden: bool }
-const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, size: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
+struct Style { marks: Marks, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, apart: Option<i16>, link: Id, align: Align, /** A heading's level, `TITLE`, `TITLE` and the levels of a list of contents, `CAPTION`, or 0. */ head: u8, white: White, hidden: bool }
+const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, size: None, apart: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: Marks, off: Marks, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32, /** The lines around it, and its ground. */ walls: Id }
+struct Own { on: Marks, off: Marks, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, apart: Option<i16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32, /** The lines around it, and its ground. */ walls: Id }
 impl Own {
     fn over(&self, outer: Style) -> Style {
-        Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
+        Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), apart: self.apart.or(outer.apart), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
     }
 }
 
@@ -163,9 +163,9 @@ impl<'a> Walk<'a> {
     // --- Words ---
 
     fn look(&self) -> Look {
-        let Style { marks, colour, behind, font, size, link, .. } = self.style();
+        let Style { marks, colour, behind, font, size, apart, link, .. } = self.style();
         // What is white on a colour of its own would not be seen on paper.
-        Look { marks, colour: colour.filter(|&colour| behind.is_some() || !pale(colour)), behind, font: font.filter(|_| marks & CODE == 0), size, link, ..Look::default() }
+        Look { marks, colour: colour.filter(|&colour| behind.is_some() || !pale(colour)), behind, font: font.filter(|_| marks & CODE == 0), size, apart, link, ..Look::default() }
     }
 
     // The page that begins with a tag, and its paper in a page written here.
@@ -674,7 +674,7 @@ impl<'a> Walk<'a> {
         if self.exact && name == "span" {
             for (what, said) in tag.get("style").iter().flat_map(|style| css::declared(style.as_bytes())) {
                 let said = core::str::from_utf8(said).unwrap_or("");
-                match what { b"font-family" => it.font = Some(if said.ends_with("sans-serif") { Font::Sans } else { Font::Serif }), b"font-size" => it.size = said.strip_suffix("pt").and_then(from_points).filter(|size| SIZES.contains(size)), _ => {} }
+                match what { b"font-family" => it.font = Some(if said.ends_with("sans-serif") { Font::Sans } else { Font::Serif }), b"font-size" => it.size = said.strip_suffix("pt").and_then(from_points).filter(|size| SIZES.contains(size)), b"letter-spacing" => it.apart = said.strip_suffix("pt").and_then(from_between).filter(|apart| APART.contains(apart)), _ => {} }
             }
         }
         // A number is counted here: its digits are not read.

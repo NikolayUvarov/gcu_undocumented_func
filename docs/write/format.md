@@ -48,7 +48,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | What | How it is written |
 |---|---|
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, `{above=12pt line=150% left=10mm}`, several in one pair of braces |
-| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.caps` and `.smallcaps` (capitals and small ones, 000-APP-0410: the letters stay as they are typed), `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
+| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.caps` and `.smallcaps` (capitals and small ones, 000-APP-0410: the letters stay as they are typed), `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt`, `spacing=1.5pt` |
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A caption of a picture or a table | `{.caption}` before the paragraph (below) |
 | A number that counts its series | `[#]{.number of="Figure"}` (below) |
@@ -186,6 +186,7 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 |---|---|---|
 | `font` | `serif`, `sans`, `mono`: PT Serif, Arimo, PT Mono | `serif`; `mono` for code |
 | `size` | 2 to 200 `pt` | body 11, title 28, headings 18, 15, 13, 12, 11 and 11, code 9.5 |
+| `spacing` | how much farther apart its letters are than their font has them, in `pt`: to 100, and to 20 closer (`spacing=-0.5pt`); 000-APP-0422 | 0 |
 | `bold`, `italic` | `yes`, `no` | headings 1 to 5 are bold, 4 and 6 slanted |
 | `underlined` | `yes`, `no`: a line under all words of the kind (000-APP-0412) | `no` |
 | `capitals`, `small-capitals` | `yes`, `no`: its words are shown in capitals, or in small ones, and keep the letters they were typed with. Both are all capitals | `no` |
@@ -247,6 +248,7 @@ The signs were chosen so that such a file stays readable elsewhere: the words in
 - What a word's kind has anyway is not said of the word: such braces go at the next save. That is seven eighths of the size
   around it for code, and nine elevenths of its kind's in a note.
 - Words that say nothing follow their kind when it is changed; the others stay as they are.
+- **How far apart letters are** (000-APP-0422) is `spacing=`, from `-20pt` to `100pt` in steps of a twentieth: so much is added behind each letter and each blank, or taken away there. By the same rules it is not said where the kind has it anyway, and `spacing=0pt` is said where the kind has another. A program's text keeps its columns whatever is said.
 
 **Room, lines and indents of a paragraph** (258-APP-0358) are the words of the table above, in the braces before it: `above`, `below`, `line`, `left`, `right`
 and `first`, with the values they have for a kind.
@@ -441,7 +443,7 @@ A document is a row of paragraphs, not a tree. Each paragraph has
   quote or cell when the same number is there;
 - what it says of itself beside its kind: where its lines stand, its room, lines and indents, a new page;
 - its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, in capitals or small ones, a colour, a colour behind,
-  letters and a size of their own, a link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
+  letters, a size and room between them of their own, a link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
 - the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
   the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks
   of where comments begin and end are taken out of the text when it is read, and put in again when it is written.

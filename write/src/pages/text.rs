@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
 use mind::faces::{Fonts, Set, Shape, Way};
 use mind::picture;
-use mind::shape::mark;
+use mind::shape::{mark, unseen};
 use crate::pose::Pose;
 use crate::site::{Down, Site, Wrap};
 
@@ -32,7 +32,7 @@ pub const LEAST: i32 = 72 * POINT;
 
 /// How a character is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dress { pub way: Way, /** The size of its capitals: a small one is as large as its line is for these. */ pub full: u16, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
+pub struct Dress { pub way: Way, /** How much farther it is to the next one than the font has it. */ pub apart: i32, /** The size of its capitals: a small one is as large as its line is for these. */ pub full: u16, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
 impl Dress {
     /// Of a small letter in small capitals.
     fn little(self) -> Self { Self { way: Way { size: self.way.size * 4 / 5, ..self.way }, ..self } }
@@ -103,7 +103,7 @@ pub struct Turns { pub first: Option<Turn>, pub within: Vec<(usize, Turn)>, pub 
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
 #[derive(Clone)]
-pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, /** So many lines stand elsewhere, and the next one begins with this character. */ pub rest: (usize, usize), pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The words in its figures. */ figured: Vec<(Id, Vec<Laid>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set>, /** Where a page or a column ends within it: before its words, behind a character that ends a line, behind all of them. */ pub turns: Turns }
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, /** So many lines stand elsewhere, and the next one begins with this character. */ pub rest: (usize, usize), pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, /** Some are farther apart than their font has them, or closer. */ apart: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The words in its figures. */ figured: Vec<(Id, Vec<Laid>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set>, /** Where a page or a column ends within it: before its words, behind a character that ends a line, behind all of them. */ pub turns: Turns }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -127,7 +127,7 @@ impl Text {
     pub fn made(set: &Setting, nth: usize, paragraph: &Paragraph, small: bool, room: i32) -> Self {
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, rest: (0, 0), style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new(), turns: Turns::default() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, rest: (0, 0), style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, apart: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new(), turns: Turns::default() };
         // It looks as the kind does, whatever the first words do.
         if let Some(number) = set.numbers.head(nth) {
             let dress = text.dress_of(Look { marks: text.style.marks, ..Look::default() });
@@ -214,6 +214,7 @@ impl Text {
         }
         text.hole(count as u32);
         text.varied = text.dresses.iter().any(|(_, dress)| dress.tall != [style.up, style.down]);
+        text.apart = text.dresses.iter().any(|(_, dress)| dress.apart != 0);
         // The end is a character of its own, if it was changed.
         if set.document.change(paragraph.end).is_some() {
             let dress = text.changed(set, paragraph.end, text.dress_of(Look::default()));
@@ -258,7 +259,8 @@ impl Text {
         let mut size = around;
         if has(CODE) { (face, size) = (Face::Mono, if look.size.is_some() { size } else { size * 7 / 8 }); }
         let ink = look.colour.map_or(if look.link != 0 { LINK } else { self.style.ink }, rgb);
-        let dress = Dress { way: Way { face, size, ..Way::default() }, full: size, tall, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
+        let apart = if self.fixed { 0 } else { look.apart.map_or(self.style.apart, |apart| twips(apart.into())) };
+        let dress = Dress { way: Way { face, size, ..Way::default() }, apart, full: size, tall, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
         if has(RAISED) { self.raised(dress, around) } else if has(LOWERED) { Dress { up: -(around as i32 * PIXEL * 14 / 100), ..self.raised(dress, around) } } else { dress }
     }
     /// The size of words that look so, in 16ths of a point.
@@ -392,7 +394,8 @@ impl Text {
 
     // The glyphs of some characters in their places from the first one on.
     fn set(&self, range: Range<usize>, fonts: &mut Fonts) -> (Vec<Set>, i32) {
-        let (mut sets, width) = fonts.set(&self.chars[range.clone()], &|i| self.dress(range.start + i).way);
+        let (mut sets, mut width) = fonts.set(&self.chars[range.clone()], &|i| self.dress(range.start + i).way);
+        if self.apart { (sets, width) = self.parted(&range, sets, fonts); }
         if self.pictures.is_empty() && self.tabs.is_empty() { return (sets, width); }
         let mut more = 0;
         for set in &mut sets {
@@ -405,6 +408,40 @@ impl Text {
             (set.advance, set.shape) = (wide, Shape::Nothing);
         }
         (sets, width + more)
+    }
+
+    // The same with each letter as far from the next one as it is said (000-APP-0422): a mark stays with its letter, and no two are one sign.
+    fn parted(&self, range: &Range<usize>, sets: Vec<Set>, fonts: &mut Fonts) -> (Vec<Set>, i32) {
+        let chars = &self.chars[range.clone()];
+        let letter = |at: usize| !mark(chars[at]) && !unseen(chars[at]);
+        let (mut out, mut from, mut pen, mut more) = (Vec::with_capacity(sets.len()), 0, 0, 0);
+        while from < sets.len() {
+            let at = sets[from].at;
+            let to = from + 1 + sets[from + 1..].iter().take_while(|set| set.at == at || !letter(set.at)).count();
+            let end = sets.get(to).map_or(chars.len(), |next| next.at);
+            let apart = if matches!(chars[at], TAB | OBJECT) { 0 } else { self.dress(range.start + at).apart };
+            let own: i32 = sets[from..to].iter().map(|set| set.advance).sum();
+            if apart != 0 && (at + 1..end).any(letter) {
+                let (was, mut first) = (pen, at);
+                while first < end {
+                    let next = (first + 1..end).find(|&at| letter(at)).unwrap_or(end);
+                    let (one, wide) = fonts.set(&chars[first..next], &|i| self.dress(range.start + first + i).way);
+                    let wider = apart.max(-wide);
+                    out.extend(one.into_iter().map(|set| Set { at: first + set.at, x: pen + set.x, ..set }));
+                    if let Some(last) = out.last_mut() { last.advance += wider; }
+                    pen += wide + wider;
+                    first = next;
+                }
+                more += pen - was - own;
+            } else {
+                let wider = apart.max(-own);
+                out.extend(sets[from..to].iter().map(|set| Set { x: set.x + more, ..*set }));
+                if let Some(last) = out.last_mut() { last.advance += wider; }
+                (pen, more) = (pen + own + wider, more + wider);
+            }
+            from = to;
+        }
+        (out, pen)
     }
 
     /// The tab that a character is.

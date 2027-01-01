@@ -7,7 +7,7 @@ use crate::headings::{self, Rule, Short, FIGURES, GAPS, LEVELS, WAYS};
 use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
 use crate::stops::{self, Stops};
-use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Manner, Says, Styles, BODY, FONTS, HEADING, SORTS};
+use crate::styles::{allowed, between, from_between, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Manner, Says, Styles, APART, BODY, FONTS, HEADING, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
 use alloc::string::String;
@@ -44,7 +44,7 @@ pub fn form(styles: &Styles, sort: usize) -> Form {
         .text("How far in, mm: left, right, the first line more", &manner.aside())
         .tick("All as in a new document", false);
     let form = if other { form.tick("Each begins a page", manner.page) } else { form };
-    form.tick("No room between two of them", manner.close)
+    form.tick("No room between two of them", manner.close).text("Its letters farther apart, in points; -0.5: closer", &between(manner.apart))
 }
 
 /// So many numbers, with a comma, a space or both between them; a comma without a space is that of a number where there are enough.
@@ -73,6 +73,8 @@ pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'stat
     if form.ticked(12 + own) != manner.close { says.close = Some(form.ticked(12 + own)); }
     let all = |parts: Option<[&str; 3]>| { let [left, right, first] = parts?; Some((from_millimetres(left)?, from_millimetres(right)?, from_millimetres(first)?)) };
     if let Some(text) = typed(7) { put!(size: if text.is_empty() { None } else { Some((from_points(text).ok_or("the size is a number of points, as 11 or 10.5")?,)) }); }
+    if let Some(text) = typed(13 + own) { put!(apart: if text.is_empty() { None } else { Some((from_between(text).ok_or("how far apart is a number of points, as 1 or -0.5")?,)) }); }
+    if says.apart.is_some_and(|apart| !APART.contains(&apart)) { return Err("letters are -20 to 100 points farther apart"); }
     if let Some(text) = typed(8) { put!(line: if text.is_empty() { None } else { Some((from_line(text).ok_or("a line is as 120 %, 14 pt, or 14 pt+ for no less")?,)) }); }
     if let Some(text) = typed(9) { put!(above, below: if text.is_empty() { None } else { Some(parted::<2>(text).and_then(|[above, below]| Some((from_points(above)?, from_points(below)?))).ok_or("room is two numbers of points, as 6, 8")?) }); }
     if let Some(text) = typed(10) { put!(left, right, first: if text.is_empty() { None } else { Some(all(parted(text)).ok_or("three numbers of millimetres, as 10, 0, 12.5")?) }); }
@@ -106,7 +108,7 @@ pub fn numbering(styles: &Styles, here: &Paragraph) -> Form {
         .tick("It goes on over the headings above it", rule.through);
     if allowed(here, NUMBERLESS).number.is_some() { form.tick("This heading has no number", here.own.number.is_some()) } else { form }
 }
-const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, underlined: None, capitals: None, small: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None };
+const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, apart: None, bold: None, italic: None, underlined: None, capitals: None, small: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None };
 /// What was answered of them: the styles, and what the headings chosen say from now on; or what is wrong with it.
 pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, Stand), String> {
     let (mut styles, level, bare) = (*was, level(here), self::numbering(was, here));

@@ -64,6 +64,8 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   what stands in `@media`, and all other properties do not. White words on no colour of their own are not white on paper, and a
   link's blue is not said twice.
 
+- **How far apart letters are** (`letter-spacing`, 000-APP-0422) is in the pages that `write` makes, of words and of kinds, and is read from those. What other programs' pages say of it is design and not looked at.
+
 ## 3. Pages of other programs
 
 - **Notes** at a page's end become notes of the document. They are known by leading there and back, as pandoc, GitHub, LibreOffice,

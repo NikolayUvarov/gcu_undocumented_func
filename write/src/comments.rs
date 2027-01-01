@@ -440,7 +440,7 @@ fn with_marks(document: &mut Document, rich: &Rich, marks: Vec<(usize, String, O
 fn common(before: Option<Look>, after: Option<Look>) -> Look {
     let (Some(a), Some(b)) = (before, after) else { return Look::default() };
     let same = |a: Id, b: Id| if a == b { a } else { 0 };
-    Look { marks: a.marks & b.marks & !CODE, colour: a.colour.filter(|_| a.colour == b.colour), behind: a.behind.filter(|_| a.behind == b.behind), font: a.font.filter(|_| a.font == b.font), size: a.size.filter(|_| a.size == b.size), link: same(a.link, b.link), face: same(a.face, b.face), ..Look::default() }
+    Look { marks: a.marks & b.marks & !CODE, colour: a.colour.filter(|_| a.colour == b.colour), behind: a.behind.filter(|_| a.behind == b.behind), font: a.font.filter(|_| a.font == b.font), size: a.size.filter(|_| a.size == b.size), apart: a.apart.filter(|_| a.apart == b.apart), link: same(a.link, b.link), face: same(a.face, b.face), ..Look::default() }
 }
 
 /// The words of a remark as every file can say them: lines, without what no text has.

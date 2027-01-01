@@ -6,13 +6,13 @@ use core::ops::Range;
 
 /// One look, or a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(Marks), Colour([u8; 3]), Behind([u8; 3]), Font(Font), Size(u16) }
+pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(Marks), Colour([u8; 3]), Behind([u8; 3]), Font(Font), Size(u16), /** How far apart they are. */ Apart(i16) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step { Open(Layer), Close(Layer), Words(Range<usize>, Look) }
 
 /// The kinds of looks, `CODE` apart, which is said of the words themselves.
-const KINDS: usize = 6 + MARKS.len();
+const KINDS: usize = 7 + MARKS.len();
 const MARKS: [Marks; 8] = [STRUCK, STRONG, EMPHASIS, UNDERLINE, RAISED, LOWERED, CAPITALS, SMALL];
 
 fn layer(look: &Look, kind: usize) -> Option<Layer> {
@@ -23,7 +23,8 @@ fn layer(look: &Look, kind: usize) -> Option<Layer> {
         3 => look.behind.map(Layer::Behind),
         4 => look.font.map(Layer::Font),
         5 => look.size.map(Layer::Size),
-        _ => (look.marks & MARKS[kind - 6] != 0).then_some(Layer::Mark(MARKS[kind - 6])),
+        6 => look.apart.map(Layer::Apart),
+        _ => (look.marks & MARKS[kind - 7] != 0).then_some(Layer::Mark(MARKS[kind - 7])),
     }
 }
 

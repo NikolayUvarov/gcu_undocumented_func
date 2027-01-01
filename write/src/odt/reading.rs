@@ -1085,7 +1085,7 @@ impl<'a> Reader<'a> {
     fn push(&mut self, text: &str, pen: &Pen, object: Id) {
         if text.is_empty() { return; }
         let face = self.style(&pen.names);
-        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), font: pen.says.font, size: pen.says.size, link: pen.link, object, face, said: 0, change: self.came });
+        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), font: pen.says.font, size: pen.says.size, apart: pen.says.apart, link: pen.link, object, face, said: 0, change: self.came });
     }
     fn thing(&mut self, thing: Thing, pen: &Pen) -> Id {
         let id = self.document.thing(thing);

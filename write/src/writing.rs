@@ -507,6 +507,7 @@ impl<'a> Emit<'a> {
                 Layer::Behind(colour) => given.behind = Some(*colour),
                 Layer::Font(font) => given.font = Some(*font),
                 Layer::Size(size) => given.size = Some(*size),
+                Layer::Apart(apart) => given.apart = Some(*apart),
             }
         }
         self.put(&format!("]{{{}}}", attributes::written(&given)));

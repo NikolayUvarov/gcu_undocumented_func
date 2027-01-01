@@ -15717,6 +15717,77 @@ def write_metafiles_check(args):
     print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page has both as dots, and read shows the first", flush=True)
 
 
+def write_apart_check(args):
+    """000-APP-0422: the letters of a word in `write` stand farther apart than their font has them, as many points as the dialog of
+    looks is told, and those of all the text closer by the dialog of its kind: on the pages, measured dot by dot, in Markdown, and in a
+    `.docx` and an `.odt` file, which are opened with them again."""
+    if not raw_tools():
+        print("SKIP: write's check of letters apart needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-apart-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"HHHHHHHHHH\n\nHHHHHHHHHH\n\nend\n"})
+        copy, away, last = b"\x1b[14;2~", b"\x7f" * 40, b"\x1b[1;5F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        # How many dots wide the first two lines on the page are; the cursor is in the third one.
+        def widths():
+            seen.asked(last, "PARAGRAPH=3/3 AT=3/3 ")
+            time.sleep(.5)
+            lines, dark = [], False
+            for row in seen.rows(260, 60, 760, 200):
+                inked = [x for x in range(0, len(row), 3) if max(row[x:x + 3]) < 100]
+                if inked and not dark: lines.append([inked[0], inked[-1]])
+                elif inked: lines[-1] = [min(lines[-1][0], inked[0]), max(lines[-1][1], inked[-1])]
+                dark = bool(inked)
+            return [(right - left) // 3 for left, right in lines[:2]]
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            one, two = widths()
+            assert one == two > 80, (one, two)
+            # Three points are four dots, nine times between ten letters.
+            seen.asked(b"\x1b[1;5H\x1b[B\x1b[H\x1b[1;2F", "SELECTED=2:0-2:10")
+            seen.asked(b"\x1bOQ", "DIALOG=FORM")
+            seen.asked(b"\t" * 13 + b"3\r", "UNDO=1/0 CHANGED")
+            apart = widths()
+            assert apart[0] == one and abs(apart[1] - one - 36) <= 1, (one, apart)
+            # Half a point closer, all of the text that says nothing else.
+            seen.asked(b"\x1b[12;2~", "DIALOG=STYLES")
+            seen.asked(b"\x1b[H\r", "DIALOG=FORM")
+            seen.asked(b"\t" * 13 + b"\x7f" * 6 + b"-0.5\r", "UNDO=2/0 CHANGED")
+            both = widths()
+            assert abs(one - both[0] - 6) <= 1 and both[1] == apart[1], (one, apart, both)
+            vm.keep("write-apart", vm.screenshot())
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.docx", "a.odt"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(away + name.encode() + b"\r", f"FILE=data/{name} SAID=Saved ")
+            quits()
+            for name in ("a.docx", "a.odt"):
+                # The pages are shown at once, as they were left.
+                opened = seen.asked(f"write data/{name}\n".encode(), "VIEW=PAGES ZOOM=100 PAGE=1/1", timeout=40)
+                assert "not shown" not in opened, opened
+                again = widths()
+                assert again == both, (name, again, both)
+                quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-apart.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        assert "write-body: spacing=-0.5pt" in text and "\n[HHHHHHHHHH]{spacing=3pt}\n" in text, text
+        word = zipfile.ZipFile(io.BytesIO(raw("a.docx")))
+        assert '<w:spacing w:val="60"/>' in word.read("word/document.xml").decode() and '<w:spacing w:val="-10"/>' in word.read("word/styles.xml").decode(), word.read("word/document.xml")
+        text = zipfile.ZipFile(io.BytesIO(raw("a.odt")))
+        assert 'fo:letter-spacing="3pt"' in text.read("content.xml").decode() and 'fo:letter-spacing="-0.5pt"' in text.read("styles.xml").decode(), text.read("content.xml")
+    print("PASS: letters in write stand apart or closer by the dialogs of words and of kinds, by as many dots as they are told, and so in Markdown, .docx and .odt files that are opened again", flush=True)
+
+
 def write_sections_check(args):
     """000-APP-0419: the sections of a `.docx` file have the heads, the feet and the numbers of pages that the file says: a title page
     with a head of its own, roman numbers before the text, and 1 again where that begins. From a page the menu leads to the head that
@@ -45458,6 +45529,7 @@ def main():
             write_metafiles_check(args)
             write_columns_check(args)
             write_sections_check(args)
+            write_apart_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)

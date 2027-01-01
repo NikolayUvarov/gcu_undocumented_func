@@ -1,0 +1,54 @@
+# 000-APP-0422 — Letters farther apart or closer in `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+Word and LibreOffice let letters stand farther apart than their font has them, or closer (`w:spacing` of words, `fo:letter-spacing`). `write` kept that in a file and showed the letters as the font has them, so lines broke elsewhere than in Word. Of 1986 real `.docx` files 36 have such letters in their text: titles that are spread, single words that were squeezed to fit their line, and a letter with a different distance for each word. New text could not have it at all.
+
+## Plan
+
+1. A word and a kind of paragraphs have a distance in twentieths of a point, as they have a size.
+2. Read and write it in `.docx` and `.odt` files, in Markdown, and in the pages that `write` makes.
+3. Set lines with it on the screen and in a PDF.
+4. Let it be changed in the dialogs of words and of kinds.
+
+## Acceptance criteria
+
+- [x] Letters stand as far apart on the pages and in a PDF as the file says, and lines are broken by it.
+- [x] A file that is saved says what was said before, and what was changed here, by words and by kinds of paragraphs.
+- [x] The dialogs of words and of kinds set it, and undo takes it back.
+- [x] Documents that say nothing of it look as before.
+
+## Resolution
+
+**For the user:** F2 has a row more for the selected words, "How much farther apart, in points", and Shift+F2 one for all paragraphs of a kind. 1.5 spreads the letters, -0.5 draws them together, nothing is as usual. Word and LibreOffice show the same in the saved file.
+
+**In the program:**
+
+- `write/src/doc.rs`, `styles.rs`: `apart` of a look and of a kind, from -20 to 100 points. `layers.rs`, `attributes.rs`, `inline.rs`, `writing.rs`: the word `spacing=` in Markdown.
+- `write/src/docx/`, `odt/`, `office/`: read from words, their styles and the styles of paragraphs, and written by the rules that sizes have. `usual.rs`: most words of a kind give it to the kind in a copy of another format.
+- `write/src/hypertext.rs`, `web/walk.rs`: `letter-spacing` in the pages made here.
+- `write/src/pages/text.rs`: `Text::parted` adds the distance behind each letter with its marks. Signs that stand for two letters (`fi`) are two again. Everything else, the screen, the cursor, lines under words and the PDF, goes by the places of the glyphs and needed nothing.
+- `packed::FORM` is 32.
+- `Look` has four bytes more. A paragraph has as many less (`Origin` in `doc.rs`), so a file of 110 000 short paragraphs is still within the bound of 32 MiB.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 542 in all. New: `tests/write_apart.rs`, 9 tests, and one in `tests/write_pdf_host.rs`. The documents made by chance in the other tests have letters apart too.
+- **Real files:** of 1986 `.docx` files 36 have letters of their text apart or closer. All 1971 that open are read, changed, left as they were, written anew and switched to the other views as before the change, and so are 362 `.odt` files. In five of the 36, whose letters are the same here and in LibreOffice 24.2.7.2, lines with the same words now differ in width from LibreOffice's by 0.08 to 0.50 %, before by 1.17 to 15.20 %. The number of pages of the 36 files, and of the 170 files with sections, is the same as before. What the files have and how LibreOffice draws it: [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
+- **In QEMU** (without KVM, 4 CPUs): new is `write_apart_check`, which measures on the screen: ten letters 3 points apart are 36 dots wider, half a point closer makes them 6 dots narrower, and both are so again in the saved `.docx` and `.odt` files. The other 41 checks of `write` pass with this program.
+- **Size:** an update's bundle for x86-64 is 63 693 984 bytes; 67 108 864 is the limit.
+
+**Not run:** the suites on aarch64, for which the program is built; a real machine; Word itself.
+
+**Known limits:**
+
+- What a drawing says of its own words (`spc` of `a:rPr`, in shapes and in titles of charts) is not looked at.
+- Letters that are higher, wider or in pairs (`w:position`, `w:w`, `w:kern`) stay in the file and are not shown.
+- `letter-spacing` in the pages of other programs is not read.
+- A program's text keeps its columns whatever is said of its letters.
+
+## Related
+
+[258-APP-0357](258-APP-0357-letters-and-sizes-of-words.done), [000-APP-0412](000-APP-0412-a-kind-of-paragraphs-in-capitals-or-underlined.done).

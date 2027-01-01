@@ -778,7 +778,7 @@ impl<'a> Reader<'a> {
         };
         self.strange |= words.odd;
         let link = if pen.link != 0 { pen.link } else { self.linked.last().map_or(0, |(_, id)| *id) };
-        (Look { marks: cased(words.says.on), colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), font: words.says.font, size: words.says.size, link, object: 0, face, said: 0, change: pen.change }, hidden)
+        (Look { marks: cased(words.says.on), colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), font: words.says.font, size: words.says.size, apart: words.says.apart, link, object: 0, face, said: 0, change: pen.change }, hidden)
     }
     // Where something leads to is said by the part it is in.
     fn led(&mut self, object: Id, file: &str) { if self.part != 0 && file.contains(" r:") { self.document.originals.insert(object, format!("{}", self.part)); } }

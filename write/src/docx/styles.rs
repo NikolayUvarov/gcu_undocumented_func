@@ -87,7 +87,7 @@ impl Set {
 
 /// What is said of words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Words { pub says: Says, pub style: String, pub hidden: Option<bool>, /** Letters apart, a line around them and the like, which have no place here. */ pub odd: bool }
+pub struct Words { pub says: Says, pub style: String, pub hidden: Option<bool>, /** Letters that stand higher, a line around them and the like, which have no place here. */ pub odd: bool }
 
 const INKS: [(&str, [u8; 3]); 16] = [
     ("black", [0, 0, 0]), ("blue", [0, 0, 255]), ("cyan", [0, 255, 255]), ("green", [0, 255, 0]), ("magenta", [255, 0, 255]), ("red", [255, 0, 0]), ("yellow", [255, 255, 0]), ("white", [255, 255, 255]),
@@ -123,7 +123,8 @@ impl Words {
                 // Each by itself: words that are both are in capitals.
                 "w:caps" => mark(CAPITALS, on(&tag)),
                 "w:smallCaps" => mark(SMALL, on(&tag)),
-                "w:spacing" | "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
+                "w:spacing" => if let Some(apart) = looks::apart(&tag) { says.spaced(apart); },
+                "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
                 _ => {}
             }
         }
