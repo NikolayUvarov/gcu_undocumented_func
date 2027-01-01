@@ -27,7 +27,7 @@ What stays as it was: a task that used up its slice on its own CPU stays there a
 
 ## Acceptance criteria
 
-- [ ] All QEMU suites on 4 CPUs, and SMP, isolation, heap and services on 1 CPU, on x86-64 and aarch64.
+- [x] All QEMU suites on 4 CPUs, and SMP, isolation, heap and services on 1 CPU, on x86-64 and aarch64. Every group of the gate that has a QEMU suite passed on trial trees of the next round with this change, 2027-01-01 (0308d91da3, c8b45eb50b, aa171671aa, 4f4d9284d1, 50786aadef and 16bc576146, on acc-1, acc-2 and x32-128). Three failed in the first of them and passed once their own faults were mended: "x86: services, storage, audio" (000-KRN-0488), "aarch64: TLS and Effector" and "aarch64: boot and fault containment" (000-KRN-0493). On one CPU: "x86: one CPU" with its `services`; `smp` and `normal` on aarch64 (x32-128, 16bc576146). `isolation`, `heap` and `services` are in no aarch64 group.
 - [x] `kbench`: the IPC round trip no slower than before, on the same machine. Three runs in turn of `kbench ipc`, twelve times in each, QEMU 8.2.2, x86-64, TCG, 4 CPUs, 2026-12-31: medians 210 µs before, 214 µs with the change, 223 µs before again. A sleep of 10 ms: 10.8 to 10.9 ms before, 10.9 to 11.1 ms with it, two runs each.
 - [x] On the A733 (DRV): the late waits behind another task and the camera with the short ring, below. The wake IPIs of that run were not reported.
 
