@@ -42,6 +42,20 @@ RI26 had the first form of the change, which refilled the budgets at the same pl
 
 **An idle machine** (the same board with its services, a minute in which nobody asked for anything): its eight CPUs worked 4.6 s together instead of 7.1.
 
+**How long the scheduler's lock is held at a `select`** (the same board with eight CPUs, 2027-01-01; two images of one tree that differ in the kernel alone, RI50 without 0490 and 0491 and RI49 with them, one boot each; every hold timed by the CPU's counter). Mean and most, µs:
+
+| What ran | The `select` itself, without and with | The whole hold that has a `select` in it |
+|---|---|---|
+| Nothing (25 s) | 3.2 (10.6) and 2.1 (6.6) | 5.5 (39) and 4.3 (38) |
+| Three downloads of 32 MiB by wire | 5.1 (11.0) and 2.9 (11.5) | 11.0 (44) and 8.7 (59) |
+| 50 pings, two a second | 4.0 (11.0) and 2.8 (10.2) | 7.6 (41) and 6.1 (41) |
+| A program started again and again | 4.5 (8.3) and 2.7 (11.7) | 8.0 (73) and 6.1 (55) |
+| The same with a download and four cameras | 5.0 (14.4) and 3.2 (14.2) | 10.5 (133) and 7.9 (348) |
+
+- The share of selects longer than 8 µs beside four cameras went from 8.5 % to 0.04 %.
+- In 25 s the loop of programs ran 3020 instead of 2456.
+- **Not explained:** the longest holds of the last column. They are single ones, and the longest is on the side with the change.
+
 **What it gives a card** (the same board, `netbench` of 4 MiB, KiB/s, the median; RI23 before, RI26 after, the programs alike): over Wi-Fi at 5 GHz 4161 down instead of 3270, by wire 10552 instead of 10343; up with a send buffer of 32 KiB 2143 instead of 1824, and 4561 instead of 4284. The evening and the place are the same, the boots are not, and the server is on Wi-Fi itself.
 
 ## Acceptance criteria
