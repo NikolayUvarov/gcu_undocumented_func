@@ -2186,6 +2186,9 @@ def shell_suite(vm):
     storefs_check(vm)
     lent_dir_check(vm)
     vfs_restart_check(vm)
+    # 000-KRN-0482: a service that runs is said to run already, by `svc` and the shell's RUN, on both architectures.
+    require(vm.command("svc start logd"), "svc: start logd: it runs already")
+    require(vm.command("run logd &"), "SERVICE ALREADY RUNNING")
     # poweroff and shutdown (000-APP-0065): reboot --off by the names people look for. -f writes the caches and turns the
     # machine off without stopping the services: QEMU ends. The suite's last step.
     for name in ("poweroff", "shutdown"):
