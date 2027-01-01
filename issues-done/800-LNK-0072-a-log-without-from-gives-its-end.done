@@ -1,0 +1,34 @@
+# 800-LNK-0072 — `effector485`'s `log` gives the log's end — done
+
+**Type:** defect (host tool, link suite) · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** development on real hardware · **Constitution:** MC-12.1
+
+## Problem
+
+Asked by KRN (`LNK/2026-12-31T2207Z-KRN-the-link-suites-log-past-64-kib.md` on `internal-dev-messages`). The operation `log` without `from` read the machine's log from its beginning and stopped after 64 KiB. Whoever asks for a log wants its end more often.
+
+The link suite asks for `[LINK] RECEIVED batch/mt.elf`, a line near the log's end. On `un-i9`, 2026-12-31, the machine had written more than 64 KiB by then: the operation gave 957 lines, 65.7 KB, from 0.175 s to 311 s of its time, and the check failed. The log grows with each new line of the system, so any machine of the gate could have been next.
+
+## Plan
+
+- Without `from`: read the log to its end and give its last `max_bytes` (64 KiB unless told), from a line's beginning.
+- With `from`: as before, from that cursor on. 0 is the log's beginning.
+- `next` stays the cursor after what was read.
+
+## Acceptance criteria
+
+- [x] A log longer than `max_bytes` gives its end, from a whole line; one line longer than that gives its last bytes.
+- [x] A log that grows as fast as it is read ends the operation (4 MiB read at most, or `max_bytes`).
+- [x] With `from` nothing changes.
+- [x] The link suite asks for both, on a real connection.
+
+## Resolution
+
+`keep_end` and the operation `log` in `tools/mindlink/src/bin/effector485/worker.rs`; the help text; the operations' table in [the daemon's document](../docs/link/effector485.md). The daemon's page needed no change: "new lines" gives `from`, and "the whole log" asks for 400,000 bytes, which are the last ones now.
+
+**What it costs:** the whole log the machine keeps goes over the cable at each `log` without `from`. A caller that asks often gives `from` the `next` of the answer before.
+
+**Evidence** (MC-12.1): LEG9, 2027-01-01. The unit test `the_end_of_a_log_begins_with_a_whole_line`; all 25 tests of the daemon. The link suite on QEMU x86-64 with 4 CPUs: whole, exit 0, the log asked for whole and for its last 1500 bytes among its steps. Not seen: a real machine with a log past 64 KiB over the cable.
+
+## Related
+
+[800-LNK-0071](800-LNK-0071-the-daemons-state-stays-small.done), [800-LNK-0011](800-LNK-0011-effector485.done) (the batch).
