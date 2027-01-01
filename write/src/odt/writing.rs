@@ -187,7 +187,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
             now.held(&again.source.text);
             ranks::read(&mut again, &now, Some(ranks.rules.map(|rule| rule.is_some())));
             let there = stands_there(&again, &again.paragraphs);
-            single(&mut again, &there, (&book, &names), |face| now.stood(face), |face, words| now.words(bare(face), words));
+            single(&mut again, &there, (&book, &names), &Default::default(), |face| now.stood(face), |face, words| now.words(bare(face), words));
             again
         });
         // What cannot even be read is written anew whole.
@@ -1111,7 +1111,7 @@ impl<'a> Writer<'a> {
         let key = (named, sort, usual::noted(of), u8::from(own.bold.is_some()) | u8::from(own.italic.is_some()) << 1);
         if let Some(known) = self.grounds.get(&key) { return known.clone(); }
         let (shown, typeface) = (self.shown(&key.0, quote), self.book.typeface(&self.names[sort]));
-        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, &shown, typeface.as_ref())));
+        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, &shown, typeface.as_ref(), None)));
         self.grounds.insert(key, found.clone());
         found
     }
@@ -1147,7 +1147,7 @@ impl<'a> Writer<'a> {
         let key = (names.clone(), Look { link: 0, object: 0, face: 0, said: 0, change: 0, ..*look }, base, ground.nth * 2 + usize::from(look.object != 0), self.way == Way::Strict);
         if let Some(known) = self.words.get(&key) { return known.clone(); }
         let known: Vec<String> = names.split(' ').filter(|name| !name.is_empty() && self.styles.has(Family::Text, name)).map(String::from).collect();
-        let ground = ground.of(look);
+        let ground = ground.of(look, false);
         let mut found = self.dressed(look, base, known.clone(), ground).or_else(|| self.dressed(look, base, Vec::new(), ground)).unwrap_or_default();
         for name in &mut found {
             if !self.foreign(name) { continue; }

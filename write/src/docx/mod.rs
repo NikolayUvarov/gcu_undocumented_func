@@ -78,7 +78,8 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     document.styles = Looks { step: texts.step(), ..book.table(&names) };
     document.source.places = ranks::read(&mut document, &styles, &numbers, &names, [true; crate::headings::LEVELS]);
     document.source.styles = document.styles;
-    single(&mut document, &[], (&book, &names), |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
+    let inks = boxes::inks(&document, &texts.theme);
+    single(&mut document, &[], (&book, &names), &inks, |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
     // Words in shapes are as the file has them: their numbers and references are not reckoned anew.

@@ -1,0 +1,49 @@
+# 000-APP-0409 — The words of a text box take the colour of their shape — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A shape in a `.docx` file can have a colour for words that say none themselves (`a:fontRef`): Word's own shapes have white there, on a blue ground. Since [000-APP-0407](000-APP-0407-words-and-pictures-in-shapes.done) the words in shapes that `write` only shows have it. The words of the text boxes that `write` edits ([000-APP-0383](000-APP-0383-text-boxes.done)) did not: they were black on the blue, 33 boxes in 16 of the 1986 real files here. Given a `w:color` when the file is written again, they would say something the file never said.
+
+## Plan
+
+1. The colour is a part of how the words of such a box look of which nothing is said, beside their style: read so, and compared so when they are written.
+2. The words in shapes that are only shown go the same way, in place of a rule of their own.
+
+## Acceptance criteria
+
+- [x] Words of a text box that say no colour, and whose style says none, have that of their shape.
+- [x] A file nobody changed stays as it is, and words that were changed come back the same, without saying a colour that they have from their shape.
+- [x] Words that say a colour, black too, keep it.
+
+## Resolution
+
+**For the user:** words in the text boxes of Word files are white on a dark ground where Word has them so, on the pages, in the view of lines and in a PDF. So is a page number that stands in such a box.
+
+**In the program:**
+
+- `write/src/office/own.rs`: `Ground`, what the words of a paragraph look like of which nothing is said, takes the colour of the box (`Inks`). Reading and writing both ask it. Numbers that are reckoned (of a page, of a caption, a reference) have a ground of their own, `Grounds::number`.
+- `write/src/docx/boxes.rs::inks`: the colours by the boxes, from `a:fontRef` and the theme. Black is none. `inner.rs` uses the same way for shapes that are only shown.
+- **Letters that are filled in a way of their own** (`w14:textFill`, a gradient for the most part) have no `w:color` and would have got the colour of the shape: `0092.docx` has the word "Happy" so three times, without a ground, which would have been white on white. They are black, as before.
+- **Mended by the way:** words with `w14:textFill` that are given another colour lose it in the file. It goes before `w:color` in Word's format, so that the new colour would not have been seen.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 475 in all. New ones, in `tests/write_docx_boxes.rs`: `words_take_the_colour_of_their_shape` (read; left as they are; changed; the shape changed; a new shape) and `numbers_and_filled_letters_in_a_shape`.
+- **Real files:** the same 1971 of 1986 are read. Left as they were, written anew, and changed in three places each and read again, with the code before and after: both lists of what differs are the same, line by line.
+- **Against LibreOffice 24.2.7.2:** the pages of 14 of these files beside each other. The words have the same colour in all but 0092 (above).
+- **In QEMU** (without KVM, 4 CPUs): the 35 checks of `write` pass with this program, `write_figures_check`, `write_box_check` and `write_docx_check` among them. None of them looks at the colour itself: the host tests do.
+- `write` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- Words taken out of such a box and put into the text beside it stay white, as they say their colour there.
+- A gradient in letters is not shown: they are black.
+- A shape without `a:fontRef` has black words on a ground that `write` does not take for dark (1716, where LibreOffice has them white).
+
+## Related
+
+[000-APP-0407](000-APP-0407-words-and-pictures-in-shapes.done), [000-APP-0383](000-APP-0383-text-boxes.done), [knowledge/74](../knowledge/74-shapes-in-word-files.md)

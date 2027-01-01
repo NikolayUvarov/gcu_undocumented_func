@@ -55,7 +55,7 @@ They are shown and not edited.
 - Pictures of the kinds EMF and WMF are not drawn, nor are pictures as grounds of other forms than a rectangle or as tiles. A picture in a frame of another form than a rectangle has its corners.
 - On the screen a picture that is seen through shows the paper, not the shape behind it. The PDF has it right.
 - A size in percent of the page or of the text is not reckoned; the size that the file says beside it is taken (54 files).
-- The words of true text boxes, those that `write` edits, do not take the colour of their shape yet (`a:fontRef`; 33 boxes in 16 files): the next task.
+- The words of true text boxes, those that `write` edits, do not take the colour of their shape yet (`a:fontRef`; 33 boxes in 16 files): [000-APP-0409](000-APP-0409-words-of-text-boxes-take-their-shapes-colour.done).
 
 ## Related
 

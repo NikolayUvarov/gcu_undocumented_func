@@ -65,7 +65,9 @@ Mirrored at both sides it keeps its sign. `write` had this wrong for pictures as
 
 ## Words in shapes
 
-- **Their colour is that of `a:fontRef`** when neither they nor their style say one. Word's own shapes have `lt1` there, white on the blue ground of the theme: read without it, the words are black on dark blue. LibreOffice 24.2.7.2 leaves such words black in 0876, 1584, 1694, 1837 and 1892.
+- **Their colour is that of `a:fontRef`** when neither they nor their style say one. Word's own shapes have `lt1` there, white on the blue ground of the theme: read without it, the words are black on dark blue. LibreOffice 24.2.7.2 leaves such words black in 0876, 1584, 1694, 1837 and 1892. It holds for text boxes at a place of their own as well (33 in 16 files, all of them `lt1`), and for a page number in one (0759).
+- **`w14:textFill` goes before that colour:** the three words "Happy" of 0092 stand on no ground at all, in a shape with `lt1` for its words, and are filled with a gradient. Whoever reads only `a:fontRef` has them white on white. Of the 1986 files 3 have words filled with a gradient and no `w:color` beside it, and 7 more have
+  styles that say so.
 - **The older way does not turn words with their shape.** The footers of `0172.docx` are made by Word's own building block: `v:shape` with `rotation:180;flip:x`, and the number in them stands upright in LibreOffice, as it has to for a page number. That would also be why the newer way has `upright="1"` so often: what became a `wps:wsp` of an older shape says so. (This last is a guess from the counts.)
 - **In the newer way words do turn with the shape,** and a shape that is mirrored from top to bottom turns them by a half: 0920 has `rot` 180° with `flipV`, and its words stand upright; 0921 has 270° with `flipV`, and they go down.
 - **Upright words in a shape turned by 45° to 135°** have the room of the turned shape: what was its height is their width.

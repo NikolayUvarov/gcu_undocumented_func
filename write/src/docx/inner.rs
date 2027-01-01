@@ -5,12 +5,12 @@ use super::figures::Kinds;
 use super::package::Stretches;
 use super::{boxes, figures, ranks, reading, styles, Around};
 use crate::boxes::Boxed;
-use crate::doc::{Document, Frame, Id, Thing};
+use crate::doc::{Document, Id, Thing};
 use crate::office::looks::{Book, Names};
 use crate::office::own::single;
 use crate::office::xml::{children, escaped, find, first, inside};
 use crate::paper::Paper;
-use crate::styles::{sort, Styles as Looks};
+use crate::styles::Styles as Looks;
 use crate::walls::Walls;
 use alloc::format;
 use alloc::rc::Rc;
@@ -53,7 +53,6 @@ impl Ways<'_> {
         document.source.named = self.names.clone();
         document.styles = self.looks;
         ranks::read(&mut document, self.styles, self.numbers, &self.names, [true; crate::headings::LEVELS]);
-        single(&mut document, &[], (self.book, &self.names), |raw| self.styles.stood(raw, self.numbers), |_, raw| self.styles.words(raw));
         let mut ids = alloc::vec![None; words.len()];
         for (&id, raw) in &document.originals {
             let Some(nth) = raw.strip_prefix(NAME).and_then(|rest| rest.split('"').next()?.parse::<usize>().ok()).filter(|nth| *nth < words.len()) else { continue };
@@ -61,14 +60,8 @@ impl Ways<'_> {
             *one = Boxed { walls: words[nth].walls, ..Boxed::usual() }.sound();
             ids[nth] = Some(id);
         }
-        // A shape can have a colour for words that say none.
-        for (id, one) in ids.iter().zip(words) {
-            let (Some(id), Some(ink)) = (id, one.ink) else { continue };
-            for paragraph in document.paragraphs.iter_mut().filter(|p| p.within.contains(&Frame::Box(*id))) {
-                if document.styles.all[sort(paragraph)].colour.is_some() { continue; }
-                for run in paragraph.rich.runs.iter_mut().filter(|run| run.look.link == 0 && run.look.object == 0) { run.look.colour = run.look.colour.or(Some(ink)); }
-            }
-        }
+        let inks = ids.iter().zip(words).filter_map(|(id, one)| Some(((*id)?, one.ink?))).collect();
+        single(&mut document, &[], (self.book, &self.names), &inks, |raw| self.styles.stood(raw, self.numbers), |_, raw| self.styles.words(raw));
         figures::drawn(&mut document, self, deep);
         document.originals.clear();
         document.source = Default::default();
