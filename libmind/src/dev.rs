@@ -53,9 +53,16 @@ pub fn input_event(app: u8, shell: u8, background: bool) -> Result<()> {
 
 /// Decoded key event (see `mind::input::KeyEvent`) for the focused application and for the focus owner; `attention`
 /// returns the focus to the owner instead.
-pub fn input_key(app: usize, owner: usize, attention: bool) -> Result<()> {
-    check(syscall(SYSCALL_INPUT_EVENT, 0, 0, [attention as usize, app, owner, 0]).result).map(drop)
+pub fn input_key(app: usize, owner: usize, attention: bool) -> Result<()> { input_key_room(app, owner, attention).map(drop) }
+
+/// `input_key`, and how many more events the queue it went to takes: a sender of many waits at 0, as the next one would drop
+/// the oldest (ABI 61, 000-KRN-0489). INPUT_ROOM_ALL where no queue takes any.
+pub fn input_key_room(app: usize, owner: usize, attention: bool) -> Result<usize> {
+    check(syscall(SYSCALL_INPUT_EVENT, 0, 0, [attention as usize, app, owner, 0]).result)
 }
+
+/// How many events the program in front still takes; nothing is sent and nobody woken.
+pub fn input_room() -> Result<usize> { input_key_room(0, 0, false) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Frame { Unchanged, Dirty, NewSource, Busy }
