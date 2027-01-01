@@ -654,19 +654,51 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
             note(format!("{sent} events posted, {} {}\n", groups.len(), match kind { "type" => "characters", "key" => "chords", _ => "of the pointer" }));
         }
         "log" => {
-            let (mut cursor, max) = (p.num("from").unwrap_or(0.0) as u64, p.num("max_bytes").unwrap_or(65536.0) as u64);
-            let (mut got, mut buf) = (0u64, [0u8; MAX_PAYLOAD]);
-            while got < max {
+            let (from, max) = (p.num("from"), p.num("max_bytes").unwrap_or(65536.0) as usize);
+            let (mut cursor, mut got, mut end, mut buf) = (from.unwrap_or(0.0) as u64, 0usize, Vec::new(), [0u8; MAX_PAYLOAD]);
+            loop {
                 let (n, next) = c.log(cursor, &mut buf)?;
                 cursor = next;
-                if n == 0 { break; }
-                note(String::from_utf8_lossy(&buf[..n]).into_owned());
-                got += n as u64;
+                got += n;
+                // Without `from` the log is read to its end and its last `max` bytes are given: a log grows, and what is asked for is what came last (800-LNK-0072).
+                if from.is_some() { note(String::from_utf8_lossy(&buf[..n]).into_owned()); } else { end.extend_from_slice(&buf[..n]); if end.len() > 2 * max { keep_end(&mut end, max); } }
+                if n == 0 || got >= if from.is_some() { max } else { LOG_MOST.max(max) } { break; }
             }
+            keep_end(&mut end, max);
+            if !end.is_empty() { note(String::from_utf8_lossy(&end).into_owned()); }
             set("next", Value::Num(cursor as f64));
         }
         _ => { with(state, id, |op| op.fail("no such kind")); return Ok(()); }
     }
     with(state, id, |op| if !op.ended() { op.finish("completed") });
     Ok(())
+}
+
+/// A log read to its end is not read further than this: one that grows as fast as it is read has no end.
+const LOG_MOST: usize = 4 << 20;
+
+/// Keeps the last `max` bytes of `text` at most, from a line's beginning; of a line longer than that, its last bytes.
+fn keep_end(text: &mut Vec<u8>, max: usize) {
+    if text.len() <= max { return; }
+    let from = text.len() - max;
+    let line = if text[from - 1] == b'\n' { from } else { text[from..].iter().position(|b| *b == b'\n').map_or(text.len(), |n| from + n + 1) };
+    text.drain(..if line < text.len() { line } else { from });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_end;
+
+    #[test]
+    fn the_end_of_a_log_begins_with_a_whole_line() {
+        let kept = |text: &str, max: usize| { let mut t = text.as_bytes().to_vec(); keep_end(&mut t, max); String::from_utf8(t).unwrap() };
+        assert_eq!(kept("one\ntwo\nthree\n", 64), "one\ntwo\nthree\n");
+        assert_eq!(kept("one\ntwo\nthree\n", 14), "one\ntwo\nthree\n");
+        assert_eq!(kept("one\ntwo\nthree\n", 13), "two\nthree\n", "a line cut at its beginning is left out");
+        assert_eq!(kept("one\ntwo\nthree\n", 10), "two\nthree\n", "a line that begins right there is kept");
+        assert_eq!(kept("one\ntwo\nthree\n", 6), "three\n");
+        assert_eq!(kept("one\ntwo\nthree\n", 5), "hree\n", "a line longer than what is asked for keeps its end");
+        assert_eq!(kept("one\ntwo\nthr", 5), "thr");
+        assert_eq!(kept("one\n", 0), "");
+    }
 }
