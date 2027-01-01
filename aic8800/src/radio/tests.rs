@@ -716,3 +716,27 @@ fn after_a_leave_the_old_keys_are_out_before_a_join_to_the_same_or_another_bss()
         assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None)]);
     }
 }
+
+#[test]
+fn a_chip_with_no_buffers_is_said_to_be_busy_at_once_and_read_meanwhile() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let _ = events(&mut r);
+    let mut frame = vec![0u8; 100];
+    frame[..6].copy_from_slice(&AP);
+    frame[6..12].copy_from_slice(&OWN);
+    frame[12] = 8;
+    let sent_before = fw.borrow().data.len();
+    fw.borrow_mut().credit = bus::DATA_CREDITS_KEPT;
+    let start = r.ctl.sdio.now;
+    assert_eq!(r.send(&frame), Err(Refusal::Busy));
+    assert!(r.ctl.sdio.now - start < 2 * bus::FRAME_CREDIT_NS, "{} ns", r.ctl.sdio.now - start);
+    // What the chip received in the meantime is taken, and the link stays.
+    fw.borrow_mut().queue(vec![rx(OWN, AP, AP, [8, 0], &[7; 60], true)]);
+    assert!(until(&mut r, |r| r.waiting().1 == 1));
+    assert!(r.linked());
+    // Offered again once buffers are free: it goes out, once.
+    fw.borrow_mut().credit = bus::DATA_CREDITS_KEPT + 1;
+    assert_eq!(r.send(&frame), Ok(()));
+    assert_eq!(fw.borrow().data.len(), sent_before + 1);
+}
