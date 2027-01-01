@@ -96,7 +96,7 @@ fn shape(number: usize) -> [Is; 6] {
         abi::SYSCALL_TEXT_WRITE | abi::SYSCALL_FIRMWARE_VARIABLE => [Handle, Small, Address, Length, Nothing, Nothing],
         abi::SYSCALL_FUTEX_WAIT => [Address, Small, Nanoseconds, Nothing, Nothing, Nothing],
         abi::SYSCALL_FUTEX_WAKE => [Address, Small, Nothing, Nothing, Nothing, Nothing],
-        abi::SYSCALL_MEM_PROTECT | abi::SYSCALL_MEM_DISCARD => [Address, Length, Flags, Nothing, Nothing, Nothing],
+        abi::SYSCALL_MEM_PROTECT | abi::SYSCALL_MEM_DISCARD | abi::SYSCALL_DMA_SYNC => [Address, Length, Flags, Nothing, Nothing, Nothing],
         abi::SYSCALL_THREAD_POINTER | abi::SYSCALL_UD_ENTRY => [Address, Small, Nothing, Nothing, Nothing, Nothing],
         _ => [Any; 6],
     }

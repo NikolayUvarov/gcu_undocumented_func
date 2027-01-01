@@ -33,6 +33,13 @@ pub const DE2_MIXER_WINDOW: (usize, usize) = (0, 16 * 1024);
 /// machine without that NPU, and without `npu-job` in `link.conf`.
 pub const BADGE_NPU: u16 = 1;
 pub const SLOT_NPU: usize = 4;
+/// `sunxi_ve`'s one client (205-DRV-0186): the badge `init` gives it, and the slot `video_gw` holds it in, empty on a
+/// machine without the A733's video engine.
+pub const BADGE_PICTURE: u16 = 1;
+pub const SLOT_PICTURE: usize = 4;
+/// `sunxi_ve`'s pool: 1 MiB for a JPEG, then the largest picture, 1920x1088 at two bytes a pixel. The service does not
+/// build with less than it uses (205-KRN-0477).
+pub const PICTURE_POOL_BYTES: usize = 0x10_0000 + 1920 * 1088 * 2;
 /// The back buffers of the GOP's frame in the driver's region; one is the least it takes.
 pub const FLIP_BUFFERS: usize = 2;
 /// The RTCs init starts `rtc` on, by the node's first compatible string (100004-KRN-0312, for 100004-MOB-0016).

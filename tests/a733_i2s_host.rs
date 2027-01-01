@@ -1,261 +1,273 @@
-// 205-DRV-0156. I2S4's setup, dividers and polled TX feed against a register model, and the test tone; no hardware access.
-#[path = "../common/a733_i2s.rs"]
+//! audio_gw on the A733's I2S4 (205-DRV-0156: a733_i2s.rs under sunxi_codec.rs's rings) against a model of the
+//! controller's FIFOs and of the DMA engine's channels, written from the words read on the board while Linux played and
+//! captured 48 kHz. The model is ours, not the hardware's: it says nothing of a board (MC-12.1).
+#![allow(dead_code)]
+#[path = "../audio_gw/src/a733_i2s.rs"]
 mod a733_i2s;
-#[path = "../common/tone.rs"]
-mod tone;
+#[path = "../audio_gw/src/kept.rs"]
+mod kept;
+#[path = "../audio_gw/src/levels.rs"]
+mod levels;
+#[path = "../audio_gw/src/sunxi_codec.rs"]
+mod sunxi_codec;
+#[path = "../audio_gw/src/sunxi_dma.rs"]
+mod sunxi_dma;
+#[path = "../audio_gw/src/tail.rs"]
+mod tail;
 
-use a733_i2s::*;
-use tone::{Channels, Tone};
+use a733_i2s::I2s;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use sunxi_codec::{Codec, Fault, Stall, BUFFER_BYTES, DMA_BYTES};
 
-// The controller as 40 registers and a TX FIFO the line drains by `drain` words at each FIFOSTA read.
+const I2S4: u32 = 0x0253_6000;
+const REGION: u32 = 0x4A00_0000;
+const FIFO_WORDS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block { I2s, Dma }
+#[derive(Clone, Copy, Default)]
+struct Chan { en: bool, desc: u32, cfg: u32, src: u32, dst: u32, left: u32, link: u32, loaded: bool }
+
+/// I2S4's registers and FIFOs, two of the engine's channels, and the line: what left the data pin, and the frames that
+/// come in on the other (frame n is `line_in(n)`).
 struct Model {
-    regs: [u32; 40],
-    fifo: Vec<u32>,
-    sent: Vec<u32>,
-    drain: usize,
-    room_lies: Option<u32>,
-    ns: u64,
-    step_ns: u64,
-    delays_us: Vec<u32>,
-    log: Vec<(usize, u32)>,
+    ns: u64, frames: u64, clocked: bool, dma_clocked: bool, dma_dead: bool,
+    regs: [u32; 0x20], tx: VecDeque<i16>, rx: VecDeque<i16>, ch: [Chan; 2], gate: u32,
+    memory: *mut u8, out: Vec<(i16, i16)>, underruns: u64, overruns: u64, heard: u64, order: Vec<(Block, usize, u32)>,
 }
+fn line_in(n: u64) -> (i16, i16) { ((n * 7919 % 60_000) as i32 as i16 | 1, (n * 104_729 % 60_000) as i32 as i16 | 1) }
 
 impl Model {
-    fn new() -> Model {
-        Model { regs: [0; 40], fifo: Vec::new(), sent: Vec::new(), drain: 0, room_lies: None, ns: 0, step_ns: 1000, delays_us: Vec::new(), log: Vec::new() }
-    }
-    fn reg(&self, off: usize) -> u32 {
-        self.regs[off / 4]
-    }
-}
-
-impl Regs for Model {
-    fn read(&mut self, off: usize) -> u32 {
-        if off == FIFOSTA {
-            let n = self.drain.min(self.fifo.len());
-            self.sent.extend(self.fifo.drain(..n));
-            let room = self.room_lies.unwrap_or(TX_FIFO_WORDS - self.fifo.len() as u32);
-            return room << 16;
+    fn reg(&self, offset: usize) -> u32 { self.regs[offset / 4] }
+    fn on(&self, bit: u32) -> bool { self.clocked && self.reg(0x00) & 1 != 0 && self.reg(0x00) & bit != 0 }
+    fn asks(&self, channel: usize) -> bool {
+        match channel {
+            0 => self.reg(0x1C) & 1 << 7 != 0 && FIFO_WORDS - self.tx.len() >= FIFO_WORDS - (self.reg(0x14) >> 12 & 0x7F) as usize,
+            _ => self.reg(0x1C) & 1 << 3 != 0 && self.rx.len() > (self.reg(0x14) >> 4 & 0x3F) as usize,
         }
-        self.reg(off)
     }
-    fn write(&mut self, off: usize, value: u32) {
-        assert!(off < I2S4_SIZE as usize && off % 4 == 0);
-        self.log.push((off, value));
-        match off {
-            TXFIFO => {
-                assert!(self.fifo.len() < TX_FIFO_WORDS as usize, "a write into a full TX FIFO");
-                self.fifo.push(value);
+    fn word(&self, at: u32) -> u32 { unsafe { (self.memory.add((at - REGION) as usize) as *const u32).read_unaligned() } }
+    fn dma(&mut self) {
+        for i in 0..2 {
+            let mut c = self.ch[i];
+            if !c.en || self.dma_dead { continue; }
+            if !c.loaded {
+                let d = c.desc;
+                (c.cfg, c.src, c.dst, c.left, c.link, c.loaded) = (self.word(d), self.word(d + 4), self.word(d + 8), self.word(d + 12), self.word(d + 20), true);
+                assert_eq!(self.word(d + 16), 8, "the wait cycles Linux gives");
+                // What Linux had in the channel, but for its timeout option (bit 31).
+                assert_eq!(c.cfg, [0x0387_0280, 0x0280_0387][i], "channel {i}'s configuration");
             }
-            FIFOCTL => {
-                if value & FIFOCTL_FTX != 0 {
-                    self.fifo.clear();
+            while self.asks(i) {
+                for _ in 0..8 {
+                    if i == 0 {
+                        assert_eq!(c.dst, I2S4 + 0x20);
+                        let sample = unsafe { (self.memory.add((c.src - REGION) as usize) as *const i16).read_unaligned() };
+                        assert!(self.tx.len() < FIFO_WORDS, "a burst into a full FIFO");
+                        self.tx.push_back(sample);
+                        c.src += 2;
+                    } else {
+                        assert_eq!(c.src, I2S4 + 0x10);
+                        let sample = self.rx.pop_front().expect("a burst from an empty FIFO");
+                        unsafe { (self.memory.add((c.dst - REGION) as usize) as *mut i16).write_unaligned(sample) };
+                        c.dst += 2;
+                    }
+                    c.left -= 2;
                 }
-                self.regs[off / 4] = value & !FIFOCTL_FTX;
+                if c.left == 0 {
+                    let d = c.link;
+                    (c.desc, c.cfg, c.src, c.dst, c.left, c.link) = (d, self.word(d), self.word(d + 4), self.word(d + 8), self.word(d + 12), self.word(d + 20));
+                }
             }
-            _ => self.regs[off / 4] = value,
+            self.ch[i] = c;
         }
     }
-    fn now_ns(&mut self) -> u64 {
-        self.ns += self.step_ns;
-        self.ns
-    }
-    fn delay_us(&mut self, us: u32) {
-        self.delays_us.push(us);
-        self.ns += us as u64 * 1000;
-    }
-}
-
-const CFG_48K: Config = Config { module_hz: 12_288_000, mclk_hz: 12_288_000, rate: 48_000 };
-
-#[test]
-fn dividers_give_bclk_64_fs() {
-    let c = clocks(&CFG_48K).unwrap();
-    assert_eq!((c.mclk_ratio, c.bclk_ratio), (1, 4));
-    assert_eq!((c.bclk_hz, c.lrck_hz), (3_072_000, 48_000));
-    assert_eq!(c.bclk_hz, 64 * 48_000);
-    assert_eq!(c.clkdiv, 0x131, "MCLK out, BCLK code 3 (ratio 4), MCLK code 1 (ratio 1)");
-    // A 24.576 MHz module clock (614.4 MHz / 25) halves to MCLK and divides by 8 to BCLK.
-    let c = clocks(&Config { module_hz: 24_576_000, ..CFG_48K }).unwrap();
-    assert_eq!((c.mclk_ratio, c.bclk_ratio, c.clkdiv), (2, 8, 0x152));
-    let c = clocks(&Config { module_hz: 22_579_200, mclk_hz: 11_289_600, rate: 44_100 }).unwrap();
-    assert_eq!((c.mclk_ratio, c.bclk_ratio, c.bclk_hz, c.clkdiv), (2, 8, 2_822_400, 0x152));
-    let c = clocks(&Config { module_hz: 11_289_600, mclk_hz: 11_289_600, rate: 44_100 }).unwrap();
-    assert_eq!(c.clkdiv, 0x131);
-    // The encoding table: the vendor driver's ratios and codes.
-    let codes: Vec<u32> = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, 192].iter().map(|&r| divider_code(r).unwrap()).collect();
-    assert_eq!(codes, (1..=15).collect::<Vec<u32>>());
-    assert_eq!(divider_code(3), None);
-    // LRCK = BCLK / (2 * (LRCK_PERIOD + 1)).
-    let period = (fmt0() & FMT0_LRCK_PERIOD_MASK) >> FMT0_LRCK_PERIOD_SHIFT;
-    assert_eq!(3_072_000 / (2 * (period + 1)), 48_000);
-}
-
-#[test]
-fn inexact_or_unencodable_dividers_are_refused() {
-    assert_eq!(clocks(&Config { rate: 44_100, ..CFG_48K }), Err(Refusal::Bclk { module_hz: 12_288_000, bclk_hz: 2_822_400 }));
-    assert_eq!(clocks(&Config { module_hz: 22_579_200, mclk_hz: 12_288_000, rate: 48_000 }), Err(Refusal::Mclk { module_hz: 22_579_200, mclk_hz: 12_288_000 }));
-    assert_eq!(clocks(&Config { module_hz: 61_440_000, ..CFG_48K }), Err(Refusal::Mclk { module_hz: 61_440_000, mclk_hz: 12_288_000 }), "ratio 5 has no code");
-    assert_eq!(clocks(&Config { mclk_hz: 0, ..CFG_48K }), Err(Refusal::Mclk { module_hz: 12_288_000, mclk_hz: 0 }));
-    assert_eq!(clocks(&Config { rate: 0, ..CFG_48K }), Err(Refusal::Rate(0)));
-    assert_eq!(clocks(&Config { rate: 384_000, ..CFG_48K }), Err(Refusal::Rate(384_000)));
-    let mut m = Model::new();
-    assert!(setup(&mut m, &Config { rate: 44_100, ..CFG_48K }).is_err());
-    assert!(m.log.is_empty(), "a refused configuration writes nothing");
-}
-
-#[test]
-fn setup_for_48k_i2s_master_16_in_32() {
-    let mut m = Model::new();
-    setup(&mut m, &CFG_48K).unwrap();
-    assert_eq!(m.reg(CTL), CTL_GLOBAL_EN | CTL_MODE_LEFT | CTL_LRCK_OUT | CTL_BCLK_OUT);
-    assert_eq!(m.reg(CTL), 0x0006_0011);
-    assert_eq!(m.reg(FMT0), 0x0000_1F37, "LRCK period 31, 16-bit samples, 32-bit slots, normal polarities");
-    assert_eq!(m.reg(FMT0), fmt0());
-    assert_eq!(m.reg(FMT1), 0, "MSB first, no sign extension, no PDM");
-    assert_eq!(m.reg(CLKDIV), 0x131);
-    assert_eq!(m.reg(CHCFG), 1, "two TX channels");
-    assert_eq!(m.reg(TX0CHSEL), 0x0011_0003, "offset 1, two slots, slots 0 and 1 on");
-    assert_eq!((m.reg(TX0CHMAP0), m.reg(TX0CHMAP1)), (0xFEDC_BA98, 0x7654_3210));
-    assert_eq!(m.reg(FIFOCTL) & FIFOCTL_TXIM, FIFOCTL_TXIM);
-    for sel in [TX1CHSEL, TX2CHSEL, TX3CHSEL, RXCHSEL] {
-        assert_eq!(m.reg(sel), 1 << CHSEL_OFFSET_SHIFT);
-    }
-    // Clocks out before the controller is enabled; enable is last.
-    let mclk_on = m.log.iter().position(|&(o, v)| o == CLKDIV && v & CLKDIV_MCLKOUT_EN != 0).unwrap();
-    let enable = m.log.iter().position(|&(o, v)| o == CTL && v & CTL_GLOBAL_EN != 0).unwrap();
-    assert!(mclk_on < enable && enable == m.log.len() - 1);
-    assert!(m.log.iter().all(|&(o, _)| o != INTCTL), "no DMA request is enabled");
-    run(&mut m, PREPARE);
-    assert_eq!(m.delays_us, [1000; 10]);
-    assert_eq!(m.log.iter().filter(|&&(o, v)| o == FIFOCTL && v & FIFOCTL_FTX != 0).count(), 10);
-    assert_eq!(m.log.last(), Some(&(TXCNT, 0)));
-    run(&mut m, START_PIO);
-    assert_eq!(m.reg(CTL), 0x0006_0115, "SDO0 and TX on");
-}
-
-#[test]
-fn feed_stops_at_the_deadline_and_never_overfills() {
-    // Nothing drains: the FIFO fills to 128 words, then the feed polls until the deadline.
-    let mut m = Model::new();
-    let samples = vec![0x1234i16; 1000];
-    let fed = feed(&mut m, &samples, 50_000);
-    assert_eq!(fed, Fed { samples: 128, timed_out: true });
-    assert_eq!(m.fifo.len(), 128);
-    assert!(m.ns >= 50_000);
-    // A FIFOSTA that claims more room than the depth is held to the depth.
-    let mut m = Model::new();
-    m.room_lies = Some(0xFF);
-    m.fifo.extend([0; 100]);
-    assert_eq!(tx_room(0xFF << 16), TX_FIFO_WORDS);
-    let fed = feed(&mut m, &[1, 2, 3, 4], 10_000);
-    assert_eq!(fed.samples, 4);
-    // A deadline already passed writes nothing.
-    let mut m = Model::new();
-    m.ns = 9_000;
-    assert_eq!(feed(&mut m, &samples, 5_000), Fed { samples: 0, timed_out: true });
-    assert!(m.log.is_empty());
-}
-
-#[test]
-fn feed_writes_every_sample_in_order_as_room_appears() {
-    let mut m = Model::new();
-    m.drain = 7;
-    let mut samples = vec![0i16; 2 * 480];
-    let mut t = Tone::new(48_000, 1000, 8000, Channels::Left, 480).unwrap();
-    assert_eq!(t.fill(&mut samples), 480);
-    let fed = feed(&mut m, &samples, 100_000_000);
-    assert_eq!(fed, Fed { samples: 960, timed_out: false });
-    let mut out = m.sent.clone();
-    out.extend(m.fifo.iter());
-    let expected: Vec<u32> = samples.iter().map(|&s| word(s)).collect();
-    assert_eq!(out, expected);
-    assert!(out.iter().skip(1).step_by(2).all(|&w| w == 0), "the right slot is silent for a left-only tone");
-    assert_eq!(word(-1), 0x0000_FFFF);
-    assert_eq!(word(0x1234), 0x0000_1234);
-    assert_eq!(word(i16::MIN), 0x0000_8000);
-}
-
-#[test]
-fn stop_is_bounded_and_turns_tx_off() {
-    let mut m = Model::new();
-    setup(&mut m, &CFG_48K).unwrap();
-    run(&mut m, START_PIO);
-    m.fifo.extend([1; 30]);
-    assert!(stop(&mut m, 1_000_000));
-    assert_eq!(m.reg(CTL) & (CTL_TXEN | CTL_SDO0_EN), 0);
-    assert_eq!(m.delays_us.last(), Some(&250));
-    // A FIFO that never reads empty: stop gives up at the deadline and still turns TX off.
-    let mut m = Model::new();
-    run(&mut m, START_PIO);
-    m.room_lies = Some(5);
-    assert!(!stop(&mut m, 30_000));
-    assert!(m.ns >= 30_000);
-    assert_eq!(m.reg(CTL) & (CTL_TXEN | CTL_SDO0_EN), 0);
-    run(&mut m, DISABLE);
-    assert_eq!(m.reg(CTL) & CTL_GLOBAL_EN, 0);
-    assert_eq!(m.reg(CLKDIV) & CLKDIV_MCLKOUT_EN, 0);
-}
-
-#[test]
-fn quarter_table_is_the_sine() {
-    assert_eq!((tone::QUARTER[0], tone::QUARTER[256]), (0, 32768));
-    assert!(tone::QUARTER.windows(2).all(|w| w[0] < w[1]));
-    for (i, &q) in tone::QUARTER.iter().enumerate() {
-        let exact = 32768.0 * (i as f64 * std::f64::consts::PI / 512.0).sin();
-        assert!((q as f64 - exact).abs() <= 0.5, "entry {i}");
-    }
-}
-
-#[test]
-fn tone_1khz_at_48k_is_exactly_periodic() {
-    let mut t = Tone::new(48_000, 1000, 16_384, Channels::Both, 48_000).unwrap();
-    assert_eq!(t.period_frames(), 48);
-    let mut out = vec![0i16; 2 * 48_000];
-    assert_eq!(t.fill(&mut out), 48_000);
-    assert_eq!(t.frames_left(), 0);
-    for n in 0..out.len() - 96 {
-        assert_eq!(out[n], out[n + 96], "sample {n} differs one period later");
-    }
-    let left: Vec<i16> = out.iter().step_by(2).copied().collect();
-    assert_eq!((left[0], left[12], left[24], left[36]), (0, 16_384, 0, -16_384), "zero, peak, zero, trough");
-    assert!(out.chunks_exact(2).all(|f| f[0] == f[1]));
-    assert_eq!(left[..48].iter().map(|&s| s as i64).sum::<i64>(), 0, "no DC over a period");
-}
-
-#[test]
-fn tone_amplitude_and_accuracy() {
-    for (hz, amp) in [(1000, 32_767), (440, 32_767), (997, 20_000), (1000, 1), (23_999, 32_767), (1, 32_767), (1000, 0)] {
-        let mut t = Tone::new(48_000, hz, amp, Channels::Both, 4800).unwrap();
-        let mut out = vec![0i16; 2 * 4800];
-        t.fill(&mut out);
-        let peak = out.iter().map(|&s| (s as i32).abs()).max().unwrap();
-        assert!(peak <= amp as i32, "{hz} Hz exceeds {amp}");
-        for (n, f) in out.chunks_exact(2).enumerate() {
-            let exact = amp as f64 * (2.0 * std::f64::consts::PI * ((n as u64 * hz as u64) % 48_000) as f64 / 48_000.0).sin();
-            assert!((f[0] as f64 - exact).abs() <= 1.0, "{hz} Hz frame {n}: {} vs {exact}", f[0]);
+    /// One frame at 48 kHz: MCLK, BCLK and LRCK come from the setup words, or nothing moves.
+    fn frame(&mut self) {
+        self.dma();
+        if self.on(1 << 2) && self.reg(0x24) == 0x152 {
+            match (self.tx.pop_front(), self.tx.pop_front()) {
+                (Some(l), Some(r)) => self.out.push((l, r)),
+                _ => { self.underruns += 1; self.out.push((0, 0)); }
+            }
+        }
+        if self.on(1 << 1) && self.reg(0x24) == 0x152 {
+            let (l, r) = line_in(self.heard);
+            self.heard += 1;
+            if self.rx.len() + 2 > FIFO_WORDS { self.overruns += 1; } else { self.rx.extend([l, r]); }
         }
     }
-    let mut t = Tone::new(48_000, 1000, 32_767, Channels::Both, 48).unwrap();
-    let mut out = [0i16; 96];
-    t.fill(&mut out);
-    assert_eq!((out.iter().max(), out.iter().min()), (Some(&32_767), Some(&-32_767)));
+    fn run(&mut self, ms: u64) {
+        self.ns += ms * 1_000_000;
+        while self.frames * 1_000_000_000 / 48_000 < self.ns { self.frames += 1; self.frame(); }
+    }
+    fn read(&mut self, block: Block, offset: usize) -> u32 {
+        match block {
+            Block::I2s if !self.clocked => 0,
+            Block::I2s if offset == 0x18 => ((FIFO_WORDS - self.tx.len()) as u32) << 16 | self.rx.len() as u32,
+            Block::I2s => self.reg(offset),
+            Block::Dma if !self.dma_clocked => 0,
+            Block::Dma => match offset {
+                0x20 => 0xFFFF,
+                0x28 => self.gate,
+                0x30 => self.ch[0].en as u32 | (self.ch[1].en as u32) << 1,
+                _ => { let c = &self.ch[(offset - 0x100) / 0x40]; match (offset - 0x100) % 0x40 { 0x00 => c.en as u32, 0x08 => c.desc, 0x0C => c.cfg, 0x10 => c.src, 0x14 => c.dst, other => panic!("read of {other:#x}") } }
+            },
+        }
+    }
+    fn write(&mut self, block: Block, offset: usize, value: u32) {
+        self.order.push((block, offset, value));
+        match block {
+            Block::I2s if !self.clocked => {}
+            Block::I2s => {
+                if offset == 0x14 {
+                    if value & 1 << 25 != 0 { self.tx.clear(); }
+                    if value & 1 << 24 != 0 { self.rx.clear(); }
+                }
+                self.regs[offset / 4] = if offset == 0x14 { value & !(3 << 24) } else { value };
+            }
+            Block::Dma if !self.dma_clocked => {}
+            Block::Dma => match offset {
+                0x28 => self.gate = value,
+                _ => {
+                    let c = &mut self.ch[(offset - 0x100) / 0x40];
+                    match (offset - 0x100) % 0x40 {
+                        0x00 => { c.en = value & 1 != 0; c.loaded = false; }
+                        0x08 => { assert!(!c.en, "a list set on a running channel"); c.desc = value; }
+                        other => panic!("write of {other:#x}"),
+                    }
+                    if value == 1 { self.dma(); }
+                }
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Port(Rc<RefCell<Model>>, Block);
+impl sunxi_dma::Bus for Port {
+    fn read(&mut self, offset: usize) -> u32 { self.0.borrow_mut().read(self.1, offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.0.borrow_mut().write(self.1, offset, value) }
+}
+struct Region(*mut u8, usize);
+impl sunxi_codec::Memory for Region { fn bytes(&mut self) -> &mut [u8] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
+struct Clock(Rc<RefCell<Model>>);
+impl sunxi_codec::Clock for Clock { fn now_ms(&mut self) -> u64 { self.0.borrow().ns / 1_000_000 } }
+type Driver = Codec<I2s<Port>, Port, Region, Clock>;
+
+struct Bench { m: Rc<RefCell<Model>>, _memory: Vec<u64>, region: *mut u8 }
+impl Bench {
+    fn new() -> Bench {
+        let mut memory = vec![0u64; DMA_BYTES / 8];
+        let region = memory.as_mut_ptr() as *mut u8;
+        // The controller as an earlier owner may leave it.
+        let m = Model { ns: 0, frames: 0, clocked: true, dma_clocked: true, dma_dead: false, regs: [0x5555_5555; 0x20], tx: VecDeque::from([7; 9]), rx: VecDeque::from([7; 9]), ch: [Chan::default(); 2], gate: 0,
+                        memory: region, out: Vec::new(), underruns: 0, overruns: 0, heard: 0, order: Vec::new() };
+        Bench { m: Rc::new(RefCell::new(m)), _memory: memory, region }
+    }
+    fn start(&self) -> Result<Driver, Fault> {
+        Codec::over(I2s::new(Port(self.m.clone(), Block::I2s), I2S4), Port(self.m.clone(), Block::Dma), Region(self.region, DMA_BYTES), REGION as u64, Clock(self.m.clone()), kept::Kept::new(vec![0; 256 * 1024].leak()))
+    }
+    fn reg(&self, offset: usize) -> u32 { self.m.borrow().reg(offset) }
+}
+fn pcm(from: usize, frames: usize) -> Vec<u8> { (from..from + frames).flat_map(|n| [(n as i16 | 1).to_le_bytes(), (!(n as i16) | 1).to_le_bytes()].concat()).collect() }
+
+#[test]
+fn the_controller_holds_the_words_linux_had() {
+    let b = Bench::new();
+    let mut d = b.start().ok().unwrap();
+    assert_eq!(d.rate(), 48_000);
+    let still = [(0x04, 0x1F37), (0x08, 0), (0x14, 0x0004_00F5), (0x24, 0x152), (0x30, 0x11), (0x34, 0x0011_0003), (0x44, 0xFEDC_BA98), (0x48, 0x7654_3210), (0x64, 0x0011_0000),
+                 (0x68, 0x0F0E_0D0C), (0x6C, 0x0B0A_0908), (0x70, 0x0706_0504), (0x74, 0x0302_0100)];
+    let check = |ctl: u32, asks: u32, when: &str| {
+        for (r, v) in still { assert_eq!(b.reg(r), v, "{when}: {r:#x}"); }
+        assert_eq!((b.reg(0x00), b.reg(0x1C)), (ctl, asks), "{when}");
+    };
+    check(0x0006_0111, 0, "idle: the clocks run for the codec");
+    d.play(&pcm(0, 1024));
+    check(0x0006_0115, 0x80, "playing, as Linux");
+    assert!(d.record_start());
+    check(0x0006_0117, 0x88, "both ways");
+    d.reset();
+    check(0x0006_0113, 0x08, "capturing on");
+    d.record_stop();
+    check(0x0006_0111, 0, "idle again");
 }
 
 #[test]
-fn tone_channels_and_bounds() {
-    let mut t = Tone::new(48_000, 1000, 1000, Channels::Right, 100).unwrap();
-    let mut out = vec![7i16; 2 * 64 + 1];
-    assert_eq!(t.fill(&mut out), 64, "whole frames only");
-    assert_eq!(out[2 * 64], 7, "the odd sample is left alone");
-    assert!(out[..128].iter().step_by(2).all(|&s| s == 0));
-    assert!(out[1..128].iter().step_by(2).any(|&s| s != 0));
-    assert_eq!(t.fill(&mut out), 36);
-    assert_eq!(t.fill(&mut out), 0, "the bound holds");
-    assert_eq!(Tone::new(48_000, 0, 1000, Channels::Both, 1).err(), Some(tone::Refusal::Frequency(0)));
-    assert_eq!(Tone::new(48_000, 24_000, 1000, Channels::Both, 1).err(), Some(tone::Refusal::Frequency(24_000)));
-    assert_eq!(Tone::new(48_000, 1000, -1, Channels::Both, 1).err(), Some(tone::Refusal::Amplitude(-1)));
-    assert_eq!(Tone::new(4_000, 1000, 1, Channels::Both, 1).err(), Some(tone::Refusal::Rate(4_000)));
-    assert_eq!(Tone::new(48_000, 1000, 1, Channels::Both, 48_000 * 60 + 1).err(), Some(tone::Refusal::Frames(48_000 * 60 + 1)));
-    assert_eq!(Tone::new(44_100, 1000, 1, Channels::Both, 1).unwrap().period_frames(), 441);
+fn what_is_played_leaves_whole_and_what_comes_in_is_read_whole_at_once() {
+    let b = Bench::new();
+    let mut d = b.start().ok().unwrap();
+    assert!(d.record_start());
+    let sent = pcm(0, 48_000);
+    let (mut at, mut heard) = (0, Vec::new());
+    let mut piece = [0; 8192];
+    // The gateway's loop: a look every 20 ms, pieces of odd sizes from the writer.
+    for turn in 0..60 {
+        let end = (at + 4 * (900 + turn * 7)).min(sent.len());
+        at += d.play(&sent[at..end]);
+        b.m.borrow_mut().run(20);
+        d.update();
+        loop { let (n, lost) = d.record_read(&mut piece); assert!(!lost); if n == 0 { break; } heard.extend_from_slice(&piece[..n]); }
+        if let Some(stall) = d.stall() { panic!("{stall:?}"); }
+    }
+    assert_eq!(at, sent.len());
+    let m = b.m.borrow();
+    assert_eq!(m.overruns, 0);
+    let out: Vec<u8> = m.out.iter().filter(|f| **f != (0, 0)).flat_map(|(l, r)| [l.to_le_bytes(), r.to_le_bytes()].concat()).collect();
+    assert_eq!(out.len(), sent.len());
+    assert!(out == sent, "every frame once, in order, left and right in their places");
+    assert!(heard.len() >= 48_000 * 4, "{} bytes of 1.2 s", heard.len());
+    for (n, frame) in heard.chunks_exact(4).enumerate() {
+        assert_eq!((i16::from_le_bytes([frame[0], frame[1]]), i16::from_le_bytes([frame[2], frame[3]])), line_in(n as u64), "captured frame {n}");
+    }
+}
+
+#[test]
+fn nothing_an_earlier_owner_left_is_heard_or_read() {
+    let b = Bench::new();
+    let mut d = b.start().ok().unwrap();
+    assert_eq!((b.m.borrow().tx.len(), b.m.borrow().rx.len()), (0, 0));
+    // A stop in mid-play leaves nothing for the next one.
+    d.play(&pcm(5000, 4096));
+    b.m.borrow_mut().run(10);
+    d.reset();
+    assert!(b.m.borrow().tx.is_empty());
+    b.m.borrow_mut().out.clear();
+    d.play(&pcm(0, 512));
+    b.m.borrow_mut().run(5);
+    assert_eq!(b.m.borrow().out[0], (1, -1));
+}
+
+#[test]
+fn the_requests_come_before_the_samples_and_go_before_them() {
+    let b = Bench::new();
+    let mut d = b.start().ok().unwrap();
+    b.m.borrow_mut().order.clear();
+    d.play(&pcm(0, 1024));
+    d.reset();
+    let order: Vec<_> = b.m.borrow().order.iter().copied().filter(|w| w.0 == Block::I2s || w.1 == 0x100).collect();
+    assert_eq!(order, [(Block::Dma, 0x100, 1), (Block::I2s, 0x1C, 0x80), (Block::I2s, 0x00, 0x0006_0115), (Block::I2s, 0x1C, 0), (Block::I2s, 0x00, 0x0006_0111),
+                       (Block::Dma, 0x100, 0), (Block::I2s, 0x14, 0x0204_00F5), (Block::I2s, 0x28, 0)]);
+}
+
+#[test]
+fn a_block_without_its_clock_is_refused_or_said() {
+    let b = Bench::new();
+    b.m.borrow_mut().clocked = false;
+    assert!(matches!(b.start(), Err(Fault::CodecUnclocked)));
+    let b = Bench::new();
+    b.m.borrow_mut().dma_clocked = false;
+    assert!(matches!(b.start(), Err(Fault::DmaUnclocked)));
+    // The request never reaches the engine: the FIFO asks and stays empty.
+    let b = Bench::new();
+    let mut d = b.start().ok().unwrap();
+    d.play(&pcm(0, BUFFER_BYTES / 4));
+    b.m.borrow_mut().dma_dead = true;
+    d.update();
+    let mut said = None;
+    for _ in 0..15 { b.m.borrow_mut().run(20); d.update(); said = said.or(d.stall()); }
+    assert!(matches!(said, Some(Stall::PlaybackDma { busy: true, free: 128 })), "{said:?}");
 }
