@@ -31,7 +31,7 @@ pub struct Now { pub index: usize, pub format: String, pub level: String, pub ta
 enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
-    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Picture>,
+    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, /** In per cent of its own. */ pub speed: u32, pane: Pane, cover: Option<Picture>,
     /// What is still to be written to its own directory, and that directory; none for a program run by its path.
     pub keep: Keep, pub own: Option<Directory>,
     /// With no file to play: why, and what the window then offers (268-APP-0269).
@@ -49,7 +49,7 @@ impl View {
         let mut term = Terminal::open(info, "play");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
         let mut view = Self {
-            term, keep: Keep::default(), own: Directory::open(), files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, nothing: (String::new(), PLAYING), said: String::new(), replaces: String::new(),
+            term, keep: Keep::default(), own: Directory::open(), files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, speed: 100, pane: Pane::Files, cover: None, nothing: (String::new(), PLAYING), said: String::new(), replaces: String::new(),
             layout: Layout::default(), scroll: None, button: Press::default(), moved: false,
         };
         view.take(kept, index);
@@ -165,9 +165,9 @@ impl View {
         let _ = write!(left, "{} {}:{:02} ", if now.paused { "||" } else { "> " }, m, s);
         let _ = write!(right, " {}:{:02}", tm, ts);
         let idle = self.files.is_empty();
-        if idle { title.push_str("play"); } else { let _ = write!(title, "play — {}/{}{}{}{}", now.index + 1, self.files.len(),
+        if idle { title.push_str("play"); } else { let _ = write!(title, "play — {}/{}{}{}{}{}", now.index + 1, self.files.len(),
                        match self.queue.repeat { Repeat::Off => "", Repeat::All => " · repeat all", Repeat::One => " · repeat one" }, if self.queue.shuffled() { " · shuffled" } else { "" },
-                       match self.levels { Levels::Off => "", Levels::Track => " · levels by track", Levels::Album => " · levels by album" }); }
+                       match self.levels { Levels::Off => "", Levels::Track => " · levels by track", Levels::Album => " · levels by album" }, if self.speed == 100 { String::new() } else { alloc::format!(" · {}x", mind::stretch::times(self.speed)) }); }
         let format = if now.level.is_empty() { now.format.clone() } else { alloc::format!("{} · {}", now.format, now.level) };
         let (buttons, count, current) = match &self.pane {
             Pane::Files => (if idle { self.nothing.1 } else { PLAYING }, self.files.len(), now.index),

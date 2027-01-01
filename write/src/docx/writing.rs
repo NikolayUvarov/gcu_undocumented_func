@@ -18,7 +18,7 @@ use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Wri
 use crate::office::ranks::{twice, UNCOUNTED};
 use crate::office::captions::{had, Series};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Put, Puts, Stands};
-use crate::office::own::{close, foretold, led, single, Ground, Grounds, Lacks, Place};
+use crate::office::own::{close, foretold, inked, led, reckoned, single, Ground, Grounds, Inks, Lacks, Place};
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::sheets;
@@ -160,8 +160,8 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     let mut book = styles.book(&numbers);
     let mut used = used(document, |raw| styles.of(raw));
     let others = ["footnote text", "endnote text", "annotation text", "header", "footer"].map(|name| (name, Stands::Aside));
-    for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert(stands); } }
-    used.entry(styles.usual.clone()).or_insert(Stands::Aside);
+    for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert((stands, false)); } }
+    used.entry(styles.usual.clone()).or_insert((Stands::Aside, false));
     let was = book.table(&names);
     let puts = book.plan(&names, &used, &was, &document.styles);
     if !puts.is_empty() {
@@ -207,11 +207,12 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
             if !of.paragraphs[group.range.clone()].iter().all(stays) { group.way = Way::Kept; }
         }
     }
+    let inks = super::boxes::inks(document, &texts.theme);
     // The lists whose numbers are said anew.
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, mut parts, mut leads, styled, numbered, shifted, counted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, faces: &faces, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
+        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, faces: &faces, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, inks: &inks, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
         // A text nobody changed is the file's own as a whole.
         let same = ours && fitted.sections.tail.is_none() && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -223,14 +224,15 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, out: around.out };
+        let now = Around { seen: false, styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
             super::parts::read(&mut again, parts[0].clone(), &|id| texts.end(&now.relations[0], id));
             again.styles = Looks { numbers: Default::default(), ..table };
             ranks::read(&mut again, &now.styles, &now.numbers, &names, rules.map(|rule| rule.is_some()));
-            single(&mut again, &[], (&book, &names), |raw| now.styles.stood(raw, &now.numbers), |_, raw| now.styles.words(raw));
+            let inks = super::boxes::inks(&again, &texts.theme);
+            single(&mut again, &[], (&book, &names), &inks, |raw| now.styles.stood(raw, &now.numbers), |_, raw| now.styles.words(raw));
             again
         });
         let (leads, moved) = (writer.leads, writer.moved);
@@ -407,7 +409,9 @@ struct Writer<'a> {
     moved: BTreeMap<usize, i16>,
     /// How styles look, and the words of their paragraphs by their kinds.
     known: BTreeMap<(String, bool), Rc<Shown>>,
-    grounds: BTreeMap<(String, usize, bool, u8), Rc<Grounds>>,
+    grounds: BTreeMap<(String, usize, bool, Marks, Option<[u8; 3]>), Rc<Grounds>>,
+    /// The colours that the file's boxes have for their words.
+    inks: &'a Inks,
     part: usize,
     way: Way,
     /// The words of a table begin where the text does unless it says otherwise.
@@ -801,10 +805,11 @@ impl<'a> Writer<'a> {
     // What the words of a paragraph look like of which nothing is said, with a number of its own.
     fn ground(&mut self, of: &Paragraph, name: &str, shown: &Shown) -> Rc<Grounds> {
         let (sort, own) = (sort(of), allowed(of, of.own));
-        let key = (String::from(name), sort, usual::noted(of), u8::from(own.bold.is_some()) | u8::from(own.italic.is_some()) << 1);
+        let ink = inked(self.inks, of);
+        let key = (String::from(name), sort, usual::noted(of), own.lacks(), ink);
         if let Some(known) = self.grounds.get(&key) { return known.clone(); }
         let typeface = self.book.typeface(&self.names[sort]);
-        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, shown, typeface.as_ref())));
+        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, shown, typeface.as_ref(), ink)));
         self.grounds.insert(key, found.clone());
         found
     }
@@ -1045,10 +1050,11 @@ impl<'a> Writer<'a> {
 
     /// What is said of words that look so, with as much of what the file says as can stay. `link`: they are of a new link.
     fn looked(&mut self, raw: &str, look: &Look, link: bool, ground: &Grounds) -> String {
-        let key = (String::from(raw), ground.nth, link, Look { link: Id::from(look.link != 0), object: Id::from(look.object != 0), face: 0, said: 0, change: 0, ..*look });
+        let number = reckoned(self.of.document.get(look.object));
+        let key = (String::from(raw), ground.nth, link, Look { link: Id::from(look.link != 0), object: Id::from(look.object != 0) + Id::from(number), face: 0, said: 0, change: 0, ..*look });
         if let Some(known) = self.looks.get(&key) { return known.clone(); }
         let mut own = told(raw);
-        self.look(&mut own, look, link, ground.of(look));
+        self.look(&mut own, look, link, ground.of(look, number));
         let found = joined(&own);
         self.looks.insert(key, found.clone());
         found
@@ -1056,7 +1062,7 @@ impl<'a> Writer<'a> {
     fn look(&mut self, own: &mut Said, look: &Look, link: bool, ground: &Ground) {
         let styles = self.styles;
         let now = |own: &Said| styles.look(&joined(own));
-        let is = |own: &Said, marks: u8| ground.marked(&now(own).0.says, look, marks);
+        let is = |own: &Said, marks: Marks| ground.marked(&now(own).0.says, look, marks);
         let lettered = |own: &Said| ground.letters(&now(own).0.says, look);
         let has = |own: &Said, name: &str| own.iter().any(|(other, _)| other == name);
         if look.link == 0 && styles.link(&now(own).0.style) { drop(own, &["w:rStyle"]); }
@@ -1083,11 +1089,18 @@ impl<'a> Writer<'a> {
         ] {
             if is(own, marks) { continue; }
             drop(own, names);
-            if !is(own, marks) { put(own, names[0], &WORDS, if look.marks & marks != 0 || marks & (STRONG | EMPHASIS) != 0 && ground.bold(look, marks) { yes } else { no }.into()); }
+            if !is(own, marks) { put(own, names[0], &WORDS, if ground.wants(look, marks) != 0 { yes } else { no }.into()); }
+        }
+        if !is(own, CAPITALS | SMALL) {
+            drop(own, &["w:caps", "w:smallCaps"]);
+            let (all, wants) = ([(CAPITALS, "w:caps"), (SMALL, "w:smallCaps")], ground.wants(look, CAPITALS | SMALL));
+            if !is(own, CAPITALS | SMALL) { for (_, name) in all.iter().filter(|(mark, _)| wants & mark != 0) { put(own, name, &WORDS, format!("<{name}/>")); } }
+            // What a style says of the other one is taken back with its own name.
+            for (mark, name) in all { if !is(own, CAPITALS | SMALL) && wants & mark == 0 && ground.gives(&now(own).0.says) & mark != 0 { put(own, name, &WORDS, format!("<{name} w:val=\"0\"/>")); } }
         }
         let hex = |[r, g, b]: [u8; 3]| format!("{r:02X}{g:02X}{b:02X}");
         if !ground.inked(&now(own).0.says, look) {
-            drop(own, &["w:color"]);
+            drop(own, &["w:color", "w14:textFill"]);
             if !ground.inked(&now(own).0.says, look) { put(own, "w:color", &WORDS, format!("<w:color w:val=\"{}\"/>", ground.ink(look).map_or("auto".into(), hex))); }
         }
         if now(own).0.says.behind.flatten() != look.behind {

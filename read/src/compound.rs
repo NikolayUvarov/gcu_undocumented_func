@@ -151,14 +151,41 @@ impl<'a> Compound<'a> {
     }
 }
 
+/// Set in the number of a part's stream: it is an EMF or WMF as Office keeps them, packed and after a head of their own (000-APP-0415).
+pub const PACKED: u8 = 0x80;
+/// That head: how large the picture is, at `SIZE` in parts of 1/914400 inch, and whether it is packed.
+const HEAD: usize = 34;
+const SIZE: usize = 20;
+
 /// Parts of a file's streams, which it is kept for: the pictures of a document.
 #[derive(Default)]
 pub struct Parts { pub file: Vec<u8>, pub streams: Vec<Runs>, /** Of each: its stream, where it begins there, and its length. */ pub all: Vec<(u8, u32, u32)> }
+
+// A picture that Office keeps packed as a file of its own, as many of its bytes as are asked for.
+fn unpacked(kept: &[u8], most: usize) -> Vec<u8> {
+    let (Some(head), mut out) = (kept.get(..HEAD), Vec::new()) else { return Vec::new() };
+    let mut more = |part: &[u8]| { let room = most - out.len(); let part = &part[..part.len().min(room)]; out.try_reserve(part.len()).is_ok() && { out.extend_from_slice(part); out.len() < most } };
+    // Where it is damaged, what comes before that is read.
+    if most > 0 { if head[HEAD - 2] == 0 { let _ = mind::inflate::zlib(&kept[HEAD..], &mut more); } else { more(&kept[HEAD..]); } }
+    // A WMF is without the lines that say how large it is, in twentieths of a point here.
+    if !matches!(out[..], [1 | 2, 0, 9, 0, ..]) { return out; }
+    let side = |at: usize| (i32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) / 635).clamp(0, i16::MAX as i32) as u16;
+    let (wide, high) = (side(SIZE), side(SIZE + 4));
+    if wide == 0 || high == 0 { return out; }
+    let mut first = Vec::from([0xD7, 0xCD, 0xC6, 0x9A, 0, 0, 0, 0, 0, 0]);
+    for n in [wide, high, 1440, 0, 0, 0] { first.extend_from_slice(&n.to_le_bytes()); }
+    first.append(&mut out);
+    first.truncate(most);
+    first
+}
 
 impl Parts {
     /// One by its number, as it is written; as many of its bytes as are asked for.
     pub fn read(&self, name: &str, most: usize) -> Option<Vec<u8>> {
         let &(stream, from, length) = self.all.get(name.parse::<usize>().ok()?)?;
-        Some(self.streams.get(stream as usize)?.some(&self.file, from as usize, (length as usize).min(most)).into_owned())
+        let some = |most: usize| Some(self.streams.get((stream & !PACKED) as usize)?.some(&self.file, from as usize, (length as usize).min(most)));
+        if stream & PACKED == 0 { return some(most).map(|part| part.into_owned()); }
+        // What is asked for is unpacked, which may take more than that of what is kept.
+        Some(unpacked(&some(if most == 0 { 0 } else { usize::MAX })?, most))
     }
 }

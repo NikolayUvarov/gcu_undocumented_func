@@ -1,0 +1,49 @@
+# 267-APP-0397 — The next picture is read ahead in `gallery` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+A part of what [267](../issues/267-camera-and-gallery.md) had left of the gallery.
+
+## Problem
+
+- Each picture was read only when it was come to. One of 14 MB took 6 to 8 s in QEMU without KVM, one of 12 megapixels some 4 s, while the user had looked at the one before it for as long.
+- Since [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done) a worker decodes, and keys are taken meanwhile. But the file's bytes were read in one go before that, and for those seconds `gallery` answered nothing.
+
+## Plan
+
+- While a picture is looked at, the next one is read the way last gone, by a worker of its own that has its bytes and nothing else. When it is come to it is shown at once; if it is still being read, that goes on.
+- Not beside a picture larger than the window or one that moves: these have the memory and the time. No file larger than 16 MB. Not before a fifth of a second without a key, so that who goes on fast waits for nothing.
+- A file is read in pieces, and keys are looked at between two of them.
+
+## Acceptance criteria
+
+- [x] A picture that was read ahead is there at once, its own pixels, turned as it was left.
+- [x] Keys are taken while a picture's file is read, whether ahead or to be shown.
+- [x] Nothing is read ahead beside a zoomed picture.
+
+## Resolution
+
+**For the user:** the next picture is there at once. The guide is [docs/tools](../docs/tools/README.md), section 4.21.
+
+**In the program:**
+- `gallery/src/view.rs`: `Ahead`, a picture that is being read or was read, for a file, a size of the window and a turn; `View::open` takes it over. One that could not be read is tried again when it is shown.
+- `gallery/src/main.rs`: `after` says which one is to be read, or none.
+- `gallery/src/reading.rs`: `Work` reads a picture's file first, piece by piece while it is waited for, and then asks a worker. The thumbnails use it too.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM, 4 CPUs):
+- `gallery_ahead_check`, new. A BMP of 14 MB is shown 6.5 to 7.9 s after the key when it is read then, and after 0.3 to 0.4 s when it was read ahead, turned by hand too; another picture is shown after 0.4 to 0.5 s while its file is read. Other checks ran beside it.
+- `gallery_reading_check`, extended: a PNG of 12 megapixels was there after 0.4 s once it was read ahead, 4.1 s without; left while it is read ahead, the picture before it is there within 0.6 s. This part found a fault on the way: once a file was read, its worker was waited for to the end, and keys with it. It failed with that program and passes with this one.
+- `gallery_check`, `gallery_marks_check`, `gallery_film_check`, `gallery_moving_check` and `gallery_webp_check` pass with the program as it is.
+- `gallery` builds for x86-64 and AArch64 without warnings.
+
+**Not run:** AArch64 in QEMU; a real machine.
+
+**Measured on the way, not used:** the file service's `fill` (`vfs.wit`), which reads a whole file into the program's memory in one call, took 4.1 to 4.6 s for those 14 MB in that QEMU, and reads of 16 KB each 5.3 to 7.6 s. It cannot be broken off, so a file read ahead is read in pieces.
+
+**Known limits:**
+- One picture is read ahead, and only one way: who turns back waits as before.
+- A video is opened when it is come to.
+
+## Related
+
+- [267](../issues/267-camera-and-gallery.md), [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done), [267-APP-0396](267-APP-0396-turns-given-by-hand-kept-in-gallery.done)

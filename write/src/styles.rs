@@ -1,6 +1,6 @@
 //! How the paragraphs of each kind look (258-APP-0355): one place for a whole document, whatever file it is in. All other kinds
 //! look as the body does where they do not say it themselves. No system calls: tested on the host by tests/write_styles.rs.
-use crate::doc::{Align, Frame, Kind, Paragraph};
+use crate::doc::{cased, Align, Frame, Kind, Marks, Paragraph, CAPITALS, EMPHASIS, SMALL, STRONG, UNDERLINE};
 use crate::headings::{self, Rules, LEVELS};
 use crate::stops;
 use alloc::format;
@@ -41,11 +41,11 @@ pub enum Line { Part(u16), Least(u16), Exact(u16) }
 /// What is said of a kind; what is not is as the body has it. Sizes and the room above and below are in 20ths of a point, how
 /// far a paragraph is set in in tenths of a millimetre; `first`: how much farther its first line is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** There is no room between it and one of its kind beside it. */ pub close: Option<bool>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
+pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub underlined: Option<bool>, /** In capitals (000-APP-0412). */ pub capitals: Option<bool>, /** In small ones, if not in those. */ pub small: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** There is no room between it and one of its kind beside it. */ pub close: Option<bool>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
 
 /// How a kind looks, all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub close: bool, pub page: bool }
+pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub underlined: bool, pub capitals: bool, pub small: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub close: bool, pub page: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Styles { pub all: [Says; SORTS.len()], /** How the headings of each level are numbered. */ pub numbers: Rules, /** How far the stops of tabs are from one another that no paragraph has, in tenths of a millimetre. */ pub step: u16 }
@@ -58,12 +58,12 @@ pub(crate) const ROOM: u16 = 10_000;
 pub(crate) const ASIDE: core::ops::RangeInclusive<i16> = 0..=3000;
 pub(crate) const FIRST: core::ops::RangeInclusive<i16> = -1000..=1000;
 
-const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, close: false, page: false };
+const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, underlined: false, capitals: false, small: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, close: false, page: false };
 
 /// A new document's.
 impl Default for Styles {
     fn default() -> Self {
-        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None };
+        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None };
         // Headings are not set in with the text, nor spread as it may be.
         let head = |size: Option<u16>, bold: bool, italic: bool, above: u16, below: u16| Says { size, bold: Some(bold), italic: Some(italic), align: Some(Align::Left), above: Some(above * 20), below: Some(below * 20), left: Some(0), right: Some(0), first: Some(0), ..Says::default() };
         Self { step: stops::USUAL, numbers: [None; LEVELS], all: [
@@ -78,26 +78,38 @@ impl Default for Styles {
 }
 
 /// What a paragraph can say of itself: the room around it, how high its lines are and how far they are set in; how large it is
-/// if it is empty; whether there is room between it and its like; that its words are neither bold nor slanted and that it begins no page though its kind is so. All else is said of
+/// if it is empty; whether there is room between it and its like; that its words are not bold, slanted, underlined or in capitals and that it begins no page though its kind is so. All else is said of
 /// its words. And that a heading has no number.
 pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
     if says == Says::default() || matches!(paragraph.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) { return Says::default(); }
     // What stands in a list or a note has a place of its own.
     let placed = paragraph.within.iter().any(|frame| matches!(frame, Frame::Item(_) | Frame::Note(_)));
     let (aside, empty) = (|n: Option<i16>| n.filter(|_| !placed), paragraph.text().is_empty());
-    let not = |on: Option<bool>| on.filter(|on| !on && !empty);
+    let lacks = Says::lacking(if empty { 0 } else { says.lacks() });
     let number = says.number.filter(|on| !on && matches!(paragraph.kind, Kind::Heading(_)) && crate::series::counted(&paragraph.within));
     let close = says.close.filter(|_| near(paragraph));
     let page = says.page.filter(|on| !on && !paragraph.page.on() && !paragraph.within.iter().any(|frame| frame.cages()));
-    Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), close, page, number, ..Says::default() }
+    Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), close, page, number, ..lacks }
 }
 /// Whether a paragraph can stand beside one of its kind without room between them. Whether the items of a list do is the list's.
 pub fn near(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Body | Kind::Title | Kind::Heading(_) | Kind::Caption) && !crate::usual::listed(paragraph) }
 
 impl Says {
+    fn marked(&self, on: bool) -> Marks { [(self.bold, STRONG), (self.italic, EMPHASIS), (self.underlined, UNDERLINE), (self.capitals, CAPITALS), (self.small, SMALL)].iter().filter(|(said, _)| *said == Some(on)).fold(0, |all, (_, mark)| all | mark) }
+    /// The marks it gives its words, each as it is said.
+    pub fn gives(&self) -> Marks { self.marked(true) }
+    /// Those it says that they have not.
+    pub fn lacks(&self) -> Marks { self.marked(false) }
+    /// Nothing else than that words have some marks not.
+    pub fn lacking(marks: Marks) -> Says {
+        let not = |mark: Marks| (marks & mark != 0).then_some(false);
+        Says { bold: not(STRONG), italic: not(EMPHASIS), underlined: not(UNDERLINE), capitals: not(CAPITALS), small: not(SMALL), ..Says::default() }
+    }
+    /// The same without what is said of marks.
+    pub fn bare(self) -> Says { Says { bold: None, italic: None, underlined: None, capitals: None, small: None, ..self } }
     /// The same, and what it does not say as another one does.
     pub fn over(self, base: Says) -> Says {
-        Says { font: self.font.or(base.font), size: self.size.or(base.size), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), close: self.close.or(base.close), page: self.page.or(base.page), number: self.number.or(base.number) }
+        Says { font: self.font.or(base.font), size: self.size.or(base.size), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), underlined: self.underlined.or(base.underlined), capitals: self.capitals.or(base.capitals), small: self.small.or(base.small), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), close: self.close.or(base.close), page: self.page.or(base.page), number: self.number.or(base.number) }
     }
     /// Whether a text can be set so.
     pub fn sound(&self) -> bool {
@@ -117,6 +129,9 @@ impl Says {
         put(&mut all, "size", self.size, other.size, points);
         put(&mut all, "bold", self.bold, other.bold, yes);
         put(&mut all, "italic", self.italic, other.italic, yes);
+        put(&mut all, "underlined", self.underlined, other.underlined, yes);
+        put(&mut all, "capitals", self.capitals, other.capitals, yes);
+        put(&mut all, "small-capitals", self.small, other.small, yes);
         put(&mut all, "color", self.colour, other.colour, |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
         put(&mut all, "align", self.align, other.align, |align| String::from(ALIGNS.iter().find(|(one, _)| *one == align).map_or("left", |(_, name)| name)));
         put(&mut all, "above", self.above, other.above, points);
@@ -142,6 +157,9 @@ impl Says {
             "size" => put!(size, points),
             "bold" => put!(bold, yes),
             "italic" => put!(italic, yes),
+            "underlined" => put!(underlined, yes),
+            "capitals" => put!(capitals, yes),
+            "small-capitals" => put!(small, yes),
             "color" => put!(colour, crate::attributes::colour),
             "align" => put!(align, |value: &str| ALIGNS.iter().find(|(_, name)| *name == value).map(|(align, _)| *align)),
             "above" => put!(above, points),
@@ -170,13 +188,19 @@ impl Styles {
     /// How a paragraph looks: as it says itself, or its kind.
     pub fn manner(&self, paragraph: &Paragraph) -> Manner { let says = self.all[sort(paragraph)]; self.whole(if paragraph.own == Says::default() { says } else { allowed(paragraph, paragraph.own).over(says) }) }
     fn whole(&self, says: Says) -> Manner {
-        let Says { font, size, bold, italic, colour, align, above, below, line, left, right, first, close, page, .. } = says.over(self.all[BODY]);
-        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), close: close == Some(true), page: page == Some(true) }
+        let says = says.over(self.all[BODY]);
+        let Says { font, size, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page, .. } = says;
+        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), underlined: underlined == Some(true), capitals: capitals == Some(true), small: small == Some(true) && capitals != Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), close: close == Some(true), page: page == Some(true) }
     }
     /// How a paragraph stands: as it says itself, or its kind.
     pub fn align(&self, paragraph: &Paragraph) -> Align { if paragraph.align == Align::Own { self.of(sort(paragraph)).align } else { paragraph.align } }
     /// One that a text can be set with, whose body leaves nothing unsaid and is not a page for each paragraph.
-    pub fn sound(self) -> Option<Self> { let body = self.all[BODY]; (stops::STEP.contains(&self.step) && self.all.iter().all(|says| says.sound() && says.number.is_none()) && self.numbers.iter().flatten().all(headings::Rule::sound) && headings::astray(&self.numbers).is_none() && body.page != Some(true) && body == body.over(Self::default().all[BODY])).then_some(self) }
+    pub fn sound(self) -> Option<Self> { let body = self.all[BODY]; (stops::STEP.contains(&self.step) && self.all.iter().all(|says| says.sound() && says.number.is_none()) && self.numbers.iter().flatten().all(headings::Rule::sound) && headings::astray(&self.numbers).is_none() && body.page != Some(true) && body == body.over(Self::default().all[BODY])).then(|| self.cased()) }
+    // What is in capitals is not in small ones as well.
+    fn cased(mut self) -> Self {
+        for sort in 0..SORTS.len() { if self.all[sort].over(self.all[BODY]).capitals == Some(true) { self.all[sort].small = (sort == BODY || self.all[BODY].small == Some(true)).then_some(false); } }
+        self
+    }
     /// How the headings of a kind are numbered.
     pub fn number(&self, sort: usize) -> Option<&headings::Rule> { self.numbers.get(sort.checked_sub(HEADING)?)?.as_ref() }
     /// The kinds that do not look as in a new document.
@@ -210,11 +234,15 @@ impl Styles {
 }
 
 impl Manner {
+    /// The marks it gives its words, as they are shown.
+    pub fn marks(&self) -> Marks { cased([(self.bold, STRONG), (self.italic, EMPHASIS), (self.underlined, UNDERLINE), (self.capitals, CAPITALS), (self.small, SMALL)].iter().filter(|(on, _)| *on).fold(0, |all, (_, mark)| all | mark)) }
     /// It in words, for people; `name`: a colour's.
     pub fn told(&self, name: impl Fn([u8; 3]) -> String) -> String {
         let mut all = alloc::vec![format!("{} {}", FONTS[self.font as usize].1, points(self.size))];
         if self.bold { all.push("bold".into()); }
         if self.italic { all.push("italic".into()); }
+        if self.underlined { all.push("underlined".into()); }
+        if self.capitals { all.push("capitals".into()); } else if self.small { all.push("small capitals".into()); }
         if let Some(colour) = self.colour { all.push(name(colour)); }
         match self.align { Align::Own | Align::Left => {} Align::Centre => all.push("middle".into()), Align::Right => all.push("right".into()), Align::Both => all.push("edge to edge".into()) }
         all.push(format!("room {} and {}", points(self.above), points(self.below)));

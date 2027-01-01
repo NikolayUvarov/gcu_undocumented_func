@@ -82,16 +82,25 @@ pub fn days(name: &str) -> Option<u32> {
 fn failed(error: fs::Error) -> String { match error { fs::Error::NotFound => String::from("no such file"), fs::Error::Denied | fs::Error::ReadOnly => String::from("this place is only read"), error => format!("{:?}", error) } }
 
 /// A file to be read a piece at a time.
+/// So much of a file is read before the keys are looked at again.
+const PIECE: usize = 64 << 10;
+
 pub fn open(path: &str) -> Result<fs::File, String> { fs::File::open(path).map_err(failed) }
 
-/// The whole of a file, as a worker can be lent it.
-pub fn bytes(path: &str) -> Result<Bytes, String> {
+/// A picture's file, and room for the whole of it, as a worker can be lent it.
+pub fn whole(path: &str) -> Result<(fs::File, Bytes), String> {
     let file = open(path)?;
     if file.size() > LARGEST { return Err(format!("larger than {} MB", LARGEST >> 20)); }
-    let mut bytes = Bytes::new(file.size()).ok_or("not enough memory for the file")?;
-    let got = file.read_at(0, bytes.as_mut_slice()).map_err(failed)?;
-    if got < file.size() { return Err(String::from("ends before its size")); }
-    Ok(bytes)
+    let bytes = Bytes::new(file.size()).ok_or("not enough memory for the file")?;
+    Ok((file, bytes))
+}
+
+/// The next piece of a file comes after the `got` bytes of it that are there; how many are there now.
+pub fn piece(file: &fs::File, bytes: &mut Bytes, got: usize) -> Result<usize, String> {
+    let room = &mut bytes.as_mut_slice()[got..];
+    let most = room.len().min(PIECE);
+    if file.read_at(got, &mut room[..most]).map_err(failed)? < most { return Err(String::from("ends before its size")); }
+    Ok(got + most)
 }
 
 fn there(path: &str) -> bool { fs::File::open(path).is_ok() }
@@ -104,36 +113,41 @@ fn told(path: &str) -> Option<String> {
     [&b"{\"photo\":\""[..], b"{\"video\":\""].contains(&&begins[..got]).then_some(beside)
 }
 
-// A picture goes where it is put, and what is told of it goes with it.
-fn carry(path: &str, to: &str) -> Result<(), String> {
-    let told = told(path);
-    fs::rename(path, to).map_err(failed)?;
-    if let (Some(told), Some((stem, _))) = (told, to.rsplit_once('.')) {
+// A picture went from `path` to `to`: what is told of it goes with it.
+fn along(path: &str, to: &str) {
+    if let (Some(told), Some((stem, _))) = (told(path), to.rsplit_once('.')) {
         if let Err(error) = fs::rename(&told, &format!("{}.json", stem)) { mind::println!("[GALLERY] {}: {:?}", told, error); }
     }
-    Ok(())
+}
+
+// Puts a picture into the directory `dir`, which is made if it is not there, under `name` or another like it if that is taken;
+// returns its path. What is not needed is not looked for: with many pictures each question to the files is felt.
+fn put(path: &str, dir: &str, name: &str) -> Result<String, String> {
+    let to = names::join(dir, name);
+    let root = dir.is_empty() || dir.ends_with(':');
+    let done = match fs::rename(path, &to) { Err(fs::Error::NotFound) if !root && there(path) => fs::mkdir(dir).and_then(|()| fs::rename(path, &to)), done => done };
+    let to = match done {
+        Err(fs::Error::Exists) => { let to = names::join(dir, &shelf::free(name, |name| there(&names::join(dir, name)))); fs::rename(path, &to).map_err(failed)?; to }
+        done => { done.map_err(failed)?; to }
+    };
+    along(path, &to);
+    Ok(to)
 }
 
 /// Puts a picture into the trash beside it; returns its path there.
 pub fn throw(path: &str) -> Result<String, String> {
     let (dir, name) = names::part(path);
-    let trash = names::join(dir, shelf::TRASH);
-    fs::mkdir(&trash).map_err(failed)?;
-    let date = mind::rtc::local_date_time().map(|(date, _)| date);
-    let to = names::join(&trash, &shelf::free(&shelf::thrown(date, name), |name| there(&names::join(&trash, name))));
-    carry(path, &to)?;
-    Ok(to)
+    put(path, &names::join(dir, shelf::TRASH), &shelf::thrown(mind::rtc::local_date_time().map(|(date, _)| date), name))
 }
 
 /// Puts a picture of the trash back where it was, under another name if its own is taken; returns its path.
 pub fn restore(path: &str) -> Result<String, String> {
     let (trash, name) = names::part(path);
-    let (_, was) = shelf::whence(name).ok_or("not from this trash")?;
-    let dir = names::part(trash).0;
-    let to = names::join(dir, &shelf::free(was, |name| there(&names::join(dir, name))));
-    carry(path, &to)?;
-    Ok(to)
+    put(path, names::part(trash).0, shelf::whence(name).ok_or("not from this trash")?.1)
 }
+
+/// Puts a picture into the folder `dir`; returns its path.
+pub fn shelve(path: &str, dir: &str) -> Result<String, String> { let (was, name) = names::part(path); if was == dir { Ok(String::from(path)) } else { put(path, dir, name) } }
 
 /// Gives a picture the name typed; returns its path.
 pub fn rename(path: &str, typed: &str) -> Result<String, String> {
@@ -143,7 +157,8 @@ pub fn rename(path: &str, typed: &str) -> Result<String, String> {
     if new == name { return Ok(to); }
     // On a disk whose names differ by case alone the file itself answers to the new name.
     if !new.eq_ignore_ascii_case(name) && there(&to) { return Err(format!("{} is there already", new)); }
-    carry(path, &to)?;
+    fs::rename(path, &to).map_err(failed)?;
+    along(path, &to);
     Ok(to)
 }
 

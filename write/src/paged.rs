@@ -223,8 +223,8 @@ impl Screen {
         let fresh = self.editor.selection() != Some((place, end));
         if fresh { self.editor.select(place, end); }
         // One that stands anywhere goes with the hand.
-        if let Some(chosen) = self.desk.as_mut().and_then(|desk| desk.chosen(&self.editor)).filter(|chosen| chosen.site.is_some()) { self.held = Some(Held::Moved { chosen, from: (x, y), site: None, fresh }); }
-        else if !fresh { return Some(self.asks_chosen()); }
+        if let Some(chosen) = self.desk.as_mut().and_then(|desk| desk.chosen(&self.editor)).filter(|chosen| chosen.site.is_some() && !chosen.fixed) { self.held = Some(Held::Moved { chosen, from: (x, y), site: None, fresh }); }
+        else if !fresh && self.editor.document.figure(self.editor.here().rich.look(place.at).object).is_none() { return Some(self.asks_chosen()); }
         self.follows(false);
         Some(Outcome::Redraw)
     }

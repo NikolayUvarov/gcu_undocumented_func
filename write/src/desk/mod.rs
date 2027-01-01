@@ -3,7 +3,9 @@
 //! is asked for; the pages before a far place are made later, while nothing else is to be done. No system calls: tested on
 //! the host by tests/write_desk_host.rs.
 pub mod drawing;
+pub mod figures;
 pub mod leaves;
+pub mod paint;
 pub mod pictures;
 pub mod ruler;
 pub mod spots;
@@ -54,6 +56,8 @@ impl Scale {
     // A point is 4/3 dots at 100.
     const DOT: i64 = 75 * POINT as i64;
     pub fn px(self, n: i32) -> i32 { (n as i64 * self.0 as i64 + Self::DOT / 2).div_euclid(Self::DOT) as i32 }
+    /// How many dots one of the lengths of a page is.
+    pub fn part(self) -> f64 { f64::from(self.0) / Self::DOT as f64 }
     /// In parts of a dot.
     pub fn fine(self, n: i32) -> i32 { (n as i64 * self.0 as i64 * PIXEL as i64 / Self::DOT) as i32 }
     pub fn back(self, px: i32) -> i32 { (px as i64 * Self::DOT / self.0 as i64) as i32 }
@@ -64,7 +68,7 @@ const SNAP: i32 = long(20);
 
 /// A picture or a box (`boxed`) that is selected, and where it is on its page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chosen { pub thing: Id, pub boxed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** How wide and how high it is itself, and whether each can be changed alone. */ own: [i32; 2], pub sides: bool, /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
+pub struct Chosen { pub thing: Id, pub boxed: bool, /** A figure of its file, which nothing here changes. */ pub fixed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** How wide and how high it is itself, and whether each can be changed alone. */ own: [i32; 2], pub sides: bool, /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
 
 /// A side of a picture whose handle is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +200,12 @@ impl Desk {
         // A list whose numbers have more figures now is set anew from its beginning.
         let wider = self.known.numbers.otherwise(&known.numbers);
         if !wider.is_empty() { first = document.paragraphs[..first].iter().position(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if wider.contains(&item.list)))).unwrap_or(first); }
+        // So is text that stands in other columns now.
+        for (old, new) in (0..).map(|nth| (self.known.bands.get(nth), known.bands.get(nth))).take_while(|(old, new)| [old, new].into_iter().flatten().any(|band| band.first < first)) {
+            if old == new { continue; }
+            first = [old, new].into_iter().flatten().map(|band| band.first).fold(first, usize::min);
+            break;
+        }
         // So is the text from the first heading on that has another number.
         if let Some(head) = self.known.numbers.apart(&known.numbers) { first = first.min(head); }
         // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
@@ -565,13 +575,28 @@ impl Desk {
     }
     // The line above or below one, or the first or last of a page: the nearest to `x` of those that are as far.
     fn beside(document: &Document, leaf: &Leaf, from: Option<usize>, part: Part, x: i32, down: bool) -> Option<usize> {
+        if leaf.page.strips.len() > 1 && matches!(part, Part::Text | Part::Note) {
+            let has = |strip: usize| leaf.spots.iter().any(|spot| spot.strip == strip && spot.part == part && spot.held());
+            // The columns are read one after another: below the last line of one is the first of the next.
+            if let Some(nth) = from {
+                let strip = leaf.spots[nth].strip;
+                return Self::within(document, leaf, from, (part, Some(strip)), x, down).or_else(|| Self::within(document, leaf, None, (part, Some(leaf.strip_beside(strip, x, down, &has)?)), x, down));
+            }
+            let all = 0..leaf.page.strips.len();
+            let strip = if down { all.into_iter().find(|&strip| has(strip)) } else { all.rev().find(|&strip| has(strip)) };
+            return Self::within(document, leaf, None, (part, strip), x, down);
+        }
+        Self::within(document, leaf, from, (part, None), x, down)
+    }
+    // The same among the lines of one of the page's strips.
+    fn within(document: &Document, leaf: &Leaf, from: Option<usize>, (part, strip): (Part, Option<usize>), x: i32, down: bool) -> Option<usize> {
         let own = from.map(|nth| &leaf.spots[nth]);
         let rows = |paragraph: usize| document.paragraphs[paragraph].within.iter().filter_map(|frame| if let Frame::Cell(cell) = frame { Some(*cell) } else { None });
         // Cells of a row are beside one another, not below.
         let level = |a: usize, b: usize| rows(a).zip(rows(b)).find(|(a, b)| (a.table, a.row, a.column) != (b.table, b.row, b.column)).is_some_and(|(a, b)| a.table == b.table && a.row < b.row + b.down.max(1) as u32 && b.row < a.row + a.down.max(1) as u32);
         let fits = |nth: &usize| {
             let spot = &leaf.spots[*nth];
-            if spot.part != part || !spot.held() { return false; }
+            if spot.part != part || strip.is_some_and(|strip| strip != spot.strip) || !spot.held() { return false; }
             let Some(own) = own else { return true };
             // A line of no height, that of a list of contents without a title, is where the next one begins.
             (if down { spot.y >= own.y + own.high / 2 } else { spot.y + spot.high <= own.y + own.high / 2 }) && (own.high > 0 || (Some(*nth) > from) == down && Some(*nth) != from) && !level(own.paragraph, spot.paragraph)
@@ -638,7 +663,7 @@ impl Desk {
     fn at(&mut self, set: &Setting, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<(Place, bool)> {
         let (seen, x, y, on) = self.point(set, x, y)?;
         // A line of a list of contents is a part of its title.
-        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text, left: 0 }));
+        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text, left: 0, strip: 0 }));
         if let Some(paragraph) = title { return Some((Place { paragraph, at: set.document.paragraphs[paragraph].text().len() }, on)); }
         let spot = seen.leaf.spot_at(x, y, among)?;
         self.ended = (seen.nth, self.run().first(seen.nth));
@@ -675,7 +700,13 @@ impl Desk {
             let mut found: Option<(u8, Place)> = None;
             for spot in seen.leaf.spots.iter().filter(|spot| if inside.is_some() { Some(spot.part) == inside } else { !spot.part.boxed() }) {
                 for (shown, at, [left, top, wide, high]) in spot.pictures(&mut desk.fonts) {
-                    if seen.leaf.framed.iter().any(|one| one.thing == shown.thing) || !(left..left + wide).contains(&x) || !(top..top + high).contains(&y) { continue; }
+                    if seen.leaf.framed.iter().any(|one| one.thing == shown.thing) { continue; }
+                    let touched = match editor.document.figure(shown.thing) {
+                        // Between the lines of a figure is what is behind it, and some of them go out of its room.
+                        Some(figure) => { let part = 1.0 / figure.scale((wide, high)).max(1e-6); figure.touched(((x - left) as f64 * part) as i32, ((y - top) as f64 * part) as i32, (near as f64 * part) as i32) }
+                        None => (left..left + wide).contains(&x) && (top..top + high).contains(&y),
+                    };
+                    if !touched { continue; }
                     let depth = if shown.over() { 2 } else { u8::from(!shown.behind()) };
                     if found.is_none_or(|(most, _)| depth >= most) { found = Some((depth, Place { paragraph: spot.paragraph, at })); }
                 }
@@ -696,13 +727,13 @@ impl Desk {
                 let spot = &leaf.spots[spot];
                 let (shown, _, frame) = spot.pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
                 let (own, sides) = (shown.own, matches!(editor.document.get(thing), Some(Thing::Image { pose, .. }) if pose.turn == 0) && frame[2..].iter().all(|&side| desk.scale.px(side) >= 5 * HANDLE));
-                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), place: from, page, frame, own, sides, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
+                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), fixed: editor.document.figure(thing).is_some(), place: from, page, frame, own, sides, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
             })
         })
     }
     /// Whether a point is on a handle of the picture that is selected; and how wide it is made by one that is drawn to a point.
     pub fn handle(&mut self, editor: &Editor, x: i32, y: i32) -> Option<(Chosen, bool)> {
-        let chosen = self.chosen(editor)?;
+        let chosen = self.chosen(editor).filter(|chosen| !chosen.fixed)?;
         let (left, top) = self.corner(editor, chosen.page)?;
         let [fx, fy, wide, high] = chosen.frame;
         let near = |at: i32, of: i32| (at - of).abs() <= HANDLE;
@@ -830,7 +861,7 @@ impl Desk {
                         wrong.extend(words.marked(editor, spot.paragraph, held.start, held.end).iter().filter_map(|word| spot.under(word, &mut desk.fonts)));
                     }
                 }
-                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None, grounds: &grounds, wrong: &wrong };
+                let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y, ground: None, grounds: &grounds, wrong: &wrong, bare: true };
                 easel.page(&seen.leaf.page, numbered);
                 for spot in spots { easel.spot(spot); }
                 if let Some((y, colour)) = talks.thread.filter(|&(y, _)| (seen.y..seen.y + desk.scale.px(seen.leaf.page.sheet.height)).contains(&(y as i32))) { easel.thread(seen.leaf.page.sheet.width, y as i32, colour); }
@@ -839,7 +870,7 @@ impl Desk {
                     let [x, y, wide, high] = chosen.frame;
                     let [x, y] = desk.moving.unwrap_or([x, y]);
                     let [wide, high] = desk.sizing.unwrap_or([wide, high]);
-                    easel.handles([x, y, wide, high], chosen.sides);
+                    easel.handles([x, y, wide, high], if chosen.fixed { 0 } else if chosen.sides { 8 } else { 4 });
                 }
             }
             // Where what is moved would be, on all the pages.

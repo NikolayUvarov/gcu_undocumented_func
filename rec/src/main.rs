@@ -12,6 +12,7 @@ mod deck;
 mod level;
 mod names;
 mod notes;
+#[allow(dead_code)] // play asks what fits into the queue
 #[path = "../../play/src/output.rs"]
 mod output;
 mod shelf;
@@ -364,7 +365,7 @@ impl Playing {
                 self.quiet();
                 let percent = self.deck.speed(act == Act::Faster, ms);
                 mind::println!("[REC] SPEED {} % AT {} MS", percent, ms);
-                return format!("{} times the speed", names::times(percent));
+                return format!("{} times the speed", mind::stretch::times(percent));
             }
             Act::Back => Some(ms.saturating_sub(STEP_MS)),
             Act::On => Some(ms + STEP_MS),
@@ -391,7 +392,7 @@ impl Playing {
         view.now.doing = if self.held { Doing::Held } else { Doing::Playing };
         view.now.name.clone_from(&self.name);
         view.now.ms = ms;
-        view.now.detail = format!("of {} · {}x", names::clock(self.deck.length()), names::times(self.deck.percent()));
+        view.now.detail = format!("of {} · {}x", names::clock(self.deck.length()), mind::stretch::times(self.deck.percent()));
         if view.now.bar.0 == 0 { view.now.bar = (self.deck.length(), self.marks.clone()); }
         view.draw();
     }

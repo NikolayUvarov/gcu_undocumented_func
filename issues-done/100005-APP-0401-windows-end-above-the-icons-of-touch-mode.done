@@ -1,0 +1,43 @@
+# 100005-APP-0401 — `wm`'s windows end above the icons of touch mode — done
+
+**Type:** defect, tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** 100005 · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+In touch mode a new window fills the area between the bars (100005-APP-0197 item 3), and `wm`'s two icons at the lower left, the launcher's and the on-screen keyboard's, lie over it: 10 cells of its last 3 rows at 200 %. A program's buttons are there. On 720 × 1650 the finger could not reach `T trash` of `gallery` and half of `Q close`, and the start of a console's last lines was not to be read. Found by looking at `gallery` on such a screen (267-APP-0399).
+
+## Plan
+
+- The area for windows on the first screen ends above the icons. The bars and the icons stay where they are.
+- A window that fills the area fills it still when touch mode, the scale or the screen changes. One with a frame of its own stays.
+- Nothing changes without touch mode, for a window on the whole screen, and on other screens.
+
+## Acceptance criteria
+
+- [x] On 720 × 1650 at 200 % a finger reaches the buttons in the last line of a window that fills the area.
+- [x] The on-screen keyboard shown and hidden gives each window its frame back, above the icons.
+- [x] Touch mode turned off gives a window all the area between the bars again.
+
+## Resolution
+
+**For the user:** on a phone the last lines of a program are above the two blue icons, not under them. A window that fills the area has 3 rows fewer at 200 %, 5 fewer at 100 %.
+
+**In the program** (`wm/src/desk.rs`):
+- `Desk::foot` has the rows the icons and the status line take, `Desk::stand` changes them, `Wm::sync_keyboard` keeps them at what touch mode and the scale ask for. `screen_area` ends above them, or above the on-screen keyboard, which is higher.
+- `Desk::between` is the area as it was, where the icons and the shortcuts stand.
+- On a screen so low that the icons are over a third of the area (320 × 240 at 100 %) they lie over the window as before: what would be left is too little.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM):
+- `tests/wm_host.rs`: 103 passed. New: `windows_end_above_the_icons_of_touch_mode`, six screens from 320 × 240 to 1650 × 720 at three scales, with and without a safe area: touch mode on and off, a window with its own frame, halves, a maximized one and one on the whole screen, the keyboard shown and hidden, the screens laid out anew.
+- `gallery_sizes_check` (suite `edit`): on 720 × 1650 at 200 % presses on `T trash` and `Q close` in the last line of the buttons do what they say.
+- The whole `tablet` suite, with a window's new size in touch mode at 1280 × 800, and `low_battery_check`. `wm` builds for both processors without warnings.
+
+**Not run:** a phone; aarch64 in QEMU.
+
+**Known limits:**
+- Right of the icons the desk shows, 3 rows high; the shortcuts' tiles do not use it.
+- A window dragged there by its title still goes under the icons.
+
+## Related
+
+[100005-APP-0197](../issues/100005-APP-0197-wms-touch-mode.md), [267-APP-0399](267-APP-0399-tiles-of-three-sizes-in-gallery.done)

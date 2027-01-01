@@ -10,6 +10,18 @@ use std::cell::Cell;
 thread_local! { static GONE: Cell<bool> = const { Cell::new(false) }; }
 
 const LINES: &str = "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2cm\" viewBox=\"0 0 40 20\"><path d=\"M0 0L40 20\"/></svg>";
+/// A picture without loss of 40 by 24 dots; what says how its camera was held is behind its dots, and behind `much` else.
+fn webp_photo(orientation: u8, much: usize) -> Vec<u8> {
+    let plain = std::fs::read("tests/data/images/exact.webp").unwrap();
+    let mut out = b"RIFF\0\0\0\0WEBPVP8X\x0A\0\0\0\x08\0\0\0\x27\0\0\x17\0\0".to_vec();
+    out.extend(&plain[12..]);
+    if much > 0 { out.extend(b"JUNK"); out.extend((much as u32).to_le_bytes()); out.extend(vec![0; much]); }
+    out.extend(b"EXIF\x1A\0\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0");
+    out.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    let size = out.len() as u32 - 8;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    out
+}
 /// A photo of 32 by 16 dots, red on its left half; its camera was held so that it is to be turned clockwise.
 fn photo(orientation: u8) -> Vec<u8> {
     let dots: Vec<u32> = (0..32 * 16).map(|at| if at % 32 < 16 { 0xE01010 } else { 0x1010E0 }).collect();
@@ -26,6 +38,8 @@ fn beside(path: &str, most: usize) -> Option<Vec<u8>> {
         "ram:photo.jpeg" => photo(6),
         "ram:lines.svg" => LINES.into(),
         "ram:few.gif" => b"GIF89a\x40\0\x20\0rest".to_vec(),
+        "ram:notes.webp" => b"RIFF\x30\0\0\0WEBPVP8L\0\0\0\0\x2F\xC7\xC0\x18\0rest".to_vec(),
+        path if path.ends_with(".webp") => std::fs::read(format!("tests/data/images/{}", &path[4..])).ok()?,
         "ram:notes.png" => b"no picture at all".to_vec(),
         "ram:huge.png" => { let mut huge = CAT.to_vec(); huge.resize(most.min(pictures::LARGEST + 2), 0); huge }
         _ => return None,
@@ -57,7 +71,7 @@ pub fn opened(file: &[u8], path: &str) -> Screen {
     s
 }
 pub fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
-pub fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
+pub fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name} but {:?}", parts(file))) }
 pub fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
 /// The addresses of the pictures, in the order they are shown.
 fn shown(document: &Document) -> Vec<String> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some(from.clone()), _ => None }).collect() }
@@ -118,6 +132,57 @@ fn a_photo_is_turned_for_good() {
     }
 }
 
+/// No office program looks at how the camera of a WebP was held: it goes into a file as it is seen, once (000-APP-0398).
+#[test]
+fn a_webp_is_turned_for_good() {
+    let decoded = |bytes: &[u8]| crate::picture::Picture::decode(bytes, 0, (4096, 4096), &mut || {}).unwrap();
+    for (orientation, much) in (1..=8).map(|way| (way, 0)).chain([(6, 600 << 10)]) {
+        let bytes = webp_photo(orientation, much);
+        let load = |_: &str, most: usize| Some(bytes[..bytes.len().min(most)].to_vec());
+        let mut document = Document::default();
+        document.paragraphs = crate::blocks::read("![a](a.webp)\n").unwrap().paragraphs;
+        document.things = vec![Thing::Image { from: "a.webp".into(), words: "a".into(), title: String::new(), width: 0, site: None, pose: Default::default() }];
+        let turn = crate::exif::Turn::of(u32::from(orientation));
+        let was = decoded(&bytes);
+        let way = turn.way((was.width, was.height));
+        for (to, folder) in [(Format::Odt, "Pictures/"), (Format::Docx, "word/media/")] {
+            let file = files::written(&document, to, None, &load, NOWHERE).unwrap().bytes;
+            // It is no other than it was if it needs no turning.
+            if (orientation, to) == (1, Format::Odt) { assert_eq!(part(&file, "Pictures/a.webp"), bytes); continue; }
+            let now = decoded(&part(&file, &format!("{folder}a.png")));
+            assert_eq!((now.width, now.height), turn.size((was.width, was.height)), "{orientation}");
+            for y in 0..now.height { for x in 0..now.width { assert_eq!(now.dots[y * now.width + x], was.dots[(way.first + x as isize * way.across + y as isize * way.down) as usize], "{orientation} at {x}, {y}"); } }
+            // Its frame has the sides that it is seen with.
+            let main = String::from_utf8(part(&file, if to == Format::Odt { "content.xml" } else { "word/document.xml" })).unwrap();
+            let sides = [("svg:width=\"", "svg:height=\""), ("cx=\"", "cy=\"")][usize::from(to == Format::Docx)];
+            let side = |name: &str| main.split_once(name).unwrap().1.split(|c: char| c != '.' && !c.is_ascii_digit()).next().unwrap().parse::<f64>().unwrap();
+            assert_eq!(side(sides.0) > side(sides.1), now.width > now.height, "{orientation}: {main}");
+            // One that lies in a file is shown as it lies there, and so it goes into the other.
+            let mut again = files::read(&file).unwrap().0;
+            again.source.package = file;
+            let other = files::written(&again, if to == Format::Odt { Format::Docx } else { Format::Odt }, None, &|_, _| None, NOWHERE).unwrap().bytes;
+            assert_eq!(decoded(&part(&other, &format!("{}a.png", if to == Format::Odt { "word/media/" } else { "Pictures/" }))).dots, now.dots);
+        }
+    }
+    // One of another program lies in its .odt file with what its camera said, and is shown so there: it goes into a .docx file as it lies.
+    let mut document = Document::default();
+    document.paragraphs = crate::blocks::read("![a](a.webp)\n").unwrap().paragraphs;
+    document.things = vec![Thing::Image { from: "a.webp".into(), words: "a".into(), title: String::new(), width: 0, site: None, pose: Default::default() }];
+    let (upright, held) = (webp_photo(1, 0), webp_photo(6, 0));
+    let mut file = files::written(&document, Format::Odt, None, &|_, most| Some(upright[..upright.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
+    let sum = |bytes: &[u8]| mind::zip::crc32_update(0, bytes).to_le_bytes();
+    for (old, new) in [(&upright[..], &held[..]), (&sum(&upright), &sum(&held))] {
+        let places: Vec<usize> = file.windows(old.len()).enumerate().filter(|(_, part)| *part == old).map(|(at, _)| at).collect();
+        assert_eq!(places.len(), if old.len() == 4 { 2 } else { 1 });
+        for at in places { file[at..at + new.len()].copy_from_slice(new); }
+    }
+    let mut document = files::read(&file).unwrap().0;
+    assert_eq!(part(&file, "Pictures/a.webp"), held);
+    document.source.package = file;
+    let docx = files::written(&document, Format::Docx, None, &|_, _| None, NOWHERE).unwrap().bytes;
+    assert_eq!(decoded(&part(&docx, "word/media/a.png")).dots, decoded(&held).dots);
+}
+
 #[test]
 fn pictures_go_from_one_kind_of_file_into_the_other() {
     let mut s = begun(TEXT);
@@ -143,6 +208,51 @@ fn pictures_go_from_one_kind_of_file_into_the_other() {
     // Once it is that file's, what was not saved finds them there.
     let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
     assert_eq!(shown(&kept)[..3], ["Pictures/p.png", "Pictures/p.png", "Pictures/photo.jpg"]);
+}
+
+/// 000-APP-0394: Word shows no WebP: a photo goes into its file as a JPEG, and what is exact or clear in places as a PNG.
+#[test]
+fn webp_pictures_go_into_a_word_file_as_kinds_it_shows() {
+    let all = [("usual", "jpg"), ("rough", "jpg"), ("sharp", "jpg"), ("veiled", "png"), ("thin", "png"), ("exact", "png"), ("smooth", "png"), ("few", "png"), ("two", "png"), ("clear", "png"), ("moves", "png")];
+    let text: String = all.iter().map(|(name, _)| format!("![{name}]({name}.webp)\n\n")).chain(["![none](notes.webp)\n".into()]).collect();
+    let mut s = begun(&text);
+    let docx = saved(&mut s, "a.docx");
+    assert!(s.status().contains(", 11 pictures put in it, 1 left beside it"), "{}", s.status());
+    assert_eq!(parts(&docx), all.map(|(name, end)| format!("word/media/{name}.{end}")));
+    let types = words(&docx, "[Content_Types].xml");
+    assert!(types.contains("ContentType=\"image/png\"") && types.contains("ContentType=\"image/jpeg\"") && !types.contains("webp"), "{types}");
+    if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/webp.docx"), &docx).unwrap(); }
+    // Saved again, the file has them as it had.
+    typed(&mut s, "x");
+    let more = again(&mut s);
+    assert_eq!(parts(&more), parts(&docx));
+    for name in parts(&docx) { assert!(part(&more, &name) == part(&docx, &name), "{name}"); }
+    // The same pictures as an OpenDocument text has, which keeps them as they are.
+    let odt = saved(&mut begun(&text), "a.odt");
+    assert_eq!(parts(&odt)[..11], all.map(|(name, _)| format!("Pictures/{name}.webp")));
+    for (name, end) in all {
+        let (was, now) = (part(&odt, &format!("Pictures/{name}.webp")), part(&docx, &format!("word/media/{name}.{end}")));
+        assert_eq!((was == std::fs::read(format!("tests/data/images/{name}.webp")).unwrap(), size(&now)), (true, size(&was)), "{name}");
+        let one = crate::webp::Pictures::open(&was, 4096).unwrap().next().unwrap().unwrap();
+        let (wide, high) = crate::webp::size(&was).unwrap();
+        let mut dots = vec![0u32; wide * high];
+        one.rows(&mut |y, row| dots[(one.top + y) * wide + one.left..][..one.wide].copy_from_slice(row)).unwrap();
+        if end == "png" {
+            let png = crate::png::Png::open(&now, 4096).unwrap();
+            let mut there = Vec::new();
+            png.rows(&mut |_, row| there.extend(png.pixels(row).map(|[r, g, b, a]| u32::from_be_bytes([a, r, g, b])))).unwrap();
+            assert_eq!((there == dots, png.colour), (true, if dots.iter().any(|dot| dot >> 24 < 255) { 6 } else { 2 }), "{name}");
+        } else {
+            let there = crate::picture::Picture::decode(&now, 0, (wide, high), &mut || {}).unwrap().dots;
+            let far: u64 = there.iter().zip(&dots).map(|(a, b)| [16, 8, 0].iter().map(|by| u64::from((a >> by & 255).abs_diff(b >> by & 255))).sum::<u64>()).sum();
+            assert!(there.len() == dots.len() && far < 12 * 3 * dots.len() as u64, "{name}: {far} of {}", dots.len());
+        }
+    }
+    // Out of the OpenDocument text they go into a Word file in the same way, with nothing beside; the damaged one cannot.
+    let mut s = opened(&odt, "ram:a.odt");
+    let other = saved(&mut s, "b.docx");
+    assert_eq!(parts(&other), parts(&docx));
+    for name in parts(&docx) { assert!(part(&other, &name) == part(&docx, &name), "{name}"); }
 }
 
 #[test]
@@ -223,6 +333,35 @@ fn a_web_page_has_the_pictures_of_its_file() {
     has(&mut s, "pictures of a kind that browsers do not show, whose words stay");
     assert!(matches!(press(&mut s, KEY_ENTER), Outcome::Save { .. }));
     assert!(String::from_utf8(s.bytes().to_vec()).unwrap().contains("<p>See the plan.</p>"));
+}
+
+#[test]
+fn a_web_page_has_drawn_pictures_as_dots() {
+    // Left red and right green, 2 inches wide and 1 high.
+    let red_and_green: pictures::Load = &|_, _| { let mut all = crate::metafile_files::Wmf::new(); all.pen(0, 5, 0, 0).brush(1, 0xC8_141E).say(0x41B, &[1000, 1000, 0, 0]).brush(2, 0x00_A000).say(0x41B, &[1000, 2000, 0, 1000]); Some(all.file()) };
+    let held = |page: &str| {
+        let data = page.split("<img src=\"data:image/png;base64,").nth(1).unwrap_or_else(|| panic!("{page}"));
+        let (data, rest) = data.split_once('"').unwrap();
+        let (mut dots, own) = (Vec::new(), rest.split_once("/>").unwrap().0.to_string());
+        let size = crate::png::decode(&crate::mime::base64_decode(data.as_bytes()).unwrap(), 0, 4096, &mut |_, row| dots.extend_from_slice(row)).unwrap();
+        assert_eq!(size, (600, 300));
+        let at = |x: usize, y: usize| dots[y * 600 + x];
+        assert_eq!([at(0, 0), at(298, 299), at(301, 0), at(599, 299)], [0xC8_141E, 0xC8_141E, 0x00_A000, 0x00_A000]);
+        own
+    };
+    // As wide as the document says, and else as the picture does, whose dots here are finer.
+    for (text, wide) in [("{width=40%}", "width:40%"), ("", "width:192px")] {
+        let mut document = files::read(format!("---\nwrite: 2\n---\n\nSee ![the plan](plan.wmf){text}.\n").as_bytes()).unwrap().0;
+        document.source.album.insert("plan.wmf".into(), pictures::Taken { name: String::new(), bytes: red_and_green("", 0).map(Into::into), brought: true });
+        let own = held(&crate::hypertext::page(&document, "a.html", &|from| from.into(), &|_| None, crate::hypertext::BARE).text);
+        assert!(own.contains("alt=\"the plan\"") && own.contains(wide), "{own}");
+    }
+    // The same out of an office file, and one that cannot be drawn has its words.
+    let odt = |load: pictures::Load| files::written(&crate::blocks::read("See ![the plan](plan.wmf).\n").unwrap(), Format::Odt, None, load, NOWHERE).unwrap().bytes;
+    held(&String::from_utf8(saved(&mut opened(&odt(red_and_green), "ram:a.odt"), "a.html")).unwrap());
+    let mut s = opened(&odt(&|_, _| Some(crate::metafile_files::Emf::new().file()[..108].to_vec())), "ram:a.odt");
+    assert_eq!(named(&mut s, "a.html"), Outcome::Redraw);
+    has(&mut s, "pictures of a kind that browsers do not show, whose words stay");
 }
 
 #[test]

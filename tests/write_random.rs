@@ -16,8 +16,8 @@ impl Dice {
     pub fn one<'a, T>(&mut self, of: &'a [T]) -> &'a T { &of[self.roll(of.len())] }
 }
 
-pub const SCRAPS: [&str; 64] = [
-    "слово", "word", "a", "b1", " ", " ", " ", "  ", "*", "**", "***", "_", "__", "~", "~~", "`", "``", "[", "]", "(", ")", "<", ">", "&", "&amp;", "!", "\\", "\\\\", "#", "# ", "## ", "+", "+ ", "- ", "-", "---", "=", "===", "|", "| - |",
+pub const SCRAPS: [&str; 65] = [
+    "слово", "word", "Straße", "a", "b1", " ", " ", " ", "  ", "*", "**", "***", "_", "__", "~", "~~", "`", "``", "[", "]", "(", ")", "<", ">", "&", "&amp;", "!", "\\", "\\\\", "#", "# ", "## ", "+", "+ ", "- ", "-", "---", "=", "===", "|", "| - |",
     ":", ":::", "{", "}", "{.underline}", ".", "1. ", "2) ", "10", "\"", "'", ",", "e\u{301}", "№", "—", "\t", "http://a.b/c", "<b>", "</b>", "<!--", "-->", "[ ] ", "^", "«",
 ];
 
@@ -53,7 +53,7 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
     for _ in 0..dice.roll(6) {
         let mut look = Look::default();
         for mark in [STRONG, EMPHASIS, STRUCK, CODE] { if dice.roll(4) == 0 { look.marks |= mark; } }
-        if own { for mark in [UNDERLINE, RAISED, LOWERED] { if dice.roll(7) == 0 { look.marks |= mark; } } if dice.roll(7) == 0 { look.colour = Some([200, 0, 16]); } if dice.roll(9) == 0 { look.behind = Some([255, 255, 0]); }
+        if own { for mark in [UNDERLINE, RAISED, LOWERED, CAPITALS, SMALL] { if dice.roll(7) == 0 { look.marks |= mark; } } if dice.roll(7) == 0 { look.colour = Some([200, 0, 16]); } if dice.roll(9) == 0 { look.behind = Some([255, 255, 0]); }
             if dice.roll(9) == 0 && look.marks & CODE == 0 { look.font = Some([Font::Serif, Font::Sans][dice.roll(2)]); } if dice.roll(9) == 0 { look.size = Some([180, 205, 220, 260, 640][dice.roll(5)]); } }
         if dice.roll(6) == 0 { look.link = document.thing(Thing::Link { to: ["http://a.b/c", "", "a b", "x(y)", "#sec|t", "\\<&amp;"][dice.roll(6)].into(), title: words(dice, 1) }); }
         match dice.roll(12) {
@@ -77,11 +77,11 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
 pub fn placed(dice: &mut Dice, paragraph: &Paragraph) -> Says {
     // By dice of its own: so the documents of all seeds stay what they were otherwise.
     let mut close = Dice(dice.0.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
-    let close = (close.roll(4) == 0).then(|| close.roll(4) > 0);
+    let (close, not) = ((close.roll(4) == 0).then(|| close.roll(4) > 0), [(); 3].map(|()| (close.roll(3) == 0).then_some(false)));
     let mut some = |one: usize| (dice.roll(3) == 0).then(|| dice.roll(one));
     let says = Says {
         above: some(4).map(|n| [0, 60, 125, 480][n]), below: some(4).map(|n| [0, 40, 160, 300][n]), line: some(5).map(|n| [Line::Part(100), Line::Part(120), Line::Part(175), Line::Least(360), Line::Exact(290)][n]),
-        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), close, ..Says::default()
+        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), close, underlined: not[0], capitals: not[1], small: not[2], ..Says::default()
     };
     allowed(paragraph, says)
 }
@@ -298,6 +298,12 @@ pub fn looked(seed: u64) -> Styles {
     }
     let mut close = Dice(seed.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
     if close.roll(3) == 0 { for _ in 0..1 + close.roll(3) { let at = close.roll(styles.all.len()); styles.all[at].close = Some(close.roll(3) > 0); } }
+    // What came later has dice of its own too: lines under words, and capitals (000-APP-0412).
+    let mut marks = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    if marks.roll(2) == 0 { for _ in 0..1 + marks.roll(4) {
+        let (at, yes) = (marks.roll(styles.all.len()), Some(marks.roll(4) > 0));
+        match marks.roll(3) { 0 => styles.all[at].underlined = yes, 1 => styles.all[at].capitals = yes, _ => styles.all[at].small = yes }
+    } }
     styles.numbers = numbered(seed);
     styles.sound().unwrap()
 }

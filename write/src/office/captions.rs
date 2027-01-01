@@ -81,7 +81,7 @@ pub fn fit(document: &mut Document, names: &dyn Fn(&str) -> Series, field: &dyn 
             let other = if kept.contains(&of.to_lowercase()) {
                 count += 1;
                 let words = shown(*is);
-                Thing::Kept(Kept { what: "field".into(), file: field(one, &words), words, stands: Stands::Words })
+                Thing::Kept(Kept { what: "field".into(), file: field(one, &words), words, stands: Stands::Words, drawn: None })
             // The files take names in other letters for others.
             } else if one != of { Thing::Nth { of: one.clone(), is: *is } } else { continue };
             document.paragraphs[nth].rich.runs[at].look.object = document.thing(other);

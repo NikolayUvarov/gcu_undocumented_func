@@ -8,7 +8,7 @@
 // pauses, ← and → go 10 s back and on, N or Enter is the next file, P the one before, R repeats, S shuffles, Esc or Q
 // stops; the mouse does the same on the screen (268-APP-0259). A playlist may name any file that client reads, no other.
 // The last list, the place in it and the lists kept with K are in the program's own directory (268-APP-0260). The cover in
-// a file's tags shows beside the list (268-APP-0264).
+// a file's tags shows beside the list (268-APP-0264). [ and ] change the speed, not the pitch (268-APP-0403).
 extern crate alloc;
 
 mod ahead;
@@ -32,6 +32,7 @@ use mind::input::Input;
 use mind::fs::own;
 use mind::keys::Key;
 use mind::picture::Picture;
+use mind::stretch;
 use mind::unsaved::Own;
 use queue::{Kept, Repeat, LAST};
 use level::Levels;
@@ -62,9 +63,9 @@ enum After { Ended, Refused, Next, Previous, File(usize), List(Kept), Quit }
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga, .opus and .m4a files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
+    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga, .opus and .m4a files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, ] and [ make it faster and slower at its own pitch, from half its speed to twice, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
     let args = mind::process::args_str().trim();
-    let (kept, index, second) = if args.is_empty() { last().unwrap_or_default() } else { (Kept { files: list(args), ..Kept::default() }, 0, 0) };
+    let (kept, index, second, speed) = if args.is_empty() { last() } else { None }.unwrap_or_else(|| (Kept { files: list(args), ..Kept::default() }, 0, 0, 100));
     // Started in a window, `play` says there what is missing rather than ending unseen (268-APP-0269).
     let windowed = mind::windowed::requested();
     if kept.files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); if !windowed { return; } }
@@ -80,6 +81,8 @@ fn main(boot: &'static BootInfo) {
     let mut output = Output::new();
     let (mut stream, mut ahead) = (Stream::new(device, QUOTA), Ahead::Nothing);
     let mut view = View::open(boot, kept, index);
+    view.speed = speed;
+    stream.set_speed(speed);
     view.levels = Levels::read(&own_text(LEVELS).unwrap_or_default());
     if view.files.is_empty() {
         let why = if args.is_empty() { String::from("Nothing to play yet") } else { alloc::format!("No sound files in {}", args) };
@@ -104,7 +107,8 @@ fn main(boot: &'static BootInfo) {
             After::File(index) => view.queue.choose(index),
             After::List(kept) => {
                 view.take(kept, 0);
-                ahead = Ahead::Nothing; // its number means a file of the list before
+                (view.speed, ahead) = (100, Ahead::Nothing); // its number means a file of the list before
+                stream.set_speed(100);
                 keep_last(&mut view);
                 view.queue.first()
             }
@@ -147,12 +151,12 @@ fn kept(name: &str) -> Result<Kept, String> {
     Kept::read(&own_text(&file)?).ok_or_else(|| String::from("NO FILES IN IT"))
 }
 
-// The last list, the file and the second it stopped at.
-fn last() -> Option<(Kept, usize, u64)> {
+// The last list, the file and the second it stopped at, and its speed.
+fn last() -> Option<(Kept, usize, u64, u32)> {
     let kept = Kept::read(&own_text(&alloc::format!("{}.m3u8", LAST)).ok()?)?;
-    let (index, second) = queue::place_read(&own_text(PLACE).unwrap_or_default(), kept.files.len());
-    mind::println!("[PLAY] THE LAST LIST: {} FILES, FROM FILE {} AT {}:{:02}", kept.files.len(), index + 1, second / 60, second % 60);
-    Some((kept, index, second))
+    let (index, second, speed) = queue::place_read(&own_text(PLACE).unwrap_or_default(), kept.files.len());
+    mind::println!("[PLAY] THE LAST LIST: {} FILES, FROM FILE {} AT {}:{:02}{}", kept.files.len(), index + 1, second / 60, second % 60, if speed == 100 { String::new() } else { alloc::format!(", AT {} % OF ITS SPEED", speed) });
+    Some((kept, index, second, speed))
 }
 
 // The list as the last one, to go on with.
@@ -174,7 +178,7 @@ fn keep_on(view: &mut View) -> bool {
     made.is_some()
 }
 
-fn keep_place(view: &mut View, index: usize, second: u64) { view.keep.ask(PLACE, queue::place_text(index, second)); }
+fn keep_place(view: &mut View, index: usize, second: u64) { view.keep.ask(PLACE, queue::place_text(index, second, view.speed)); }
 
 // The names of the kept lists, in order.
 fn names() -> Vec<String> {
@@ -351,7 +355,7 @@ fn ended(track: &Track, position: u64, underruns: u32) {
     mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", track.path, m, s, underruns, skipped);
 }
 
-// The file whose sound is being made after the one heard: the output frame it begins at, and the milliseconds its filter took.
+// The file whose sound is being made after the one heard: the stream's place it begins at, and the milliseconds its filter took.
 type Joined = (Track, u64, Option<u64>);
 
 // A track joined to the stream: where it begins, and how long its filter took, if it is a new one.
@@ -383,7 +387,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     stream.clear();
     output.written = 0;
     let filter = match join(stream, &mut now) { Ok((_, filter)) => filter, Err(why) => return refuse(view, why) };
-    // `now`'s frame `origin` sounds at the output's frame `start`.
+    // `now`'s frame `origin` sounds at the stream's place `start`.
     let mut origin = if second > 0 { now.source.seek(second * now.rate as u64) } else { 0 };
     let mut start = 0u64;
     now.set_level(view.levels);
@@ -398,7 +402,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     let mut link = now.source.link_at(origin);
     // What ends the playing, and whether a key did (what is queued is then dropped).
     let (after, by_key) = loop {
-        let played = played(output);
+        let played = played(output, stream);
         if let Some((track, at, filter)) = joined.take_if(|(_, at, _)| played >= *at) {
             ended(&now, origin + at.saturating_sub(start) * now.rate as u64 / device as u64, output.underruns - before);
             view.queue.ended();
@@ -442,15 +446,27 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
                     keep_last(view);
                     None
                 }
+                Act::Slower | Act::Faster => {
+                    let speed = stretch::step(view.speed, act == Act::Faster);
+                    let other = speed != view.speed;
+                    if other {
+                        view.speed = speed;
+                        mind::println!("[PLAY] {} % OF ITS SPEED FROM {} MS", speed, position * 1000 / rate);
+                        view.draw();
+                        keep_place(view, view.now.index, position / rate);
+                    }
+                    other.then_some(position)
+                }
                 Act::Levels => { turn_levels(view, &mut now, link, joined.as_mut().map(|(track, ..)| track)); None }
                 act => { if let Some(kept) = lists(view, act) { break (After::List(kept), true); } None }
             };
             // Another file comes next now than the one whose sound is being made.
             if joined.as_ref().is_some_and(|(track, ..)| view.queue.after() != Some(track.index)) { target = target.or(Some(position)); }
-            // A pause, a seek or another next file: what is queued is dropped, and the file goes on from `target`.
+            // A pause, a seek, another speed or another next file: what is queued is dropped, and the file goes on from `target`.
             if let Some(target) = target {
                 let _ = mind::audio::stop();
                 if let Some((track, ..)) = joined.take() { put_back(ahead, track); }
+                stream.set_speed(view.speed);
                 stream.clear();
                 output.written = 0;
                 if let Err(why) = join(stream, &mut now) { break (refuse(view, why), true); }
@@ -470,7 +486,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             view.draw();
             if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view, view.now.index, shown); }
         }
-        let near = total.saturating_sub(position) <= NEXT_S * rate;
+        let near = total.saturating_sub(position) <= NEXT_S * rate * view.speed as u64 / 100;
         if uncovered && (paused || output.queued() > most || stream.ended()) {
             uncovered = false;
             // The picture is in the file's own pages, or copied from them, and the sound goes on from them meanwhile.
@@ -492,7 +508,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
         }
     };
-    let played = origin + played(output).saturating_sub(start) * now.rate as u64 / device as u64;
+    let played = origin + played(output, stream).saturating_sub(start) * now.rate as u64 / device as u64;
     if by_key { let _ = mind::audio::stop(); }
     ended(&now, played, output.underruns - before);
     if let Some((track, ..)) = joined { put_back(ahead, track); }
@@ -505,8 +521,8 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
 // The next file again from its start, as it was before its sound was made.
 fn put_back(ahead: &mut Ahead, mut track: Track) { track.source.seek(0); *ahead = Ahead::Ready(track); }
 
-// The frames heard since the last start or seek.
-fn played(output: &mut Output) -> u64 { let queued = output.queued(); output.written - queued }
+// How far the stream was heard since the last start or seek.
+fn played(output: &mut Output, stream: &Stream) -> u64 { let queued = output.queued(); stream.place(output.written - queued) }
 
 // Whole buffers of the sound made, or what is left at its end, to the device.
 fn write(output: &mut Output, stream: &mut Stream) -> mind::Result<()> {

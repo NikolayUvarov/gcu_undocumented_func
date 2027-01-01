@@ -317,8 +317,8 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
             // Rows and lines across the page that go too stand between no more.
             let next = (nth + 1..count).find(|next| !rows.paragraphs.contains(next) && !(of.paragraphs[*next].kind == Kind::Rule && *next < to.paragraph && judge.say(of, of.paragraphs[*next].end) == Say::Out)).map(|next| &of.paragraphs[next]);
             if next.is_some_and(|next| together(&of.paragraphs[nth], next) && !matches!(next.kind, Kind::Kept | Kind::Rule)) { open = Some(new); nth += 1; continue; }
-            // Before a table, or at the end of what holds it, an empty one goes too, if another one stands there.
-            let another = out.last().is_some_and(|last| together(last, &new)) || next.is_some_and(|next| caged(&new) == 0 || together(&of.paragraphs[nth], next));
+            // Before a table, or at the end of what holds it, an empty one goes too, if another one stands there, be it in that table.
+            let another = out.last().is_some_and(|last| together(last, &new)) || next.is_some_and(|next| shared(&of.paragraphs[nth].within, &next.within) >= caged(&new));
             if new.rich.runs.iter().all(|run| matches!(of.get(run.look.object), Some(Thing::Spot(_)))) && another { begins = new.page; nth += 1; continue; }
             // An end of one's own that parts it from what it cannot be joined to stays as put in.
             if judge.own.is_some() { let came = of.change(here.end).map_or(Change::default(), |change| Change { gone: None, ..change.clone() }); new.end = of.change_of(came); }

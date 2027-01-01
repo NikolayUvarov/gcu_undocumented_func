@@ -7,7 +7,7 @@
 //! in glyphs, one a cell, under the windows; the information is drawn over its glyphs, outlined, with no box.
 use crate::aquarium::{self, Aquarium};
 use crate::charge::Battery;
-use crate::{bmp, gif, jpegdec, png};
+use crate::{bmp, gif, jpegdec, png, webp};
 use alloc::{format, string::String, vec, vec::Vec};
 
 /// Where `wm` keeps the configuration, among the user's files.
@@ -359,7 +359,7 @@ impl Config {
         let pointer = match self.pointer { None => String::from("auto"), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}", s) };
         let colour = crate::pointer::COLOURS.get(self.pointer_colour).map_or("white", |c| c.0);
         format!("# wm's desktop background (000-APP-0047, 000-APP-0050), scale and pointer (000-APP-0061)\n\
-                 # background = none | abstract | image <file> (BMP, PNG, GIF or JPEG) | combined <file> (the image under the pattern) | aquarium\n\
+                 # background = none | abstract | image <file> (BMP, PNG, GIF, WebP or JPEG) | combined <file> (the image under the pattern) | aquarium\n\
                  # pattern = waves | rings | aurora | blobs; speed = 1..50; complexity = 1..5; info = 0..100 (the brightness of what is shown)\n\
                  # frame-ms = auto | 50..60000 (the ms between the moving pattern's frames; auto: 500 / speed; more: fewer frames, the same pace)\n\
                  # contrast = 0..100 (combined: the image's brightness from 100 - contrast to 100 + contrast percent)\n\
@@ -671,17 +671,18 @@ impl<'a> Cover<'a> {
     }
 }
 
-/// The picture in `data` (a BMP, a PNG, a GIF or a JPEG, told by its first bytes) scaled to cover `frame` of
+/// The picture in `data` (a BMP, a PNG, a GIF, a WebP or a JPEG, told by its first bytes) scaled to cover `frame` of
 /// `width` × `height` pixels, transparency over DARK; why not when it cannot be read.
 pub fn cover(data: &[u8], frame: &mut [u32], width: usize, height: usize) -> Result<(), &'static str> {
     if width == 0 || height == 0 || frame.len() < width * height { return Err("no frame to cover"); }
-    let size = if data.starts_with(b"BM") { bmp::size(data) } else if data.starts_with(b"\x89PNG") { png::size(data) } else if data.starts_with(b"GIF8") { gif::size(data) } else if data.starts_with(&[0xFF, 0xD8]) { jpegdec::size(data) } else { return Err("not a BMP, PNG, GIF or JPEG") };
+    let size = if data.starts_with(b"BM") { bmp::size(data) } else if data.starts_with(b"\x89PNG") { png::size(data) } else if data.starts_with(b"GIF8") { gif::size(data) } else if data.starts_with(b"RIFF") { webp::size(data) } else if data.starts_with(&[0xFF, 0xD8]) { jpegdec::size(data) } else { return Err("not a BMP, PNG, GIF, WebP or JPEG") };
     let mut cover = Cover::new(frame, width, height, size.ok_or("a picture cut short")?)?;
     let mut take = |y: usize, row: &[u32]| cover.take(y, row);
     match data[0] {
         b'B' => { bmp::decode(data, LIMIT, &mut take)?; }
         0x89 => { png::decode(data, DARK, LIMIT, &mut take)?; }
         b'G' => { gif::decode(data, DARK, LIMIT, &mut take)?; }
+        b'R' => { webp::decode(data, DARK, LIMIT, &mut take)?; }
         _ => match jpegdec::decode(data, LIMIT, &mut take) {
             Err(jpegdec::PROGRESSIVE) => { jpegdec::progressive(data, LIMIT, &mut take)?; }
             decoded => { decoded?; }

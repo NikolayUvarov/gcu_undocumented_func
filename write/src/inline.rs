@@ -229,8 +229,9 @@ struct Piece { from: usize, to: usize, sign: u8, signs: usize, code: bool, objec
 /// A run of `*`, `_` or `~`.
 struct Signs { piece: usize, sign: u8, count: usize, opens: bool, closes: bool, before: usize, after: usize, gone: bool }
 struct Bracket { piece: usize, /** Where its text begins. */ at: usize, image: bool, signs: usize }
+const BITS: usize = Marks::BITS as usize;
 #[derive(Default)]
-struct Span { from: usize, to: usize, marks: u8, /** Its colours, letters and size. */ ink: Look, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
+struct Span { from: usize, to: usize, marks: Marks, /** Its colours, letters and size. */ ink: Look, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
 
 const NONE: usize = usize::MAX;
 
@@ -484,12 +485,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.match_signs(bracket.signs);
                 let words = if given.ends { String::new() } else { self.plain(bracket.piece + 1).replace(SOFT, " ").replace(HARD, "\n") };
                 self.cut(&bracket);
-                self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark }));
+                self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark, drawn: None }));
                 return 1 + used;
             }
             if let Some((given, used)) = attributes::done(&text[end..]).filter(|(given, used)| !given.ends || end == bracket.at + 1 && last(&text[end + used..])) {
                 self.match_signs(bracket.signs);
-                if given.ends { self.cut(&bracket); self.object(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: text[end..end + used].into(), stands: Stands::Mark })); return 1 + used; }
+                if given.ends { self.cut(&bracket); self.object(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: text[end..end + used].into(), stands: Stands::Mark, drawn: None })); return 1 + used; }
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
                 let count = self.hands.len();
                 let hand = *self.hands.entry(hand(&given.author, &given.date, false)).or_insert(count);
@@ -587,7 +588,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut changes = Changes::default();
         // How many spans of each kind begin and end before each piece.
         let count = self.pieces.len() + 1;
-        let mut marks = [(); 8].map(|_| Vec::new());
+        let mut marks = [(); BITS].map(|_| Vec::new());
         for (bit, turns) in marks.iter_mut().enumerate() { if self.spans.iter().any(|span| span.marks >> bit & 1 != 0) { *turns = alloc::vec![0i32; count]; } }
         for span in &self.spans { for (bit, turns) in marks.iter_mut().enumerate() { if span.marks >> bit & 1 != 0 { turns[span.from] += 1; turns[span.to] -= 1; } } }
         let mut links = alloc::vec![0 as Id; count];
@@ -597,7 +598,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         coloured.sort_by_key(|span| span.from);
         let mut coloured = coloured.into_iter().peekable();
         let mut held: Vec<(usize, Look, [Option<usize>; 2])> = Vec::new();
-        let mut open = [0; 8];
+        let mut open = [0; BITS];
         let mut rich = Rich::default();
         for (nth, piece) in self.pieces.iter().enumerate() {
             let mut look = Look { link: links[nth], object: piece.object, ..Look::default() };

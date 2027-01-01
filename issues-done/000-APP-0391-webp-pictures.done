@@ -1,0 +1,51 @@
+# 000-APP-0391 — WebP pictures — done
+
+**Type:** task, tools (`libmind/`, `gallery/`, `write/`, `read/`, `wm/`, `play/`, `fm/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+
+What was left out of [000-APP-0387](000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done) and named in the guide of `gallery` as not readable.
+
+## Problem
+
+- Pages of the web and phones save pictures as WebP. No program here showed one: `gallery` and `fm` passed over such files, a book had `[picture: …]` in its place, and a text of `write` its words.
+
+## Plan
+
+- **`mind::webp`:** the file's parts, with `mind::vp8` for a lossy picture and its alpha plane, and `mind::vp8l` for a lossless one. A row at a time, as the other readers do.
+- **Moving ones** are drawn on the stage that moving GIF files have ([267-APP-0389](267-APP-0389-moving-gifs-in-gallery.done)), now for both.
+- **The programs** that show pictures take the new kind: `gallery`, `fm`, `write` on its pages and in a PDF, `read`, `wm`'s desktop, `play`'s covers.
+- **Compared** with libwebp, dot by dot.
+
+## Acceptance criteria
+
+- [x] A lossy and a lossless picture, with and without clear dots, has the dots that libwebp gives, whatever its writer chose.
+- [x] The pictures of a moving one come one after another by their pauses, as often as the file says, stopped and stepped by hand.
+- [x] A file cut or damaged anywhere is refused or shown as far as it goes, and never breaks the program.
+- [x] A large picture is read without being held whole.
+- [x] `gallery` turns one as its EXIF says; a PDF of `write` has WebP pictures.
+- [x] In QEMU: `gallery` shows a moving, a lossy and a lossless one, compared on the screen dot by dot.
+
+## Resolution
+
+**For the user:** `.webp` files are shown wherever JPEG, PNG and GIF files are.
+
+**In the program:** `libmind/src/webp.rs`, `vp8.rs`, `vp8_tables.rs` (made by `scripts/vp8_tables.py` from RFC 6386, [THIRD_PARTY.md](../THIRD_PARTY.md)), `vp8l.rs`; `moving.rs` (`Stage`, before in `gif.rs`); `exif.rs`, `picture.rs`; `gallery/src/wire.rs` and `reading.rs`; `write/src/pdf/pictures.rs` (a lossy one becomes a JPEG there).
+
+**Tested on the host** (2026-12-31, x86-64):
+- 458 pictures have the dots of libwebp, every one; 25 moving files of 165 pictures differ from it by 1 of 255 at the most ([knowledge/72](../knowledge/72-webp-pictures.md)).
+- `tests/webp_host.rs` 3 passed: files of every kind dot by dot, each cut at every length and damaged at random. The other programs that show pictures: `image_host` 18, `gallery_host` 17, `wm_host` 102, `play_host` 33, `movie_host` 6, `read_page_host` 15, `read_host` 43, `read_sheets_host` 13, `fm_host` 37, and the nine tests of `write` 445.
+
+**In QEMU** (x86-64, TCG, 4 CPUs): `gallery_webp_check`, in the suite `edit`, passed: five pictures of a moving file gone through four times in 4.3 s, a lossy and a lossless one dot by dot, one upright by its EXIF, one cut short named. `gallery_moving_check`, `gallery_check`, `gallery_reading_check` and `gallery_film_check` passed on the same image.
+
+**Built** for x86-64 and AArch64 without a warning: `gallery`, `fm`, `wm`, `play`, `read`, `write`, `shell`, `init`, `clock`.
+
+**Not run:** AArch64 in QEMU; a real machine; the whole suites on an image with these programs.
+
+**Known limits:**
+- `write` shows a picture as it lies in its file, not turned by its EXIF: it reads the head of a picture alone, and a WebP has its EXIF behind the picture. Since [000-APP-0398](000-APP-0398-webp-photos-upright-in-write.done) it is turned.
+- A `.docx` file has no place for WebP: such a picture stays beside it, as before. Since [000-APP-0394](000-APP-0394-webp-pictures-in-word-files.done) it goes there as a JPEG or a PNG.
+- Of a moving one of more than 8.4 megapixels only the first picture is shown.
+- Colour profiles are passed over, as in the other kinds.
+
+## Related
+
+- [267](../issues/267-camera-and-gallery.md), [267-APP-0389](267-APP-0389-moving-gifs-in-gallery.done), [000-APP-0387](000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done), [knowledge/72](../knowledge/72-webp-pictures.md)

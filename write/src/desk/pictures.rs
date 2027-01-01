@@ -72,7 +72,7 @@ impl Shelf {
     // One that the document has not with it: a text that was saved elsewhere leads to it otherwise.
     fn beside(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { beside(load, dir, document.source.put(from, Format::Markdown), most) }
     fn head(load: Load, dir: &str, document: &Document, from: &str) -> Option<Head> {
-        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (Self::beside(load, dir, document, from, HEAD)?, false) };
+        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (crate::pictures::head(&|most| Self::beside(load, dir, document, from, most))?, false) };
         let head = Head::of(&bytes).ok()?;
         Some(if within { head.lying() } else { head })
     }
@@ -90,7 +90,7 @@ impl Shelf {
     /// Draws a picture in a box; false: it cannot be drawn. `pose`: how it is shown, and how wide and how high it is before it is turned.
     /// `paper`: what is seen through it.
     pub fn draw(&mut self, to: &mut Dots, document: &Document, from: &str, (x, y, wide, high): (i32, i32, i32, i32), (pose, own): (&Pose, [i32; 2]), paper: u32) -> bool {
-        let full = self.heads.borrow().get(from).copied().flatten().map_or((0, 0), |head| head.size());
+        let full = self.heads.borrow().get(from).copied().flatten().map_or((0, 0), |head| head.fine(HELD / 2));
         let own = match pose.turn { 0 | 1800 => [wide, high], 900 | 2700 => [high, wide], _ => own }.map(|side| side.max(1));
         let (w, h) = if *pose == Pose::default() { (wide.max(1) as usize, high.max(1) as usize) } else { needed(pose, own, full) };
         if !self.held.contains_key(from) { let made = self.made(document, from, (w, h), paper); self.puts(from, made); }
@@ -128,13 +128,20 @@ impl Shelf {
     fn made(&self, document: &Document, from: &str, (w, h): (usize, usize), paper: u32) -> Option<Held> {
         let head = self.heads.borrow().get(from).copied().flatten()?;
         let bytes = Self::bytes(self.load, &self.dir, document, from, usize::MAX)?;
+        if head.is_drawn() {
+            // As large as it is shown, so that it is sharp; on white at night too, as its black lines are made for paper.
+            let (w, h) = (w.min(HELD / 2), h.min(HELD / 2 / w.clamp(1, HELD / 2)).max(1));
+            let sheet = mind::metafile::open(&bytes)?;
+            let mut dots = Vec::new();
+            dots.try_reserve_exact(w * h).ok()?;
+            dots.resize(w * h, 0xFF_FFFF);
+            mind::metafile::draw(&sheet, &mut dots, w, h);
+            return Some(Held { wide: w, high: h, dots });
+        }
         // It is turned as its camera was once it is read.
         let most = head.turn.size((w, h));
         let picture = Picture::decode(&bytes, paper, most, &mut || {}).ok()?;
-        if head.turn == Default::default() { return Some(Held { wide: picture.width, high: picture.height, dots: picture.dots }); }
-        let (wide, high) = head.turn.size((picture.width, picture.height));
-        let way = head.turn.way((picture.width, picture.height));
-        let dots = (0..high as isize).flat_map(|y| (0..wide as isize).map(move |x| (x, y))).map(|(x, y)| picture.dots[(way.first + x * way.across + y * way.down) as usize]).collect();
+        let (dots, (wide, high)) = crate::dots::upright(picture.dots, (picture.width, picture.height), head.turn)?;
         Some(Held { wide, high, dots })
     }
     /// The document has other pictures with it.

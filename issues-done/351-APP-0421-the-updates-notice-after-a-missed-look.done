@@ -1,0 +1,36 @@
+# 351-APP-0421 — The notice of an update was half a minute late when the updater was busy at the shell's look — done
+
+**Type:** bug, tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Asked by:** KRN (`APP/2027-01-01T1131Z-KRN-the-updates-notice-comes-late-under-load.md` on `internal-dev-messages`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+The shell asks the updater every 30 s what it found, and waits 250 ms for the answer. The updater serves one caller at a time and answers nobody while it checks its channel. A look that fell into a check gave nothing, and the next one came 30 s later. So a person read of a downloaded release half a minute late. In KRN's trial of a landing round the suite `updateconsent` waited 60 s for the line in vain, on a machine under much load.
+
+## Plan
+
+1. Try a look without an answer again soon, and count the 30 s from a look that was answered.
+2. Wait longer after each further miss, since a look takes the shell 250 ms and a release may be fetched for minutes.
+
+## Acceptance criteria
+
+- [x] With the updater held up at the shell's look, the notice comes within seconds after the updater is free.
+- [x] While the updater is busy for long, the shell asks it no more often than every 30 s in the end.
+
+## Resolution
+
+`updates::next` (`shell/src/updates.rs`) says when the next look is: 30 s after an answer; 1, 2, 4, 8 and 16 s after the first to the fifth miss in a row, then 30 s. `updatectl::tend` counts the misses, and an `update` command begins anew.
+
+**Tested here** (2027-01-01, x86-64, QEMU without KVM, 4 CPUs):
+
+- **On the host:** `shell_host`, 59 tests, one of them new, on those times.
+- **Held up on purpose:** in a copy of the suite `updateconsent` QEMU kept back the guest's packets (`filter-buffer`) while the question "apply?" stood, so that the updater hung in a check when the "n" came and the shell looked. Once the packets went on, the notice came 30.1 s after the prompt with the old shell and 1.1 s with the new one (one run each, side by side). The copy is not in the repository.
+- **The suite itself:** `updateconsent` passes as it is in the repository.
+- The shell is built for both processors without warnings.
+
+**Not run:** the suite on aarch64; the load of KRN's trial.
+
+**Known limits:** a look is missed as before if the updater stays busy; then the notice comes at the next look after it is free, at the most 30 s later.
+
+## Related
+
+[351-APP-0201](351-APP-0201-the-users-two-yeses-to-an-update.done).

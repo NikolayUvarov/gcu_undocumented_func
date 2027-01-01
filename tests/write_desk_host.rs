@@ -14,6 +14,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -44,8 +52,14 @@ mod letters;
 mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[path = "metafile_files.rs"]
+mod metafile_files;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
 #[path = "../libmind/src/package.rs"]
 mod package;
 #[path = "../libmind/src/path.rs"]
@@ -98,6 +112,8 @@ mod styles;
 mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/editing.rs"]
@@ -132,6 +148,8 @@ mod spelling;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -272,7 +290,7 @@ fn said(page: &Page) -> String {
         out.push_str(&format!("\n{:depth$}{y}+{} {:?} {:?}", "", piece.high, piece.sides, piece.signs));
         if let Some(round) = &piece.round { out.push_str(&format!(" {round:?}")); }
         match &piece.what {
-            What::Space | What::Page => {}
+            What::Space | What::Page | What::Column => {}
             What::Edge(above) => out.push_str(if *above { " edge above" } else { " edge below" }),
             What::Rule { nth, x, wide } => out.push_str(&format!(" rule {nth} {x} {wide}")),
             What::Line { text, nth, x } => { let line = &text.lines[*nth]; out.push_str(&format!(" {} {x}+{} {} {} {:?}", text.paragraph, line.x, line.wide, line.up, text.chars[line.from..line.to].iter().collect::<String>())); }
@@ -280,14 +298,13 @@ fn said(page: &Page) -> String {
         }
     }
     fn one(out: &mut String, y: i32, piece: &Piece, depth: usize) { of(out, &(y, piece.clone()), depth) }
-    let mut out = format!("page {} {} {:?}", page.number, page.again, page.line);
-    for piece in &page.pieces { of(&mut out, piece, 1); }
-    out.push_str("\nnotes");
-    for piece in &page.notes { of(&mut out, piece, 1); }
+    let mut out = format!("page {} {:?} {:?}", page.number, page.strips, page.bars);
+    for (what, puts) in [("", &page.pieces), ("\nnotes", &page.notes)] { out.push_str(what); for put in puts { out.push_str(&format!("\n{} {} {}", put.strip, put.x, put.again)); one(&mut out, put.y, &put.piece, 1); } }
+    for (y, piece) in &page.ends { one(&mut out, *y, piece, 1); }
     out
 }
 /// The head and the foot of a page.
-fn ends_said(page: &Page) -> String { said(&Page { pieces: page.ends.clone(), ..Page::default() }) }
+fn ends_said(page: &Page) -> String { said(&Page { ends: page.ends.clone(), ..Page::default() }) }
 fn editor(seed: u64) -> Editor { on_small(random::any(seed)) }
 fn on_small(mut document: Document) -> Editor { document.paper = SMALL; Editor::new(document) }
 /// The sheet of a page by its number.
@@ -700,6 +717,40 @@ fn aside_at(leaf: &desk::spots::Leaf, fonts: &mut faces::Fonts) -> Vec<([i32; 4]
     }).collect()
 }
 
+/// A metafile is drawn as large as it is shown: its edges are as sharp in any size.
+#[test]
+fn metafiles_are_sharp_in_any_size() {
+    let (red, green) = (0xC8_141E, 0x00_A000);
+    fn load(from: &str, most: usize) -> Option<Vec<u8>> {
+        let mut all = metafile_files::Wmf::new();
+        if from == "docs/q.wmf" { all.pen(0, 0, 100, 0).say(0x214, &[500, 0]).say(0x213, &[500, 2000]); } else { all.pen(0, 5, 0, 0).brush(1, 0xC8_141E).say(0x41B, &[1000, 2000, 0, 0]).brush(2, 0x00_A000).say(0x418, &[900, 1900, 100, 100]); }
+        ["docs/p.wmf", "docs/q.wmf"].contains(&from).then(|| { let mut file = all.file(); file.truncate(most); file })
+    }
+    let mut editor = Editor::new(files::read(b"---\nwrite: 2\n---\n\nBefore.\n\n![words](p.wmf){width=50%}\n").unwrap().0);
+    let mut desk = Desk::new(&editor, load, "docs".into());
+    let size = (900, 700);
+    for zoom in [Zoom::Of(50), Zoom::Of(100), Zoom::Of(200)] {
+        desk.zoom = zoom;
+        editor.go(Place { paragraph: 0, at: 0 }, false);
+        desk.follow = true;
+        let dots = drawn(&mut desk, &editor, size, DAY);
+        let count = |of: &dyn Fn(u32) -> bool| dots.iter().filter(|dot| of(**dot)).count();
+        let wide = (desk.scale.px(Sheet::of(&editor.document.paper).wide()) / 2) as usize;
+        let (red, green) = (count(&|dot| dot == red), count(&|dot| dot == green));
+        // An ellipse of nine tenths of its width and eight of its height; the dots at its edge are of both, and few.
+        let whole = wide * wide / 2;
+        assert!((green * 1000 / whole).abs_diff(565) < 25 && (red * 1000 / whole).abs_diff(435) < 25, "{zoom:?}: {red} {green} of {whole}");
+        assert!(whole - red - green < wide * 5, "{zoom:?}: {red} {green} of {whole}");
+    }
+    // Black lines are for white paper: it is there at night too, a tenth of it under the line.
+    let editor = Editor::new(files::read(b"---\nwrite: 2\n---\n\n![a line](q.wmf){width=50%}\n").unwrap().0);
+    let mut desk = Desk::new(&editor, load, "docs".into());
+    let dots = drawn(&mut desk, &editor, size, NIGHT);
+    let whole = (desk.scale.px(Sheet::of(&editor.document.paper).wide()) / 2).pow(2) as usize / 2;
+    let (white, black) = (dots.iter().filter(|dot| **dot == 0xFF_FFFF).count(), dots.iter().filter(|dot| **dot == 0).count());
+    assert!((white * 100 / whole).abs_diff(90) < 3 && (black * 100 / whole).abs_diff(10) < 3, "{white} {black} of {whole}");
+}
+
 /// Words, pictures, boxes and the lines of tables are nowhere over a picture or a box at an edge of the text, and none of those is
 /// outside the text; the same holds among the words of a box.
 #[test]
@@ -713,7 +764,7 @@ fn nothing_lies_over_a_picture_at_an_edge() {
         for leaf in leaves(&document, [40, 100, 300][seed as usize % 3], &mut fonts) {
             let sheet = leaf.page.sheet;
             // The pictures of one paragraph may be more than a page has room for.
-            if leaf.page.pieces.iter().chain(&leaf.page.notes).any(|(_, piece)| piece.needs() > leaf.page.high) { continue; }
+            if leaf.page.pieces.iter().chain(&leaf.page.notes).any(|put| put.piece.needs() > leaf.page.high) { continue; }
             // One is 12 points wide at least, in a cell that is narrower as well.
             let all: Vec<_> = aside_at(&leaf, &mut fonts).into_iter().filter(|(place, ..)| place[2] > 12 * POINT).collect();
             let among = |a: Part, b: Part| a == b || !a.boxed() && !b.boxed();

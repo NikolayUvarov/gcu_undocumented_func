@@ -6,14 +6,14 @@ use core::ops::Range;
 
 /// One look, or a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(u8), Colour([u8; 3]), Behind([u8; 3]), Font(Font), Size(u16) }
+pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(Marks), Colour([u8; 3]), Behind([u8; 3]), Font(Font), Size(u16) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step { Open(Layer), Close(Layer), Words(Range<usize>, Look) }
 
 /// The kinds of looks, `CODE` apart, which is said of the words themselves.
-const KINDS: usize = 12;
-const MARKS: [u8; 6] = [STRUCK, STRONG, EMPHASIS, UNDERLINE, RAISED, LOWERED];
+const KINDS: usize = 6 + MARKS.len();
+const MARKS: [Marks; 8] = [STRUCK, STRONG, EMPHASIS, UNDERLINE, RAISED, LOWERED, CAPITALS, SMALL];
 
 fn layer(look: &Look, kind: usize) -> Option<Layer> {
     match kind {

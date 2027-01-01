@@ -252,3 +252,61 @@ woven("woven8.png", 8, 2, small, W, H)
 woven("woven16.png", 16, 6, lambda x, y: [x * 4999, y * 9001, (x + y) * 3001, 65535 - x * 5000])
 for name in ("few.gif", "clear.gif", "noise.gif", "moving.gif", "woven1.png", "woven4.png", "woven8.png", "woven16.png"):
     over_ground(name)
+
+
+# WebP pictures (000-APP-0391), each with the dots that Pillow's own decoder, libwebp, gives beside it: how clear a dot is, and
+# its red, green and blue.
+def as_libwebp(name):
+    argb = Image.open(HERE / name).convert("RGBA").tobytes()
+    (HERE / f"{name}.argb").write_bytes(b"".join(argb[i + 3:i + 4] + argb[i:i + 3] for i in range(0, len(argb), 4)))
+
+
+veiled = rgb.convert("RGBA")
+veiled.putalpha(Image.frombytes("L", (W, H), bytes(min(255, (x * 9 + y * y) & 511) for y in range(H) for x in range(W))))
+for name, im, options in (
+    ("usual.webp", slopes, {"quality": 60, "method": 4}), ("sharp.webp", rgb, {"quality": 95, "method": 6}), ("rough.webp", large, {"quality": 4, "method": 0}),
+    ("veiled.webp", veiled, {"quality": 70, "method": 4, "alpha_quality": 100}), ("thin.webp", veiled, {"quality": 40, "method": 2, "alpha_quality": 40}),
+    ("exact.webp", rgb, {"lossless": True, "method": 4}), ("smooth.webp", slopes, {"lossless": True, "method": 6, "quality": 100}), ("few.webp", few.convert("RGB"), {"lossless": True}),
+    ("two.webp", little.convert("1").convert("RGB"), {"lossless": True}), ("clear.webp", veiled, {"lossless": True, "exact": True})):
+    im.save(HERE / name, "WEBP", **options)
+    as_libwebp(name)
+# As exif.jpg: held on its side, by the same camera.
+rgb.save(HERE / "exif.webp", "WEBP", quality=75, exif=exif)
+# More dots than are held at a time, 1500 by 1500, and rows that come again after more than a million others; tests/webp_host.rs
+# has the same colours: too many for several of them to be put in one dot.
+far = Image.frombytes("RGB", (1500, 1500), b"".join(bytes((n, x >> 6, 90)) for y in range(1500) for x in range(1500) for n in ((60 + 100 * (noise(x, y % 690) & 1) if y % 690 < 3 else 200),)))
+far.save(HERE / "far.webp", "WEBP", lossless=True, method=6, quality=100)
+
+
+# A WebP that moves, shown four times: five pictures, each at its place. The last word of each: 1, it goes before the next one;
+# 2, its clear dots are not laid over what is there but take its place. What is seen is put together here.
+def chunk(name, body):
+    return name + len(body).to_bytes(4, "little") + body + bytes(len(body) % 2)
+
+
+def low(*values):
+    return b"".join(value.to_bytes(3, "little") for value in values)
+
+
+body, shown, seen = b"", b"", Image.new("RGB", (24, 16), GROUND)
+for w, h, left, top, exact, holes, pause, after in (
+    (24, 16, 0, 0, True, 0, 200, 0), (8, 6, 4, 2, True, 3, 50, 1), (10, 5, 10, 8, False, 0, 5, 2), (6, 9, 0, 0, True, 2, 700, 2), (5, 5, 18, 10, True, 4, 33, 0)):
+    one = part(w, h, 40 * after + w, 200).convert("RGBA")
+    if holes:
+        one.putalpha(Image.frombytes("L", (w, h), bytes(0 if (x + y) % holes == 0 else 255 for y in range(h) for x in range(w))))
+    out = io.BytesIO()
+    one.save(out, "WEBP", lossless=exact, quality=80, exact=True)
+    own = Image.open(io.BytesIO(out.getvalue())).convert("RGBA")
+    data = out.getvalue()[12:]
+    if data[:4] == b"VP8X":
+        data = data[18:]
+    body += chunk(b"ANMF", low(left // 2, top // 2, w - 1, h - 1, pause) + bytes([(after & 1) | (after & 2)]) + data)
+    ground = Image.new("RGBA", (w, h), GROUND + (255,)) if after & 2 else seen.crop((left, top, left + w, top + h)).convert("RGBA")
+    ground.alpha_composite(own)
+    seen.paste(ground.convert("RGB"), (left, top))
+    shown += seen.tobytes()
+    if after & 1:
+        seen.paste(GROUND, (left, top, left + w, top + h))
+body = b"WEBP" + chunk(b"VP8X", bytes([0x12, 0, 0, 0]) + low(23, 15)) + chunk(b"ANIM", bytes(4) + b"\x04\x00") + body
+(HERE / "moves.webp").write_bytes(b"RIFF" + len(body).to_bytes(4, "little") + body)
+(HERE / "moves.webp.rgb").write_bytes(shown)

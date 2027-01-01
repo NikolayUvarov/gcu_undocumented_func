@@ -16,6 +16,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -54,8 +62,16 @@ mod letters;
 mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[allow(dead_code)]
+mod metafile_files;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/package.rs"]
 mod package;
 #[path = "../libmind/src/path.rs"]
@@ -124,6 +140,8 @@ mod styles;
 mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/docx/mod.rs"]
@@ -196,6 +214,8 @@ mod pictured;
 mod led_elsewhere;
 #[path = "write_papers.rs"]
 mod papers;
+#[path = "write_columns.rs"]
+mod columned;
 #[path = "write_looks.rs"]
 mod looks;
 #[path = "write_letters.rs"]
@@ -206,6 +226,8 @@ mod restyled;
 mod posing;
 #[path = "write_places.rs"]
 mod places;
+#[path = "write_figures.rs"]
+mod figured;
 #[path = "write_widths.rs"]
 mod widths;
 #[path = "write_walls.rs"]
@@ -240,6 +262,8 @@ mod view;
 mod walling;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -377,6 +401,41 @@ fn a_document_is_drawn_as_a_page() {
     assert!(of('b').fg != of('a').fg && of('e') == of('a') && of('c').fg == 0xC00000 && of('d').bg == 0xFFFF00);
 }
 
+/// Words are shown as capitals, and stay as they were written (000-APP-0410); small ones have a colour where all letters are as large.
+#[test]
+fn capitals_are_chosen_in_the_menu() {
+    let mut s = open("---\nwrite: 2\n---\none Straße three\n");
+    let word = |s: &mut Screen| { press(s, KEY_HOME); for _ in 0..4 { press(s, KEY_RIGHT); } for _ in 0..6 { s.key(key(KEY_RIGHT, MOD_SHIFT)); } };
+    word(&mut s);
+    menu(&mut s, "Words", "Capitals");
+    assert!(text(&s).contains("one [Straße]{.caps} three"), "{}", text(&s));
+    assert_eq!(page(&mut s, 80, 25)[0].trim(), "one STRAßE three");
+    menu(&mut s, "Words", "Small capitals");
+    assert!(text(&s).contains("one [Straße]{.smallcaps} three"), "{}", text(&s));
+    press(&mut s, KEY_END);
+    let (_, cells, _) = draw(&mut s, 80, 25);
+    let of = |c: char| cells[80..160].iter().find(|cell| cell.ch == c).unwrap().style;
+    assert!(of('S').fg != of('o').fg && of('S').bg == of('o').bg);
+    // All looks at once say which it is, and not both of them.
+    word(&mut s);
+    menu(&mut s, "Words", "All looks");
+    let shown = draw(&mut s, 80, 25).0.join("\n");
+    assert!(shown.contains("[ ] Capitals") && shown.contains("[x] Small capitals") && shown.contains("Their size"), "{shown}");
+    for _ in 0..7 { press(&mut s, KEY_TAB); }
+    typed(&mut s, " ");
+    press(&mut s, KEY_ENTER);
+    assert!(text(&s).contains("one [Straße]{.caps} three"), "{}", text(&s));
+    word(&mut s);
+    menu(&mut s, "Words", "Plain again");
+    assert!(text(&s).contains("one Straße three"), "{}", text(&s));
+    word(&mut s);
+    menu(&mut s, "Words", "All looks");
+    for _ in 0..7 { press(&mut s, KEY_TAB); }
+    typed(&mut s, " \t ");
+    press(&mut s, KEY_ENTER);
+    assert!(draw(&mut s, 80, 25).0.join("\n").contains("capitals or small ones, not both"));
+}
+
 /// Every place of a text is on one row, and a press there gives the same place again.
 #[test]
 fn every_place_is_somewhere_on_the_page() {
@@ -496,7 +555,7 @@ fn a_document_is_typed_with_keys_and_menus() {
     assert!(draw(&mut s, 80, 25).0.iter().any(|row| row.contains("[x] Bold")));
     for _ in 0..2 { press(&mut s, KEY_DOWN); }
     typed(&mut s, " ");
-    for _ in 0..5 { press(&mut s, KEY_DOWN); }
+    for _ in 0..7 { press(&mut s, KEY_DOWN); }
     typed(&mut s, "r\n");
     assert!(s.status().contains("LOOK=bold, underlined, red"), "{}", s.status());
     s.key(letter(' ', MOD_CTRL));
@@ -876,7 +935,7 @@ fn what_is_not_seen_is_told_when_it_goes() {
     (s.canvas, s.window) = (true, true);
     let begins = |s: &mut Screen| {
         opens(s, b"One<!-- more --> two\n\n<div>\n\nthree\n", "ram:a.md");
-        let note = s.editor.document.thing(Thing::Kept(Kept { what: "shape".into(), words: "why".into(), file: "<v:shape/>".into(), stands: Stands::Object }));
+        let note = s.editor.document.thing(Thing::Kept(Kept { what: "shape".into(), words: "why".into(), file: "<v:shape/>".into(), stands: Stands::Object, drawn: None }));
         let last = s.editor.document.paragraphs.last_mut().unwrap();
         last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: note, ..Look::default() });
     };
@@ -1858,6 +1917,44 @@ fn a_large_document_is_typed_in_at_once() {
     println!("{before}, then {}", peak());
     println!("{} bytes, {} paragraphs: opened in {opened:?}, a letter in {letter:?}, {bytes} written in {:?}", text.len(), s.editor.document.paragraphs.len(), clock.elapsed());
     assert!(letter.as_millis() < 200, "a letter takes {letter:?}");
+}
+
+/// Letters that came together are taken without a picture between them (000-APP-0392): what is written, what is said of it
+/// and the picture after them are the same as when each was seen, in the text, in a form and on the pages.
+#[test]
+fn letters_that_came_together_need_no_picture_between_them() {
+    let seeds: Vec<u64> = std::env::var("MIND_SEED").map_or((1..=std::env::var("MIND_ROUNDS").map_or(40, |rounds| rounds.parse().unwrap())).collect(), |seed| vec![seed.parse().unwrap()]);
+    let mut skipped = 0;
+    for seed in seeds {
+        let mut dice = random::Dice(seed);
+        let (mut one, mut other) = (sample(), sample());
+        for s in [&mut one, &mut other] {
+            if seed % 4 == 0 { (s.canvas, s.window) = (true, true); }
+            draw(s, 100, 40);
+        }
+        for step in 0..60 {
+            let next = match dice.roll(12) {
+                0..=6 => letter(['a', ' ', 'Я', ',', '1', 'z', '"'][dice.roll(7)], 0),
+                7 => key(KEY_BACKSPACE, 0),
+                8 => key(KEY_DELETE, 0),
+                9 => key([KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_DOWN][dice.roll(7)], if dice.roll(3) == 0 { MOD_SHIFT } else { 0 }),
+                10 => key([KEY_ENTER, KEY_TAB, KEY_ESC][dice.roll(3)], 0),
+                _ => [letter('f', MOD_CTRL), letter('b', MOD_CTRL), letter('u', MOD_CTRL), key(KEY_BACKSPACE, MOD_CTRL)][dice.roll(4)],
+            };
+            if other.hurries(next) && one.hurries(next) { skipped += 1; } else {
+                let (seen, hurried) = (draw(&mut one, 100, 40), draw(&mut other, 100, 40));
+                assert!(seen.0 == hurried.0 && seen.2 == hurried.2, "seed {seed}, step {step}: the pictures\n{}\n---\n{}", seen.0.join("\n"), hurried.0.join("\n"));
+                assert_eq!(one.status(), other.status(), "seed {seed}, step {step}");
+            }
+            one.key(next);
+            draw(&mut one, 100, 40);
+            other.key(next);
+            // After any other key its picture comes at once.
+            if !other.hurries(next) { draw(&mut other, 100, 40); }
+        }
+        assert_eq!(text(&one), text(&other), "seed {seed}");
+    }
+    assert!(skipped > 500, "{skipped}");
 }
 
 /// What a paragraph takes says how long a document may be: one of 110 000 short ones opens.

@@ -57,7 +57,7 @@ fn a_kind_looks_as_most_of_its_words() {
     document.source.format = Format::Odt;
     let text = writing::write(&document).text;
     assert_eq!(text, "---\nwrite: 2\nwrite-body: font=sans size=9pt\nwrite-heading-1: font=serif\nwrite-quote: font=serif size=11pt\n---\n\n# Head\n\nWords\n\n> Quoted\n");
-    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None, hypertext::BARE).text;
     assert!(!page.contains("<span") && page.contains("content=\"font=sans size=9pt\""), "{page}");
     let mut any = 0;
     for seed in 0..random::rounds(3000) {
@@ -165,7 +165,7 @@ fn files_have_any_of_them() {
 #[test]
 fn a_web_page_says_them() {
     let document = of("---\nwrite: 2\n---\n\none [two]{font=sans size=14.5pt} [three]{font=serif}\n\n# [four]{font=sans}\n");
-    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("font-size:14.5pt") && page.contains("sans-serif"), "{page}");
     let (again, _) = files::read(page.as_bytes()).unwrap();
     assert_eq!(said(&again), "one <A14.5>two<> <S>three|<A>four");
@@ -178,7 +178,7 @@ fn pages_show_them() {
         let none = |_: &str| None;
         let set = Setting::new(&document, &none);
         let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-        while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
+        while let Some(page) = pager.next(&set, &mut fonts) { for piece in page.pieces.into_iter().map(|put| put.piece) { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
         all
     };
     let style = |size: u16, font: Font| { let mut styles = Styles::default(); (styles.all[BODY].size, styles.all[BODY].font) = (Some(size), Some(font)); let style = Style::of(&styles, &one_of(BODY), false); (style.up, style.down) };
@@ -208,7 +208,7 @@ fn signs_of_items_are_as_their_words() {
     let none = |_: &str| None;
     let set = Setting::new(&document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-    while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
+    while let Some(page) = pager.next(&set, &mut fonts) { for piece in page.pieces.into_iter().map(|put| put.piece) { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
     assert_eq!(all.iter().map(|sign| (sign.0, sign.1)).collect::<Vec<_>>(), [(Face::Sans, 320), (Face::Plain, 176), (Face::Plain, 176), (Face::Plain, all[3].1)]);
     // One that needs more room begins earlier, and is smaller if there is too little for it.
     assert!(all[0].2 <= all[1].2 && all[1].2 == all[2].2 && all[3].2 < all[0].2 && (320..960).contains(&all[3].1), "{all:?}");
@@ -223,7 +223,7 @@ fn a_dialog_and_keys_change_them() {
     press(&mut s, f(2));
     let rows = draw(&mut s, 100, 40).0.join("\n");
     assert!(rows.contains("Letters") && rows.contains("Their size, in points; empty: as usual"), "{rows}");
-    for _ in 0..9 { press(&mut s, KEY_DOWN); }
+    for _ in 0..11 { press(&mut s, KEY_DOWN); }
     for _ in 0..2 { press(&mut s, KEY_RIGHT); }
     press(&mut s, KEY_DOWN);
     typed(&mut s, "14,5\n");
@@ -231,7 +231,7 @@ fn a_dialog_and_keys_change_them() {
     assert!(s.status().contains("LOOK=sans,_14.5_pt") || s.status().contains("LOOK=sans, 14.5 pt") || s.status().contains("LOOK=sans"), "{}", s.status());
     // What cannot be is said.
     press(&mut s, f(2));
-    for _ in 0..10 { press(&mut s, KEY_DOWN); }
+    for _ in 0..12 { press(&mut s, KEY_DOWN); }
     for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
     typed(&mut s, "0\n");
     assert!(s.status().contains("DIALOG=FORM") && draw(&mut s, 100, 40).0.join("\n").contains("the size is a number of points, 2 to 200"), "{}", s.status());
@@ -248,7 +248,7 @@ fn a_dialog_and_keys_change_them() {
     s.key(letter('c', MOD_ALT));
     assert_eq!((words(&s), s.editor.marked(CODE)), (String::from("<10>one <>two|head|code"), true));
     press(&mut s, f(2));
-    for _ in 0..9 { press(&mut s, KEY_DOWN); }
+    for _ in 0..11 { press(&mut s, KEY_DOWN); }
     press(&mut s, KEY_RIGHT);
     press(&mut s, KEY_ENTER);
     assert_eq!((words(&s), s.editor.marked(CODE)), (String::from("<S10>one <>two|head|code"), false));

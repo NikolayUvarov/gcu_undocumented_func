@@ -40,6 +40,40 @@ fn looks_are_said_in_words() {
     assert_eq!([from_points("10.5"), from_points("10,05"), from_points("0.05"), from_points("1e3"), from_points("99999")], [Some(210), Some(201), Some(1), None, None]);
 }
 
+/// A kind can have a line under its words, and have them in capitals (000-APP-0412); those that are in both are in all capitals.
+#[test]
+fn a_kind_is_underlined_and_in_capitals() {
+    let of = |words: &str| takes("heading-2", words).unwrap().of(HEADING + 1);
+    let marks = |words: &str| of(words).marks() & !STRONG;
+    assert_eq!([marks(""), marks("underlined=yes"), marks("capitals=yes"), marks("small-capitals=yes"), marks("capitals=yes small-capitals=yes")], [0, UNDERLINE, CAPITALS, SMALL, CAPITALS]);
+    assert_eq!(takes("heading-2", "capitals=yes small-capitals=yes").unwrap().sound().unwrap().said()[0].1, "capitals=yes");
+    let told = |words: &str| of(words).told(|_| "red".into());
+    assert_eq!([told("underlined=yes capitals=yes"), told("small-capitals=yes")].map(|told| String::from(told.split(", room").next().unwrap())), ["Serif 15, bold, underlined, capitals", "Serif 15, bold, small capitals"]);
+    // Small ones of the body are large in a kind that says so, and none are left where it says that.
+    let mut styles = takes("body", "small-capitals=yes").unwrap();
+    styles.takes("title", "capitals=yes").unwrap();
+    styles.takes("quote", "small-capitals=no").unwrap();
+    assert_eq!([styles.of(BODY).marks(), styles.of(TITLE).marks(), styles.of(QUOTE).marks()], [SMALL, CAPITALS, 0]);
+    for odd in ["underlined", "underlined=double", "capitals=small", "small-capitals="] { assert_eq!(takes("title", odd), None, "{odd}"); }
+
+    // A heading whose words have it not, and words that have one of their own.
+    let text = "---\nwrite: 2\nwrite-heading-1: underlined=yes capitals=yes\n---\n\n# one [two]{.smallcaps}\n\n{underlined=no capitals=no}\n# three [four]{.smallcaps}\n";
+    let mut s = open(text);
+    assert_eq!(writing::write(&s.editor.document).text, text);
+    let marks = |document: &Document, at: usize| -> Vec<Marks> { let of = document.styles.manner(&document.paragraphs[at]).marks(); document.paragraphs[at].rich.spans().map(|(_, look)| cased(look.marks | of) & !STRONG).collect() };
+    assert_eq!([marks(&s.editor.document, 0), marks(&s.editor.document, 1)], [vec![UNDERLINE | CAPITALS; 2], vec![0, SMALL]]);
+    let rows = draw(&mut s, 60, 25).0.join("\n");
+    assert!(rows.contains("ONE TWO") && rows.contains("three four"), "{rows}");
+    // The dialog sets them: one choice for both sorts of capitals.
+    restyled(&mut s, HEADING, &[(5, " "), (6, ">")]);
+    assert_eq!(s.editor.document.styles.said()[0].1, "underlined=no capitals=no small-capitals=yes");
+    assert!(s.status().ends_with("SAID=Heading 1: Serif 18, bold, small capitals, room 18 and 6, line 120 %"), "{}", s.status());
+    restyled(&mut s, HEADING, &[(6, "<<")]);
+    assert_eq!(s.editor.document.styles.of(HEADING).marks(), STRONG);
+    restyled(&mut s, BODY, &[(5, " "), (6, ">")]);
+    assert_eq!([marks(&s.editor.document, 0), vec![s.editor.document.styles.of(QUOTE).marks()]], [vec![0, SMALL], vec![UNDERLINE | CAPITALS]]);
+}
+
 #[test]
 fn markdown_says_them_after_its_first_line() {
     let of = |text: &str| { let (document, _) = files::read(text.as_bytes()).unwrap(); let said = writing::write(&document).text; assert_eq!(said, text); document };
@@ -76,7 +110,7 @@ fn restyled(s: &mut Screen, sort: usize, answers: &[(usize, &str)]) -> Outcome {
     let mut at = 0;
     for &(field, answer) in answers {
         while at < field { press(s, KEY_DOWN); at += 1; }
-        if answer.starts_with(['>', '<']) { for c in answer.chars() { press(s, if c == '>' { KEY_RIGHT } else { KEY_LEFT }); } } else if (3..5).contains(&field) || field > 8 { typed(s, answer); } else { for _ in 0..40 { press(s, KEY_BACKSPACE); } typed(s, answer); }
+        if answer.starts_with(['>', '<']) { for c in answer.chars() { press(s, if c == '>' { KEY_RIGHT } else { KEY_LEFT }); } } else if (3..6).contains(&field) || field > 10 { typed(s, answer); } else { for _ in 0..40 { press(s, KEY_BACKSPACE); } typed(s, answer); }
     }
     press(s, KEY_ENTER)
 }
@@ -94,27 +128,27 @@ fn a_dialog_changes_a_kind_everywhere() {
     press(&mut s, KEY_ENTER);
     assert!(!s.editor.modified() && s.dialog.is_none(), "{}", s.status());
     // Only what was touched is said: the letters stay those of the body.
-    restyled(&mut s, HEADING, &[(1, ">>>"), (5, "20,5"), (7, "24 3")]);
+    restyled(&mut s, HEADING, &[(1, ">>>"), (7, "20,5"), (9, "24 3")]);
     assert!(s.status().contains("UNDO=1/0 CHANGED") && s.status().ends_with(" STYLES=1 FILE=ram:a.md SAID=Heading 1: Serif 20.5, bold, red, room 24 and 3, line 120 %"), "{}", s.status());
     assert_eq!(s.editor.document.styles.said(), [("heading-1", String::from("size=20.5pt color=#c00000 above=24pt below=3pt"))]);
-    restyled(&mut s, BODY, &[(0, ">"), (2, ">>>"), (6, "150 %"), (8, "0, 0, 12,5")]);
+    restyled(&mut s, BODY, &[(0, ">"), (2, ">>>"), (8, "150 %"), (10, "0, 0, 12,5")]);
     assert_eq!((s.editor.document.styles.of(HEADING).font, s.editor.document.styles.of(QUOTE).first, s.editor.document.styles.of(HEADING).first), (Font::Sans, 125, 0));
     assert_eq!(s.editor.document.styles.said()[0].1, "font=sans align=justify line=150% first=12.5mm");
-    restyled(&mut s, QUOTE, &[(0, ">"), (4, " "), (10, " ")]);
+    restyled(&mut s, QUOTE, &[(0, ">"), (4, " "), (12, " ")]);
     assert_eq!(s.editor.document.styles.said()[2].1, "font=serif italic=yes new-page=yes");
-    restyled(&mut s, QUOTE, &[(0, "<"), (5, "")]);
+    restyled(&mut s, QUOTE, &[(0, "<"), (7, "")]);
     assert_eq!(s.editor.document.styles.said()[2].1, "italic=yes new-page=yes");
     assert!(s.status().contains(" STYLES=3 ") && s.status().contains("UNDO=4/0"), "{}", s.status());
     // An emptied field of the body is as in a new document, one of another kind as the body has it.
-    restyled(&mut s, BODY, &[(6, ""), (8, "")]);
+    restyled(&mut s, BODY, &[(8, ""), (10, "")]);
     assert_eq!(s.editor.document.styles.said()[0].1, "font=sans align=justify");
-    restyled(&mut s, HEADING, &[(5, ""), (7, "")]);
+    restyled(&mut s, HEADING, &[(7, ""), (9, "")]);
     assert_eq!(s.editor.document.styles.said()[1].1, "size=body color=#c00000 above=body below=body");
-    restyled(&mut s, HEADING, &[(9, " ")]);
+    restyled(&mut s, HEADING, &[(11, " ")]);
     assert_eq!(s.editor.document.styles.changed().collect::<Vec<_>>(), [BODY, QUOTE]);
     // What cannot be is said, and nothing is changed.
     let was = s.editor.document.styles;
-    for (field, typed_, why) in [(5, "big", "a number of points"), (5, "1", "2 to 200 pt"), (6, "1.5", "a line is as 120 %"), (6, "900 %", "lines 50 to 500 %"), (7, "6", "two numbers"), (7, "600, 1", "room to 500 pt"), (8, "10 0", "three numbers"), (8, "400, 0, 0", "300 mm")] {
+    for (field, typed_, why) in [(7, "big", "a number of points"), (7, "1", "2 to 200 pt"), (8, "1.5", "a line is as 120 %"), (8, "900 %", "lines 50 to 500 %"), (9, "6", "two numbers"), (9, "600, 1", "room to 500 pt"), (10, "10 0", "three numbers"), (10, "400, 0, 0", "300 mm")] {
         restyled(&mut s, HEADING + 1, &[(field, typed_)]);
         let rows = draw(&mut s, 100, 40).0.join("\n");
         assert!(s.status().contains("DIALOG=FORM") && rows.contains(why), "{typed_}\n{rows}");
@@ -165,7 +199,7 @@ pub fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     let none = |_: &str| None;
     let set = Setting::new(document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-    while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces); }
+    while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces.into_iter().map(|put| (put.y, put.piece)).collect()); }
     all
 }
 
@@ -262,10 +296,10 @@ fn any_looks_have_pages() {
 #[test]
 fn every_kind_of_file_has_them_or_tells() {
     let mut s = open("# one\n\n> two\n");
-    restyled(&mut s, HEADING, &[(1, ">>>"), (6, "14 pt+")]);
-    restyled(&mut s, QUOTE, &[(0, ">>"), (10, " ")]);
+    restyled(&mut s, HEADING, &[(1, ">>>"), (8, "14 pt+")]);
+    restyled(&mut s, QUOTE, &[(0, ">>"), (12, " ")]);
     let styles = s.editor.document.styles;
-    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("<meta name=\"write-heading-1\" content=\"color=#c00000 line=14pt+\" />\n<meta name=\"write-quote\" content=\"font=sans new-page=yes\" />\n<style>body{"), "{page}");
     assert!(page.contains("h1{font-family:\"PT Serif\",serif;font-size:18pt;font-weight:bold;font-style:normal;line-height:1.145;color:#c00000;text-align:left;margin:18pt 0mm 6pt 0mm;text-indent:0mm}") && page.contains("blockquote p{font-family:Arimo,Arial,sans-serif;font-size:11pt;font-weight:normal;font-style:normal;line-height:1.380;text-align:left;margin:0pt 0mm 8pt 0mm;text-indent:0mm;break-before:page}"), "{page}");
     let again = web::read(&page).unwrap();
@@ -274,7 +308,7 @@ fn every_kind_of_file_has_them_or_tells() {
     assert_eq!(web::read(&page.replace("line=14pt+", "line=0pt")).unwrap().styles.changed().collect::<Vec<_>>(), [QUOTE]);
     // What the styles of a file cannot say is told of: letters of a part of half a point.
     let mut s = open("# one\n\n> two\n");
-    restyled(&mut s, HEADING, &[(5, "14.25")]);
+    restyled(&mut s, HEADING, &[(7, "14.25")]);
     named(&mut s, "ram:b.docx");
     assert!(s.status().contains("DIALOG=LEFT") && draw(&mut s, 100, 40).0.join("\n").contains("how its kinds of paragraphs look"), "{}", s.status());
     press(&mut s, KEY_ESC);
@@ -285,7 +319,7 @@ fn every_kind_of_file_has_them_or_tells() {
         document.styles = styles;
         let text = writing::write(&document).text;
         assert_eq!(blocks::read(&text).unwrap().styles, styles, "seed {seed}: {text}");
-        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None).text).unwrap().styles, styles, "seed {seed}");
+        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text).unwrap().styles, styles, "seed {seed}");
         assert_eq!(packed::unpack(&packed::pack(&document, Place::default())).unwrap().0.styles, styles, "seed {seed}");
     }
 }

@@ -2,13 +2,16 @@
 //! the list of its headings, and what every part of the text is. It is written as it is made, so that a long one needs little
 //! memory. No system calls: tested on the host by tests/write_pdf_host.rs.
 mod drawing;
+mod figures;
 pub mod file;
 pub mod letters;
 pub mod pictures;
+mod sheets;
 mod tree;
 
 use crate::contents::Contents;
 use crate::doc::*;
+use crate::figure::{Figure, Inside};
 use crate::files::When;
 use crate::office::xml;
 use crate::pages::paging::{leads, Pager};
@@ -24,6 +27,13 @@ use mind::faces::{Fonts, Shape, Way};
 use pictures::Picture;
 
 pub use crate::pictures::{Load, HEAD};
+
+fn figures_of(document: &Document) -> impl Iterator<Item = &Figure> { document.things.iter().filter_map(|thing| if let Thing::Kept(kept) = thing { kept.drawn.as_deref() } else { None }) }
+// A document and those that words in its figures are of, each once.
+fn within<'a>(document: &'a Document, all: &mut Vec<&'a Document>) {
+    all.push(document);
+    for one in figures_of(document).flat_map(Figure::documents) { if !all.iter().any(|other| core::ptr::eq(*other, &**one)) { within(one, all); } }
+}
 
 // How many pages there are, and on which of them each heading is.
 fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
@@ -44,17 +54,24 @@ pub struct Paper<'a> { document: &'a Document, load: Load<'a>, known: BTreeMap<&
 impl<'a> Paper<'a> {
     pub fn new(document: &'a Document, load: Load<'a>) -> Self {
         let mut paper = Self { document, load, known: BTreeMap::new(), left: crate::files::unshown(document) };
-        for look in document.paragraphs.iter().filter(|p| !crate::pages::flow::unseen(p)).flat_map(|p| &p.rich.runs).map(|run| run.look) {
-            let Some(Thing::Image { from, .. }) = document.get(look.object) else { continue };
+        // Those that words in figures are of too.
+        let mut all = Vec::new();
+        within(document, &mut all);
+        let seen = |document: &'a Document| document.paragraphs.iter().filter(|p| !crate::pages::flow::unseen(p));
+        let pictures = all.iter().flat_map(|&of| {
+            let named = seen(of).flat_map(|p| &p.rich.runs).filter_map(|run| if let Some(Thing::Image { from, .. }) = of.get(run.look.object) { Some(from) } else { None });
+            named.chain(figures_of(of).flat_map(|figure| &figure.inner).filter_map(|one| if let Inside::Picture { from, .. } = &one.what { Some(from) } else { None }))
+        });
+        for from in pictures {
             if paper.known.contains_key(from.as_str()) { continue; }
-            let head = match document.source.picture(from, HEAD) { Some(bytes) => Some(Picture::of(&bytes).map(Picture::lying)), None => load(from, HEAD).map(|bytes| Picture::of(&bytes)) };
+            let head = match document.source.picture(from, HEAD) { Some(bytes) => Some(Picture::of(&bytes).map(Picture::lying)), None => crate::pictures::head(&|most| load(from, most)).map(|bytes| Picture::of(&bytes)) };
             match head {
                 Some(Ok(picture)) => { paper.known.insert(from, picture); }
                 Some(Err(_)) => leave(&mut paper.left, "pictures of a kind it cannot hold, whose words stay"),
                 None => leave(&mut paper.left, "pictures that were not found, whose words stay"),
             }
         }
-        let rare: BTreeSet<char> = document.paragraphs.iter().filter(|p| !crate::pages::flow::unseen(p)).flat_map(|p| p.text().chars()).filter(|&c| !matches!(c, SOFT | HARD | OBJECT | ' '..='~' | 'А'..='я')).collect();
+        let rare: BTreeSet<char> = all.iter().flat_map(|&of| seen(of)).flat_map(|p| p.text().chars()).filter(|&c| !matches!(c, SOFT | HARD | OBJECT | ' '..='~' | 'А'..='я')).collect();
         // Hebrew, Arabic and the like, with their forms of old.
         if rare.iter().any(|c| matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}')) { leave(&mut paper.left, "the order of words that are read from right to left"); }
         let mut fonts = Fonts::new();

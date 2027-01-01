@@ -1,0 +1,46 @@
+# 267-APP-0399 — Tiles of three sizes in `gallery`, three side by side on a phone's screen — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A tile of `gallery`'s grid was always 168 × 128 pixels. On a phone's screen (720 × 1650 at 200 %) a program in `wm` has 344 pixels across, so there was one tile in a row with as much empty beside it, and three and a half pictures on the whole screen. On a large screen nobody could see more pictures at once either.
+
+## Plan
+
+- Three sizes of tiles. The thumbnails kept stay as they are and are shrunk for the smaller ones.
+- Until a size is chosen, the largest that leaves three tiles across.
+- `+` and `-`, and a button for a finger. The size and the order are kept for the next start.
+
+## Acceptance criteria
+
+- [x] On 720 × 1650 at 200 % in `wm` three tiles stand side by side over the whole width, each with its own picture, and a finger opens the one it is on.
+- [x] `+`, `-` and the button change the size; the chosen picture stays in sight; the size and the order are there after a restart.
+- [x] On ordinary screens the grid is as before until a size is chosen.
+
+## Resolution
+
+**For the user:**
+- In the grid `+` makes the tiles larger and `-` smaller, and the button `+ - size` goes round the three sizes.
+- On a screen of a phone's size three pictures stand side by side at once.
+- `gallery` starts with the size and the order (O) it was left with.
+
+**In the program:**
+- `gallery/src/album.rs`: `TILES` has the least widths, 168, 128 and 88. `Layout::new` takes one of them and makes the tiles wider, up to 168, where that leaves less of the grid empty. `Wish` is the order and the size, kept in the program's own directory as `grid`; a line that says nothing is passed over.
+- `gallery/src/thumbs.rs`: `at` gives a thumbnail's dots at the size of the tile. Shrunk ones are kept beside the thumbnail, so that moving the grid shrinks nothing again.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM):
+- `tests/gallery_host.rs`: 21 passed. New: the grid at each size, widths from 60 to 2000 pixels (no tile outside the grid, none below its size or above the largest), what is kept, whole and damaged.
+- `gallery_sizes_check`, new in the `edit` suite: seven pictures of one colour each. On 720 × 1650 at 200 % in `wm` every tile has its colour at its thumbnail's corners and middle; a finger opens the fifth, and on the button it makes the tiles larger, two across. After a restart on 1280 × 800 that size is there, `+` and `-` go through 7, 9 and 13 across and stop at the ends, a press on the button goes round, and a second start has the size and the order.
+- The other seven checks of `gallery` and `camera_app_check` pass with it. `gallery` builds for both processors without warnings.
+
+**Not run:** a phone; aarch64 in QEMU; the whole `edit` suite.
+
+**Known limits:**
+- A thumbnail is 160 × 120 pixels at most, so there is no tile larger than 168.
+- On a phone's screen `wm`'s two icons lay over the last line of the buttons; mended by [100005-APP-0401](100005-APP-0401-windows-end-above-the-icons-of-touch-mode.done).
+- A button takes 64 pixels of the screen's height at 200 %, `wm`'s own targets 72.
+
+## Related
+
+[267](../issues/267-camera-and-gallery.md), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), [100005-APP-0197](../issues/100005-APP-0197-wms-touch-mode.md), [100005-APP-0204](../issues/100005-APP-0204-wms-scale-on-a-phone.md)

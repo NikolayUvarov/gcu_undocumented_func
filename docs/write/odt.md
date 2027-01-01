@@ -34,7 +34,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a program's text of several lines | one paragraph for each line, as LibreOffice's own style is meant |
 | a rule | an empty paragraph of the style `Horizontal Line` |
 | a page's beginning | `fo:break-before="page"` in the paragraph's style; `auto` in a paragraph whose kind begins pages and which itself does not |
-| strong, slanted, struck, underlined, raised, lowered, colours | `text:span` with an automatic style |
+| strong, slanted, struck, underlined, raised, lowered, in capitals, colours | `text:span` with an automatic style; capitals are `fo:text-transform="uppercase"` and small ones `fo:font-variant="small-caps"` (000-APP-0410), of which one takes the place of the other. Those that the style of a kind of paragraphs says are the kind's, and so is its underlining (000-APP-0412) |
 | code in a line | a span in the style `Source Text`, or in a font whose letters are all of one width |
 | a list with boxes | items that begin with ☐ or ☒, which is how Pandoc writes them; ☑ is read too |
 | a loose list | room below its paragraphs |
@@ -222,14 +222,15 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
 
 - **Which:** those that are found beside the document, and those inside the file it came from when it is saved as the other kind. A
   picture goes in once, however often it is shown.
-- **What it is, its first bytes say,** not its name: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF; SVG and WebP in `.odt` only, as `.docx`
-  files have no place for them alone.
+- **What it is, its first bytes say,** not its name: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF; SVG in `.odt` only, as `.docx`
+  files have no place for it alone. A WebP goes into a `.docx` as a kind that is shown everywhere (000-APP-0394): its first picture as
+  a JPEG of quality 95 if it is a photo that nothing is clear in, or else as a PNG with every dot as it was.
 - **Its name there** is that of its file in letters of ASCII, `picture` if none are left, with a number after it if there is one of
   that name.
 - **How large it is shown:** the part of the text's width that the document says, or as many dots as it has at 96 an inch, and no
   wider than the text.
-- **On the pages and in a PDF** are JPEG, PNG, GIF and BMP pictures; of a moving GIF the first one (000-APP-0387). The others are
-  their words there, and stay in the files.
+- **On the pages and in a PDF** are JPEG, PNG, GIF, WebP, BMP, EMF and WMF pictures; of a moving one the first (000-APP-0387, 000-APP-0391, 000-APP-0414). The
+  others are their words there, and stay in the files.
 - **How large a file shows it** (258-APP-0352) is what the document has when it is opened: `style:rel-width`, else `svg:width`, or in
   a `.docx` file `wp:extent`, else the width in the style of a shape of the older kind. It becomes whole hundredths of the text's
   width, 100 for one that is wider. If that is the size its dots give, within half a hundredth, the document says no width. The first
@@ -257,8 +258,8 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   larger than 48 MiB. So does a link that the file had already: what nobody changed stays as it was.
 - **The document has them from then on:** saved again, it takes the same bytes, also if the file beside it is gone. It holds 64 MiB
   of them at most. What was not saved is kept with their names in the file, so they are found after a crash.
-- **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. Those that browsers do not
-  show (TIFF, WMF, EMF) are told of, and their words stay. Pictures beside a document are addresses in its web page.
+- **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. An EMF
+  or a WMF goes there as a PNG of what it draws (000-APP-0415). A TIFF, which browsers do not show, is told of, and its words stay. Pictures beside a document are addresses in its web page.
 - **A Markdown text** gets the pictures that only the document has as files in `NAME-pictures/` beside it (258-APP-0351), written
   before the text. A file that is there already stays: if it is the same picture, the text leads to it, else the new one gets the
   next number. One of no known kind, or beyond 64 MiB of them all, is told of before the save.

@@ -10,6 +10,16 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/moving.rs"]
+mod moving;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -288,8 +298,8 @@ fn a_gif_picture_has_a_place_on_its_screen() {
 fn the_pictures_of_a_moving_gif_follow_one_another() {
     let (data, all) = (file("moves.gif"), as_pillow("moves.gif"));
     let want: Vec<&[u32]> = all.chunks(24 * 16).collect();
-    let stage = |data: &[u8]| gif::Stage::new(data, GROUND, 24 * 16);
-    assert_eq!((gif::count(&data), gif::count(&file("moving.gif")), gif::count(&file("few.gif")), gif::count(b"GIF8")), ((6, Some(3)), (2, Some(0)), (1, None), (0, None)));
+    let stage = |data: &[u8]| moving::Stage::new(data, GROUND, 24 * 16);
+    assert_eq!((moving::count(&data), moving::count(&file("moving.gif")), moving::count(&file("few.gif")), moving::count(b"GIF8")), ((6, Some(3)), (2, Some(0)), (1, None), (0, None)));
     assert_eq!(gif(&data).unwrap(), (24, 16, want[0].to_vec()));
     let pauses = [200, 50, 100, 700, 120, 330];
     for first in 0..6 { for then in 0..6 {
@@ -298,20 +308,20 @@ fn the_pictures_of_a_moving_gif_follow_one_another() {
     } }
     // A picture there is not leaves it empty, and it begins anew.
     let mut whole = stage(&data).unwrap();
-    assert_eq!((whole.show(&data, 6), whole.dots.iter().all(|&dot| dot == GROUND)), (Err("a GIF of fewer pictures"), true));
+    assert_eq!((whole.show(&data, 6), whole.dots.iter().all(|&dot| dot == GROUND)), (Err("there are fewer pictures in it"), true));
     assert_eq!((whole.show(&data, 3), &whole.dots[..] == want[3]), (Ok(700), true));
-    assert_eq!((whole.show(&file("moving.gif"), 4), whole.show(b"GIF", 0)), (Err("another GIF"), Err("not a GIF")));
-    assert_eq!((gif::Stage::new(&data, 0, 383).err(), stage(b"GIF89a\x01\0\x01\0").err()), (Some("too large a moving GIF"), Some("a GIF cut short")));
+    assert_eq!((whole.show(&file("moving.gif"), 4), whole.show(b"GIF", 0)), (Err("another picture"), Err("not a GIF")));
+    assert_eq!((moving::Stage::new(&data, 0, 383).err(), stage(b"GIF89a\x01\0\x01\0").err()), (Some("too large a moving picture"), Some("a GIF cut short")));
     // Cut anywhere it has those that are whole; every byte changed in turn: never a panic.
     for cut in 0..data.len() {
-        let (count, _) = gif::count(&data[..cut]);
+        let (count, _) = moving::count(&data[..cut]);
         let Ok(mut stage) = stage(&data[..cut]) else { assert_eq!(count, 0); continue };
         for number in 0..=count { if stage.show(&data[..cut], number).is_ok() { assert!(number < count && stage.dots == want[number], "{number} of {cut} bytes"); } else { assert!(number + 1 >= count, "{number} of {count} in {cut} bytes"); } }
         for value in [0, 1, 0xFF, data[cut] ^ 0x11, data[cut] ^ 0x80] {
             let mut changed = data.clone();
             changed[cut] = value;
-            let Ok(mut stage) = gif::Stage::new(&changed, GROUND, 1 << 22) else { continue };
-            for number in (0..gif::count(&changed).0.min(9)).rev().chain(0..3) { let _ = stage.show(&changed, number); }
+            let Ok(mut stage) = moving::Stage::new(&changed, GROUND, 1 << 22) else { continue };
+            for number in (0..moving::count(&changed).0.min(9)).rev().chain(0..3) { let _ = stage.show(&changed, number); }
         }
     }
 }
@@ -323,8 +333,8 @@ fn moving_gifs_are_drawn() {
     let (list, to) = (std::env::var("MIND_FILES").unwrap(), std::env::var("MIND_TO").unwrap());
     for (nth, name) in std::fs::read_to_string(list).unwrap().lines().enumerate() {
         let data = std::fs::read(name).unwrap();
-        let (count, repeats) = gif::count(&data);
-        let mut stage = match gif::Stage::new(&data, GROUND, 1 << 26) { Ok(stage) => stage, Err(why) => { println!("{nth} {name}: {why}"); continue; } };
+        let (count, repeats) = moving::count(&data);
+        let mut stage = match moving::Stage::new(&data, GROUND, 1 << 26) { Ok(stage) => stage, Err(why) => { println!("{nth} {name}: {why}"); continue; } };
         let (mut out, mut ms, mut drawn, since) = (Vec::new(), 0, 0, std::time::Instant::now());
         for number in 0..count { match stage.show(&data, number) { Ok(pause) => { ms += pause; drawn += 1; out.extend(stage.dots.iter().flat_map(|dot| dot.to_be_bytes())); } Err(why) => { println!("{nth} {name}: {number}: {why}"); break; } } }
         println!("{nth} {}x{} {drawn} of {count}, {ms} ms, {repeats:?}, in {} ms: {name}", stage.width, stage.height, since.elapsed().as_millis());

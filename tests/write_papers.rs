@@ -327,12 +327,12 @@ fn every_kind_of_file_has_it() {
         assert_eq!((again.paper, again.source.paper), (paper, paper), "{name}");
         press(&mut s, KEY_ESC);
     }
-    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("<style>@page{size:279.4mm 215.9mm;margin:10mm 20mm 30mm 40mm}body{"), "{page}");
     assert_eq!(web::read(&page).unwrap().paper, paper);
-    assert_eq!(web::read(&hypertext::page(&Document::default(), "@page{size:1mm 1mm;margin:0", &|from| from.into(), &|_| None).text).unwrap().paper, Paper::default());
+    assert_eq!(web::read(&hypertext::page(&Document::default(), "@page{size:1mm 1mm;margin:0", &|from| from.into(), &|_| None, hypertext::BARE).text).unwrap().paper, Paper::default());
     // The usual paper is not said, and what a page written elsewhere says is its own matter.
-    assert!(!hypertext::page(&open("a\n").editor.document, "a", &|from| from.into(), &|_| None).text.contains("@page"));
+    assert!(!hypertext::page(&open("a\n").editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text.contains("@page"));
     assert_eq!(web::read(&page.replace("MIND Core", "Other")).unwrap().paper, Paper::default());
 }
 
@@ -342,7 +342,7 @@ fn meant(read: Paper, paper: Paper, format: Format, document: &Document) -> Pape
     let (mut read, ends) = (read, ends::Ends::new(document));
     for (nth, end) in paper.ends.into_iter().enumerate().filter(|_| format == Format::Odt) {
         let there = ends::ENDS.iter().any(|one| usize::from(one.foot) == nth && ends.get(*one).is_some());
-        if !there { read.ends[nth] = end; } else if paper.margins[2 * nth] <= end && read.margins[2 * nth] > end { read.margins[2 * nth] = paper.margins[2 * nth]; }
+        if !there { read.ends[nth] = end; } else if paper.margins[2 * nth] <= end && read.margins[2 * nth] >= end { read.margins[2 * nth] = paper.margins[2 * nth]; }
     }
     read
 }
@@ -354,6 +354,8 @@ fn any_paper_goes_through_every_file() {
         let paper = random::sheet(seed);
         let mut document = random::any(seed);
         document.paper = paper;
+        // One that begins on paper of its own has no page on the document's.
+        if document.paragraphs[0].page.sheet().is_some() { document.paragraphs[0].page = Opens::default(); }
         let text = writing::write(&document).text;
         assert_eq!(blocks::read(&text).unwrap().paper, paper, "seed {seed}: {}", text.lines().take(12).collect::<Vec<_>>().join("\n"));
         for format in [Format::Odt, Format::Docx] {
@@ -374,7 +376,7 @@ fn any_paper_goes_through_every_file() {
             for (&id, &stands) in &fitted.stands { if let Some(Thing::Image { width, site, pose, .. }) = wanted.things.get_mut(id as usize - 1) { (*width, *site, *pose) = stands; } }
             if let Some(at) = random::unnamed(random::unboxed(wanted)).differs(&random::unnamed(random::unboxed(last.clone()))) { panic!("seed {seed} {format:?} at {at}, {:?} {:?}: {} / {}", written.lost, written.left, random::said(&editor.document, at), random::said(&last, at)); }
         }
-        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None).text).unwrap().paper, paper, "seed {seed}");
+        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text).unwrap().paper, paper, "seed {seed}");
     }
 }
 

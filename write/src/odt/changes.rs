@@ -274,7 +274,7 @@ struct Folder<'a> {
 
 impl Folder<'_> {
     fn name(&mut self) -> String { loop { self.last += 1; let name = format!("ct{}", self.last); if !self.old.contains(name.as_str()) { return name; } } }
-    fn mark(&mut self, what: &str, name: &str) -> Id { self.document.thing(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: format!("<text:{what} text:change-id=\"{}\"/>", escaped(name)), stands: Stands::Mark })) }
+    fn mark(&mut self, what: &str, name: &str) -> Id { self.document.thing(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: format!("<text:{what} text:change-id=\"{}\"/>", escaped(name)), stands: Stands::Mark, drawn: None })) }
     /// The marks where words of somebody end and those of another one begin.
     fn turn(&mut self, came: Option<&Hand>, way: Way) -> Vec<Id> {
         let mut marks = Vec::new();
@@ -444,7 +444,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, old, .. } = folder;
     let regions = regions.into_iter().enumerate().map(|(nth, (name, change, mut paragraphs, way))| {
         // Words of one paragraph are no item and begin no page.
-        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (Opens::default(), crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
+        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (Opens::default(), crate::styles::Says::lacking(one.own.lacks())); }
         // Something between two of them, so that none goes on in another one.
         out.push(Paragraph::default());
         let begins = out.len();

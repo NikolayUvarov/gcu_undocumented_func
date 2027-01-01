@@ -3,6 +3,8 @@
 use super::reading::{length, sides, site, styled, told, EMUS};
 use super::writing::{holder, stood};
 use crate::boxes::Boxed;
+use crate::doc::{Document, Thing};
+use crate::office::own::Inks;
 use crate::office::xml::{children, find, first, inside, past};
 use crate::office::colour;
 use crate::paper::Paper;
@@ -21,11 +23,11 @@ use mind::xml::{Event, Reader, Tag};
 const MIXED: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const SHAPES: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
-type Ink = [u8; 3];
+pub(super) type Ink = [u8; 3];
 
 /// What a file has shapes drawn with that say only a number: its colours by their names, its grounds and its lines.
 #[derive(Clone, Debug, Default)]
-pub struct Theme { inks: BTreeMap<String, Ink>, fills: Vec<String>, lines: Vec<String> }
+pub struct Theme { inks: BTreeMap<String, Ink>, pub(super) fills: Vec<String>, pub(super) lines: Vec<String> }
 impl Theme {
     pub fn read(xml: &str) -> Theme {
         let list = |name: &str| find(xml, name).map_or(Vec::new(), |found| children(&xml[found.inside]).into_iter().map(|(_, whole)| String::from(whole)).collect());
@@ -33,9 +35,14 @@ impl Theme {
         let inks = inks.into_iter().filter_map(|(name, whole)| Some((String::from(name.strip_prefix("a:")?), said_ink(&first(inside(whole))?)?))).collect();
         Theme { inks, fills: list("a:fillStyleLst"), lines: list("a:lnStyleLst") }
     }
-    fn ink(&self, name: &str) -> Option<Ink> {
+    pub(super) fn ink(&self, name: &str) -> Option<Ink> {
         let name = match name { "bg1" => "lt1", "tx1" => "dk1", "bg2" => "lt2", "tx2" => "dk2", name => name };
-        self.inks.get(name).copied().or(match name { "lt1" => Some([0xFF; 3]), "dk1" => Some([0; 3]), _ => None })
+        self.inks.get(name).copied().or(match name {
+            "lt1" => Some([0xFF; 3]), "dk1" => Some([0; 3]),
+            // A file without a theme has the colours that new ones have.
+            "accent1" => Some([0x44, 0x72, 0xC4]), "accent2" => Some([0xED, 0x7D, 0x31]), "accent3" => Some([0xA5; 3]), "accent4" => Some([0xFF, 0xC0, 0]), "accent5" => Some([0x5B, 0x9B, 0xD5]), "accent6" => Some([0x70, 0xAD, 0x47]),
+            _ => None,
+        })
     }
 }
 fn said_ink(tag: &Tag) -> Option<Ink> {
@@ -47,7 +54,7 @@ fn said_ink(tag: &Tag) -> Option<Ink> {
     }
 }
 /// A colour by its name, or by its numbers in the older way.
-fn named(name: &str) -> Option<Ink> { mind::css::colour(name.as_bytes()).flatten() }
+pub(super) fn named(name: &str) -> Option<Ink> { mind::css::colour(name.as_bytes()).flatten() }
 
 /// How much light a colour gives, by the curve of sRGB, and what gives so much.
 fn light(seen: f32) -> f32 { if seen <= 0.040_45 { seen / 12.92 } else { root((seen + 0.055) / 1.055, 12, 5) } }
@@ -72,13 +79,20 @@ fn back([hue, full, light]: [f32; 3]) -> [f32; 3] {
 }
 
 /// The colour an element says with what is done to it; none: it is seen through. `own`: that of the shape for what the theme says.
-fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
+pub(super) fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
+    let (now, there) = tint(raw, theme, own)?;
+    // On white paper.
+    (there > 0.02).then(|| now.map(|part| ((1.0 - (1.0 - f32::from(part) / 255.0) * there) * 255.0 + 0.5) as u8))
+}
+/// The same, and how much of what is behind it is covered, of 1.
+pub(super) fn tint(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<(Ink, f32)> {
     let (_, whole) = children(raw).into_iter().find(|(name, _)| name.ends_with("Clr"))?;
     let tag = first(whole)?;
     let of = if tag.name == b"a:schemeClr" { match said(&tag, "val")? { "phClr" => own?, name => theme.ink(name)? } } else { said_ink(&tag)? };
     let (mut now, mut there) = (of.map(|part| f32::from(part) / 255.0), 1.0);
     for (name, change) in children(inside(whole)) {
-        let Some(by) = first(change).and_then(|tag| said(&tag, "val")?.trim_end_matches('%').parse::<f32>().ok()).map(|by| by / 100_000.0) else { continue };
+        // In thousandths of a hundredth, or in hundredths with their sign.
+        let Some(by) = first(change).and_then(|tag| { let by = said(&tag, "val")?; match by.strip_suffix('%') { Some(by) => by.parse::<f32>().ok().map(|by| by / 100.0), None => by.parse::<f32>().ok().map(|by| by / 100_000.0) } }) else { continue };
         match name {
             "a:shade" => now = now.map(|part| seen(light(part) * by)),
             "a:tint" => now = now.map(|part| seen(1.0 - (1.0 - light(part)) * by)),
@@ -89,8 +103,7 @@ fn ink(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<Ink> {
             _ => {}
         }
     }
-    // On white paper.
-    (there > 0.02).then(|| now.map(|part| ((1.0 - (1.0 - part.clamp(0.0, 1.0)) * there) * 255.0 + 0.5) as u8))
+    Some((now.map(|part| (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8), there))
 }
 /// The one colour that a ground is nearest to; none: the element says nothing of a ground.
 fn fill(name: &str, whole: &str, theme: &Theme, own: Option<Ink>) -> Option<Option<Ink>> {
@@ -130,8 +143,8 @@ impl Line {
 fn dashed(name: &str) -> Drawn { match name { "solid" => Drawn::Solid, "dot" | "sysDot" | "1 1" => Drawn::Dotted, _ => Drawn::Dashed } }
 
 /// Whether something said of a shape is that it is so.
-fn yes(value: Option<&str>) -> bool { matches!(value, Some("t" | "true" | "1" | "on")) }
-fn no(value: Option<&str>) -> bool { matches!(value, Some("f" | "false" | "0" | "off")) }
+pub(super) fn yes(value: Option<&str>) -> bool { matches!(value, Some("t" | "true" | "1" | "on")) }
+pub(super) fn no(value: Option<&str>) -> bool { matches!(value, Some("f" | "false" | "0" | "off")) }
 
 /// Where the words of something drawn stand in it, if it is a box here: one shape alone, upright and with straight sides, at a place
 /// of its own, whose words do not go on in another one.
@@ -146,6 +159,7 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
             b"mc:Fallback" | b"v:shapetype" => if !tag.empty { past(&mut reader, tag.name); },
             b"mc:Choice" => if said(&tag, "Requires") != Some("wps") { return None; },
             b"wp:anchor" => stands = true,
+            b"wp:docPr" => if yes(said(&tag, "hidden")) { return None; },
             b"wp:inline" | b"wps:linkedTxbx" | b"v:group" | b"v:imagedata" | b"pic:pic" | b"w:object" => return None,
             name if name.starts_with(b"wpg:") || name.starts_with(b"wpc:") => return None,
             b"wps:wsp" => shapes += 1,
@@ -157,7 +171,7 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
                 let style = owned(&tag, "style");
                 shapes += 1;
                 (stands, straight) = (told(&style, "position") == Some("absolute"), tag.name == b"v:rect" || said(&tag, "type").is_some_and(|kind| matches!(kind.trim_start_matches('#'), "_x0000_t202" | "_x0000_t1")));
-                if told(&style, "rotation").is_some_and(|by| by != "0") || told(&style, "flip").is_some_and(|flip| flip.contains('y')) { return None; }
+                if super::figures::unseen(&style) || told(&style, "rotation").is_some_and(|by| by != "0") || told(&style, "flip").is_some_and(|flip| flip.contains('y')) { return None; }
                 names = ["id", "spid"].iter().filter_map(|name| said(&tag, name)).map(|name| format!("#{name}")).collect();
             }
             b"v:textbox" => {
@@ -178,9 +192,9 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
 }
 
 /// Tenths of a millimetre of so many units of drawings.
-fn tenths(units: f32) -> u16 { (units / 3600.0 + 0.5).clamp(0.0, f32::from(*HIGH.end())) as u16 }
+pub(super) fn tenths(units: f32) -> u16 { (units / 3600.0 + 0.5).clamp(0.0, f32::from(*HIGH.end())) as u16 }
 /// The room beside the words of which nothing is said: a tenth of an inch, and half of that above and below them.
-const ROOM: [f32; 4] = [45_720.0, 91_440.0, 45_720.0, 91_440.0];
+pub(super) const ROOM: [f32; 4] = [45_720.0, 91_440.0, 45_720.0, 91_440.0];
 
 /// Such a box with a sign for its words, which no file has: what those have of drawings is not said of it.
 fn hollow(raw: &str) -> Option<String> { words(raw).map(|at| [&raw[..at.start], "\0", &raw[at.end..]].concat()) }
@@ -190,6 +204,11 @@ pub fn look(raw: &str, paper: &Paper, theme: &Theme) -> Boxed {
     let Some(raw) = &hollow(raw) else { return Boxed::usual() };
     let own = match find(raw, "wps:wsp") { Some(found) => newer(raw, &raw[found.inside], theme), None => older(raw) };
     Boxed { site: site(raw, paper, &Pose::default()).unwrap_or(Site::LEFT), ..own }.sound()
+}
+/// The colours that shapes have for words which say none (`a:fontRef`), by the boxes that they are here; black is none.
+pub fn inks(document: &Document, theme: &Theme) -> Inks {
+    let of = |raw: &str| { let shape = &raw[find(raw, "wps:wsp")?.inside]; ink(inside(&shape[find(shape, "a:fontRef")?.whole]), theme, None).filter(|ink| *ink != [0; 3]) };
+    document.originals.iter().filter(|(&id, raw)| raw.contains("<a:fontRef") && matches!(document.get(id), Some(Thing::Box(_)))).filter_map(|(&id, raw)| Some((id, of(raw)?))).collect()
 }
 fn newer(raw: &str, shape: &str, theme: &Theme) -> Boxed {
     let parts = children(shape);
@@ -206,7 +225,7 @@ fn newer(raw: &str, shape: &str, theme: &Theme) -> Boxed {
     let stand = match tag.as_ref().and_then(|tag| said(tag, "anchor")) { Some("ctr" | "just" | "dist") => Stand::Middle, Some("b") => Stand::Bottom, _ => Stand::Top };
     walled(wide, high.filter(|_| find(body, "a:spAutoFit").is_none()), line.over(under).stroke(), ground, stand, room)
 }
-fn names(whole: &str) -> &str { whole.trim_start_matches('<').split([' ', '>', '/']).next().unwrap_or("") }
+pub(super) fn names(whole: &str) -> &str { whole.trim_start_matches('<').split([' ', '>', '/']).next().unwrap_or("") }
 fn walled(wide: Option<f32>, high: Option<f32>, line: Stroke, ground: Option<Ink>, stand: Stand, room: [Option<f32>; 4]) -> Boxed {
     let room = core::array::from_fn(|side| tenths(room[side].unwrap_or(ROOM[side])).min(WIDEST));
     let own = Walls { lines: [line; 4], ground: ground.map_or(Ground::Bare, Ground::Ink), stand, high: high.map(tenths).filter(|high| *high > 0).map_or(High::Own, High::Exact), room };

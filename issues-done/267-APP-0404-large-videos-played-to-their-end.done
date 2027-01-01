@@ -1,0 +1,47 @@
+# 267-APP-0404 — `gallery` plays a video of over a gigabyte to its end — done
+
+**Type:** task, tools (`gallery/`, `libmind/src/movie.rs`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-11.11, MC-12.1, MC-12.3
+
+## Problem
+
+An AVI file of over a gigabyte goes on in further parts, as OpenDML has it: ffmpeg begins one at each gigabyte, and at 100 KB a frame and 30 frames a second that is after six minutes. `gallery` took the first part for the whole: the video ended there, with no word of the rest.
+
+## Plan
+
+- `mind::movie` finds every part, and the frames and the sound in it by the indexes that OpenDML has there, so that few bytes are read before the video plays.
+- A part whose indexes are missing, damaged or another file's is read chunk by chunk, as a file cut before its index is.
+
+## Acceptance criteria
+
+- [x] A file of ffmpeg's of over two gigabytes has the frames and the pieces of sound that ffprobe finds in it, each at its place.
+- [x] A video in three parts plays in QEMU over their ends, with its sound.
+- [x] A file cut anywhere plays as far as it is there.
+
+## Resolution
+
+**For the user:** the length, the bar and the end are the whole video's. Nothing is to be chosen.
+
+**In the program:** `libmind/src/movie.rs`:
+- the walk over the file goes on into each `RIFF AVIX` and notes its list of chunks;
+- the `indx` chunk of each stream's header says where its indexes are. Those within a part give the part's frames and sound; the first part's come from `idx1` as before, or from these;
+- of each index the first entry is compared with the chunk that is there, and every piece has to lie within the file;
+- the layout and what ffmpeg writes: [knowledge/73](../knowledge/73-avi-files-of-over-a-gigabyte.md).
+
+**A fault found:** an `idx1` cut in its middle was taken for the whole index: the video ended early, and was not said to be cut. Such a file is now read chunk by chunk.
+
+**Tested here** (2026-12-31, x86-64):
+- **A file of ffmpeg 6.1.1** of 2 300 143 512 bytes in three parts: 798 frames and 1152 pieces of sound as ffprobe has them, by 32 040 bytes in 25 reads (`a_large_file_is_read_as_ffprobe_reads_it`, run by hand).
+- **`tests/movie_host.rs`:** files in 1, 4 and 23 parts, with and without `idx1`, the indexes before or after the chunks, with none, with lengths never written, cut every 131 bytes; damage in the new indexes too.
+- **In QEMU** (without KVM): `gallery_speed_check` plays a video of 20 s in three parts at five speeds over their ends, its sound at each second's tone; `gallery_film_check` and `camera_app_check` pass.
+- `gallery` builds for both processors without warnings.
+
+**Not run:** a file of over a gigabyte in the system itself; a real machine; aarch64 in QEMU.
+
+**Known limits:**
+- A file of up to 4 GB, FAT32's own limit.
+- Where the indexes are missing, a cut exactly between two parts is not seen, and the video is taken for whole.
+- Video of two fields a frame (OpenDML's second kind of index) is read chunk by chunk; its second fields are not shown.
+
+## Related
+
+[267-camera-and-gallery](../issues/267-camera-and-gallery.md), [267-APP-0283](267-APP-0283-gallery-plays-videos.done), [267-APP-0402](267-APP-0402-videos-faster-and-slower-in-gallery.done)

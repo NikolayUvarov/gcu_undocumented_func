@@ -1,0 +1,51 @@
+# 000-APP-0416 — Shapes, charts and the pictures of objects in the web pages that `write` makes — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+What a `.docx` file has drawn is on the pages of `write` and in its PDF files since [000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done): shapes, charts ([000-APP-0413](000-APP-0413-charts-of-word-files-on-the-pages.done)), the pictures of objects ([000-APP-0414](000-APP-0414-emf-and-wmf-pictures-and-the-pictures-of-objects.done)). A copy of such a document as a web page had nothing in their places, and nobody was told.
+
+## Plan
+
+1. They become PNG pictures, made by what draws them on the pages, and clear where nothing is drawn.
+2. Each stands where it does on the page: in its line, beside the words, over or behind them.
+3. What the page has not of them is told before it is made.
+
+## Acceptance criteria
+
+- [x] Shapes, groups, charts and the pictures of objects are in a web page, with their words and pictures, as large as on the pages of `write`.
+- [x] What is behind them is seen where nothing is drawn or what is drawn lets it through.
+- [x] They stand in their line, beside the words, or over or behind them at the place that the file gives, and are at the same place when `write` reads the page.
+- [x] What is not drawn, or not whole, is named before the page is made.
+
+## Resolution
+
+**For the user:** a copy of a Word document as a web page has its shapes, arrows, charts and parts of workbooks as pictures. What cannot be drawn, such as a formula or WordArt, is named before the page is made, as the heads and feet of pages were already.
+
+**In the program:**
+
+- `write/src/desk/paint.rs` (new): draws a figure once on white and once on black, and makes of both one picture with how much of it is there. What goes beyond its edges, such as the half of a line, is in it, up to 24 points. Of those whose place is measured from the sheet's edge it finds on the pages how far below their paragraph they are.
+- `write/src/hypertext.rs`: a PNG in its place, in a `span` when something goes beyond its edges; `position:absolute` from its paragraph for what stands over or behind the words. A paragraph with nothing but such things keeps the height of a line. Room above the text for what reaches into the margin of the first page.
+- `write/src/files.rs::unseen`: what of a thing kept is not seen, for the line below the text when a file is opened and for the list before a page is made.
+- `write/src/web/walk.rs`: a picture's width in a page of our own is what `data-write` says, if it does.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 510 in all. New: a figure as a picture dot by dot, on two grounds, with its line beyond its edges and as far below the line of words as it says; beside, over and behind the words, its place read again from the page; its words, and a ground half seen through; room above the text; what is told before the page is made.
+- **Real files:** web pages of the 1973 `.docx` files here that `write` opens have 760 such pictures in 454 files, each made in less than 0.3 s. Seventeen were looked at in Chromium, twelve of them beside what LibreOffice makes of the file. What stands elsewhere there is named below.
+- **In QEMU** (without KVM, 4 CPUs): `write_figures_check`, `write_charts_check` and `write_metafiles_check` also save a web page and look at the dots of its pictures. The other 35 checks of `write` and `write_check` pass with this program.
+- `write` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; browsers other than Chromium.
+
+**Known limits:**
+
+- In a browser lines are as long as its window is wide, and letters may be others. So what stands over the words goes with its paragraph, and things of different paragraphs can be nearer or farther from each other than on the page.
+- Things that stand by themselves side by side, with no words beside them (`wrapTopAndBottom`), are one below the other.
+- A shape that is a text box of `write` stays a text box: a browser shows it beside the words (000-APP-0383).
+- A picture over or behind the words, which is no shape, stands beside them in a browser, as before (000-APP-0381).
+
+## Related
+
+[000-APP-0415](000-APP-0415-emf-and-wmf-pictures-in-read-and-in-web-pages.done), [docs/write/web.md](../docs/write/web.md), [docs/write/docx.md](../docs/write/docx.md), [docs/tools/README.md](../docs/tools/README.md)

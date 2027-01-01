@@ -1,8 +1,10 @@
 //! What the documents of office programs have in common, `.odt` and `.docx` (258-APP-0341, 258-APP-0342): how lists, cells and
 //! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
 pub mod captions;
+pub mod charts;
 pub mod contents;
 mod fitting;
+pub mod forms;
 pub mod looks;
 pub mod own;
 pub mod ranks;
@@ -31,7 +33,7 @@ pub type Has<'a> = &'a dyn Fn(&str) -> bool;
 
 /// What is said of how words look; `off`: marks that they do not have. A font whose letters are of one width is `CODE`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>>, pub font: Option<Font>, /** In 20ths of a point. */ pub size: Option<u16> }
+pub struct Says { pub on: Marks, pub off: Marks, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>>, pub font: Option<Font>, /** In 20ths of a point. */ pub size: Option<u16> }
 impl Says {
     /// With what another one says over it.
     pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind), font: if over.on & CODE != 0 { None } else { over.font.or(self.font) }, size: over.size.or(self.size) } }

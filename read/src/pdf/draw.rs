@@ -10,7 +10,7 @@ use super::layer::{times, Blend, Clip, Cover, Layer};
 use super::pages::{four, words, Page};
 use super::picture::{self, Picture};
 use super::shade::Shade;
-use super::shape::{ceil, fixed, floor, pixels, Cap, Join, Line, Matrix, Path};
+use mind::outline::{ceil, fixed, floor, pixels, Cap, Join, Line, Matrix, Path};
 use super::value::{blank, Dict, Reader, Stream, Token, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -685,7 +685,7 @@ impl<'a> Painter<'a> {
             if let Some(back) = self.state.matrix.back() {
                 let to = place.then(&back);
                 let mut own = Path::default();
-                for step in &path.steps { use super::shape::Step::*; match *step { Move(x, y) => { let p = to.at(x, y); own.move_to(p.0, p.1); } Line(x, y) => { let p = to.at(x, y); own.line_to(p.0, p.1); } Curve(c) => { let (a, b, d) = (to.at(c[0], c[1]), to.at(c[2], c[3]), to.at(c[4], c[5])); own.curve_to([a.0, a.1, b.0, b.1, d.0, d.1]); } Close => own.close() } }
+                for step in &path.steps { use mind::outline::Step::*; match *step { Move(x, y) => { let p = to.at(x, y); own.move_to(p.0, p.1); } Line(x, y) => { let p = to.at(x, y); own.line_to(p.0, p.1); } Curve(c) => { let (a, b, d) = (to.at(c[0], c[1]), to.at(c[2], c[3]), to.at(c[4], c[5])); own.curve_to([a.0, a.1, b.0, b.1, d.0, d.1]); } Close => own.close() } }
                 self.raster.again(pixels());
                 self.state.line.draw(&own, &self.state.matrix, &mut self.raster);
                 self.paint(Rule::NonZero, true);

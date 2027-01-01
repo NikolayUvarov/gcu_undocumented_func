@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes other than the text boxes below, charts,
+- **What `write` does not edit is kept as a thing in the text.** Drawn shapes, charts and the pictures of objects are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -37,8 +37,8 @@ The rules are those of `.odt` files:
 | a title, headings, a quote, a program's text | `w:p` with a style named `Title`, `heading 1`…`heading 6`, `Quote`, `HTML Preformatted`, whatever its identifier, or one based on such a style |
 | a program's text of several lines | one paragraph with `w:br` between the lines; paragraphs of such a style that follow one another are read as one |
 | a rule | an empty paragraph with a line below it |
-| a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns |
-| strong, slanted, struck, underlined, raised, lowered, colours | the words' own `w:rPr`; a colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd` |
+| a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns. Within a paragraph both are on the pages where they are (000-APP-0418) |
+| strong, slanted, struck, underlined, raised, lowered, in capitals, colours | the words' own `w:rPr`; capitals are `w:caps` and small ones `w:smallCaps` (000-APP-0410), of which a word has one: both are all capitals in Word. Those that the style of a kind of paragraphs says are the kind's (000-APP-0412), as its bold and slanted letters and its underlining are; of another style they are the words' own. A colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd`. Letters filled in a way of their own (`w14:textFill`) without a `w:color` are black here, and stay filled until they are given another colour |
 | code in a line | the style `HTML Code`, or a font whose letters are all of one width |
 | a list | `w:numPr` with a list of the file's or a new one; an item's later paragraphs have its indent and no number |
 | a list with boxes | items that begin with ☐ or ☒; ☑ is read too |
@@ -63,12 +63,58 @@ The rules are those of `.odt` files:
 
 **Text boxes** (000-APP-0383, `write/src/docx/boxes.rs`).
 
-- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
+- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things, and drawn with their words (below), are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
 - **How one looks:** its line (`a:ln`; double, dashed and dotted ones), its ground (`a:solidFill`; the mean of its colours where it goes from one to another), the room around its words, where they stand, and its height, which is exact, or that of the words with `a:spAutoFit`. What it says by a
   colour or an index of the theme is looked up in `word/theme/`.
+- **The colour that its shape has for words** (`a:fontRef`, 000-APP-0409) is that of the words, and of page numbers and references among them, which say none and whose style says none. Written again they do not say it either; black words in such a box say `auto`. In a new shape, or in a file of another kind, they say
+  their colour themselves.
 - **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
   One of the older kind whose look changes becomes one of the newer kind.
 - **Told before a save:** lines that are not alike at all sides, as a shape has one line; a least height that is more than the words need, since a shape is as high as its words or as it says; notes in a box, whose marks then stand beside it; a second mark of one box; places of comments in it.
+
+**Drawn shapes** (000-APP-0406, `write/src/docx/figures.rs`): shapes, lines, groups and canvases, which stay in the file byte by byte unless they are taken out.
+
+- **Both ways of drawing are read:** `wps:wsp`, `wpg:wgp`, `wpc:wpc` and `lc:lockedCanvas` with their `a:` parts, and `v:shape` and its kin, `v:group` and lines across the text (`o:hr`). Of `mc:AlternateContent` the newer way is taken, and what is there for older programs if nothing can be drawn of the newer one.
+- **What a shape is:**
+  - of the 187 names of `a:prstGeom` 129 are known, with their adjustments (`write/src/office/forms.txt`). The others, such as curved arrows, ribbons, scrolls and the buttons of slides, are drawn from what the file has for older programs, where it has that;
+  - an outline of its own (`a:custGeom`; `path` and `v:formulas` of a `v:shape` or of its `v:shapetype`).
+- **How it looks:** ground and line, what the theme has for them by a number (`wps:style`), dashes, the ends of lines, how much of what is behind is seen; a group's place, turn and mirroring hold for what stands in it.
+- **What is only near to it:** a ground that goes from one colour to another, or has a pattern, is one colour, the mean of them.
+- **Words in shapes** (000-APP-0407, `write/src/docx/inner.rs`): `w:txbxContent` of both ways, and `a:txBody` of a drawing from another program, are read as a document of their own with the file's styles, numbers and theme. Of the part that they stand in, the text or a head, come their pictures and links.
+  - Where they stand: `wps:txbx` with `a:bodyPr`, `v:textbox` with its `inset` and `v-text-anchor`, or the rectangle that the outline has for words (`a:rect`, `textboxrect`).
+  - They turn with their shape unless it says `upright="1"`, and those of the older way do not turn; `vert` and `layout-flow` turn them by a quarter. A line that does not break (`wrap="none"`) goes on beyond the shape.
+  - The colour that the shape has for its words (`a:fontRef`) is that of words which say none.
+- **Pictures in groups and canvases** (`pic:pic`, `a:pic`, `v:imagedata`) are cut, mirrored and turned as they say. A picture that is the ground of a rectangle is drawn in it.
+- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds TIFF and SVG, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt. Shadows, glows and the like are not drawn and not told.
+- **What the file hides** (000-APP-0417: `hidden` of `wp:docPr`, or of a part of a group; `visibility:hidden` of the older way) is not drawn, takes no room and is not told; the view of lines has a grey word for it. So it is with boxes of words and pictures.
+- **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
+- **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
+
+**Objects of other programs** (000-APP-0414; `w:object`): a part of a workbook, a formula, a drawing, a file behind an icon, a button or a field of a form (ActiveX). The file has a picture of each (`v:imagedata`), and that is what is drawn, as large as its shape says, or as `w:dxaOrig` and `w:dyaOrig` do.
+
+- **They cannot be opened or changed here,** and nothing in them is run: a press selects one, a key takes it out. The object and its picture stay in the file byte by byte.
+- **How far down one stands** in its line is what its run says (`w:position`), as Word has it for formulas; at most as far as it is high.
+
+**EMF and WMF pictures** (000-APP-0414, `libmind/src/metafile/`), in the text, in shapes and of objects. They are lists of what Windows is to draw.
+
+- **What is drawn:** lines, curves and grounds with their pens and brushes, paths, clips, bitmaps with their masks or with dots that are seen through, and words, in the fonts that `write` has, as wide as the file says. A WMF that has an EMF of the same picture within is drawn from that.
+- **What is only near to it:** hatches and patterns are one colour, the mean of them; a ground that goes from one colour to another does so in 64 steps.
+- **What is not drawn:** records that only the newer way has (EMF+; most such files have the older way too), and signs that no font here has, such as ∀, ⊂ and the pieces of tall brackets. Nothing tells of them yet. A picture of which nothing can be drawn is a grey place on the pages and an empty one in a PDF.
+- **A file that asks for too much** is drawn as far as it was read: 192 MiB for what it holds, and so much work for each dot.
+- **In a web page** they are PNG pictures, as browsers do not show them (000-APP-0415): about 200 dots an inch, more for a small one, on white, and as wide on the page as in the document. One of which nothing can be drawn is its words there.
+
+**In a web page** shapes, groups, charts and the pictures of objects are PNG pictures (000-APP-0416; [web.md](web.md), section 1).
+
+**Charts** (000-APP-0413, `write/src/docx/charts.rs`, `write/src/office/charts/`): drawn from the numbers, names and formats that the file keeps in the chart's own part, at the size and the place the text has for it. The part, its workbook and its styles stay in the file byte by byte.
+
+- **Which kinds:** columns and lying bars, beside, on each other or as shares of 100 %; lines, areas, pies, rings, points, bubbles, webs, prices of stocks, and several of these at one or two pairs of axes.
+- **What belongs to one:** its title and those of the axes, the legend, lines across, ticks, what is said of each number, a table under it, lines from the highest to the lowest and bars between the first and the last; grounds, lines and letters, by the theme and the chart's style (`c:style`) where the file says none; places that the file gives to any of them; and the shapes that were drawn
+  over it (`c:userShapes`).
+- **An axis that says nothing of its ends and steps** gets them from its numbers, in steps of 1, 2 or 5 with a power of ten, as many as there is room for. The steps may be others than the program had that made the file.
+- **Numbers** are written in their format, or that of the axis (ISO/IEC 29500-1, 18.8.31): digits, groups of thousands, percents, powers, dates and times, ways of their own for those below nothing.
+- **What is only near to it:** solid kinds are drawn flat, a pie as it is seen from above. How wide words are is reckoned with the letters of `write`, so that lines of a long name or a legend may break elsewhere.
+- **What is not drawn, and told** as "charts": surfaces, trend lines, ranges of error, the second pie beside a pie, and pictures as grounds.
+- **They cannot be changed here,** nor their numbers: a press selects one, a key takes it out. The workbook in the file is not read, so numbers that were changed in it alone are not seen.
 
 **Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
 
@@ -148,6 +194,17 @@ The rules are those of `.odt` files:
 - **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
   printer's number of the old size (`w:code`). Sections with other sheets, and columns, stay as they are.
 - A file without a section gets one at its end.
+
+**Columns** (000-APP-0418) are what `w:cols` of a section says: how many (`w:num`), how far apart (`w:space`, half an inch if it says nothing), each of its own width where the section says so (`w:equalWidth="0"` and a `w:col` for each), and a line between them (`w:sep`). The pages and a PDF have them so; they are not made or changed in `write`, and the file keeps them:
+
+- **Where the columns end:** before a section that goes on below them (`continuous`) they are as high as one another, and no higher than they must be. Before a page's end, and at the end of the text, they are filled one after another.
+- **A section of the type `nextColumn`** goes on in the next column of the one before it if it has as many columns, more than one. Else it begins a page. So Word does it ([knowledge/79](../../knowledge/79-columns-in-word-files.md)).
+- **A `w:br` of a column** within a paragraph goes on in the next column, in the last one on the next page. A section whose columns are ended so is not made even beyond it.
+- **A paragraph** that goes on in a column of another width has its lines there as wide as that. One with a picture beside its words keeps its width, and so does a table that is parted.
+- **A table** that is wider than its column and has others beside it is made as wide as the column, with what it may stand out of it.
+- **The notes** of a page stand at the foot of the column that names them.
+- **An empty paragraph that only carries a section's end** takes no room, unless it is all that the section has.
+- **What is not done:** pictures whose place is said from the page or its margin count from the column their paragraph is in, as they do from the text elsewhere; one that is wider than its column lies over the next one, whose words do not go around it. Numbers of lines (`w:lnNumType`) and lines around pages (`w:pgBorders`) are told and kept.
 
 **How the kinds of paragraphs look** (258-APP-0356) is what the styles of the file say, with all they are based on, the file's own
 defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in single lines:

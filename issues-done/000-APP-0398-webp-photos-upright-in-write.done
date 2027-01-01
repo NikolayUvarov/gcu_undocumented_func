@@ -1,0 +1,42 @@
+# 000-APP-0398 — A WebP photo is upright in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+- A photo says in its EXIF how its camera was held. `gallery` turns a JPEG and a WebP by it, `write` turned only a JPEG: the same WebP was upright in the one and on its side in the other ([000-APP-0391](000-APP-0391-webp-pictures.done), known limits).
+- A WebP has its EXIF behind its dots, and `write` reads the first 512 KB of a picture to know how large it is.
+
+## Plan
+
+- The flags at a WebP's beginning say whether there is an EXIF. Only then, and only if it is not in what was read, is the whole file read.
+- A WebP that goes into an `.odt` or a `.docx` file goes there as it is seen, since office programs do not look at its EXIF. One that lies in such a file already stays as it lies there, as a JPEG does.
+
+## Acceptance criteria
+
+- [x] On `write`'s pages and in its PDF files a WebP lies in each of the eight ways its EXIF can say, also one whose EXIF is behind the first 512 KB.
+- [x] In an `.odt` and a `.docx` file it has the dots that are seen, and its frame has their sides.
+- [x] One of an `.odt` file of another program goes into a `.docx` file as it lies there.
+
+## Resolution
+
+**For the user:** a WebP photo is upright on `write`'s pages, in PDF, `.odt` and `.docx` files. The guide is [docs/tools](../docs/tools/README.md), the pictures of `write`.
+
+**In the program:** `libmind/src/exif.rs` (`behind`), `write/src/pictures.rs` (`head`), `write/src/dots.rs` (`upright`, which JPEGs and the pages use too; `usual` turns), `write/src/pdf/pictures.rs`, `write/src/desk/pictures.rs`.
+
+**Learned** ([knowledge/72](../knowledge/72-webp-pictures.md)): Chromium 158 turns a JPEG by its EXIF and a WebP not; LibreOffice 24.2 turns neither inside an `.odt`.
+
+**Tested here** (2026-12-31, x86-64):
+- On the host: `tests/write_pdf_host.rs` compares the eight ways, and one with 600 KB before its EXIF, with the picture's own dots; `tests/write_pictured.rs` (`a_webp_is_turned_for_good`) does so in `.odt` and `.docx` files and from one to the other. All nine host tests of `write` and `gallery_host` pass.
+- In QEMU (without KVM, 4 CPUs): `write_elsewhere_check` has a WebP held on its side: it is upright dot by dot on the page, in a `.docx` file opened again and in `gallery`. The other checks that have pictures pass: `write_docx_check`, `write_web_check`, `write_letters_check`, `write_aside_check`, `write_site_check`, `write_pose_check`, `write_captions_check`, `write_pdf_check`, `write_desk_check`.
+- `write` and `gallery` build for x86-64 and AArch64 without warnings.
+
+**Not run:** AArch64 in QEMU; a real machine.
+
+**Known limits:**
+- A web page made of the document leads to the WebP file as it is, and a browser that does not look at its EXIF shows it on its side.
+- A moving WebP that is to be turned goes into an `.odt` as its first picture.
+
+## Related
+
+- [000-APP-0391](000-APP-0391-webp-pictures.done), [000-APP-0394](000-APP-0394-webp-pictures-in-word-files.done)

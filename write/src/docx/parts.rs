@@ -5,7 +5,7 @@
 use super::blank;
 use super::ends::{self, sections};
 use super::package::PARTS;
-use super::section::{alike, paper, papered};
+use super::section::{alike, paper, papered, Columns};
 use crate::doc::*;
 use crate::office::xml::{attributes, children, first, inside, text};
 use crate::paper::Paper;
@@ -31,10 +31,14 @@ pub fn turns(raw: &str) -> bool {
 }
 /// Whether a section says nothing but its paper and that it begins a page, or goes on in it: so much every kind of file can say. Heads
 /// and feet that are not those of all pages are told for themselves.
-pub fn plain(raw: &str) -> bool {
+pub fn plain(raw: &str) -> bool { says(raw, false) }
+/// Whether its pages are as it says: in its columns too.
+pub fn shown(raw: &str) -> bool { says(raw, true) }
+fn says(raw: &str, columns: bool) -> bool {
     children(inside(section(raw))).into_iter().all(|(name, whole)| match name {
         "w:pgSz" | "w:pgMar" | "w:docGrid" | "w:headerReference" | "w:footerReference" | "w:titlePg" => true,
-        "w:type" => first(whole).is_none_or(|tag| matches!(said(&tag, "val"), None | Some("nextPage" | "continuous"))),
+        "w:type" => first(whole).is_none_or(|tag| matches!(said(&tag, "val"), None | Some("nextPage" | "continuous")) || columns && said(&tag, "val") == Some("nextColumn")),
+        "w:cols" if columns => true,
         "w:cols" => first(whole).is_none_or(|tag| matches!(said(&tag, "num"), None | Some("1"))),
         _ => false,
     })
@@ -123,6 +127,23 @@ pub fn begins(document: &Document, count: usize, tail: &str, settled: &Settled) 
     let ends: Vec<(usize, &str)> = document.paragraphs[..count].iter().enumerate().flat_map(|(nth, p)| ended(document, p).into_iter().map(move |(_, raw)| (nth, raw))).collect();
     let next = ends.iter().skip(1).map(|(_, raw)| *raw).chain([last]);
     ends.iter().zip(next).filter(|(_, raw)| turns(raw)).filter_map(|((end, _), _)| after(document, *end).filter(|&nth| nth < count)).collect()
+}
+
+/// The columns of each section of a text: from which paragraph on it is.
+pub fn columns(document: &Document) -> Vec<(usize, Columns)> {
+    let source = &document.source;
+    if source.format != Format::Docx || source.ahead.len() != 1 + PARTS { return Vec::new(); }
+    let mut all: Vec<(usize, Columns)> = Vec::new();
+    let mut from = 0;
+    for (nth, paragraph) in document.paragraphs.iter().enumerate() { if let Some((_, raw)) = ended(document, paragraph).last() { all.push((from, Columns::of(raw))); from = nth + 1; } }
+    all.push((from, Columns::of(&source.text[source.ahead[1].clone()])));
+    all
+}
+
+/// Whether a paragraph is there for the end of a section alone, and its words end before it.
+pub fn alone(document: &Document, nth: usize) -> bool {
+    let (Some(paragraph), Some(before)) = (document.paragraphs.get(nth), nth.checked_sub(1).and_then(|nth| document.paragraphs.get(nth))) else { return false };
+    paragraph.text().len() == OBJECT.len_utf8() && !ended(document, paragraph).is_empty() && ended(document, before).is_empty()
 }
 
 /// The sections as they are to be.
@@ -218,7 +239,7 @@ pub fn settle(document: &Document, other: &mut Document) -> Settled {
     }
     for one in all.into_iter().rev().filter(|one| one.other) {
         let Some(end) = one.end else { continue };
-        let object = other.thing(Thing::Kept(Kept { what: END.into(), words: String::new(), file: one.raw, stands: Stands::Object }));
+        let object = other.thing(Thing::Kept(Kept { what: END.into(), words: String::new(), file: one.raw, stands: Stands::Object, drawn: None }));
         let mut nth = end.nth;
         if end.own {
             // As low as one can be.

@@ -45,7 +45,9 @@ The rules are in [docs/write/format.md](../docs/write/format.md). What real file
 - **QEMU:** the new `write_elsewhere_check` passes (TCG). It found that the pages lost the pictures beside a Markdown text once it was saved in another directory: they asked for them from the old one. That is mended, and a host test has it. The test found one more fault, older than this task: the address of a picture typed in a new document led from the root of the disk, not from where the document was saved.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`, `gallery`, `read`, `wm`, `fm`, `play`, `init`.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 

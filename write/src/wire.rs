@@ -53,7 +53,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
         for n in [one.origin.block(), one.origin.nth(), one.at, one.comment as usize, one.turn as usize, one.look.object as usize] { number(&mut out, n as u64); }
         text(&mut out, &one.name);
         for id in [one.look.link, one.look.face] { number(&mut out, u64::from(id)); }
-        out.push(one.look.marks);
+        out.extend(one.look.marks.to_le_bytes());
         for colour in [one.look.colour, one.look.behind] { out.push(u8::from(colour.is_some())); out.extend(colour.into_iter().flatten()); }
         out.push(one.look.font.map_or(0, |font| font as u8 + 1));
         number(&mut out, one.look.size.unwrap_or(0).into());
@@ -102,15 +102,19 @@ fn document(from: &mut Reader) -> Option<Read> {
     let beside = (0..from.count(2)?).map(|_| Some((from.text()?, from.small()?))).collect::<Option<Left>>()?;
     let ahead = (0..from.count(2)?).map(|_| range(from)).collect::<Option<Vec<_>>>()?;
     let fragile = (0..from.count(2)?).map(|_| Some((from.small()?, from.text()?))).collect::<Option<Vec<(usize, String)>>>()?;
-    // One block after another.
+    // One block after another. The notes of a `.docx` file are read in the order of their signs, and may stand in another one in the file.
+    let noted = |of: &Range<usize>| format == Format::Docx && ahead.iter().skip(2).take(2).any(|part| part.contains(&of.start) && of.end <= part.end);
     let mut last = 0;
     let blocks = (0..from.count(6)?).map(|_| {
         let (bytes, whole) = (range(from)?, range(from)?);
-        if whole.start < last || bytes.start < whole.start || bytes.end > whole.end { return None; }
-        last = whole.end;
+        if bytes.start < whole.start || bytes.end > whole.end { return None; }
+        if !noted(&whole) { if whole.start < last { return None; } last = whole.end; }
         let (paragraphs, bullet, goes) = (from.small()?, from.byte().filter(u8::is_ascii)?, from.byte()?);
         Some(Block { bytes, whole, paragraphs, bullet, along: goes & 1 > 0, joined: goes & 2 > 0 })
     }).collect::<Option<Vec<Block>>>()?;
+    let mut notes: Vec<Range<usize>> = blocks.iter().map(|block| block.whole.clone()).filter(noted).collect();
+    notes.sort_by_key(|of| of.start);
+    if notes.windows(2).any(|two| two[1].start < two[0].end) { return None; }
     let mut last = 0;
     let definitions = (0..from.count(5)?).map(|_| {
         let one = Definition { name: from.text()?, to: from.text()?, title: from.text()?, bytes: range(from)? };
@@ -122,7 +126,8 @@ fn document(from: &mut Reader) -> Option<Read> {
         let (origin, at, comment) = (Origin::of(from.small()?, from.small()?), from.small()?, from.small()?);
         let turn = match from.byte()? { 0 => Turn::Begins, 1 => Turn::Ends, 2 => Turn::Stands, _ => return None };
         let (object, name) = (from.small()?, from.text()?);
-        let (link, face, marks) = (from.small()?, from.small()?, from.byte()?);
+        let (link, face, marks) = (from.small()?, from.small()?, Marks::from_le_bytes([from.byte()?, from.byte()?]));
+        if marks >= SMALL << 1 { return None; }
         let mut colour = || Some(match from.byte()? { 0 => None, 1 => Some([from.byte()?, from.byte()?, from.byte()?]), _ => return None });
         let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, font: match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, size: match from.small()? { 0 => None, size => Some(size) }, ..Look::default() };
         Some(Marked { origin, at, comment, name, turn, look })

@@ -1,10 +1,10 @@
 //! What the adapters of books share (266-APP-0278): the texts of a document gathered into blocks, a page of what a book
 //! says of itself, and the names its titles and pictures give. No system calls: tested on the host by tests/read_host.rs.
 use crate::book::{Block, Look, Span, Tone, PICTURE, PICTURE_END};
+use crate::pictures;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::picture;
 
 /// What stands for a picture with no words of its own.
 pub const NAMELESS: &str = "[picture]";
@@ -109,7 +109,7 @@ pub fn sized(block: &mut Block, file: impl Fn(usize, usize) -> Option<Vec<u8>>) 
     if to != block.text.chars().count() { return; }
     let Some(head) = file(link, HEAD) else { return };
     block.look = Look::Picture;
-    block.picture = picture::size(&head).or_else(|| picture::size(&file(link, usize::MAX)?)).map(|(_, size)| size).filter(|size| size.0 > 0 && size.1 > 0);
+    block.picture = pictures::size(&head).or_else(|| pictures::size(&file(link, usize::MAX)?));
 }
 
 /// What a book says of itself.

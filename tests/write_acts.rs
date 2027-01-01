@@ -18,7 +18,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
         8 => { let _ = e.line_end(); return "line end"; }
         9..=12 => { let _ = e.erase(true, dice.roll(3) == 0); return "backspace"; }
         13 | 14 => { let _ = e.erase(false, dice.roll(3) == 0); return "delete"; }
-        15 => { let _ = e.mark(*dice.one(&[STRONG, EMPHASIS, CODE, STRUCK, UNDERLINE, RAISED, LOWERED])); return "mark"; }
+        15 => { let _ = e.mark(*dice.one(&[STRONG, EMPHASIS, CODE, STRUCK, UNDERLINE, RAISED, LOWERED, CAPITALS, SMALL])); return "mark"; }
         16 => { let _ = e.looks(|look| look.colour = Some([1, 2, 3])); return "colour"; }
         17 => { let _ = e.kind(*dice.one(&[Kind::Body, Kind::Title, Kind::Heading(2)])); return "kind"; }
         18 => { let _ = e.code(); return "code"; }

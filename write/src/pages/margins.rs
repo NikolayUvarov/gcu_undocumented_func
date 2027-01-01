@@ -65,7 +65,7 @@ impl Page {
         let within = set.ends.within || set.contents.paged();
         if !set.ends.any() && !within { return self; }
         let own = Setting { shows: Shows { page: self.known(), pages }, ..set.part(self.part) };
-        if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|(_, piece)| piece), &own, &mut Vec::new(), fonts); }
+        if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|put| &mut put.piece), &own, &mut Vec::new(), fonts); }
         for foot in [false, true] {
             let Some(end) = set.ends.on(self.known(), foot) else { continue };
             let pieces = laid(&own, end, fonts);
