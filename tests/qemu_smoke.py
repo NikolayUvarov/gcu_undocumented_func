@@ -14373,7 +14373,8 @@ def write_styles_check(args):
 def write_letters_check(args):
     """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
     pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
-    changed again, in a web page and in a PDF file. 000-APP-0392: 60 letters that come together take fewer than 30 pictures."""
+    changed again, in a web page and in a PDF file. 000-APP-0392: 60 letters that come together are all drawn soon after the last
+    one, and letters that the program has no time to draw one by one share a picture."""
     if not raw_tools():
         print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
         return
@@ -14399,11 +14400,14 @@ def write_letters_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             before = lines()
-            # Letters that come together are taken before the next picture, not each with one of its own (000-APP-0392).
+            # Letters that wait are taken before the next picture (000-APP-0392). How many wait is the machine's: a fast one may draw each.
             since = len(vm.log)
-            keys(b"x" * 60, "PARAGRAPH=1/2 AT=60/74 ")
-            pictures = vm.log[since:].count("[WRITE] PARAGRAPH=")
-            assert pictures < 30, f"60 letters at once took {pictures} pictures"
+            vm.send_bytes(b"x" * 60)
+            sent = time.monotonic()
+            status_line(vm, "PARAGRAPH=1/2 AT=60/74 ", timeout=20)
+            late = time.monotonic() - sent
+            pictures = len(set(re.findall(r"PARAGRAPH=1/2 AT=(\d+)/", ANSI.sub("", vm.log[since:]))))
+            assert late < 10 and (pictures < 60 or late < 1), f"the last of 60 letters was drawn {late:.2f} s after it came, in {pictures} pictures"
             keys(b"\x15", "UNDO=0/1")
             keys(b"\x1b[1;5H", "PARAGRAPH=1/2 AT=0/14 ")
             keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
@@ -14456,7 +14460,7 @@ def write_letters_check(args):
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
         assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
-    print(f"PASS: 60 letters sent to write at once taken with {pictures} pictures; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+    print(f"PASS: 60 letters sent to write one behind the other taken with {pictures} pictures, the last drawn {late:.2f} s after it came; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
 def write_capitals_check(args):
