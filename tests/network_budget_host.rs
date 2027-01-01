@@ -709,6 +709,34 @@ mod tests {
     }
 
     #[test]
+    fn two_busy_cards_share_the_spare_visits_beside_a_client_that_asks() {
+        // 000-NET-0156: each card has 3 ms of work in every visit, and the client asks in every turn.
+        time::MS.set(0);
+        let mut turn = turn::Turn::<2>::new();
+        let (mut done, mut client, mut longest) = ([0u64; 2], 0, 0);
+        while time::MS.get() < 60_000 {
+            let start = time::MS.get();
+            turn.begin(start);
+            let mut visit = |turn: &mut turn::Turn<2>, v: turn::Visit| {
+                time::MS.set(time::MS.get() + 3);
+                done[v.index] += 3;
+                turn.moved(v.index, time::MS.get());
+                turn.finish(time::MS.get());
+            };
+            while let Some(v) = turn.next(time::MS.get()) { visit(&mut turn, v); }
+            if let Some(v) = turn.spare(time::MS.get(), true) { visit(&mut turn, v); }
+            longest = longest.max(time::MS.get() - start);
+            time::MS.set(time::MS.get() + 1);
+            client += 1;
+        }
+        let [a, b] = turn.beside;
+        assert!(a > 0 && a.abs_diff(b) <= a / 10, "{} and {} visits", a, b);
+        assert!(done[0].abs_diff(done[1]) <= done[0] / 10, "{:?} ms", done);
+        // The shares alone leave it 12 000 ms of the minute.
+        assert!(longest <= 9 && client >= 9_600, "the client had {} ms, and waited {} at most", client, longest);
+    }
+
+    #[test]
     fn cheap_frequent_healthy_visits_keep_running_beside_an_exhausted_card() {
         time::MS.set(0);
         let mut turn = turn::Turn::<3>::new();
