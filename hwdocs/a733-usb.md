@@ -112,9 +112,9 @@ Each mode for 4 s, one camera at a time, every picture decoded (image RI53, 2027
 | 26E0:6203 | 30 and 25 → 23.6; 20 → 18.8; 15 → 11.3; 10 → 8.8; 5 → 3.3 | the same at every size from 320x184 to 1280x1024, Motion JPEG and YUY2; 960x720 at 20 gave 23.8 |
 | 0471:A6CD | 30 → 27.9; 20 → 18.3; 15 → 13.5; 10 → 8.7; 5 → 4.0 | the same at every size |
 | 534D:2109 | 60 → 59; 50 → 49.3; 30 → 29.5; 25 → 24.5; 20 → 19.6; 10 → 9.4; 5 → 4.5 | its picture was still |
-| 0471:A6CA | 25 and 30 → 15.9; 15 → 13.8; 10 → 9.0; 9 → 8.0; 5 → 4.5 | the light was the room's |
+| 0471:A6CA | 25 and 30 → 15.9; 15 → 13.8; 10 → 9.0; 9 → 8.0; 5 → 4.5 | 25.2 at 25 in image RI58, 45 minutes later; a guess: it exposes longer in weaker light |
 
-- **534D:2109 fills its rate with frames that are no pictures.** At 1280x1024 and 1280x960 it gave 59 frames a second where 60 were asked. Six a second were pictures, and the last frame of each stream had four bytes. What the four bytes are was not logged.
+- **534D:2109 fills its rate with frames that are no pictures.** At 1280x1024 and 1280x960 it gave 59 frames a second where 60 were asked. Half of them were too short for any picture: 298 of 596 in 10 s, the last of each stream of four bytes (image RI58, log a8e20fa4…). What the four bytes are was not logged.
 - **26E0:6203 may commit to a payload of 0 bytes.** It did for YUY2 1280x720 at 5 a second. Setting 1 (128 bytes a microframe) then carried no picture at all.
 - **0471:A6CA cuts pictures in YUY2 where the bus is nearly full:** of 1280x960 at 9 a second 27 were cut and 29 whole, of 1280x720 at 10 20 and 33, of 1024x768 at 15 16 and 49, of 800x600 at 20 10 and 55. `usb_host`'s ring never ran empty and had no error. Why is not known. A guess: it sends its 16 pictures a second whatever is asked, which is more than the bus carries.
 

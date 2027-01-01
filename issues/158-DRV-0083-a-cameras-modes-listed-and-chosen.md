@@ -33,7 +33,7 @@ The maintainer (2026-11-21): switching must be possible from inside the applicat
 
 - [x] `video.wit` is 1.1; a program built against 1.0 runs against the new gateway (a host case of the old wire: `tests/idl_host.rs`, `a_video_1_0_program_works_with_a_1_1_gateway`).
 - [x] `modes` lists each of the Ryzen's cameras' YUY2 modes as Linux lists them; the differences, if any, are named. (2026-11-22: the same sizes in the same order at the same intervals for both cameras; `rate` alone differs, whole frames a second rounded down, 3 where Linux shows 3.750 fps. Host case `the_ryzens_cameras_list_their_yuy2_modes_as_linux_does`.)
-- [ ] Each offered mode opens and delivers frames of its size at its rate, within a stated tolerance; the figures recorded for that machine and those cameras (MC-12.1).
+- [x] Each offered mode opens and delivers frames of its size at its rate, within a stated tolerance; the figures recorded for that machine and those cameras (MC-12.1). On the Orange Pi 4 Pro for four cameras, the Ryzen's two among them, 2027-01-01 (below).
 - [x] The `cameras` suite checks `modes` and a change of mode, in the gate (`cameras_modes_check`; the group "x86: keys, shell, tools", green in round 264, 2026-12-31).
 - [x] With APP's part: in `camera`, a key steps through the camera's modes and another through the cameras, and the picture follows ([158-APP-0152](../issues-done/158-APP-0152-a-key-that-steps-through-the-cameras-modes.done) and [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done); on the Ryzen in the maintainer's runs of 2026-11-22 for the cameras and 2026-12-02 for the modes).
 
@@ -153,7 +153,7 @@ This holds for that machine, those cameras and that release (MC-12.1).
 | 2, 534D:2109 | 47 | 47 | 45 | 1280×1024 and 1280×960 at 60: 6 a second |
 | 3, 0471:A6CA | 15 | 15 | 15 | |
 
-The three others are [158-DRV-0204](158-DRV-0204-what-every-mode-of-four-cameras-showed.md)'s. Camera 0's other 41 modes are tried with it.
+The three others are mended by [158-DRV-0204](158-DRV-0204-what-every-mode-of-four-cameras-showed.md). With its gateway (RI58) they are within the tolerance, and so are all of camera 0's 83 modes.
 
 ## Related
 
