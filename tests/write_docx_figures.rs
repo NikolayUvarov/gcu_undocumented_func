@@ -288,6 +288,50 @@ fn what_is_not_drawn_is_told() {
     assert_eq!(says(&either(&newer(&plain.replace("ellipse", "somethingNew")))), format!("{RECT} line=1,#000000"));
 }
 
+/// What the file says is not to be shown is not drawn and takes no room, and nobody is told that it is missing; the file keeps it (000-APP-0417).
+#[test]
+fn what_is_hidden_is_not_drawn() {
+    let rect = shape(&whole(), &form("rect"), &lined(""));
+    let anchored = |drawn: String| drawn.replace("wp:inline", "wp:anchor").replace("<wp:extent", "<wp:positionH relativeFrom=\"column\"><wp:posOffset>360000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>720000</wp:posOffset></wp:positionV><wp:wrapTopAndBottom/><wp:extent");
+    let hidden = |drawn: String| drawn.replace("name=\"one\"/>", "name=\"one\" hidden=\"1\"/>");
+    let old = |more: &str, tail: &str| older(&format!("<v:rect style=\"position:absolute;margin-left:10mm;margin-top:20mm;width:100pt;height:50pt{more}\" strokeweight=\"1pt\">{tail}</v:rect>"));
+    let boxed = "<v:textbox><w:txbxContent><w:p><w:r><w:t>unseen</w:t></w:r></w:p></w:txbxContent></v:textbox>";
+    for (drawn, free) in [
+        (hidden(newer(&rect)), false), (hidden(anchored(newer(&rect))), true), (old(";visibility:hidden", ""), true), (old(";visibility:hidden", boxed), true),
+        // A box of words that could be changed here, were it shown.
+        (hidden(anchored(newer(&wordy(&whole(), &lined(""), "", "unseen", "")))), true),
+    ] {
+        let document = opened(&holding(&body(&drawn))).unwrap();
+        let all = figures(&document);
+        assert_eq!(all.len(), 1, "{drawn}");
+        assert!(all[0].parts.is_empty() && all[0].inner.is_empty() && all[0].whole, "{drawn}");
+        assert_eq!(all[0].site.map(|site| site.wrap), free.then_some(Wrap::Over), "{drawn}");
+        assert!(!document.things.iter().any(|thing| matches!(thing, Thing::Box(_))) && crate::files::unshown(&document).is_empty(), "{drawn}");
+        assert!(!document.paragraphs.iter().any(|paragraph| paragraph.text().contains("unseen")), "{drawn}");
+        let mut other = document.clone();
+        other.paragraphs[0].kind = Kind::Heading(1);
+        assert!(part(&made(&other).bytes, "word/document.xml").contains(&drawn), "{drawn}");
+    }
+    // The same that are shown.
+    assert!(!figure(&anchored(newer(&rect))).unwrap().parts.is_empty() && !figure(&old(";visibility:visible", "")).unwrap().parts.is_empty());
+    // One of a group.
+    let of = |more: &str| says(&newer(&format!("<wpg:wgp><wpg:grpSpPr>{}</wpg:grpSpPr>{}{}</wpg:wgp>", whole(), rect.replace("<wps:cNvSpPr/>", &format!("<wps:cNvPr id=\"3\" name=\"\"{more}/><wps:cNvSpPr/>")), shape(&placed(0, 0, 127_000, 127_000, ""), &form("rect"), &lined("")))));
+    let small = "M0,0 L10,0 L10,10 L0,10 Z line=1,#000000";
+    assert_eq!((of(" hidden=\"0\""), of(" hidden=\"true\"")), (format!("{RECT} line=1,#000000 | {small}"), format!("100x50 | {small}")));
+    let group = |more: &str| says(&older(&format!("<v:group style=\"width:100pt;height:50pt\" coordsize=\"100,50\"><v:rect style=\"left:0;top:0;width:100;height:50{more}\" filled=\"f\" strokeweight=\"1pt\"/><v:rect style=\"left:0;top:0;width:10;height:10\" filled=\"f\" strokeweight=\"1pt\"/></v:group>")));
+    assert_eq!((group(""), group(";visibility:hidden")), (of(""), of(" hidden=\"1\"")));
+    // A picture that is not to be shown is none of the text's own.
+    let relations = part(&holding(""), "word/_rels/document.xml.rels").replace("</Relationships>", "<Relationship Id=\"rIdA\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.png\"/></Relationships>");
+    let picture = newer(&format!("<pic:pic><pic:nvPicPr><pic:cNvPr id=\"2\" name=\"\"/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdA\"/></pic:blipFill><pic:spPr>{}</pic:spPr></pic:pic>", whole()));
+    let vml = |more: &str| older(&format!("<v:shape style=\"width:100pt;height:50pt{more}\"><v:imagedata r:id=\"rIdA\"/></v:shape>"));
+    for (drawn, shown) in [(picture.clone(), true), (hidden(picture), false), (vml(""), true), (vml(";visibility:hidden"), false)] {
+        let document = opened(&with(&holding(&body(&drawn)), &[("word/_rels/document.xml.rels", &relations), ("word/media/a.png", "a picture")])).unwrap();
+        assert_eq!(document.things.iter().any(|thing| matches!(thing, Thing::Image { .. })), shown, "{drawn}");
+        assert!(crate::files::unshown(&document).is_empty(), "{drawn}");
+        assert!(part(&made(&document).bytes, "word/document.xml").contains(&drawn), "{drawn}");
+    }
+}
+
 /// Files that are not as they should be: too deep, too many, too large, cut and changed anywhere.
 #[test]
 fn hostile_drawings_have_bounds() {

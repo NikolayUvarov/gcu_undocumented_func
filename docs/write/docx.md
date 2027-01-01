@@ -86,6 +86,7 @@ The rules are those of `.odt` files:
   - The colour that the shape has for its words (`a:fontRef`) is that of words which say none.
 - **Pictures in groups and canvases** (`pic:pic`, `a:pic`, `v:imagedata`) are cut, mirrored and turned as they say. A picture that is the ground of a rectangle is drawn in it.
 - **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds TIFF and SVG, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt. Shadows, glows and the like are not drawn and not told.
+- **What the file hides** (000-APP-0417: `hidden` of `wp:docPr`, or of a part of a group; `visibility:hidden` of the older way) is not drawn, takes no room and is not told; the view of lines has a grey word for it. So it is with boxes of words and pictures.
 - **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
 - **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
 

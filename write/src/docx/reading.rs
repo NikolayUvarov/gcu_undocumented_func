@@ -1171,6 +1171,9 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
             // Before its name it is said where it stands, which can be told in two ways.
             b"wp:anchor" => placed = true,
             b"mc:AlternateContent" if placed => {}
+            // One that is not to be shown is none of the document's own.
+            b"wp:docPr" if boxes::yes(said(&tag, "hidden")) => return None,
+            b"v:shape" | b"v:rect" if super::figures::unseen(&owned(&tag, "style")) => return None,
             b"wp:docPr" => { placed = false; (words, title) = (owned(&tag, "descr"), owned(&tag, "title")); }
             b"pic:pic" => pictures += 1,
             b"a:blip" => from = from.or_else(|| related("embed")).or_else(|| related("link")),

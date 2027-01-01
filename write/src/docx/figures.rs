@@ -93,6 +93,13 @@ fn figure(raw: &str, paper: &Paper, files: &Files, theme: &Theme, kinds: &Kinds,
     Some((own, all.words))
 }
 
+/// Whether it is not to be shown (000-APP-0417): a drawing of the newer way says so beside its name, or a part of one beside its own.
+pub(super) fn hidden(raw: &str, name: &str) -> bool { find(raw, name).and_then(|found| first(&raw[found.tag])).is_some_and(|tag| yes(said(&tag, "hidden"))) }
+/// One of the older way says it in its style.
+pub(super) fn unseen(style: &str) -> bool { told(style, "visibility") == Some("hidden") }
+/// It takes no room then.
+fn free(site: crate::site::Site, hidden: bool) -> crate::site::Site { if hidden { crate::site::Site { wrap: crate::site::Wrap::Over, ..site } } else { site } }
+
 /// Whether a line across the text is as long as that is wide.
 pub fn whole(raw: &str) -> bool {
     let Some((tag, style)) = find(raw, "v:rect").and_then(|found| first(&raw[found.tag])).map(|tag| { let style = owned(&tag, "style"); (tag, style) }) else { return true };
@@ -162,7 +169,8 @@ impl Easel<'_> {
     // --- The newer way ---
 
     fn newer(&mut self, raw: &str, data: &str, paper: &Paper) -> Option<Figure> {
-        let (name, whole) = children(data).into_iter().find(|(name, _)| matches!(bare(name), "wsp" | "wgp" | "wpc" | "lockedCanvas" | "chart"))?;
+        let hidden = hidden(raw, "wp:docPr");
+        let (name, whole) = children(data).into_iter().find(|(name, _)| hidden || matches!(bare(name), "wsp" | "wgp" | "wpc" | "lockedCanvas" | "chart"))?;
         let extent = find(raw, "wp:extent").and_then(|found| { let tag = first(&raw[found.tag])?; Some((number(&tag, "cx")?, number(&tag, "cy")?)) });
         let own = moved(whole);
         let (wide, high) = extent.unwrap_or((own.wide, own.high));
@@ -174,13 +182,14 @@ impl Easel<'_> {
         let (across, down) = (f64::from(across), f64::from(down));
         let to = Place { x: (across - wide) / 2.0, y: (down - high) / 2.0, ..place };
         let scale = Matrix::scaled(f64::from(POINT) / POINTS, f64::from(POINT) / POINTS);
-        self.one(name, whole, Some(to), &scale, None, 0);
-        let site = find(raw, "wp:anchor").and_then(|_| site(raw, paper, &pose).or(Some(crate::site::Site::LEFT)));
+        if !hidden { self.one(name, whole, Some(to), &scale, None, 0); }
+        let site = find(raw, "wp:anchor").and_then(|_| site(raw, paper, &pose).or(Some(crate::site::Site::LEFT))).map(|site| free(site, hidden));
         Some(Figure { wide: held(across * f64::from(POINT) / POINTS), high: held(down * f64::from(POINT) / POINTS), site, ..Figure::default() })
     }
     // `place`: where it stands, if that is not what it says itself; `group`: the ground of the group it is in.
     fn one(&mut self, name: &str, raw: &str, place: Option<Place>, to: &Matrix, group: Option<Tint>, deep: usize) {
         if deep > DEEP { self.whole = false; return; }
+        if children(inside(raw)).iter().any(|(name, own)| match bare(name) { "cNvPr" => hidden(own, name), "nvSpPr" | "nvGrpSpPr" | "nvPicPr" | "nvCxnSpPr" => children(inside(own)).iter().any(|(name, own)| bare(name) == "cNvPr" && hidden(own, name)), _ => false }) { return; }
         let place = place.unwrap_or_else(|| moved(raw));
         // What another program drew has the names of the drawing language itself, with the same parts in them.
         match bare(name) {
@@ -363,7 +372,7 @@ impl Easel<'_> {
         let (across, down) = (f64::from(across), f64::from(down));
         (place.x, place.y) = ((across - place.wide) / 2.0, (down - place.high) / 2.0);
         self.old(name, whole, &place, &Matrix::scaled(f64::from(POINT) / POINTS, f64::from(POINT) / POINTS), 0);
-        Some(Figure { wide: held(across * f64::from(POINT) / POINTS), high: held(down * f64::from(POINT) / POINTS), site: stands(whole, &style, sides, paper, &pose).or_else(|| (told(&style, "position") == Some("absolute")).then_some(crate::site::Site::LEFT)), ..Figure::default() })
+        Some(Figure { wide: held(across * f64::from(POINT) / POINTS), high: held(down * f64::from(POINT) / POINTS), site: stands(whole, &style, sides, paper, &pose).or_else(|| (told(&style, "position") == Some("absolute")).then_some(crate::site::Site::LEFT)).map(|site| free(site, unseen(&style))), ..Figure::default() })
     }
     // A line across the text.
     fn ruled(&mut self, tag: &Tag, style: &str, paper: &Paper) -> Option<Figure> {
@@ -383,7 +392,7 @@ impl Easel<'_> {
     }
     fn old(&mut self, name: &str, raw: &str, place: &Place, to: &Matrix, deep: usize) {
         if deep > DEEP { self.whole = false; return; }
-        let Some(tag) = first(raw) else { return };
+        let Some(tag) = first(raw).filter(|tag| !unseen(&owned(tag, "style"))) else { return };
         let to = place.matrix().then(to);
         if name == "v:group" {
             let two = |name: &str| said(&tag, name).map(|both| pair(both)).filter(|both| both.0 != 0.0 || both.1 != 0.0);
