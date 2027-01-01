@@ -79,6 +79,41 @@ or claim that the handoff itself completes interoperability.
 
 The EFF track numbers its own tasks, so a request from another track waits here until EFF turns it into a task and removes it.
 
+### Boot medium and machine identity
+
+**From LNK, 2027-01-01, open.** The maintainer clarified the earlier
+Transcend label request in 352-KRN-0495. Coordinate
+[800-LNK-0023](800-LNK-0023-keep-the-effector-agent-across-a-write.md#boot-medium-and-machine-identity)
+with effector-server task 126 in
+`sst-test-deploy/issues/126-boot-medium-and-machine-identity.task.md`.
+This extends [750-EFF-0017](../issues-done/750-EFF-0017-an-identity-of-the-machines-own.done)
+under MC-12.1, MC-12.3, MC-12.4 and MC-12.7.
+
+Report the pair `(boot_media_id, machine_id)`. Read the stable marker
+and optional label such as `Transcend` from the actual boot medium.
+Effector still chooses the current computer's ID and hostname. Show
+both names. Names can change or repeat. Agree a versioned heartbeat
+contract and transition with the server, including how the machine
+component maps to `agent_id` and how to handle an unavailable marker.
+Preserve authenticated endpoint targeting. Neither the marker nor
+the label conveys authority.
+
+**Baseline.** With slot `50f23658d896`, loader `cf3e6caee8` and a local
+fixture using synthetic state, two USB boots on x86 QEMU/KVM (4 CPUs,
+1536 MiB) kept the ID and hostname. With 2048 MiB both changed. This
+change is intended. The CPU model and rounded RAM used in
+`effector/src/config.rs::print` can match on different PCs. Require
+independent evidence before restoring an earlier machine's identity.
+
+**Acceptance.** Test A → B → A with one stick, including identical
+CPU/RAM, a renamed host and a queued operation for offline A. Show
+one medium with separate computer records. B must never inherit A's
+commands, authorizations, journal, telemetry or update state. A may
+recover its own history only on a reliable match. Isolate uncertain
+registrations. Check slot changes, two equally labelled sticks, a
+cloned marker, an unmarked medium and a separate installed system.
+Return the task number and results to LNK and the server team.
+
 ### The agent sets the clock from the pinned server's time (KRN, 2026-11-17, for 801's S5)
 
 - **Why.** The maintainer chose (2026-11-17) that the agent sets the device's clock from the server's date, rather than a `timed` line in the default policy. 801-EFF-0027 judges commands by the server's time, but the device's clock stays wrong for the updater's expiry checks, other servers' certificates, NTS and the logs.

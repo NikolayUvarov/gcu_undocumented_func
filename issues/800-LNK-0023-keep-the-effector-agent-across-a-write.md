@@ -1,6 +1,6 @@
 # 800-LNK-0023 — `build_and_write.sh --keep-effector`: the Effector agent's files kept across a write
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-10-24) · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-12.6
+**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2027-01-01) · **Blocked by:** [EFF](requests-EFF.md#boot-medium-and-machine-identity) and effector-server 126 for the portable identity checks only · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-12.6
 
 ## Problem
 
@@ -24,10 +24,43 @@ EFF's request (`LNK/2026-10-24T0811Z-EFF-…build-and-write-keeps-the-effector-a
   - put back and compared, beside a file the image ships;
   - a volume with no agent left the save as it was.
 
+## Boot medium and machine identity
+
+**Open follow-up from the maintainer, 2027-01-01.** The same endpoint
+after a rewrite presumes the same computer and the same boot medium.
+For [352](352-installable-media-for-pcs-and-arm-devices.md) and
+[801](801-the-bench-stays-manageable.md), preserve a distinct pair
+`(boot_media_id, machine_id)` across the writer, the native agent and
+the server. The operator should see both the label of the medium
+(e.g. `Transcend`) and the hostname selected by Effector.
+
+- LNK owns provisioning and the writer checks. Put a non-secret unique
+  marker on the boot disk outside the replaceable slots. Preserve it and
+  its label on that disk with `--keep-effector` and
+  [`--keep-settings`](800-LNK-0024-keep-the-owners-settings-across-a-write.md).
+  A new disk needs a new marker even if it uses the same image, volume
+  name or saved preferences. Keep per-disk state out of distributable images.
+- [EFF](requests-EFF.md#boot-medium-and-machine-identity) owns detecting
+  the host and reporting both parts. A portable profile must allow
+  Effector to choose the new computer's ID and name. A saved identity
+  from another computer must never override that choice.
+- Coordinate the format and tests with effector-server task 126,
+  `issues/126-boot-medium-and-machine-identity.task.md` in
+  `sst-test-deploy`. Keep the media ID distinct from the display label.
+  Report the disk and agent versions for each test (MC-12.1, MC-12.3).
+
 ## Acceptance criteria
 
 - [x] The helpers save, put back and read back the agent's files, and keep the last save when the disk holds none (host check above).
-- [ ] On the MacBook Pro, a stick written with `--keep-effector --mode=maintenance` brings the agent up as the same `mind_…` endpoint, with no owner step and no new activation.
+- [ ] On the same MacBook Pro, the same stick rewritten with `--keep-effector --mode=maintenance` brings the agent up as the same `mind_…` endpoint, with no owner step and no new activation.
+- [ ] Reboot, switch slots and rewrite the same stick on A. Keep both IDs.
+- [ ] Move the stick A → B → A. Verify one medium and separate computers,
+  including when both have the same CPU model and memory size. A queued
+  update for A never reaches B. On return, only a reliably recognized A
+  can resume A's work. Keep an uncertain registration isolated.
+- [ ] Two sticks with the same label get distinct medium IDs. An installed
+  target inherits no marker, credentials, pending commands or journal
+  from the installer. Check a copied marker and a missing marker too.
 
 The saved files may hold the agent's token: never printed, logged or committed.
 
