@@ -20,7 +20,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -110,7 +109,7 @@ impl Wire for Followed {
 
 /// The cameras, in the order `open` numbers them.
 pub fn cameras(endpoint: Endpoint) -> Result<List<Camera, 4>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -148,7 +147,7 @@ pub fn read(endpoint: Endpoint, capacity: u32, pixels: usize) -> Result<core::re
 
 /// The frame `read` copied last.
 pub fn frame(endpoint: Endpoint) -> Result<core::result::Result<Frame, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -173,7 +172,7 @@ pub fn close(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
 /// 1.1: camera `camera`'s modes, at most 256, in the order its descriptors give them: each frame size of each format
 /// at each of its intervals (of a continuous range, its shortest and its longest). Not-found for a camera past the list.
 pub fn modes(endpoint: Endpoint, camera: u8) -> Result<core::result::Result<List<Mode, 256>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         camera.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -188,7 +187,7 @@ pub fn modes(endpoint: Endpoint, camera: u8) -> Result<core::result::Result<List
 
 /// 1.1: the caller's stream as `open` set it up, or the one it follows (1.3); not-open without one.
 pub fn opened(endpoint: Endpoint) -> Result<core::result::Result<Opened, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -204,7 +203,7 @@ pub fn opened(endpoint: Endpoint) -> Result<core::result::Result<Opened, Error>>
 /// the caller's own on it. A caller's earlier stream or following ends first. Not-open while no task streams that
 /// camera, not-found past the list, invalid for a stream of the caller's own, busy with 3 followers already.
 pub fn follow(endpoint: Endpoint, camera: u8) -> Result<core::result::Result<Followed, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         camera.encode(&mut w).ok_or(SysError::Invalid)?;

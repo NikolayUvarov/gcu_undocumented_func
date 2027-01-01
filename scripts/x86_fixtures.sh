@@ -14,6 +14,7 @@ done
 (cd tests/gateway_stub && cargo build --release --target-dir "$OUT/mind-gateway-target") # the Effector gateway's stand-in (750-KRN-0121)
 (cd tests/secret_stub && cargo build --release --target-dir "$OUT/mind-secret-target") # a console program asking for a secret line (000-APP-0126)
 (cd tests/storewrite_stub && cargo build --release --target-dir "$OUT/mind-storewrite-target") # a write through a read-only store scope (311-APP-0121)
+(cd tests/keptpage_stub && cargo build --release --target-dir "$OUT/mind-keptpage-target") # the page a thread keeps between its calls, lent to two servers in turn (000-KRN-0492)
 (cd tests/clip_stub && cargo build --release --target-dir "$OUT/mind-clip-target") # the clipboard from a program in front and behind (000-APP-0032)
 (cd tests/updread_stub && cargo build --release --target-dir "$OUT/mind-updread-target") # the updater's reading client lent to a program (100003-APP-0151)
 (cd tests/latewin_stub && cargo build --release --target-dir "$OUT/mind-latewin-target") # a window whose program says its size late (000-APP-0302)

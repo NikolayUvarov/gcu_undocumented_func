@@ -75,6 +75,9 @@ pub mod mem{
     use super::*;
     pub struct Pages(Vec<u8>);
     impl Pages{
+        pub fn into_address(mut self)->usize{let address=self.0.as_mut_ptr() as usize;std::mem::forget(self);address}
+        pub unsafe fn from_address(address:usize,bytes:usize)->Self{Self(Vec::from_raw_parts(address as *mut u8,bytes,bytes))}
+        pub fn len(&self)->usize{self.0.len()}
         pub fn new(size:usize)->Option<Self>{Some(Self(vec![0;size]))}
         pub fn as_slice(&self)->&[u8]{&self.0}
         pub fn as_mut_slice(&mut self)->&mut[u8]{&mut self.0}

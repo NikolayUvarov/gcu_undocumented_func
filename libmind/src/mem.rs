@@ -19,6 +19,11 @@ impl Pages {
     pub fn new_lazy(bytes: usize) -> Option<Self> {
         match call(SYSCALL_ALLOC, bytes, ALLOC_LAZY) { 0 => None, address => Some(Self { address, length: bytes }) }
     }
+    /// The address alone, for a holder that takes the block up again with `from_address`.
+    pub fn into_address(self) -> usize { let address = self.address; core::mem::forget(self); address }
+    /// # Safety
+    /// `address` is of a block of `bytes` given up by `into_address`, and taken up once.
+    pub unsafe fn from_address(address: usize, bytes: usize) -> Self { Self { address, length: bytes } }
     pub fn address(&self) -> usize { self.address }
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }

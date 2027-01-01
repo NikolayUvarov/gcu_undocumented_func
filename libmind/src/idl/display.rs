@@ -10,7 +10,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -171,7 +170,7 @@ impl Wire for Align {
 }
 
 pub fn mode(endpoint: Endpoint) -> Result<Mode> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -257,7 +256,7 @@ pub fn mirror_fit(endpoint: Endpoint, fit: Fit) -> Result<core::result::Result<(
 /// The second screen and how the first is shown on it; `no-screen` while none is offered. Any client may ask. The
 /// third screen is not in the answer (1.5).
 pub fn mirror(endpoint: Endpoint) -> Result<core::result::Result<Mirror, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -298,7 +297,7 @@ pub fn next_frame(endpoint: Endpoint, shown: u8) -> Result<core::result::Result<
 
 /// The desk now. Any client may ask.
 pub fn screens(endpoint: Endpoint) -> Result<Desk> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -316,7 +315,7 @@ pub fn screens(endpoint: Endpoint) -> Result<Desk> {
 /// list, tops aligned, or right of the desk if that overlaps too. Only a client with no badge may place (the
 /// shell's, from `data/displays.txt`); others get `denied`. `bad-name` for a malformed name or `other` = `name`.
 pub fn place(endpoint: Endpoint, name: &str, side: Side, other: &str, align: Align) -> Result<core::result::Result<(), DeskError>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -336,7 +335,7 @@ pub fn place(endpoint: Endpoint, name: &str, side: Side, other: &str, align: Ali
 /// (`HDMI-A-1`, `DP-2`), until its `screen-gone`; called after its offer. `no-screen` before an offer, `denied`
 /// from any other client.
 pub fn name_screen(endpoint: Endpoint, name: &str) -> Result<core::result::Result<(), DeskError>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;

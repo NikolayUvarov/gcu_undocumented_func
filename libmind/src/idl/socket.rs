@@ -83,7 +83,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -296,7 +295,7 @@ impl Wire for Proxy {
 }
 
 pub fn config(endpoint: Endpoint) -> Result<core::result::Result<Config, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -320,7 +319,7 @@ pub fn ping(endpoint: Endpoint, address: u32, timeout_ms: u32) -> Result<core::r
 /// ICMP echo to `address` with `size` data bytes of `pattern` (2.6). Errors: `invalid` (a size over 1472, a pattern
 /// longer than 16), and those of `ping`.
 pub fn ping_with(endpoint: Endpoint, address: u32, timeout_ms: u32, size: u16, pattern: &[u8]) -> Result<core::result::Result<Echo, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         address.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -339,7 +338,7 @@ pub fn ping_with(endpoint: Endpoint, address: u32, timeout_ms: u32, size: u16, p
 /// IPv4 address of `name` from DNS server `server` (0: the configured one) on `port` (0: 53). 0: the grant's proxy
 /// looks the name up (2.18).
 pub fn resolve(endpoint: Endpoint, name: &str, server: u32, port: u16, timeout_ms: u32) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<253>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -365,7 +364,7 @@ pub fn udp_open(endpoint: Endpoint, port: u16) -> Result<core::result::Result<u3
 }
 
 pub fn udp_send(endpoint: Endpoint, socket: u32, address: u32, port: u16, data: &[u8]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         socket.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -383,7 +382,7 @@ pub fn udp_send(endpoint: Endpoint, socket: u32, address: u32, port: u16, data: 
 
 /// The oldest datagram received on the socket. Error again: none is waiting.
 pub fn udp_receive(endpoint: Endpoint, socket: u32) -> Result<core::result::Result<Datagram, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         socket.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -407,7 +406,7 @@ pub fn tcp_connect(endpoint: Endpoint, address: u32, port: u16, timeout_ms: u32)
 
 /// Queues data; returns how many bytes were taken (0 with a full send buffer).
 pub fn tcp_send(endpoint: Endpoint, socket: u32, data: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         socket.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -423,7 +422,7 @@ pub fn tcp_send(endpoint: Endpoint, socket: u32, data: &[u8]) -> Result<core::re
 
 /// Up to `length` received bytes. Error again: nothing yet; closed: the peer closed and everything was read.
 pub fn tcp_receive(endpoint: Endpoint, socket: u32, length: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         socket.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -448,7 +447,7 @@ pub fn close(endpoint: Endpoint, socket: u32) -> Result<core::result::Result<(),
 
 /// Registers what clients with `badge` may reach, for `seconds`, up to `bytes` in both directions (policy badge only).
 pub fn policy_set(endpoint: Endpoint, badge: u16, rules: &[Rule], seconds: u32, bytes: u64) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -475,7 +474,7 @@ pub fn policy_drop(endpoint: Endpoint, badge: u16) -> Result<core::result::Resul
 
 /// What a grant has used (policy badge only).
 pub fn policy_usage(endpoint: Endpoint, badge: u16) -> Result<core::result::Result<Usage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -490,7 +489,7 @@ pub fn policy_usage(endpoint: Endpoint, badge: u16) -> Result<core::result::Resu
 
 /// Every interface whose card driver answered (2.1).
 pub fn interfaces(endpoint: Endpoint) -> Result<core::result::Result<List<Interface, 4>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -514,7 +513,7 @@ pub fn offload(endpoint: Endpoint, enable: bool) -> Result<core::result::Result<
 /// The open sockets after skipping `start` matching entries, in table order (2.4): every one for the operator, its
 /// own for a grant; `denied` for the policy badge. A socket a client closed is gone from the list.
 pub fn sockets(endpoint: Endpoint, start: u32) -> Result<core::result::Result<List<SocketInfo, 32>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         start.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -539,7 +538,7 @@ pub fn prefer(endpoint: Endpoint, card: u8) -> Result<core::result::Result<(), E
 
 /// Every card the stack has a slot for, in order (2.5).
 pub fn cards(endpoint: Endpoint) -> Result<core::result::Result<List<Card, 4>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -554,7 +553,7 @@ pub fn cards(endpoint: Endpoint) -> Result<core::result::Result<List<Card, 4>, E
 /// A grant asks to reach `host` on TCP `port`; answers the question's id at once (2.8). `invalid`: an empty host or
 /// port 0; `limit`: a question of this grant already waits, or 8 do in all; `denied`: not a live grant.
 pub fn ask(endpoint: Endpoint, host: &str, port: u16, why: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<253>(host, &mut w).ok_or(SysError::Invalid)?;
@@ -571,7 +570,7 @@ pub fn ask(endpoint: Endpoint, host: &str, port: u16, why: &str) -> Result<core:
 
 /// What became of question `id`, for the grant that asked it (2.8); `not-found` for any other client or id.
 pub fn asked(endpoint: Endpoint, id: u32) -> Result<core::result::Result<Ruling, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         id.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -586,7 +585,7 @@ pub fn asked(endpoint: Endpoint, id: u32) -> Result<core::result::Result<Ruling,
 
 /// The questions that wait, oldest first (policy badge, 2.8).
 pub fn questions(endpoint: Endpoint) -> Result<core::result::Result<List<Question, 8>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -612,7 +611,7 @@ pub fn decide(endpoint: Endpoint, id: u32, address: u32, allowed: bool, once: bo
 /// Registers who may connect to grant `badge`'s listening sockets, replacing what it had (policy badge, 2.9).
 /// `not-found`: no grant with that badge; `invalid`: port 0, a prefix over 32, or more than 4 networks for a port.
 pub fn policy_listen(endpoint: Endpoint, badge: u16, rules: &[ListenRule]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -641,7 +640,7 @@ pub fn tcp_listen(endpoint: Endpoint, port: u16, backlog: u8) -> Result<core::re
 /// The oldest connection listening socket `listener` holds, as a connected socket (2.9). `again`: none yet;
 /// `limit`: the client or pool is at its socket bound (the connection waits).
 pub fn tcp_accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<Accepted, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         listener.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -657,7 +656,7 @@ pub fn tcp_accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Res
 /// The rules of the caller's own grant (2.10, 111-NET-0057): the destinations the broker registered and the user's
 /// answers added, so that a service the policy gives its servers learns them here. `denied`: not a live grant's badge.
 pub fn grant_rules(endpoint: Endpoint) -> Result<core::result::Result<List<Rule, 16>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -691,7 +690,7 @@ pub fn withdrawn(endpoint: Endpoint) -> Result<core::result::Result<u8, Error>> 
 /// Registers the host names behind grant `badge`'s rules, replacing what it had (policy badge, 2.12). `not-found`:
 /// no grant with that badge; `invalid`: an empty name, or an address no rule of the grant names.
 pub fn policy_names(endpoint: Endpoint, badge: u16, names: &[Named]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -708,7 +707,7 @@ pub fn policy_names(endpoint: Endpoint, badge: u16, names: &[Named]) -> Result<c
 /// The host names behind the caller's own grant's rules (2.12): a name for each address the broker resolved one
 /// to. `denied`: not a live grant's badge.
 pub fn grant_names(endpoint: Endpoint) -> Result<core::result::Result<List<Named, 8>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -724,7 +723,7 @@ pub fn grant_names(endpoint: Endpoint) -> Result<core::result::Result<List<Named
 /// its policy's host names that resolved only after it was made. A rule it holds already is left as it is.
 /// `not-found`: no grant with that badge; `invalid`: a rule of address 0; `limit`: past 16 rules.
 pub fn policy_add(endpoint: Endpoint, badge: u16, rules: &[Rule]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -761,7 +760,7 @@ pub fn tcp_opened(endpoint: Endpoint, socket: u32) -> Result<core::result::Resul
 /// Registers where grant `badge`'s proxy listens, replacing what it had (policy badge, 2.15). `not-found`: no grant
 /// with that badge; `invalid`: an address outside 127.0.0.0/8, or one of the two 0 and not the other.
 pub fn policy_proxy(endpoint: Endpoint, badge: u16, proxy: &Proxy) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -777,7 +776,7 @@ pub fn policy_proxy(endpoint: Endpoint, badge: u16, proxy: &Proxy) -> Result<cor
 
 /// Where the caller's own grant's proxy listens (2.15); both 0 when it has none. `denied`: not a live grant's badge.
 pub fn grant_proxy(endpoint: Endpoint) -> Result<core::result::Result<Proxy, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -824,7 +823,7 @@ pub fn grant_owner(endpoint: Endpoint) -> Result<core::result::Result<u64, Error
 /// only a live task whose `loader::program-of(pid)` matches `program` is admitted and latched to its PID.
 /// `not-found`: no grant with that badge; `invalid`: empty or malformed `program`.
 pub fn policy_program(endpoint: Endpoint, badge: u16, program: &str) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         badge.encode(&mut w).ok_or(SysError::Invalid)?;

@@ -14,7 +14,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -90,7 +89,7 @@ impl Wire for HelperKind {
 /// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked. A disk with
 /// more gets the first 128 the directory gives, and the loader logs it: `list-after` gives every one (1.12).
 pub fn list(endpoint: Endpoint) -> Result<List<Program, 128>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -103,7 +102,7 @@ pub fn list(endpoint: Endpoint) -> Result<List<Program, 128>> {
 
 /// Starts program `name` (a name, or a path with `.` or `/`) with `args` in its info page; returns its PID.
 pub fn run(endpoint: Endpoint, name: &str, args: &str) -> Result<u64> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -118,7 +117,7 @@ pub fn run(endpoint: Endpoint, name: &str, args: &str) -> Result<u64> {
 
 /// Starts a launch of `name` (a program on the boot disk) with `args`; returns the session (1.1).
 pub fn begin(endpoint: Endpoint, name: &str, args: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -163,7 +162,7 @@ pub fn abort(endpoint: Endpoint, session: u32) -> Result<core::result::Result<()
 
 /// What the program `name` requests (1.1).
 pub fn inspect(endpoint: Endpoint, name: &str) -> Result<core::result::Result<Needs, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -178,7 +177,7 @@ pub fn inspect(endpoint: Endpoint, name: &str) -> Result<core::result::Result<Ne
 
 /// The raw request flags of `name` (`mind::process::REQUEST_*`), including flags `needs` has no field for (1.2).
 pub fn inspect_requests(endpoint: Endpoint, name: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -272,7 +271,7 @@ pub fn stop(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<(), Err
 /// a client asks from "" and 0, then after the last one it got, until a page holds fewer than 64. It holds every
 /// program however many the disk has; two with the same name and size are one.
 pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Program, 64>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -288,7 +287,7 @@ pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Prog
 /// The second word of `name`'s requests (`mind::process::more`, a `MINDREQ2` note); `invalid` for a program whose note
 /// is older or other (1.13, 100005-KRN-0416).
 pub fn inspect_more_requests(endpoint: Endpoint, name: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
@@ -307,7 +306,7 @@ pub fn inspect_more_requests(endpoint: Endpoint, name: &str) -> Result<core::res
 /// memory (at most `memory-mib` MiB; 0: the helper ELF's request, 0xFFFF: the caller's quota) and CPU use are charged
 /// to the caller's quotas (MC-3.13), ending with the caller.
 pub fn begin_helper(endpoint: Endpoint, helper: &str, args: &str, memory_mib: u16) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<128>(helper, &mut w).ok_or(SysError::Invalid)?;
@@ -335,7 +334,7 @@ pub fn limit_cpu(endpoint: Endpoint, session: u32, budget_us: u32, period_us: u3
 /// The verified identity of live task `pid` started by the loader: `<package>/<helper>` lowercased for an installed
 /// package's program or helper, `<name>` lowercased for a boot-disk program, or `not-found` (1.14, 264-KRN-0358).
 pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<Text<64>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         pid.encode(&mut w).ok_or(SysError::Invalid)?;

@@ -21,7 +21,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -137,7 +136,7 @@ impl Wire for Limit {
 }
 
 pub fn info(endpoint: Endpoint) -> Result<core::result::Result<Info, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -152,7 +151,7 @@ pub fn info(endpoint: Endpoint) -> Result<core::result::Result<Info, Error>> {
 /// Starts a scan of `channels` (empty: every channel the limits leave), passive where any channel asked for is
 /// listen-only. Its end is a `scan-done` event.
 pub fn scan(endpoint: Endpoint, channels: &[u8]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_slice::<u8, 64>(channels, &mut w).ok_or(SysError::Invalid)?;
@@ -168,7 +167,7 @@ pub fn scan(endpoint: Endpoint, channels: &[u8]) -> Result<core::result::Result<
 /// The last scan's results, from `from` on, at most 16 at a time, each BSSID once at its strongest; an empty list
 /// past the end. Error busy: a scan is under way.
 pub fn results(endpoint: Endpoint, from: u16) -> Result<core::result::Result<List<Heard, 16>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(12288)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         from.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -184,7 +183,7 @@ pub fn results(endpoint: Endpoint, from: u16) -> Result<core::result::Result<Lis
 /// Joins `ssid` at `bssid` on `channel` (a zero `bssid`: any BSS of the SSID); the outcome is a `link-up` or a
 /// `link-down` event. The PMK is exactly 32 bytes for the WPA2 cases, else error invalid; for `open` it is ignored.
 pub fn join(endpoint: Endpoint, ssid: &[u8], bssid: u64, channel: u8, security: Security, pmk: &[u8]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_slice::<u8, 32>(ssid, &mut w).ok_or(SysError::Invalid)?;
@@ -212,7 +211,7 @@ pub fn leave(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
 
 /// The oldest event. Error empty: none is waiting.
 pub fn event(endpoint: Endpoint) -> Result<core::result::Result<Event, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -227,7 +226,7 @@ pub fn event(endpoint: Endpoint) -> Result<core::result::Result<Event, Error>> {
 /// Sends one Ethernet frame, 14 to 1514 bytes, over the link. Error invalid: no link, or a frame too short or too
 /// long; busy: the firmware takes no frame now.
 pub fn send(endpoint: Endpoint, frame: &[u8]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<1514>(frame, &mut w).ok_or(SysError::Invalid)?;
@@ -242,7 +241,7 @@ pub fn send(endpoint: Endpoint, frame: &[u8]) -> Result<core::result::Result<(),
 
 /// The oldest received Ethernet frame. Error empty: none is waiting.
 pub fn receive(endpoint: Endpoint, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -267,7 +266,7 @@ pub fn wait(endpoint: Endpoint) -> Result<u32> {
 /// limits on top. A FullMAC firmware keeps its power per country, so `eirp` may not be applied. `failed`: the
 /// firmware refused them, and the radio leaves, scans passively and sends nothing until limits it takes are set.
 pub fn set_country(endpoint: Endpoint, code: &str, limits: &[Limit]) -> Result<core::result::Result<Info, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<2>(code, &mut w).ok_or(SysError::Invalid)?;

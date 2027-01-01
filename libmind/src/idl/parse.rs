@@ -20,7 +20,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -474,7 +473,7 @@ impl Wire for ImapUidPage {
 
 /// A channel file (1.1; 3.0: its signatures with their keys, up to 2560 bytes).
 pub fn channel(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<Channel, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<2560>(file, &mut w).ok_or(SysError::Invalid)?;
@@ -489,7 +488,7 @@ pub fn channel(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<C
 
 /// A key file (3.0; 4.0: five roles).
 pub fn keys(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<KeyFile, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<4096>(file, &mut w).ok_or(SysError::Invalid)?;
@@ -504,7 +503,7 @@ pub fn keys(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<KeyF
 
 /// A timestamp file (4.1).
 pub fn timestamp(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<Timestamp, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<2048>(file, &mut w).ok_or(SysError::Invalid)?;
@@ -519,7 +518,7 @@ pub fn timestamp(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result
 
 /// A recovery order (4.2).
 pub fn order(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<RecoveryOrder, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<2048>(file, &mut w).ok_or(SysError::Invalid)?;
@@ -534,7 +533,7 @@ pub fn order(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<Rec
 
 /// A boot manifest of format 1, checked whole, and its file lines from `start` (1.1).
 pub fn manifest(endpoint: Endpoint, text: &[u8], start: u32) -> Result<core::result::Result<Manifest, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(36864)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<32768>(text, &mut w).ok_or(SysError::Invalid)?;
@@ -550,7 +549,7 @@ pub fn manifest(endpoint: Endpoint, text: &[u8], start: u32) -> Result<core::res
 
 /// Model `index` of a model disk's MANIFEST.json, read whole, and its files from `start` (1.2).
 pub fn model(endpoint: Endpoint, text: &[u8], index: u32, start: u32) -> Result<core::result::Result<Model, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<60000>(text, &mut w).ok_or(SysError::Invalid)?;
@@ -567,7 +566,7 @@ pub fn model(endpoint: Endpoint, text: &[u8], index: u32, start: u32) -> Result<
 
 /// The head of an HTTP response: its status line and header lines, without the blank line that ends them.
 pub fn http_response(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Result<HttpResponse, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(12288)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<8192>(head, &mut w).ok_or(SysError::Invalid)?;
@@ -581,7 +580,7 @@ pub fn http_response(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Re
 }
 
 pub fn json(endpoint: Endpoint, text: &[u8], start: u32) -> Result<core::result::Result<JsonPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(20480).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(20480)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<16384>(text, &mut w).ok_or(SysError::Invalid)?;
@@ -596,7 +595,7 @@ pub fn json(endpoint: Endpoint, text: &[u8], start: u32) -> Result<core::result:
 }
 
 pub fn json_text(endpoint: Endpoint, text: &[u8], index: u32, offset: u32) -> Result<core::result::Result<JsonText, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(20480).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(20480)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<16384>(text, &mut w).ok_or(SysError::Invalid)?;
@@ -613,7 +612,7 @@ pub fn json_text(endpoint: Endpoint, text: &[u8], index: u32, offset: u32) -> Re
 
 /// The head of an HTTP request: its request line and header lines, with or without the blank line that ends them.
 pub fn http_request(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Result<HttpRequest, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(12288)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<8192>(head, &mut w).ok_or(SysError::Invalid)?;
@@ -627,7 +626,7 @@ pub fn http_request(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Res
 }
 
 pub fn http_response_extra(endpoint: Endpoint, head: &[u8], index: u16) -> Result<core::result::Result<HttpHeadExtra, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(36864)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<32768>(head, &mut w).ok_or(SysError::Invalid)?;
@@ -643,7 +642,7 @@ pub fn http_response_extra(endpoint: Endpoint, head: &[u8], index: u16) -> Resul
 
 /// Stateless WHATWG HTML5 DOM tree of `page` (up to 60 000 bytes): 32 nodes from `start`.
 pub fn html(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
@@ -659,7 +658,7 @@ pub fn html(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result:
 
 /// Stateless WHATWG HTML5 attributes of `page`: 32 attributes from `start`.
 pub fn html_attrs(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
@@ -675,7 +674,7 @@ pub fn html_attrs(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::r
 
 /// Stateless UTF-8 piece from byte `offset` of node `index` (`is-attr` false) or attribute `index` (`is-attr` true).
 pub fn html_piece(endpoint: Endpoint, page: &[u8], is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
@@ -695,7 +694,7 @@ pub fn html_piece(endpoint: Endpoint, page: &[u8], is_attr: bool, index: u32, of
 /// chunk of an HTML document into the streaming WHATWG HTML5 tokenizer and tree builder (`clear` starts a new
 /// document; `more` false finishes at EOF and returns the total node count).
 pub fn html_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         clear.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -712,7 +711,7 @@ pub fn html_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> R
 
 /// 32 nodes from `start` of the tree built by `html-load` (`--session` only).
 pub fn html_session(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(12288)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         start.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -727,7 +726,7 @@ pub fn html_session(endpoint: Endpoint, start: u32) -> Result<core::result::Resu
 
 /// 32 attributes from `start` of the tree built by `html-load` (`--session` only).
 pub fn html_session_attrs(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(12288)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         start.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -742,7 +741,7 @@ pub fn html_session_attrs(endpoint: Endpoint, start: u32) -> Result<core::result
 
 /// UTF-8 piece from byte `offset` of node or attribute `index` of the tree built by `html-load` (`--session` only).
 pub fn html_session_piece(endpoint: Endpoint, is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         is_attr.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -759,7 +758,7 @@ pub fn html_session_piece(endpoint: Endpoint, is_attr: bool, index: u32, offset:
 
 /// Feeds a chunk of an RFC 5322 / MIME message into the dedicated `--session` parser (`--session` only).
 pub fn mime_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         clear.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -776,7 +775,7 @@ pub fn mime_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> R
 
 /// Decoded RFC 5322 envelope headers and total leaf part count of the message loaded by `mime-load` (`--session` only).
 pub fn mime_session(endpoint: Endpoint) -> Result<core::result::Result<MimeEnvelope, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -790,7 +789,7 @@ pub fn mime_session(endpoint: Endpoint) -> Result<core::result::Result<MimeEnvel
 
 /// Up to 4 leaf MIME part descriptors from `start` (`--session` only).
 pub fn mime_parts(endpoint: Endpoint, start: u16) -> Result<core::result::Result<MimePartPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         start.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -805,7 +804,7 @@ pub fn mime_parts(endpoint: Endpoint, start: u16) -> Result<core::result::Result
 
 /// Up to 4000 decoded bytes from byte `offset` of leaf MIME part `part` (`--session` only).
 pub fn mime_part_bytes(endpoint: Endpoint, part: u16, offset: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         part.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -821,7 +820,7 @@ pub fn mime_part_bytes(endpoint: Endpoint, part: u16, offset: u32, out: &mut [u8
 
 /// Appends raw IMAP server wire bytes into the dedicated `--session` stream framer (`--session` only).
 pub fn imap_feed(endpoint: Endpoint, clear: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(61440)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         clear.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -837,7 +836,7 @@ pub fn imap_feed(endpoint: Endpoint, clear: bool, chunk: &[u8]) -> Result<core::
 
 /// Parses the next complete logical IMAP4rev2 response, or returns `kind = need-more` (`--session` only).
 pub fn imap_next(endpoint: Endpoint) -> Result<core::result::Result<ImapEvent, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -851,7 +850,7 @@ pub fn imap_next(endpoint: Endpoint) -> Result<core::result::Result<ImapEvent, E
 
 /// Up to 4000 bytes from byte `offset` of the most recent `FETCH` body literal (`--session` only).
 pub fn imap_body_bytes(endpoint: Endpoint, offset: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         offset.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -866,7 +865,7 @@ pub fn imap_body_bytes(endpoint: Endpoint, offset: u32, out: &mut [u8]) -> Resul
 
 /// Up to 128 `SEARCH` / `ESEARCH` UIDs from `start` of the most recent `search` event (`--session` only).
 pub fn imap_search_page(endpoint: Endpoint, start: u16) -> Result<core::result::Result<ImapUidPage, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         start.encode(&mut w).ok_or(SysError::Invalid)?;

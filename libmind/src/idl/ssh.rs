@@ -12,7 +12,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -60,7 +59,7 @@ pub fn attach(endpoint: Endpoint, flow: usize) -> Result<core::result::Result<u3
 /// TCP to `address`:`port`, the key exchange with the server whose host key blob has SHA-256 `pin` (32 bytes), the
 /// login as `user` with the device key, and SFTP version 3.
 pub fn connect(endpoint: Endpoint, session: u32, address: u32, port: u16, user: &str, pin: &[u8], timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -80,7 +79,7 @@ pub fn connect(endpoint: Endpoint, session: u32, address: u32, port: u16, user: 
 
 /// Opens `path` for reading: a file number of the session. `not-found`: no such file.
 pub fn open(endpoint: Endpoint, session: u32, path: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -105,7 +104,7 @@ pub fn size(endpoint: Endpoint, session: u32, file: u32) -> Result<core::result:
 
 /// Up to `length` bytes (at most 32768) from `offset`; none at the end of the file.
 pub fn read(endpoint: Endpoint, session: u32, file: u32, offset: u64, length: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(36864)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -143,7 +142,7 @@ pub fn close(endpoint: Endpoint, session: u32) -> Result<core::result::Result<()
 /// signature of the exchange checked. No login, nothing signed, and the connection closed after: a client shows a
 /// new server's key this way before it pins it.
 pub fn host_key(endpoint: Endpoint, session: u32, address: u32, port: u16, timeout_ms: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -162,7 +161,7 @@ pub fn host_key(endpoint: Endpoint, session: u32, address: u32, port: u16, timeo
 /// A terminal (1.1): the login as `connect`'s, then a session channel with a pty of type `term` (none when empty)
 /// of `cols` by `rows` characters, and the user's shell, or `command` when it is not empty.
 pub fn terminal(endpoint: Endpoint, session: u32, address: u32, port: u16, user: &str, pin: &[u8], term: &str, cols: u16, rows: u16, command: &str, timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -186,7 +185,7 @@ pub fn terminal(endpoint: Endpoint, session: u32, address: u32, port: u16, user:
 
 /// Bytes for the terminal: how many were taken. 64 KiB wait at most for the server's window; then none is.
 pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -203,7 +202,7 @@ pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::resul
 /// The terminal's bytes as they came, or none once `wait-ms` (at most 1000) passed. 64 KiB wait at most each way;
 /// the server sends more as they are taken.
 pub fn receive(endpoint: Endpoint, session: u32, wait_ms: u32) -> Result<core::result::Result<Output, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(20480).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(20480)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -228,7 +227,7 @@ pub fn resize(endpoint: Endpoint, session: u32, cols: u16, rows: u16) -> Result<
 
 /// A signal for the remote program, by its name without `SIG`, as RFC 4254 section 6.10 names them (`INT`, `TERM`).
 pub fn signal(endpoint: Endpoint, session: u32, name: &str) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;

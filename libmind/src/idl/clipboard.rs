@@ -10,7 +10,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -48,7 +47,7 @@ impl Wire for Part {
 /// text replaces the clipboard's with `last`, which answers its new generation; the others answer 0. A part at 0
 /// starts again, and another caller's starts its own.
 pub fn set_part(endpoint: Endpoint, at: u32, text: &str, last: bool) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         at.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -65,7 +64,7 @@ pub fn set_part(endpoint: Endpoint, at: u32, text: &str, last: bool) -> Result<c
 
 /// The part of the clipboard's text from byte `at`, of `generation` (0: the one now): `changed` when it is no longer.
 pub fn get_part(endpoint: Endpoint, generation: u32, at: u32) -> Result<core::result::Result<Part, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         generation.encode(&mut w).ok_or(SysError::Invalid)?;

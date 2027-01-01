@@ -7,7 +7,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -85,7 +84,7 @@ impl Wire for SampleData {
 
 /// Smart Batteries only.
 pub fn status(endpoint: Endpoint) -> Result<core::result::Result<Status, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -99,7 +98,7 @@ pub fn status(endpoint: Endpoint) -> Result<core::result::Result<Status, Error>>
 
 /// No cached success after a failed poll or expiry.
 pub fn sample(endpoint: Endpoint) -> Result<core::result::Result<SampleData, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()

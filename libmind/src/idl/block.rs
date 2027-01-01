@@ -11,7 +11,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -118,7 +117,7 @@ pub fn window(endpoint: Endpoint, index: u8, count: u32, first: u64) -> Result<(
 /// other byte `?`, at most 40 bytes; empty when the driver keeps none or there is no drive. A window's client sees its
 /// drive's model.
 pub fn model(endpoint: Endpoint) -> Result<Text<40>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(Error::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()

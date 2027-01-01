@@ -483,10 +483,9 @@ fn ssh_receive_into(
 ) -> mind::sys::Result<core::result::Result<Option<SshChunkMeta>, ssh::Error>> {
     use mind::idl::codec::{self, Reader, Wire, Writer};
     use mind::idl::wire;
-    use mind::mem::Pages;
     use mind::sys::Error as SysError;
 
-    let mut buffer = wire::Wiped(Pages::new(20480).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(20480)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;

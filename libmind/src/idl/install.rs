@@ -10,7 +10,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -89,7 +88,7 @@ impl Wire for Layout {
 
 /// The disks vfs_server holds, the live medium among them as refused; RAM disks are not listed.
 pub fn disks(endpoint: Endpoint) -> Result<core::result::Result<List<Disk, 8>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -104,7 +103,7 @@ pub fn disks(endpoint: Endpoint) -> Result<core::result::Result<List<Disk, 8>, E
 /// Installs onto disk `number` when `typed` is its words (letters in either case, spaces between); `erase` confirms
 /// that the partitions it lists are erased, and is needed when it lists any.
 pub fn install(endpoint: Endpoint, number: u8, typed: &str, erase: bool) -> Result<core::result::Result<Layout, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         number.encode(&mut w).ok_or(SysError::Invalid)?;

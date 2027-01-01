@@ -4829,10 +4829,24 @@ def isolation_suite(vm):
     else:
         require(output, "SGDT ALLOWED")
     revoking = revocation_refusal_check(vm)
+    kept_page_check(vm)
     vm.command("kill 1")
     assert heap_used(vm) == baseline, "fault teardown leaked task/page-table resources"
     require(vm.command("run app &"), "NAME=app BACKGROUND")
     print(f"PASS: CPL3/IOPL0; kernel read/write, RX code, NX stack, CLI/I/O, UD2, guard/bad stack; syscall pointers; capability checks and endpoint badges; a revoked lease leaves zeros of the borrower's own, never a fault; {revoking}; fault containment and reclaim; kernel protection {' '.join(names)}", flush=True)
+
+
+def kept_page_check(vm):
+    """000-KRN-0492: `wire` keeps one wiped page a thread for its next call. The stub lends it to two servers in turn, 500
+    calls: neither finds a byte past its request, though the call before had filled the page, and the mapping one keeps
+    of its own call reads zeros while the page is lent to the other (CAP_REVOKE, MC-3.6)."""
+    if not vm.args.keptpage_elf:
+        print("SKIP: the page kept between calls (000-KRN-0492): no tests/keptpage_stub build (scripts/x86_fixtures.sh)", flush=True)
+        return
+    output = vm.command("keptpage", timeout=60)
+    require(output, "KEPT PAGE: 500 CALLS, 499 IN THE PAGE OF THE ONE BEFORE; 0 BYTES FOUND PAST A REQUEST, 0 READ OF ANOTHER SERVER'S CALL")
+    print("PASS: the page a thread keeps between its calls: 500 calls to two servers in turn, 499 of them in the page of the one before, "
+          "nothing found past a request nor read through the other server's mapping", flush=True)
 
 
 def revocation_refusal_check(vm):
@@ -43796,6 +43810,7 @@ def main():
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
     parser.add_argument("--writes-elf", help="test-only ELF built from tests/writes_stub (files written without a pause while the machine restarts, in the updater suite, 100005-KRN-0459); found by itself where the fixture scripts build it")
+    parser.add_argument("--keptpage-elf", help="test-only ELF built from tests/keptpage_stub (the page a thread keeps between its calls in the isolation suite, 000-KRN-0492); found where the fixture scripts put it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
@@ -43854,7 +43869,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes", "charge"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes", "charge", "keptpage"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -44219,6 +44234,10 @@ def main():
                 shutil.copyfile(args.busy_elf, disk / "app2.elf")
             elif suite == "isolation":
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
+                if args.keptpage_elf:
+                    shutil.copyfile(args.keptpage_elf, disk / "keptpage.elf")
+                    (disk / "data").mkdir(exist_ok=True)
+                    (disk / "data/memory.conf").write_text("keptpage 16\n")  # it starts two workers
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
             elif suite == "syscalls":

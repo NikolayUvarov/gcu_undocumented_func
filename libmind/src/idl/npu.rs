@@ -14,7 +14,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -95,7 +94,7 @@ impl Wire for Status {
 /// Describes the next job: its layers in the order they run, each on what lies at its input's place by then. Every
 /// shape is checked here. The job loaded before and the run kept are dropped.
 pub fn describe(endpoint: Endpoint, layers: &[Layer]) -> Result<core::result::Result<Sizes, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_slice::<Layer, 64>(layers, &mut w).ok_or(SysError::Invalid)?;
@@ -155,7 +154,7 @@ pub fn read(endpoint: Endpoint, run: u32, offset: u32, capacity: u32, output: us
 }
 
 pub fn status(endpoint: Endpoint) -> Result<Status> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()

@@ -36,7 +36,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -228,7 +227,7 @@ impl Wire for CountryOrigin {
 /// Starts a scan of every channel and answers when it ends (about 2 s), with the access points heard. While joining
 /// or joined it does not leave the channel and answers the list as it stands.
 pub fn scan(endpoint: Endpoint) -> Result<core::result::Result<List<Network, 32>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -247,7 +246,7 @@ pub fn scan(endpoint: Endpoint) -> Result<core::result::Result<List<Network, 32>
 /// leaves the earlier key alone. A late refusal is logged and the link stays up. No passphrase is returned.
 /// Change badge only.
 pub fn join(endpoint: Endpoint, ssid: &[u8], passphrase: &str, remember: bool) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_slice::<u8, 32>(ssid, &mut w).ok_or(SysError::Invalid)?;
@@ -263,7 +262,7 @@ pub fn join(endpoint: Endpoint, ssid: &[u8], passphrase: &str, remember: bool) -
 }
 
 pub fn status(endpoint: Endpoint) -> Result<Status> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -285,7 +284,7 @@ pub fn leave(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
 
 /// Forgets a remembered network; false when none had the name (change badge only).
 pub fn forget(endpoint: Endpoint, ssid: &[u8]) -> Result<core::result::Result<bool, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_slice::<u8, 32>(ssid, &mut w).ok_or(SysError::Invalid)?;
@@ -300,7 +299,7 @@ pub fn forget(endpoint: Endpoint, ssid: &[u8]) -> Result<core::result::Result<bo
 
 /// A page of the catalogue from index `from` (1.1). `unsupported`: no catalogue in this station.
 pub fn countries(endpoint: Endpoint, from: u16) -> Result<core::result::Result<Countries, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         from.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -317,7 +316,7 @@ pub fn countries(endpoint: Endpoint, from: u16) -> Result<core::result::Result<C
 /// `invalid`: not two capital letters, nor `00`; `not-found`: not in the catalogue; `no-device`: no radio yet;
 /// `unsupported`: no catalogue in this station.
 pub fn channels(endpoint: Endpoint, code: &str) -> Result<core::result::Result<List<Channel, 64>, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<2>(code, &mut w).ok_or(SysError::Invalid)?;
@@ -332,7 +331,7 @@ pub fn channels(endpoint: Endpoint, code: &str) -> Result<core::result::Result<L
 
 /// The station's country (1.1).
 pub fn country(endpoint: Endpoint) -> Result<CountryStatus> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -349,7 +348,7 @@ pub fn country(endpoint: Endpoint) -> Result<CountryStatus> {
 /// radio yet; `unsupported`: no catalogue in this station. A radio that refuses the limits is not an error: the
 /// status says `failed`.
 pub fn set_country(endpoint: Endpoint, code: &str) -> Result<core::result::Result<CountryStatus, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         codec::encode_str::<2>(code, &mut w).ok_or(SysError::Invalid)?;
@@ -364,7 +363,7 @@ pub fn set_country(endpoint: Endpoint, code: &str) -> Result<core::result::Resul
 
 /// Where the applied country came from (1.2).
 pub fn country_origin(endpoint: Endpoint) -> Result<CountryOrigin> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()

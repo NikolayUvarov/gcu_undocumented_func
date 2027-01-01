@@ -6,22 +6,38 @@ use crate::abi::{CAP_BADGE, CAP_KIND_MEMORY};
 use crate::ipc::{self, Endpoint, Message, Received};
 use crate::mem::{Mapping, Pages};
 use crate::sys::{Error, Result};
+use core::cell::Cell;
+use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicUsize, Ordering};
 // Rights a capability keeps on the wire: all but the right to badge it (000-KRN-0073).
 const PASSED: u8 = !CAP_BADGE;
 
 /// A client's call buffer (000-KRN-0226): its pages overwritten with zeros when it is dropped, on every way out of the
-/// call, before they are freed, so that what the call carried, a secret among it, is not left in freed frames.
-pub struct Wiped(pub Pages);
-impl core::ops::Deref for Wiped { type Target = Pages; fn deref(&self) -> &Pages { &self.0 } }
-impl core::ops::DerefMut for Wiped { fn deref_mut(&mut self) -> &mut Pages { &mut self.0 } }
+/// call, so that what the call carried, a secret among it, is not left in them. A buffer of one page is then kept for the
+/// thread's next call, unless the server may still reach it: to take, zero and free a page anew cost more than the call
+/// itself. The others are freed.
+pub struct Wiped { pages: ManuallyDrop<Pages>, lent: Cell<bool> }
+const KEPT_BYTES: usize = 4096;
+static KEPT: [AtomicUsize; crate::abi::THREADS_MAX + 1] = [const { AtomicUsize::new(0) }; crate::abi::THREADS_MAX + 1];
+/// The buffer of a call: the page the thread kept from its last one, or new pages.
+pub fn buffer(bytes: usize) -> Result<Wiped> {
+    let kept = if bytes == KEPT_BYTES { KEPT[crate::sys::thread_index()].swap(0, Ordering::Relaxed) } else { 0 };
+    let pages = if kept == 0 { Pages::new(bytes).ok_or(Error::NoMemory)? } else { unsafe { Pages::from_address(kept, bytes) } };
+    Ok(Wiped { pages: ManuallyDrop::new(pages), lent: Cell::new(false) })
+}
+impl core::ops::Deref for Wiped { type Target = Pages; fn deref(&self) -> &Pages { &self.pages } }
+impl core::ops::DerefMut for Wiped { fn deref_mut(&mut self) -> &mut Pages { &mut self.pages } }
 impl Drop for Wiped {
-    // Volatile stores, which the compiler keeps although the pages are freed next; by words where the buffer is aligned
+    // Volatile stores, which the compiler keeps although the pages may be freed next; by words where the buffer is aligned
     // to them, as pages are.
     fn drop(&mut self) {
-        let bytes = self.0.as_mut_slice();
-        let (head, words, tail) = unsafe { bytes.align_to_mut::<u64>() };
+        let mut pages = unsafe { ManuallyDrop::take(&mut self.pages) };
+        let (head, words, tail) = unsafe { pages.as_mut_slice().align_to_mut::<u64>() };
         for word in words { unsafe { core::ptr::write_volatile(word, 0) } }
         for byte in head.iter_mut().chain(tail) { unsafe { core::ptr::write_volatile(byte, 0) } }
+        if pages.len() != KEPT_BYTES || self.lent.get() { return; }
+        let before = KEPT[crate::sys::thread_index()].swap(pages.into_address(), Ordering::Relaxed);
+        if before != 0 { drop(unsafe { Pages::from_address(before, KEPT_BYTES) }); }
     }
 }
 
@@ -154,10 +170,11 @@ pub fn check_error(reply: &[usize; 2]) -> Result<()> {
 
 /// A call whose data travels in `buffer` (request already encoded, `length` bytes). The server's access to the buffer
 /// ends before the reply is read (revoke, MC-2.6): it cannot change the reply while the client decodes it.
-pub fn call_buffer(endpoint: Endpoint, method: usize, buffer: &Pages, length: usize) -> Result<[usize; 2]> {
+pub fn call_buffer(endpoint: Endpoint, method: usize, buffer: &Wiped, length: usize) -> Result<[usize; 2]> {
     let cap = buffer.share()?;
     let reply = endpoint.call_timeout(&Message::new(method | length << 16, 0).with_cap(cap, 0), 0, limit().load(core::sync::atomic::Ordering::Relaxed));
-    let _ = ipc::revoke(cap); let _ = ipc::drop_cap(cap);
+    // Where either is refused the server may still reach the page: it is freed after this call, not kept for the next.
+    buffer.lent.set(ipc::revoke(cap).is_err() | ipc::drop_cap(cap).is_err());
     let reply = reply?;
     replied(&reply);
     Ok(reply.data)

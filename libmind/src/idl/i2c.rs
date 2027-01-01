@@ -6,7 +6,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -45,7 +44,7 @@ impl Wire for Bus {
 
 /// The bus and what the caller's badge allows on it (`denied` with no badge).
 pub fn info(endpoint: Endpoint) -> Result<core::result::Result<Bus, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -62,7 +61,7 @@ pub fn info(endpoint: Endpoint) -> Result<core::result::Result<Bus, Error>> {
 /// alone has `read` 0; a read alone has an empty `write`; both empty is a probe of the address. Answers the bytes
 /// read.
 pub fn transfer(endpoint: Endpoint, address: u8, write: &[u8], read: u8, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         address.encode(&mut w).ok_or(SysError::Invalid)?;

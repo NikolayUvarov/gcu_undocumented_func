@@ -23,9 +23,13 @@ mod mem {
     pub struct Pages(Vec<u8>);
     // How many buffers were freed with a byte not zero in them (000-KRN-0226: a client's are wiped first).
     thread_local! { pub static DIRTY_FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    // How many blocks were asked of the kernel (000-KRN-0492: a call takes up the page its thread kept).
+    thread_local! { pub static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     impl Drop for Pages { fn drop(&mut self) { if self.0.iter().any(|&b| b != 0) { DIRTY_FREED.with(|d| d.set(d.get() + 1)); } } }
     impl Pages {
-        pub fn new(bytes: usize) -> Option<Self> { Some(Self(vec![0; bytes])) }
+        pub fn into_address(mut self) -> usize { let address = self.0.as_mut_ptr() as usize; std::mem::forget(self); address }
+        pub unsafe fn from_address(address: usize, bytes: usize) -> Self { Self(Vec::from_raw_parts(address as *mut u8, bytes, bytes)) }
+        pub fn new(bytes: usize) -> Option<Self> { MADE.with(|m| m.set(m.get() + 1)); Some(Self(vec![0; bytes])) }
         pub fn len(&self) -> usize { self.0.len() }
         pub fn as_slice(&self) -> &[u8] { &self.0 }
         pub fn as_mut_slice(&mut self) -> &mut [u8] { &mut self.0 }
@@ -73,6 +77,8 @@ mod ipc {
         pub static SLOTS: RefCell<HashMap<usize, (usize, Option<(usize, usize)>)>> = RefCell::new(HashMap::new());
         pub static DROPPED: RefCell<Vec<usize>> = RefCell::new(Vec::new());
         pub static WAITED: RefCell<Vec<u32>> = RefCell::new(Vec::new()); // each call's timeout (0: none)
+        pub static SENDER: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; // who answers
+        pub static REFUSED: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) }; // whether `revoke` and `drop_cap` are
     }
     pub const SERVER_SLOT: usize = 9;
     pub fn kind(slot: usize) -> usize { SLOTS.with(|s| s.borrow().get(&slot).map_or(CAP_KIND_NONE, |e| e.0)) }
@@ -95,14 +101,17 @@ mod ipc {
             let reply = REPLY.with(|r| r.borrow_mut().take()).expect("the server replied");
             let received = reply.cap != 0 && receive != 0;
             if received { SLOTS.with(|s| s.borrow_mut().insert(receive, (CAP_KIND_ENDPOINT, None))); }
-            Ok(Received { data: reply.data, sender: 1, badge: 0, cap_received: received, is_call: false, irq: None })
+            Ok(Received { data: reply.data, sender: SENDER.with(|s| s.get()), badge: 0, cap_received: received, is_call: false, irq: None })
         }
     }
     pub fn reply(message: &Message) -> crate::sys::Result<()> { REPLY.with(|r| *r.borrow_mut() = Some(*message)); Ok(()) }
     pub fn save_reply() -> crate::sys::Result<usize> { Ok(30) }
     pub fn reply_saved(_slot: usize, message: &Message) -> crate::sys::Result<()> { reply(message) }
-    pub fn drop_cap(slot: usize) -> crate::sys::Result<()> { DROPPED.with(|d| d.borrow_mut().push(slot)); SLOTS.with(|s| s.borrow_mut().remove(&slot)); Ok(()) }
-    pub fn revoke(_slot: usize) -> crate::sys::Result<usize> { Ok(1) }
+    pub fn drop_cap(slot: usize) -> crate::sys::Result<()> {
+        if REFUSED.with(|r| r.get().1) { return Err(crate::sys::Error::Invalid); }
+        DROPPED.with(|d| d.borrow_mut().push(slot)); SLOTS.with(|s| s.borrow_mut().remove(&slot)); Ok(())
+    }
+    pub fn revoke(_slot: usize) -> crate::sys::Result<usize> { if REFUSED.with(|r| r.get().0) { Err(crate::sys::Error::Invalid) } else { Ok(1) } }
 }
 
 mod idl {
@@ -313,6 +322,83 @@ fn a_clients_buffer_is_wiped_before_it_is_freed() {
     plain.as_mut_slice()[3] = 7;
     drop(plain);
     assert_eq!(dirty(), before + 1);
+}
+
+// Runs `test` in a thread registered as `mind::thread::spawn` registers one, with a place of its own among the kept pages. Its
+// answers come from nobody (0), so that the place is left as `a_threads_timeout_and_answer_are_its_own` needs to find it.
+fn in_a_thread_of_its_own(test: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(|| {
+        let here = 0usize;
+        let at = std::ptr::addr_of!(here) as usize;
+        let place = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
+        ipc::SENDER.with(|s| s.set(0));
+        test();
+        sys::unregister_stack(place);
+    }).join().unwrap();
+}
+
+#[test]
+fn a_thread_keeps_one_wiped_page_for_its_next_call() {
+    in_a_thread_of_its_own(|| {
+        let made = || mem::MADE.with(|m| m.get());
+        let page = |bytes| { let page = wire::buffer(bytes).unwrap(); assert!(page.as_slice().iter().all(|&b| b == 0), "the page came with bytes in it"); page };
+        drop(page(4096)); // the page kept by an earlier thread of this place, if any
+        let before = made();
+        let address = page(4096).as_slice().as_ptr();
+        // The whole page is wiped as the call ends, past what the request and the reply used, and the next call has it.
+        let mut held = page(4096);
+        assert_eq!(held.as_slice().as_ptr(), address);
+        held.as_mut_slice().fill(0xA5);
+        drop(held);
+        assert!(unsafe { std::slice::from_raw_parts(address, 4096) }.iter().all(|&b| b == 0), "wiped before the next call, not by it");
+        assert_eq!(made(), before, "one page serves them all");
+        // Two at once are two pages; one of them is kept, the other freed, wiped as well.
+        let dirty = mem::DIRTY_FREED.with(|d| d.get());
+        let (mut first, mut second) = (page(4096), page(4096));
+        assert_ne!(first.as_slice().as_ptr(), second.as_slice().as_ptr());
+        first.as_mut_slice()[4095] = 1; second.as_mut_slice()[4095] = 1;
+        drop(first); drop(second);
+        assert_eq!((made(), mem::DIRTY_FREED.with(|d| d.get())), (before + 1, dirty));
+        // A larger buffer is made and freed, and leaves the kept page alone.
+        drop(page(8192)); drop(page(4096));
+        assert_eq!(made(), before + 2);
+    });
+}
+
+#[test]
+fn a_page_the_server_may_still_reach_is_not_kept() {
+    in_a_thread_of_its_own(|| {
+        let made = || mem::MADE.with(|m| m.get());
+        let endpoint = serve(server);
+        let call = || assert_eq!(sample::put(endpoint, &[1, 2, 3], b"secret"), Ok(Ok(())));
+        call();
+        let before = made();
+        call();
+        assert_eq!(made(), before, "the page of the call before");
+        for refused in [(true, false), (false, true), (true, true)] {
+            ipc::REFUSED.with(|r| r.set(refused));
+            call(); // with the kept page, which is not kept again
+            ipc::REFUSED.with(|r| r.set((false, false)));
+            let before = made();
+            call();
+            assert_eq!(made(), before + 1, "a page of its own after {refused:?}");
+            call();
+            assert_eq!(made(), before + 1, "kept again");
+        }
+    });
+}
+
+#[test]
+fn threads_do_not_share_a_kept_page() {
+    in_a_thread_of_its_own(|| {
+        drop(wire::buffer(4096).unwrap());
+        let mine = wire::buffer(4096).unwrap().as_slice().as_ptr() as usize;
+        in_a_thread_of_its_own(move || {
+            let theirs = wire::buffer(4096).unwrap();
+            assert_ne!(theirs.as_slice().as_ptr() as usize, mine);
+        });
+        assert_eq!(wire::buffer(4096).unwrap().as_slice().as_ptr() as usize, mine);
+    });
 }
 
 #[test]

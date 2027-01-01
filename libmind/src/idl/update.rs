@@ -18,7 +18,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -119,7 +118,7 @@ impl Wire for StagedTrial {
 /// Reads the channel and checks its signature, its form and its expiry. A version not above the running one is
 /// `older`.
 pub fn check(endpoint: Endpoint) -> Result<core::result::Result<Offer, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -169,7 +168,7 @@ pub fn rollback(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
 
 /// The updater's view (above).
 pub fn status(endpoint: Endpoint) -> Result<State> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -182,7 +181,7 @@ pub fn status(endpoint: Endpoint) -> Result<State> {
 
 /// The channel the updater holds (above); added in 1.1.
 pub fn metadata(endpoint: Endpoint) -> Result<Metadata> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -195,7 +194,7 @@ pub fn metadata(endpoint: Endpoint) -> Result<Metadata> {
 
 /// The releases the block store keeps for the updater, newest first, at most 8; none without the store (1.5).
 pub fn kept(endpoint: Endpoint) -> Result<List<KeptRelease, 8>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -211,7 +210,7 @@ pub fn kept(endpoint: Endpoint) -> Result<List<KeptRelease, 8>> {
 /// while `remote-update` counts. The bundle is one ZIP of stored entries holding what `scripts/release.py bundle`
 /// writes: the channel update.txt names, its manifests and their signatures, and the blobs they list. A handle.
 pub fn install_begin(endpoint: Endpoint, size: u64, sha256: &str, command: &str) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         size.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -229,7 +228,7 @@ pub fn install_begin(endpoint: Endpoint, size: u64, sha256: &str, command: &str)
 /// The bundle's bytes at `offset`, which is at most the bytes written so far: what lay at and past it goes, so that a
 /// cut transfer resumes.
 pub fn install_write(endpoint: Endpoint, handle: u32, offset: u64, bytes: &[u8]) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(36864)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         handle.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -257,7 +256,7 @@ pub fn install_commit(endpoint: Endpoint, handle: u32) -> Result<core::result::R
 /// Reads the channel, checks it as `check` does, then reads and checks `version`'s manifest for this architecture;
 /// `changed` when the channel names another version (2.2).
 pub fn plan(endpoint: Endpoint, version: u64) -> Result<core::result::Result<Plan, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         version.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -281,7 +280,7 @@ pub fn fetch_version(endpoint: Endpoint, version: u64) -> Result<core::result::R
 
 /// `apply` with `tries`, only when the other slot holds `version`; `changed` otherwise (2.2).
 pub fn apply_version(endpoint: Endpoint, staged: &StagedTrial) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         staged.encode(&mut w).ok_or(SysError::Invalid)?;

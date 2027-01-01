@@ -50,7 +50,6 @@
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
-use crate::mem::Pages;
 use crate::sys::{Error as SysError, Result};
 use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
@@ -129,7 +128,7 @@ pub fn attach(endpoint: Endpoint, flow: usize) -> Result<core::result::Result<u3
 /// IPv4 address in dotted form), and answers at once (2.0): `connected` tells how it goes. `timeout-ms` (100 to
 /// 60000) bounds both from now.
 pub fn start(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, client_certificate: bool, timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -152,7 +151,7 @@ pub fn start(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u
 /// `certificate`, `handshake` and the others of 1.x when it failed. How it went is answered again until `close`;
 /// a failed session holds no connection.
 pub fn connected(endpoint: Endpoint, session: u32) -> Result<core::result::Result<Peer, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -168,7 +167,7 @@ pub fn connected(endpoint: Endpoint, session: u32) -> Result<core::result::Resul
 /// Encrypts and sends `data`; returns how many bytes were taken: all, or `again` while the session holds more than
 /// 4 KiB that TCP has not taken (2.1).
 pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::result::Result<u32, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -184,7 +183,7 @@ pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::resul
 
 /// Up to `length` decrypted bytes. Error again: nothing yet; closed: the peer closed and everything was read.
 pub fn receive(endpoint: Endpoint, session: u32, length: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(8192)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -211,7 +210,7 @@ pub fn close(endpoint: Endpoint, session: u32) -> Result<core::result::Result<()
 
 /// The device certificate (DER), from the key service.
 pub fn certificate(endpoint: Endpoint, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
@@ -227,7 +226,7 @@ pub fn certificate(endpoint: Endpoint, out: &mut [u8]) -> Result<core::result::R
 /// must be `pin` (32 bytes), or the connection is refused (`certificate`). No root, name or validity period is
 /// checked; the handshake's signature by that key is. `name` is sent as the server name.
 pub fn start_pinned(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pin: &[u8], timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -252,7 +251,7 @@ pub fn start_pinned(endpoint: Endpoint, session: u32, name: &str, address: u32, 
 /// matches no pin, or fails a check, is refused (`certificate`). Since 1.5 (801-NET-0081) a certificate whose start
 /// is after the system clock is logged, not refused: such a clock is taken as wrong, and the pin binds the key.
 pub fn start_pins(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pins: &[Pin], timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -287,7 +286,7 @@ pub fn listen(endpoint: Endpoint, session: u32, port: u16, backlog: u8) -> Resul
 /// server has started (1.3). It waits for no peer: `again` when no connection waits; `limit` when the client or pool
 /// is at its session bound, the connection left waiting.
 pub fn accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<Accepted, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         listener.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -306,7 +305,7 @@ pub fn accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<
 /// signature schemes, a key service that would not sign). A failed session holds no connection; `close` frees it.
 /// Until the handshake is done, `send` and `receive` answer `again`.
 pub fn served(endpoint: Endpoint, session: u32) -> Result<core::result::Result<Peer, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -322,7 +321,7 @@ pub fn served(endpoint: Endpoint, session: u32) -> Result<core::result::Result<P
 /// As `start` without the device certificate, offering the application protocol `protocol` (1.4): a server that
 /// does not agree on it is refused (`handshake`).
 pub fn start_alpn(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, protocol: &str, timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
@@ -344,7 +343,7 @@ pub fn start_alpn(endpoint: Endpoint, session: u32, name: &str, address: u32, po
 /// `label` and `context` (1.4). `invalid` for another length or a session never started; `again` while its
 /// handshake goes on (2.0: a client's too). The same label and context give the peer the same bytes.
 pub fn export(endpoint: Endpoint, session: u32, label: &str, context: &[u8], length: u8, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::buffer(4096)?;
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         session.encode(&mut w).ok_or(SysError::Invalid)?;
