@@ -24,6 +24,8 @@ Two faults together:
 - **`vfs_server/src/unused.rs`:** a scope that nobody took up ends after 10 minutes. Where a new scope finds none of the 64 places free, the oldest that nobody took up for a minute ends and makes room. So starts that failed still never keep a new one out.
 - **`loader`:** before it starts the program it looks whether what the launcher lent is still there. If not, the start is refused as unreadable ("CANNOT READ THE PROGRAM: ITS DISK DOES NOT ANSWER"), and the log says `NOT STARTED: WHAT ITS LAUNCHER LENT FOR SLOT n ENDED WHILE IT WAS READ`. A second start's own error is told, not the first's.
 
+- **`link`** names the program it started to `vfs_server` (`adopt`, `vfs.wit` 2.5), as the loader does for a program's own directory. So the client of the files that it lent ends with the program, also one that the program never used. Before, such a client ended by the minute, and the cable's check counted on that: with the ten minutes "x86: services, storage, audio" failed in `link_fetch_check` on acc-1, eight clients of ended programs still there (0308d91da3, a trial tree, 2027-01-01). The other launchers (the shell, `fm`, `wm`, `console`) leave it at the ten minutes; nobody holds such a client any more once its program has ended, and a place is made when one is needed.
+
 No system call and no service interface changes; `vfs.wit`'s text no longer names a minute.
 
 **Not changed here:** `storefs` has the same minute (`storefs/src/fs.rs`), for a store volume lent to a program. That is STO's, asked for in `issues/requests-STO.md`.
@@ -33,6 +35,7 @@ No system call and no service interface changes; `vfs.wit`'s text no longer name
 - [x] Host: `tests/vfs_unused_host.rs`, four cases: a scope waits through 88 s and up to 10 minutes; one in use lasts as long as its task; the oldest unused of a minute makes room; one in use or just made never does.
 - [x] QEMU: the start above works from the same slow disk: `write` was started 82.6 s after its command and took the next keys, where the same image without the change ended with the wrong words after 82.6 s. One run each, 2026-12-31, on a trial tree (c57194920f) with this change.
 - [x] QEMU: a scope that ended while the program was read is told as said above. A build whose limit was 30 s, reads held to 170 KB/s: refused after 51 s with those words, and the loader's log named slot 7.
+- [x] QEMU: the whole `link` suite with `link`'s part (x86-64, 4 CPUs, TCG, this session's container, an image of 2026-12-31 with this change, 2027-01-01): every client of an ended program is given up at the next request for one.
 - [ ] The gate's groups.
 
 ## Related
