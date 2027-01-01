@@ -15,4 +15,5 @@ pub mod line;
 pub mod msg;
 pub mod queue;
 pub mod radio;
+pub mod reorder;
 pub mod scan;

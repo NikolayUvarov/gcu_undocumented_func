@@ -833,3 +833,21 @@ fn the_same_exchange_runs_through_sunxi_mmc_s_sdio_and_the_controller() {
     let expect = |write: bool, address: u32, count: u16| (sdio::extended(write, 1, true, false, address, count), 512);
     assert_eq!(cmd53, [expect(true, bus::WR_FIFO, 1), expect(false, bus::RD_FIFO, 1), expect(true, bus::WR_FIFO, 3), expect(false, bus::RD_FIFO, 1)]);
 }
+
+#[test]
+fn the_wide_capabilities_are_the_vendors_but_for_what_this_station_does_not_do() {
+    // The vendor driver's message for the D80 with its defaults, as a sheet of facts gives it (hwdocs/aic8800.md).
+    let mut vendor = [0u8; msg::ME_CONFIG_PARAM];
+    let lines: [(usize, &[u8]); 5] = [
+        (0, &[0x63, 0x09, 0x1F, 0xFF, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0x96, 0, 0x01]),
+        (32, &[0x32, 0x71, 0x98, 0x03, 0xFE, 0xFF, 0x86, 0x01, 0xFE, 0xFF, 0x86, 0x01, 0, 0, 0x02, 0]),
+        (48, &[0, 0, 0x06, 0xE0, 0x2B, 0x58, 0x0D, 0xC0, 0xCF, 0x04, 0x02, 0x30, 0, 0, 0xFE, 0xFF]),
+        (64, &[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x38, 0x1C, 0xC7, 0x07, 0, 0]),
+        (96, &[0, 0, 0, 0, 0xE8, 0x03, 0x02, 0x01, 0x01, 0x01, 0, 0x01, 0x01, 0, 0, 0]),
+    ];
+    for (at, bytes) in lines { vendor[at..at + bytes.len()].copy_from_slice(bytes); }
+    let own = msg::MeConfig::WIDE.encode();
+    let differ: Vec<(usize, u8, u8)> = (0..vendor.len()).filter(|&k| vendor[k] != own[k]).map(|k| (k, vendor[k], own[k])).collect();
+    // A-MSDUs of 7935 bytes, MPDUs of 11454, a beamformer for several stations, power save.
+    assert_eq!(differ, [(1, 0x09, 0x01), (32, 0x32, 0x30), (34, 0x98, 0x90), (107, 1, 0)]);
+}
