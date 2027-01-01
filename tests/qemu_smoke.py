@@ -43341,7 +43341,7 @@ def store_disk_check(args, disk):
 
 def dma_check(args, disk):
     """205-KRN-0476: a DMA region mapped cached and DMA_SYNC. tests/dma_stub runs in usb_host's place, whose registers and
-    region of 512 KiB it holds: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
+    region it holds, as large as init makes it: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
     DMA_SYNC takes ranges of up to 256 KiB within the mapping made so, and refuses every other range, mapping and direction;
     what is written through one mapping is read through the other. QEMU's CPUs have no caches to be out of step: that a
     device sees what the driver wrote, and the driver what the device wrote, is shown on the A733 (docs/boards)."""
@@ -43360,9 +43360,10 @@ def dma_check(args, disk):
             log = vm.service_logs("usb_host", "[DMA] ENDED")
         finally:
             vm.close()
-    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] 524288 BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true",
-                "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
-    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, 512 KiB each way through DMA_SYNC; "
+    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
+    region = re.search(r"\[DMA\] (\d+) BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true", log)
+    assert region and int(region[1]) >= 512 << 10, log
+    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, {int(region[1]) >> 10} KiB each way through DMA_SYNC; "
           "registers, memory, other flags, ranges that leave the mapping, more than 256 KiB, other mappings and other directions refused", flush=True)
 
 
