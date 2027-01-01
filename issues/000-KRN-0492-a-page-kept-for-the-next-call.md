@@ -23,8 +23,8 @@ The tables of [000-KRN-0490](000-KRN-0490-select-looks-at-ready-tasks-in-one-pas
 ## Acceptance criteria
 
 - [x] Host tests (`tests/idl_host.rs`): the page of the call before, wiped to its end before the next call and not by it; two buffers at once; a page whose revocation or drop was refused is not kept; two threads do not share one.
-- [ ] QEMU x86-64, `isolation` on 4 CPUs and on 1: a program calls two servers in turn, 500 calls, all but the first in one page. Neither server finds a byte past its request, though the server before had filled the page. The mapping one of them keeps of its own call reads zeros while the page is lent to the other (`tests/keptpage_stub`).
-- [ ] QEMU x86-64: `heap`, `smp`, `services`, `syscalls`, `vfs`, `net`.
+- [x] QEMU x86-64, `isolation` on 4 CPUs and on 1 (2027-01-01): a program calls two servers in turn, 500 calls, all but the first in one page. Neither server finds a byte past its request, though the server before had filled the page. The mapping one of them keeps of its own call reads zeros while the page is lent to the other (`tests/keptpage_stub`).
+- [x] QEMU x86-64: `heap`, `smp`, `services`, `syscalls`, with `busy` and `ladybird_kernel`, on 4 CPUs and on 1; `vfs`, `store`, `audio`, `net` and `slowradio` on 4 (LEG9, QEMU 8.2.2, 2027-01-01). One check was skipped, a download over SFTP, for want of an `sshd` on the host.
 - [ ] QEMU aarch64: the gate's groups.
 - [x] The A733: the call's cost (above).
 
