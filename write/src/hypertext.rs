@@ -17,7 +17,7 @@ use crate::pictures::within;
 use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Told, Walls, USUAL};
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// What writes the files, as they say it.
@@ -368,8 +368,8 @@ pub fn standing(words: &str) -> Option<Attributes> {
 fn stands(own: &Says, manner: &Manner) -> Vec<String> {
     let page = own.page.map(|_| String::from("break-before:auto"));
     let (pt, mm) = (|name: &str, n: Option<u16>| n.map(|n| format!("{name}:{}pt", points(n))), |name: &str, n: Option<i16>| n.map(|n| format!("{name}:{}mm", millimetres(n))));
-    let not = |name: &str, on: Option<bool>| on.map(|_| format!("{name}:normal"));
-    [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
+    let not = |name: &str, on: Option<bool>| on.map(|_| format!("{name}:{}", if name.starts_with("text") { "none" } else { "normal" }));
+    [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic), not("text-decoration", own.underlined), not("text-transform", own.capitals), not("font-variant", own.small)].into_iter().flatten().collect()
 }
 
 // The lines around a paragraph and what is behind it.
@@ -435,11 +435,17 @@ fn high(manner: &Manner) -> String {
     }
 }
 // The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
-fn letters(manner: &Manner) -> String {
+// `body`: what goes on in all tags, if it is not the body's own.
+fn letters(manner: &Manner, body: Option<&Manner>) -> String {
     let (face, line) = (face(manner.font), high(manner));
     let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
-    format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
+    let mark = |on: bool, all: bool, yes: &'static str, no: &'static str| if on { yes } else if all && body.is_some() { no } else { "" };
+    let all = body.unwrap_or(manner);
+    let marks = mark(manner.capitals, all.capitals, ";text-transform:uppercase", ";text-transform:none").to_string() + mark(manner.small, all.small, ";font-variant:small-caps", ";font-variant:normal") + if body.is_some() { mark(manner.underlined, all.underlined, UNDERLINED, ";text-decoration:none") } else { "" };
+    format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour}{marks};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
 }
+// A line under the words of a tag is drawn in all that is in it, so the page itself has none.
+const UNDERLINED: &str = ";text-decoration:underline";
 fn block(manner: &Manner) -> String {
     let mut out = format!("margin:{}pt {}mm {}pt {}mm;text-indent:{}mm", points(manner.above), millimetres(manner.right), points(manner.below), millimetres(manner.left), millimetres(manner.first.max(-manner.left)));
     if manner.page { out.push_str(";break-before:page"); }
@@ -447,10 +453,10 @@ fn block(manner: &Manner) -> String {
 }
 fn sheet(styles: &Styles) -> String {
     let body = styles.of(BODY);
-    let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}}}", letters(&body), block(&body));
+    let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}{}}}", letters(&body, None), block(&body), if body.underlined { UNDERLINED } else { "" });
     for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title"), (looks::CAPTION, ".caption")] {
         let manner = styles.of(sort);
-        out.push_str(&format!("{tag}{{{};{}}}", letters(&manner), block(&manner)));
+        out.push_str(&format!("{tag}{{{};{}}}", letters(&manner, Some(&body)), block(&manner)));
     }
     out + "li p,td p,th p{margin-left:0;margin-right:0;text-indent:0}code{font-family:monospace}pre code{font:inherit}pre{overflow-x:auto;background:#f4f4f4;padding:5pt;text-indent:0}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.82em}"
 }
@@ -503,7 +509,7 @@ pub fn page(document: &Document, name: &str, leads: Leads, sizes: Sizes) -> Page
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let contents = Contents::new(document);
     // The title of a list of contents looks as a heading, and its lines stand close.
-    let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner), block(&manner)) } else { String::new() };
+    let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner, Some(&document.styles.of(BODY))), block(&manner)) } else { String::new() };
     let Page { mut text, mut left } = Html { leads: Some(leads), sizes: Some(sizes), heads: heads(document, &contents), places: if refers::any(document) { refers::places(document) } else { BTreeMap::new() }, contents, ..Html::new(document, false) }.whole();
     left.append(&mut lacks);
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));

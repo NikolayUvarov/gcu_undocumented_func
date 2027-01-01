@@ -5,7 +5,7 @@ use super::looks::{bounded, Book, Look as Shown, Names, Own, QUOTED};
 use super::{narrowed, spoken, Says as Said};
 use crate::doc::*;
 use crate::stops::{self, Stop, Stops};
-use crate::styles::{allowed, sort, Font, Line, Says, Styles};
+use crate::styles::{allowed, sort, Font, Line, Says, Styles, BODY};
 use crate::usual::{self, noted, Around};
 use crate::walls::{self, Known, Walls};
 use alloc::collections::BTreeMap;
@@ -237,11 +237,10 @@ pub fn settled(styles: &Styles, all: &mut [Paragraph], there: &[bool], spaced: &
 struct Voice { font: Font, typeface: Option<String>, size: u16, colour: [u8; 3], marks: Marks }
 impl Voice {
     fn of(shown: &Shown) -> Voice {
-        let Says { font, size, bold, italic, colour, .. } = shown.says;
-        Voice { font: font.unwrap_or(Font::Serif), typeface: shown.typeface.clone(), size: size.unwrap_or(200), colour: colour.unwrap_or_default(), marks: marks(bold == Some(true), italic == Some(true)) }
+        let Says { font, size, colour, .. } = shown.says;
+        Voice { font: font.unwrap_or(Font::Serif), typeface: shown.typeface.clone(), size: size.unwrap_or(200), colour: colour.unwrap_or_default(), marks: shown.says.gives() }
     }
 }
-fn marks(bold: bool, italic: bool) -> Marks { (if bold { STRONG } else { 0 }) | (if italic { EMPHASIS } else { 0 }) }
 
 /// Whether something among words is a number that is reckoned, or words that say it.
 pub fn reckoned(thing: Option<&Thing>) -> bool { matches!(thing, Some(Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })) }
@@ -259,11 +258,11 @@ impl Ground {
     /// style says none.
     pub fn of(styles: &Styles, paragraph: &Paragraph, style: &Shown, typeface: Option<&String>, ink: Option<[u8; 3]>) -> Ground {
         let (kind, own) = (styles.of(sort(paragraph)), allowed(paragraph, paragraph.own));
-        let voice = Voice { font: kind.font, typeface: typeface.cloned(), size: usual::size(styles, paragraph), colour: kind.colour.unwrap_or_default(), marks: marks(kind.bold, kind.italic) };
+        let voice = Voice { font: kind.font, typeface: typeface.cloned(), size: usual::size(styles, paragraph), colour: kind.colour.unwrap_or_default(), marks: styles.all[sort(paragraph)].over(styles.all[BODY]).gives() };
         let mut style = if noted(paragraph) { voice.clone() } else { Voice::of(style) };
         let ink = ink.filter(|_| style.colour == [0; 3]);
         style.colour = ink.unwrap_or(style.colour);
-        Ground { kind: voice, style, lacks: marks(own.bold == Some(false), own.italic == Some(false)), ink }
+        Ground { kind: voice, style, lacks: own.lacks(), ink }
     }
     /// For a picture or a sign among the words, of which it is said how they look as the file has it.
     pub fn bare(&self) -> Ground { let voice = Voice { marks: 0, ..self.kind.clone() }; Ground { style: voice.clone(), kind: voice, lacks: 0, ink: None } }
@@ -279,10 +278,10 @@ impl Ground {
         else if says.font.is_none() && !self.lettered() { if self.style.font != Font::Mono { look.font = Some(self.style.font); } else if self.kind.font != Font::Mono { look.marks |= CODE; } }
         if says.size.is_none() && self.kind.size != self.style.size { look.size = Some(self.style.size); }
         look.colour = self.tint(says, &look);
-        for mark in [STRONG, EMPHASIS] {
-            let on = self.on(says, mark);
+        for mark in GIVEN {
+            let on = self.held(says) & mark;
             // What the kind gives is no mark of the words, unless they say so too.
-            if if self.known(mark) { on && says.on & self.style.marks & mark != 0 } else { on } { look.marks |= mark; } else { look.marks &= !mark; }
+            look.marks = look.marks & !mark | if self.known() & mark == on { on & says.on & self.style.marks } else { on };
         }
         look
     }
@@ -293,18 +292,22 @@ impl Ground {
             _ => look.colour,
         }
     }
-    fn on(&self, says: &Said, mark: Marks) -> bool { says.on & mark != 0 || says.off & mark == 0 && self.style.marks & mark != 0 }
-    fn known(&self, mark: Marks) -> bool { self.kind.marks & !self.lacks & mark != 0 }
+    // What they have of `GIVEN` in the file, by themselves or by their style; and what their kind here gives them.
+    fn held(&self, says: &Said) -> Marks { cased(self.gives(says)) }
+    fn known(&self) -> Marks { cased(self.kind.marks & !self.lacks) }
 
     // --- The way back ---
 
+    /// What the file gives words of which this is said, large and small capitals each by itself.
+    pub fn gives(&self, says: &Said) -> Marks { says.on | self.style.marks & !says.off }
+
     /// Whether words of which this is said have a mark as `look` has it.
     pub fn marked(&self, says: &Said, look: &Look, mark: Marks) -> bool {
-        if mark & (STRONG | EMPHASIS) == 0 { return says.on & mark == look.marks & mark; }
-        self.on(says, mark) == self.bold(look, mark) && (!self.known(mark) || self.style.marks & mark == 0 || says.on & mark == look.marks & mark)
+        let (on, known) = (self.held(says) & mark, self.known() & mark);
+        on == self.wants(look, mark) && (known == 0 || on != known || self.style.marks & mark == 0 || says.on & on == look.marks & mark)
     }
-    /// Whether they are to have it, by themselves or by their kind.
-    pub fn bold(&self, look: &Look, mark: Marks) -> bool { look.marks & mark != 0 || self.known(mark) }
+    /// What they are to have of it, by themselves or by their kind.
+    pub fn wants(&self, look: &Look, mark: Marks) -> Marks { cased(look.marks | self.known()) & mark }
     pub fn letters(&self, says: &Said, look: &Look) -> bool {
         let has = if says.on & CODE != 0 { if self.kind.font == Font::Mono && self.style.font != Font::Mono { None } else { Some(Font::Mono) } }
             else if says.font.is_some() { says.font }
@@ -369,9 +372,10 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         let ground = Ground::of(&styles, paragraph, style, typefaces[sort(paragraph)].as_ref(), inked(inks, paragraph));
         let mut said: Vec<Said> = Vec::with_capacity(paragraph.rich.runs.len());
         for run in &paragraph.rich.runs { said.push(if run.look.object != 0 && (ground.ink.is_none() || !reckoned(document.get(run.look.object))) { Said::default() } else { *words.entry((face, run.look.face)).or_insert_with(|| says(&raw(document, face), &raw(document, run.look.face))) }); }
-        let without = |mark: Marks| ground.kind.marks & mark != 0 && paragraph.rich.spans().zip(&said).any(|((range, look), said)| look.object == 0 && !ground.on(said, mark) && (look.marks & CODE != 0 || !paragraph.rich.text[range].trim().is_empty()));
-        let ground = Ground { lacks: marks(without(STRONG), without(EMPHASIS)), ..ground };
-        (own.bold, own.italic, own.number) = ((ground.lacks & STRONG != 0).then_some(false), (ground.lacks & EMPHASIS != 0).then_some(false), document.paragraphs[at].own.number);
+        let without = |mark: Marks| { let given = ground.kind.marks & mark; given != 0 && paragraph.rich.spans().zip(&said).any(|((range, look), said)| look.object == 0 && cased(ground.held(said) | given) & mark != ground.held(said) & mark && (look.marks & CODE != 0 || mark == UNDERLINE || !paragraph.rich.text[range].trim().is_empty())) };
+        let lacks = GIVEN.into_iter().filter(|mark| without(*mark)).fold(0, |all, mark| all | ground.kind.marks & mark);
+        let ground = Ground { lacks, ..ground };
+        own = Says { number: document.paragraphs[at].own.number, ..own }.bare().over(Says::lacking(lacks));
         let begins = place.page.map(|kind| (kind, Place::begins(style, stood)));
         let walls = if walls::takes(paragraph) { stood.walls } else { walls::PLAIN };
         document.paragraphs[at].walls = known.boxed(document, walls);

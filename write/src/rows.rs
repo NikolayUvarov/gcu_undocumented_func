@@ -124,19 +124,22 @@ impl Sheet<'_> {
         let base = self.base(paragraph);
         if paragraph.raw() && paragraph.kind != Kind::Code { None } else { self.document.styles.of(sort(paragraph)).colour }.map(|[r, g, b]| readable(u32::from_be_bytes([0, r, g, b]), base.bg, base.fg))
     }
+    // Whether its kind has all its words in capitals.
+    fn capitals(&self, paragraph: &Paragraph) -> bool { !(paragraph.raw() && paragraph.kind != Kind::Code) && self.document.styles.manner(paragraph).capitals }
     // The number before a heading's words, which is none of its text.
     fn number(&self, nth: usize) -> Vec<Glyph> {
         let (paragraph, Some(number)) = (&self.document.paragraphs[nth], self.numbers.head(nth)) else { return Vec::new() };
         let mut style = self.base(paragraph);
         style.fg = self.ink(paragraph).unwrap_or(style.fg);
         let gap = match headings::gap(self.document, paragraph) { Gap::Space => " ", Gap::Tab => "  ", Gap::Nothing => "" };
-        number.chars().chain(gap.chars()).map(|ch| Glyph { ch, style, at: 0 }).collect()
+        let all = self.capitals(paragraph);
+        number.chars().chain(gap.chars()).map(|ch| Glyph { ch: if all { capital(ch) } else { ch }, style, at: 0 }).collect()
     }
 
     // A paragraph's characters, `\n` where a line ends.
     fn glyphs(&self, paragraph: &Paragraph) -> Vec<Glyph> {
         let (inks, base) = (self.inks, self.base(paragraph));
-        let own = self.ink(paragraph);
+        let (own, capitals) = (self.ink(paragraph), self.capitals(paragraph));
         let mut all = Vec::with_capacity(paragraph.text().len());
         for (range, look) in paragraph.rich.spans() {
             let mut style = self.style(base, look);
@@ -179,7 +182,7 @@ impl Sheet<'_> {
                     '\t' => all.extend([glyph(' '); 4]),
                     c if mind::shape::mark(c) => {}
                     c if c.is_control() => all.push(glyph('·')),
-                    c => all.push(glyph(if look.marks & CAPITALS != 0 { capital(c) } else { c })),
+                    c => all.push(glyph(if capitals || look.marks & CAPITALS != 0 { capital(c) } else { c })),
                 }
             }
         }

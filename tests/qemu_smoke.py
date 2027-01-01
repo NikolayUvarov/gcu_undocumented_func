@@ -14261,12 +14261,13 @@ def write_paper_check(args):
 def write_styles_check(args):
     """258-APP-0355, 0356: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
     pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. Copies as
-    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text."""
+    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text. 000-APP-0412: in capitals and
+    underlined too, whose letters stay as they were typed."""
     if not raw_tools():
         print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
         return
     text = b"# One\n\nSome words.\n\n# Two\n\nMore words.\n\n> Somebody's words.\n"
-    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt color=#c00000\nwrite-quote: font=sans\n---\n\n"
+    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt capitals=yes color=#c00000\nwrite-quote: font=sans underlined=yes\n---\n\n"
     with tempfile.TemporaryDirectory(prefix="smoke-write-styles-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
         down, right, copy, looks, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x1b[12;2~", b"\x7f" * 40
@@ -14284,10 +14285,10 @@ def write_styles_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             assert red() == []
-            # The cursor is in a heading, whose kind is chosen in the list: the third colour, and 24 points.
+            # The cursor is in a heading, whose kind is chosen in the list: the third colour, capitals, and 24 points.
             keys(looks, "DIALOG=STYLES")
             keys(b"\r", "DIALOG=FORM")
-            keys(down + right * 3 + down * 4 + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, red, ")
+            keys(down + right * 3 + down * 5 + right + down + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, capitals, red, ")
             bands = red()
             vm.keep("write-styles", vm.screenshot())
             assert len(bands) == 2 and all(18 <= end - begins <= 30 for begins, end in bands), f"both headings are red and larger: {bands}"
@@ -14298,7 +14299,7 @@ def write_styles_check(args):
             assert red() == bands
             keys(looks, "DIALOG=STYLES")
             keys(down * 6 + b"\r", "DIALOG=FORM")
-            keys(right + right + b"\r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, ")
+            keys(right + right + down * 5 + b" \r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, underlined, ")
             keys(b"\x1bOS", "SAID=Saved ")
             for name in ("a.html", "a.pdf"):
                 keys(copy, "DIALOG=SAVEAS")
@@ -14314,7 +14315,7 @@ def write_styles_check(args):
                 keys(f"write data/a.{kind}\n".encode(), f"STYLES=2 FILE=data/a.{kind}", timeout=40)
                 keys(looks, "DIALOG=STYLES")
                 keys(b"\r", "DIALOG=FORM")
-                keys(down * 5 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, red, ")
+                keys(down * 7 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, capitals, red, ")
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
                 vm.send_bytes(b"\x1b[21~")
@@ -14326,18 +14327,20 @@ def write_styles_check(args):
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert raw("a.md") == says + text, raw("a.md")
         page = raw("a.html").decode()
-        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
+        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000;text-transform:uppercase", page) and re.search(r"blockquote p\{font-family:Arimo[^}]*text-decoration:underline", page) and ">One</h1>" in page, page[:3000]
         drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
         assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
-        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2),
-                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1)}
-        for kind, (styles, body, style, size, colour, times) in heading.items():
+        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2, "<w:caps/>", '<w:u w:val="single"/>', r'<w:style [^>]*w:styleId="Quote">.*?</w:style>'),
+                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1, 'fo:text-transform="uppercase"', 'style:text-underline-style="solid"', r'<style:style style:name="Quotations" .*?</style:style>')}
+        for kind, (styles, body, style, size, colour, times, capitals, line, quote) in heading.items():
             for name, points in (("a", 24), ("b", 20)):
                 of = re.search(style, part(f"{name}.{kind}", styles), re.S)[0]
-                assert size.format(points * times) in of and colour in of, of
+                assert size.format(points * times) in of and colour in of and capitals in of and line not in of, of
+                of = re.search(quote, part(f"{name}.{kind}", styles), re.S)[0]
+                assert line in of and capitals not in of, of
             assert part(f"a.{kind}", body) == part(f"b.{kind}", body), f"the text of the .{kind} file is as it was"
-    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red, larger and in capitals on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
 
 
 def write_letters_check(args):
@@ -14614,7 +14617,7 @@ def write_close_check(args):
             before = lines()
             keys(looks, "DIALOG=STYLES")
             keys(b"\r", "DIALOG=FORM")
-            keys(down * 10 + b" \r", "UNDO=1/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=")
+            keys(down * 12 + b" \r", "UNDO=1/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=")
             close = lines()
             vm.keep("write-close", vm.screenshot())
             # The 8 pt below each are 10 or 11 dots.

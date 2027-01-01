@@ -33,6 +33,10 @@ pub const LEAST: i32 = 72 * POINT;
 /// How a character is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dress { pub way: Way, /** The size of its capitals: a small one is as large as its line is for these. */ pub full: u16, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
+impl Dress {
+    /// Of a small letter in small capitals.
+    fn little(self) -> Self { Self { way: Way { size: self.way.size * 4 / 5, ..self.way }, ..self } }
+}
 
 /// A picture among the characters: which it is of them, its own size here, and the thing it is; `site`: where it stands, if it is none
 /// of the words: then `x` and `y` are that, from where the first line begins and from its top on; `fixed`: `y` is from the sheet's upper
@@ -118,19 +122,23 @@ impl Text {
         let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new() };
         // It looks as the kind does, whatever the first words do.
         if let Some(number) = set.numbers.head(nth) {
-            for c in number.chars().chain(crate::headings::gap(set.document, paragraph).sign().chars()) {
+            let dress = text.dress_of(Look { marks: text.style.marks, ..Look::default() });
+            text.digits(number, dress);
+            for c in crate::headings::gap(set.document, paragraph).sign().chars() {
                 if c == '\t' { text.tabs.push(Tab { at: text.chars.len(), wide: 0, lead: Lead::None, side: Side::Left, over: false, told: None }); }
                 text.chars.push(if c == '\t' { TAB } else { c });
                 text.at.push(0);
             }
             text.lead = text.chars.len();
-            text.dresses.push((text.lead, text.dress_of(Look::default())));
+            text.dressed_to(0, dress);
         }
         let mut tags = 0;
         // Not within a cell or a note, one that is none of the words may be wider than the text.
         let loose = !small && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::Box(_)));
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
+            // A picture is not underlined.
+            if !matches!(set.document.get(look.object), Some(Thing::Image { .. } | Thing::Box(_) | Thing::Kept(Kept { drawn: Some(_), .. }))) { look.marks = cased(look.marks | text.style.marks); }
             let from = text.chars.len();
             let mut dress = text.changed(set, look.change, text.dress_of(look));
             let (at, mut little) = (range.start as u32, false);
@@ -177,13 +185,13 @@ impl Text {
                 _ if look.marks & (CAPITALS | SMALL) != 0 => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() {
                     // Small letters are capitals, which are smaller than the others where those are wanted.
                     let small = look.marks & CAPITALS == 0 && !c.to_uppercase().eq([c]);
-                    if small != little { text.dressed_to(from, if little { Dress { way: Way { size: dress.way.size * 4 / 5, ..dress.way }, ..dress } } else { dress }); little = small; }
+                    if small != little { text.dressed_to(from, if little { dress.little() } else { dress }); little = small; }
                     for one in c.to_uppercase() { text.put(one, at + nth as u32, c.len_utf8() as u32); }
                 },
                 _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
             }
             if look.object != 0 && look.marks & (CAPITALS | SMALL) != 0 { for c in &mut text.chars[from..] { *c = capital(*c); } }
-            if little { dress.way.size = dress.way.size * 4 / 5; }
+            if little { dress = dress.little(); }
             let to = text.chars.len();
             if to > from && look.object != 0 { text.after = range.end as u32; }
             text.dressed_to(from, dress);
@@ -200,6 +208,16 @@ impl Text {
         text
     }
 
+    // A heading's number, as words of its kind look.
+    fn digits(&mut self, number: &str, dress: Dress) {
+        let cases = self.style.marks & (CAPITALS | SMALL);
+        for c in number.chars() {
+            let from = self.chars.len();
+            if cases == 0 { self.chars.push(c); } else { self.chars.extend(c.to_uppercase()); }
+            self.at.resize(self.chars.len(), 0);
+            self.dressed_to(from, if cases == SMALL && !c.to_uppercase().eq([c]) { dress.little() } else { dress });
+        }
+    }
     // The last characters, those behind `from` of which nothing is said yet, look so.
     fn dressed_to(&mut self, from: usize, dress: Dress) {
         let (to, said) = (self.chars.len(), self.dresses.last().map_or(0, |last| last.0));

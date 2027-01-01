@@ -7,7 +7,7 @@ use crate::headings::{self, Rule, Short, FIGURES, GAPS, LEVELS, WAYS};
 use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
 use crate::stops::{self, Stops};
-use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Says, Styles, BODY, FONTS, HEADING, SORTS};
+use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Manner, Says, Styles, BODY, FONTS, HEADING, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
 use alloc::string::String;
@@ -23,6 +23,10 @@ fn named(names: impl Iterator<Item = &'static str>, at: Option<usize>, body: Opt
 }
 fn rooms(styles: &Styles, sort: usize) -> String { let manner = styles.of(sort); format!("{}, {}", points(manner.above), points(manner.below)) }
 
+/// Whether its words are in capitals.
+const CASES: [&str; 3] = ["None", "All", "Small"];
+fn case(manner: &Manner) -> usize { if manner.capitals { 1 } else if manner.small { 2 } else { 0 } }
+
 /// What is asked of a kind.
 pub fn form(styles: &Styles, sort: usize) -> Form {
     let (says, manner, body) = (&styles.all[sort], styles.of(sort), styles.of(BODY));
@@ -32,7 +36,8 @@ pub fn form(styles: &Styles, sort: usize) -> Form {
     let align = named(STANDS.iter().map(|(name, _)| *name), align, other.then(|| STANDS.iter().find(|(_, align)| *align == body.align).map_or("Left", |(name, _)| name)));
     let (inks, ink) = colours(says.colour, if other { "As the body" } else { "As usual" });
     let form = Form::new(format!("All of the kind: {}", SORTS[sort].0)).pick("Letters", font.0, font.1).pick("Colour", inks, ink).pick("Stands", align.0, align.1)
-        .tick("Bold", manner.bold).tick("Italic", manner.italic)
+        .tick("Bold", manner.bold).tick("Italic", manner.italic).tick("Underlined", manner.underlined)
+        .pick("Capitals", CASES.map(String::from).into(), case(&manner))
         .text("The size, in points:", &points(manner.size))
         .text("A line: 120 % of what is needed, 14 pt, or 14 pt+", &line(manner.line))
         .text("Room above and below, in points:", &rooms(styles, sort))
@@ -51,7 +56,7 @@ fn parted<const N: usize>(text: &str) -> Option<[&str; N]> {
 /// The styles after an answer, or what is wrong with it.
 pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'static str> {
     let (mut styles, manner, other) = (*was, was.of(sort), sort != BODY);
-    if form.ticked(9) { styles.all[sort] = Styles::default().all[sort]; return Ok(styles); }
+    if form.ticked(11) { styles.all[sort] = Styles::default().all[sort]; return Ok(styles); }
     let (new, own, says) = (Styles::default().all[BODY], usize::from(other), &mut styles.all[sort]);
     let bare = self::form(was, sort);
     let (picked, typed) = (|at: usize| Some(form.picked(at)).filter(|&to| to != bare.picked(at)), |at: usize| Some(form.typed(at).trim()).filter(|text| *text != bare.typed(at)));
@@ -62,13 +67,15 @@ pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'stat
     if let Some(at) = picked(2) { put!(align: at.checked_sub(own).map(|at| (STANDS[at].1,))); }
     if form.ticked(3) != manner.bold { says.bold = Some(form.ticked(3)); }
     if form.ticked(4) != manner.italic { says.italic = Some(form.ticked(4)); }
-    if other && form.ticked(10) != manner.page { says.page = Some(form.ticked(10)); }
-    if form.ticked(10 + own) != manner.close { says.close = Some(form.ticked(10 + own)); }
+    if form.ticked(5) != manner.underlined { says.underlined = Some(form.ticked(5)); }
+    if form.picked(6) != case(&manner) { (says.capitals, says.small) = (Some(form.picked(6) == 1), Some(form.picked(6) == 2)); }
+    if other && form.ticked(12) != manner.page { says.page = Some(form.ticked(12)); }
+    if form.ticked(12 + own) != manner.close { says.close = Some(form.ticked(12 + own)); }
     let all = |parts: Option<[&str; 3]>| { let [left, right, first] = parts?; Some((from_millimetres(left)?, from_millimetres(right)?, from_millimetres(first)?)) };
-    if let Some(text) = typed(5) { put!(size: if text.is_empty() { None } else { Some((from_points(text).ok_or("the size is a number of points, as 11 or 10.5")?,)) }); }
-    if let Some(text) = typed(6) { put!(line: if text.is_empty() { None } else { Some((from_line(text).ok_or("a line is as 120 %, 14 pt, or 14 pt+ for no less")?,)) }); }
-    if let Some(text) = typed(7) { put!(above, below: if text.is_empty() { None } else { Some(parted::<2>(text).and_then(|[above, below]| Some((from_points(above)?, from_points(below)?))).ok_or("room is two numbers of points, as 6, 8")?) }); }
-    if let Some(text) = typed(8) { put!(left, right, first: if text.is_empty() { None } else { Some(all(parted(text)).ok_or("three numbers of millimetres, as 10, 0, 12.5")?) }); }
+    if let Some(text) = typed(7) { put!(size: if text.is_empty() { None } else { Some((from_points(text).ok_or("the size is a number of points, as 11 or 10.5")?,)) }); }
+    if let Some(text) = typed(8) { put!(line: if text.is_empty() { None } else { Some((from_line(text).ok_or("a line is as 120 %, 14 pt, or 14 pt+ for no less")?,)) }); }
+    if let Some(text) = typed(9) { put!(above, below: if text.is_empty() { None } else { Some(parted::<2>(text).and_then(|[above, below]| Some((from_points(above)?, from_points(below)?))).ok_or("room is two numbers of points, as 6, 8")?) }); }
+    if let Some(text) = typed(10) { put!(left, right, first: if text.is_empty() { None } else { Some(all(parted(text)).ok_or("three numbers of millimetres, as 10, 0, 12.5")?) }); }
     styles.sound().ok_or("2 to 200 pt; lines 50 to 500 %; room to 500 pt, 300 mm")
 }
 
@@ -99,7 +106,7 @@ pub fn numbering(styles: &Styles, here: &Paragraph) -> Form {
         .tick("It goes on over the headings above it", rule.through);
     if allowed(here, NUMBERLESS).number.is_some() { form.tick("This heading has no number", here.own.number.is_some()) } else { form }
 }
-const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None };
+const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, underlined: None, capitals: None, small: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None };
 /// What was answered of them: the styles, and what the headings chosen say from now on; or what is wrong with it.
 pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, Stand), String> {
     let (mut styles, level, bare) = (*was, level(here), self::numbering(was, here));

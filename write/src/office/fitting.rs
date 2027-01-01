@@ -120,9 +120,11 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     // Among other margins a picture has another part of the text's width than its file says.
     let (first, things) = (crate::sheets::first(document), crate::sheets::things(document));
     let turned = |other: &Document, id: Id| ours && matches!(other.get(id), Some(Thing::Image { .. })) && other.originals.get(&id).is_some_and(|raw| document.source.paper_of(id, raw).text() != things.get(&id).unwrap_or(&first).text());
+    // Small capitals are not seen any more in a kind that is in capitals now.
+    let cased = |other: &Document, paragraph: &Paragraph| paragraph.rich.runs.iter().any(|run| run.look.marks & SMALL != 0) && other.styles.manner(paragraph).marks() & CAPITALS != 0;
     let intact = |other: &Document| {
         let mut all = intact(&other.paragraphs, &document.source.blocks, to);
-        for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| turned(other, run.look.object)) { all.remove(&origin.block()); } } }
+        for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if cased(other, paragraph) || paragraph.rich.runs.iter().any(|run| turned(other, run.look.object)) { all.remove(&origin.block()); } } }
         all
     };
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block(), origin.nth()))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
@@ -399,7 +401,9 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
             (paragraph.rich, paragraph.align, paragraph.end) = (Rich::plain(&text), Align::Own, 0);
         }
         _ => if document.alone(paragraph).is_none() {
-            paragraph.rich = rich(document, &paragraph.rich, told);
+            // Small capitals are not seen where the kind has all in capitals.
+            let kind = document.styles.manner(paragraph).marks() & CAPITALS;
+            paragraph.rich = rich(document, &paragraph.rich, kind, told);
             if told.to == Format::Docx && paragraph.within.iter().any(|frame| frame.cages()) {
                 let at = paragraph.rich.text.len().saturating_sub(OBJECT.len_utf8());
                 if paragraph.rich.runs.last().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == "section")) { paragraph.rich = without(&paragraph.rich, at); leave(&mut told.left, "sections that end in tables or notes"); }
@@ -420,13 +424,13 @@ fn sized(size: u16, told: &mut Tells) -> u16 {
     (size + 5) / 10 * 10
 }
 
-fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
+fn rich(document: &mut Document, from: &Rich, kind: Marks, told: &mut Tells) -> Rich {
     let docx = told.to == Format::Docx;
     let mut all: Vec<(char, Look)> = Vec::with_capacity(from.text.len());
     // Where a section ends is said of a paragraph, and once.
     let mut section = None;
     for (range, mut look) in from.spans() {
-        for (one, other) in [(RAISED, LOWERED), (CAPITALS, SMALL)] { if look.marks & (one | other) == one | other { look.marks &= !other; } }
+        for (one, other) in [(RAISED, LOWERED), (CAPITALS, SMALL)] { if (look.marks | kind) & (one | other) == one | other { look.marks &= !other; } }
         look.colour = look.colour.filter(|ink| *ink != [0; 3]);
         look.font = look.font.filter(|_| look.marks & CODE == 0);
         look.size = look.size.map(|size| sized(size, told));

@@ -160,8 +160,8 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     let mut book = styles.book(&numbers);
     let mut used = used(document, |raw| styles.of(raw));
     let others = ["footnote text", "endnote text", "annotation text", "header", "footer"].map(|name| (name, Stands::Aside));
-    for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert(stands); } }
-    used.entry(styles.usual.clone()).or_insert(Stands::Aside);
+    for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert((stands, false)); } }
+    used.entry(styles.usual.clone()).or_insert((Stands::Aside, false));
     let was = book.table(&names);
     let puts = book.plan(&names, &used, &was, &document.styles);
     if !puts.is_empty() {
@@ -409,7 +409,7 @@ struct Writer<'a> {
     moved: BTreeMap<usize, i16>,
     /// How styles look, and the words of their paragraphs by their kinds.
     known: BTreeMap<(String, bool), Rc<Shown>>,
-    grounds: BTreeMap<(String, usize, bool, u8, Option<[u8; 3]>), Rc<Grounds>>,
+    grounds: BTreeMap<(String, usize, bool, Marks, Option<[u8; 3]>), Rc<Grounds>>,
     /// The colours that the file's boxes have for their words.
     inks: &'a Inks,
     part: usize,
@@ -806,7 +806,7 @@ impl<'a> Writer<'a> {
     fn ground(&mut self, of: &Paragraph, name: &str, shown: &Shown) -> Rc<Grounds> {
         let (sort, own) = (sort(of), allowed(of, of.own));
         let ink = inked(self.inks, of);
-        let key = (String::from(name), sort, usual::noted(of), u8::from(own.bold.is_some()) | u8::from(own.italic.is_some()) << 1, ink);
+        let key = (String::from(name), sort, usual::noted(of), own.lacks(), ink);
         if let Some(known) = self.grounds.get(&key) { return known.clone(); }
         let typeface = self.book.typeface(&self.names[sort]);
         let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, shown, typeface.as_ref(), ink)));
@@ -1089,15 +1089,14 @@ impl<'a> Writer<'a> {
         ] {
             if is(own, marks) { continue; }
             drop(own, names);
-            if !is(own, marks) { put(own, names[0], &WORDS, if look.marks & marks != 0 || marks & (STRONG | EMPHASIS) != 0 && ground.bold(look, marks) { yes } else { no }.into()); }
+            if !is(own, marks) { put(own, names[0], &WORDS, if ground.wants(look, marks) != 0 { yes } else { no }.into()); }
         }
         if !is(own, CAPITALS | SMALL) {
             drop(own, &["w:caps", "w:smallCaps"]);
-            // What a style says of one of them is taken back with its own name.
-            for (mark, name) in [(CAPITALS, "w:caps"), (SMALL, "w:smallCaps")] {
-                let on = look.marks & mark != 0;
-                if on != (now(own).0.says.on & mark != 0) { put(own, name, &WORDS, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" })); }
-            }
+            let (all, wants) = ([(CAPITALS, "w:caps"), (SMALL, "w:smallCaps")], ground.wants(look, CAPITALS | SMALL));
+            if !is(own, CAPITALS | SMALL) { for (_, name) in all.iter().filter(|(mark, _)| wants & mark != 0) { put(own, name, &WORDS, format!("<{name}/>")); } }
+            // What a style says of the other one is taken back with its own name.
+            for (mark, name) in all { if !is(own, CAPITALS | SMALL) && wants & mark == 0 && ground.gives(&now(own).0.says) & mark != 0 { put(own, name, &WORDS, format!("<{name} w:val=\"0\"/>")); } }
         }
         let hex = |[r, g, b]: [u8; 3]| format!("{r:02X}{g:02X}{b:02X}");
         if !ground.inked(&now(own).0.says, look) {

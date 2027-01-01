@@ -32,6 +32,10 @@ pub const CAPITALS: Marks = 128;
 pub const SMALL: Marks = 256;
 /// Those that Markdown has no signs for.
 pub const TOLD: Marks = UNDERLINE | RAISED | LOWERED | CAPITALS | SMALL;
+/// What a kind of paragraphs can give all its words (000-APP-0412), one thing after another.
+pub const GIVEN: [Marks; 4] = [STRONG, EMPHASIS, UNDERLINE, CAPITALS | SMALL];
+/// Marks as they are shown: words that are in capitals and in small ones are in capitals.
+pub const fn cased(marks: Marks) -> Marks { if marks & CAPITALS != 0 { marks & !SMALL } else { marks } }
 /// The one that words cannot have with this one.
 pub fn opposite(mark: Marks) -> Marks { match mark { RAISED => LOWERED, LOWERED => RAISED, CAPITALS => SMALL, SMALL => CAPITALS, _ => 0 } }
 /// How a letter is shown among capitals: itself if it has no capital of one letter.
@@ -495,8 +499,8 @@ impl Document {
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..b } && (a.walls == 0 && b.walls == 0 || self.walls(a.walls) == other.walls(b.walls)) && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
         });
-        // Whether a kind's words are bold counts if one of the two says that its own are not.
-        let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
+        // Whether a kind's words are bold and the like counts if one of the two says that its own are not.
+        let whole = a.own.lacks() != b.own.lacks();
         frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text, &a.name) == (b.kind, &b.info, &b.rich.text, &b.name) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b) && (a.walls == 0 && b.walls == 0 || self.boxed(a.walls) == other.boxed(b.walls))
             && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
@@ -527,10 +531,10 @@ impl Document {
         let (rich, usual) = (&paragraph.rich, usual::Usual::of(&self.styles, paragraph));
         rich.spans().flat_map(move |(range, look)| {
             let mut look = usual.beside(look);
-            if whole && look.object == 0 { look.marks |= usual.marks; }
+            if whole && look.object == 0 { look.marks = cased(look.marks | usual.marks); }
             let things = [self.get(look.link), self.get(look.object).map(spotless), self.get(look.change)];
             rich.text[range].chars().map(move |c| {
-                let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };
+                let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS | CAPITALS | SMALL } else { 0 };
                 (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, said: 0, change: 0, ..look }, things)
             })
         })
