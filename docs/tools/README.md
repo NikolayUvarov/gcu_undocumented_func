@@ -948,7 +948,8 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
   - A table whose cells are short has a line for each row. Longer cells follow one another as paragraphs.
   - Notes are shown over the page, and all of them stand at the end. A text in a frame, or a picture beside the text, comes after its paragraph. A formula is written in a line: `(a+b)/2`, `x^2`.
   - A field shows what it gave last, and a form's box is `[x]` or `[ ]`. **Nothing is carried out or fetched** (MC-11.5): the bottom line names what there is of macros, objects, controls and links to other programs, and counts the comments and the deleted parts, which are not shown.
-  - Headers and footers, page numbers, EMF and WMF pictures, the readings above East Asian words and the indents of paragraphs are not shown.
+  - **EMF and WMF pictures** (000-APP-0415), which say what is to be drawn, are shown as large as the file says, and one alone on the screen as large as the screen. A picture of an inserted object is shown too, if it stands by itself.
+  - Headers and footers, page numbers, the readings above East Asian words and the indents of paragraphs are not shown.
   - An encrypted document is refused, as is a spreadsheet or a presentation, each with its reason.
 - **A DOC document** of Word 97 to 2003 ([MS-DOC](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/)) shows what a DOCX one does, and leaves out the same:
   - Its styles are known by their numbers, so the titles and the contents do not depend on the language it was written in.

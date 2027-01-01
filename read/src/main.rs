@@ -313,7 +313,7 @@ fn follow(view: &mut View, text: &dyn Book, pager: &mut Pager, link: usize) -> S
         Target::Note(blocks, place) => { say!("A NOTE AT {}:{}", place.chapter, place.at); view.note(blocks, place); String::new() }
         Target::Place(place) => { pager.go(text, place); String::new() }
         Target::Outside(address) => format!("leads outside the book: {}", address),
-        Target::Picture => match text.picture(link).as_deref().and_then(mind::picture::size) { Some((_, size)) if size.0 > 0 && size.1 > 0 => { view.look(link, size); String::new() } _ => String::from("the picture is no JPEG, PNG, GIF, WebP or BMP") },
+        Target::Picture => match text.picture(link).as_deref().and_then(pictures::alone) { Some(size) => { view.look(link, size); String::new() } None => String::from("the picture is no JPEG, PNG, GIF, WebP, BMP, EMF or WMF") },
         Target::Nowhere => String::from("leads nowhere in this book"),
     }
 }

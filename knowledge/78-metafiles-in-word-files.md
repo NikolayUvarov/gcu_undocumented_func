@@ -52,10 +52,21 @@ Seven pictures, all in 1703, are one such sign each: ⊃ ⊇ ⊄ ⊂ ⊆ ∈ ∉
 - **How far down a formula stands** is in the run around it: `w:position`, in halves of a point, less than 0 for below the line. 14 objects in 6 files have it, from -4 to -44.
 - **The program that made one is not needed to show it,** and nothing of the object itself has to be read.
 
+## In old Word files
+
+A `.doc` file keeps them packed, as [MS-ODRAW](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/) says (`OfficeArtBlipEMF`, `OfficeArtBlipWMF`, `OfficeArtMetafileHeader`); `read` came to show them with 000-APP-0415.
+
+- **The records** are 0xF01A (EMF, instances 0x3D4 and 0x3D5), 0xF01B (WMF, 0x216 and 0x217) and 0xF01C (PICT). One or two sums of 16 bytes come first, two with the odd instance, and then no tag byte, which the records of JPEG and PNG have.
+- **A head of 34 bytes** follows: how long the picture is unpacked, its bounds (16 bytes), its size in 1/914400 inch (at byte 20), how long it is packed, 0 for zlib or 0xFE for not packed, and 0xFE.
+- **A WMF is there without the head of its own** that says its size (the placeable one): the size is the one in the 34 bytes.
+- **In the real files here:** 262 such pictures in 36 `.doc` files (18 documents, and the same ones as LibreOffice wrote them anew), all of them packed by zlib.
+
 ## What `write` draws of them
 
 509 whole, and 10 not at all: the seven signs above, two WMF without a size, and the PNG with the name of an EMF. None took more than 5 ms to read and 39 ms to draw at 96 dots an inch on the build machine (873 by 624 points).
 
 **Where LibreOffice differs from the file** (by eye, in the pages of about 70 documents): it does not show the lines between the cells of some pictures of workbooks, and none of the formulas of 0375, 0398, 0400 and 0830.
 
-**What was not looked at:** EMF+ alone, `PLGBLT`, `MASKBLT`, words on paths, and what Windows draws.
+**What `read` draws** (000-APP-0415): all 273 of the old Word files above and of LibreOffice's tests (some files are in both), and of 151 in 55 `.docx` files all but the seven signs.
+
+**What was not looked at:** PICT, EMF+ alone, `PLGBLT`, `MASKBLT`, words on paths, and what Windows draws.

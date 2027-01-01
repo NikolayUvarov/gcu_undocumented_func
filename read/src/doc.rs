@@ -4,7 +4,7 @@
 //! (MC-11.5). No system calls: tested on the host by tests/read_host.rs.
 use crate::book::Align;
 use crate::charset::Charset;
-use crate::compound::{half, wide, word, Compound, Parts, Stream};
+use crate::compound::{half, wide, word, Compound, Parts, Stream, PACKED};
 use crate::documents::{Documents, Kept};
 use crate::flow::About;
 use crate::making::{full, whole, Font, Kind, Making, Run, Shape, CELL, CELL_LINES, TABLES};
@@ -178,12 +178,13 @@ fn record(stream: &Stream, at: usize, end: usize) -> Option<(usize, usize, usize
 }
 
 // Where the bytes of a picture's file are in its record.
-fn file(stream: &Stream, at: usize, end: usize) -> Option<(usize, usize)> {
+fn file(stream: &Stream, at: usize, end: usize) -> Option<(usize, usize, u8)> {
     let (of, kind, from, to) = record(stream, at, end)?;
     match kind {
         0xF007 => { let name = *stream.part(from, 36)?.get(33)? as usize; file(stream, from + 36 + name, to) }
-        // One or two sums of what it is come first, and a tag.
-        0xF018..=0xF117 => { let from = from + if of >> 4 & 1 == 1 { 33 } else { 17 }; (from < to).then(|| (from, to - from)) }
+        // One or two sums of what it is come first, and a tag if it is no EMF, WMF or PICT.
+        0xF01A..=0xF01C => { let from = from + if of >> 4 & 1 == 1 { 32 } else { 16 }; (from < to).then(|| (from, to - from, PACKED)) }
+        0xF018..=0xF117 => { let from = from + if of >> 4 & 1 == 1 { 33 } else { 17 }; (from < to).then(|| (from, to - from, 0)) }
         _ => None,
     }
 }
@@ -403,8 +404,8 @@ impl<'a> Word<'a> {
         while let Some((_, 0xF007, from, to)) = record(&self.table, at, end).filter(|_| self.pictures.len() < PICTURES) {
             let head = self.table.some(from, 36);
             let place = word(&head, 28);
-            let within = file(&self.table, from + 36 + head.get(33).map_or(0, |&name| name as usize), to).map(|(from, length)| (TABLE, from as u32, length as u32));
-            self.pictures.push(within.or_else(|| file(&self.main, place as usize, self.main.len()).filter(|_| place != NONE).map(|(from, length)| (MAIN, from as u32, length as u32))).unwrap_or_default());
+            let within = file(&self.table, from + 36 + head.get(33).map_or(0, |&name| name as usize), to).map(|(from, length, packed)| (TABLE | packed, from as u32, length as u32));
+            self.pictures.push(within.or_else(|| file(&self.main, place as usize, self.main.len()).filter(|_| place != NONE).map(|(from, length, packed)| (MAIN | packed, from as u32, length as u32))).unwrap_or_default());
             at = to;
         }
     }
@@ -738,7 +739,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut one = None;
         while let Some((.., to)) = record(data, at, end).filter(|_| one.is_none()) { one = file(data, at, end); at = to; }
         match one {
-            Some((from, length)) => self.shown((DATA, from as u32, length as u32), &shape.about),
+            Some((from, length, packed)) => self.shown((DATA | packed, from as u32, length as u32), &shape.about),
             None => { self.making.left.outside += shape.linked as usize; if shape.linked || shape.picture > 0 { self.making.picture(None, &shape.about); } }
         }
     }

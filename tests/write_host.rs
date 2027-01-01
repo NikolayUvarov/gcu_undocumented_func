@@ -38,6 +38,21 @@ mod package;
 mod picture;
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[allow(dead_code)]
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
 #[path = "../libmind/src/xml.rs"]
 mod xml;
 #[path = "../libmind/src/zip.rs"]

@@ -258,8 +258,8 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   larger than 48 MiB. So does a link that the file had already: what nobody changed stays as it was.
 - **The document has them from then on:** saved again, it takes the same bytes, also if the file beside it is gone. It holds 64 MiB
   of them at most. What was not saved is kept with their names in the file, so they are found after a crash.
-- **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. Those that browsers do not
-  show (TIFF, WMF, EMF) are told of, and their words stay. Pictures beside a document are addresses in its web page.
+- **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. An EMF
+  or a WMF goes there as a PNG of what it draws (000-APP-0415). A TIFF, which browsers do not show, is told of, and its words stay. Pictures beside a document are addresses in its web page.
 - **A Markdown text** gets the pictures that only the document has as files in `NAME-pictures/` beside it (258-APP-0351), written
   before the text. A file that is there already stays: if it is the same picture, the text leads to it, else the new one gets the
   next number. One of no known kind, or beyond 64 MiB of them all, is told of before the save.

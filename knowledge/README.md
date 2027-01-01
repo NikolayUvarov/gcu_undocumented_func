@@ -84,7 +84,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [73-avi-files-of-over-a-gigabyte.md](73-avi-files-of-over-a-gigabyte.md) | AVI files of over a gigabyte (OpenDML): their further parts and indexes, and how ffmpeg 6.1.1 lays them out |
 | [74-shapes-in-word-files.md](74-shapes-in-word-files.md) | Shapes in Word files: what 1986 real files have of them, how a turn and a mirror are said in the two ways of drawing, what is easily read wrong (arcs, lines across the text, locked canvases), how words stand in shapes, and where LibreOffice differs from the file |
 | [77-charts-in-word-files.md](77-charts-in-word-files.md) | Charts in Word files: what 117 real files have of them, what is easily read wrong (colours and styles, titles nobody wrote, places, percents, days), and where LibreOffice differs from the file |
-| [78-metafiles-in-word-files.md](78-metafiles-in-word-files.md) | EMF and WMF pictures in Word files: what 519 real ones have in them, how they say their size, what is easily read wrong (pairs of raster operations, gradients by XOR, windows nobody set, an EMF within a WMF), and the pictures of inserted objects |
+| [78-metafiles-in-word-files.md](78-metafiles-in-word-files.md) | EMF and WMF pictures in Word files: what 519 real ones have in them, how they say their size, what is easily read wrong (pairs of raster operations, gradients by XOR, windows nobody set, an EMF within a WMF), the pictures of inserted objects, and how old `.doc` files keep them packed |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

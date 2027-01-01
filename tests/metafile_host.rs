@@ -126,6 +126,8 @@ fn an_emf_is_drawn_as_it_says() {
     all.say(60, &[]).say(62, &[0, 0, 0, 0]);
     let sheet = open(&all.file()).unwrap();
     assert!(sheet.whole && (sheet.wide - 283.46).abs() < 0.01 && (sheet.high - 141.73).abs() < 0.01);
+    // Without the record that says that it ends it is a part, also if it is cut where a record begins.
+    assert!(!open(&all.file()[..all.file().len() - 20]).unwrap().whole);
     let dots = seen(&sheet, 400);
     assert_eq!([(10, 10), (40, 90), (65, 50), (77, 50), (90, 85), (98, 50)].map(|(x, y)| at(&dots, x, y)), [RED, WHITE, BLUE, WHITE, BLUE, WHITE]);
     // A world that is turned a quarter around, as letters on the side of an axis are.

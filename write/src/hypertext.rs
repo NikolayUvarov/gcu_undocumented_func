@@ -114,13 +114,14 @@ impl<'a> Html<'a> {
                 // What a page cannot say of that is told beside it.
                 let beside = site.filter(|site| !matches!(*site, Site::LEFT | Site::RIGHT) || *pose != Pose::default());
                 let told = if beside.is_some() || *pose != Pose::default() { format!(" {STANDS}=\"{}\"", attributes::pictured(if *pose == Pose::default() { 0 } else { *width }, beside.as_ref(), pose)) } else { String::new() };
-                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_matches(';')) };
                 // One that is in the document's file goes into the page.
-                let from = match within(&self.document.source, from) {
-                    None => address(&self.leads.map_or_else(|| from.clone(), |leads| leads(from))),
-                    Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
+                let (from, own) = match within(&self.document.source, from) {
+                    None => (address(&self.leads.map_or_else(|| from.clone(), |leads| leads(from))), None),
+                    Some(Ok(data)) if self.out.len() + data.0.len() <= LIMIT => data,
                     Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
                 };
+                if let Some(own) = own.filter(|_| !style.contains("width:")) { style = format!("width:{own}px;{style}"); }
+                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_matches(';')) };
                 self.out.push_str(&format!("{}<img src=\"{from}\" alt=\"{}\"{}{style}{told} />{}", around.as_deref().unwrap_or(""), escaped(words), title(more), if around.is_some() { "</span>" } else { "" }));
             }
             Some(Thing::Note(_)) => {
