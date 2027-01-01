@@ -222,7 +222,7 @@ fn rows_go_over_pages_with_their_lines() {
 fn a_web_page_of_ours_keeps_it() {
     let text = own("::: table lines=none\n::: row head\n::: cell line-below=1.5pt,double,#c00000 height=10mm background=#102030\na\n::: cell background=none stands=middle\nb\n::: row\n::: cell stands=bottom height=exactly-6mm room=1,2,3,4mm\nc\n::: cell line-right=0.5pt,dotted,#000000\nd\n:::\n");
     let s = open(&text);
-    let page = hypertext::page(&s.editor.document, "t", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "t", &|from| from.into(), &|_| None, hypertext::BARE).text;
     for words in ["border-bottom:4.5pt double #c00000", "background:#102030;color:#fff", "vertical-align:middle", "height:10mm", "padding:1mm 2mm 3mm 4mm", "border-right:0.5pt dotted #000000", "data-write=\"lines=none"] { assert!(page.contains(words), "{words}: {page}"); }
     let again = web::read(&page).unwrap();
     let looks = |document: &Document| (0..document.paragraphs.len()).filter(|&nth| matches!(document.paragraphs[nth].within.last(), Some(Frame::Cell(_)))).map(|nth| (walls(document, nth), document.paragraphs[nth].rich.runs.iter().map(|run| run.look.colour).collect::<Vec<_>>())).collect::<Vec<_>>();
@@ -392,7 +392,7 @@ fn double_lines_meet_at_their_corners() {
 fn a_web_page_of_ours_keeps_the_lines_of_paragraphs() {
     let text = own("{lines=1pt,#000000 background=#102030}\n*one* {color=#ffffff}\n\n{line-left=3pt,dashed,#c00000 room=1,2,3,4mm align=center}\n## two\n\n- {background=#deebf7}\n  three\n\n{line-below=1pt,#000000}\n&nbsp;\n");
     let s = open(&text);
-    let page = hypertext::page(&s.editor.document, "t", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "t", &|from| from.into(), &|_| None, hypertext::BARE).text;
     for words in ["border-top:1pt solid #000000;padding-top:0.4mm", "background:#102030;color:#fff", "border-left:3pt dashed #c00000;padding-left:4mm", "background:#deebf7"] { assert!(page.contains(words), "{words}\n{page}"); }
     let again = web::read(&page).unwrap();
     let looks = |document: &Document| document.paragraphs.iter().map(|p| (p.kind, p.align, document.boxed(p.walls), p.rich.runs.iter().map(|run| (run.look.colour, run.look.behind)).collect::<Vec<_>>())).collect::<Vec<_>>();

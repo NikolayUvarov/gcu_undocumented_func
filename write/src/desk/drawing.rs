@@ -258,9 +258,11 @@ impl Easel<'_, '_> {
         for nth in 0..count { for set in &sets { self.glyph(set, first + nth * pitch + set.x, y - set.up, ink); } }
     }
 
-    // What is drawn of something kept, with the words and the pictures in it.
-    fn figure(&mut self, text: &Text, picture: &Shown, figure: &Figure, x: i32, y: i32) {
-        let part = figure.scale((picture.wide, picture.high));
+    /// A figure by itself, in its own size, with its words laid.
+    pub fn alone(&mut self, figure: &Figure, words: &[Laid]) { self.figure(&|nth| words.iter().find(|one| one.nth == nth), figure, (figure.wide, figure.high), 0, 0); }
+    // What is drawn of something kept, with the words and the pictures in it; `laid`: gives the words that stand there.
+    fn figure<'l>(&mut self, laid: &dyn Fn(usize) -> Option<&'l Laid>, figure: &Figure, size: (i32, i32), x: i32, y: i32) {
+        let part = figure.scale(size);
         let (corner, scale) = ((self.left + self.scale.px(x), self.top + self.scale.px(y)), part * self.scale.part());
         // Lines alone are drawn as words are; what has a ground is as it is.
         let bare = figure.parts.iter().all(|part| part.ground.is_none());
@@ -271,7 +273,7 @@ impl Easel<'_, '_> {
             figures::draw(self.to, &figure.parts[done..one.after], corner, scale, &colour);
             done = one.after;
             match &one.what {
-                Inside::Words(words) => if let Some(laid) = text.laid(picture, nth) { self.worded(words, laid, (x, y), part); },
+                Inside::Words(words) => if let Some(laid) = laid(nth) { self.worded(words, laid, (x, y), part); },
                 Inside::Picture { from, place: [left, top, wide, high], pose } => {
                     let own = [wide, high].map(|side| f64::from(*side) * scale);
                     let around = pose.around((own[0] as f32, own[1] as f32));
@@ -314,7 +316,7 @@ impl Easel<'_, '_> {
 
     fn picture(&mut self, text: &Text, picture: &Shown, x: i32, y: i32) {
         let document = self.set.document;
-        if let Some(figure) = document.figure(picture.thing) { return self.figure(text, picture, figure, x, y); }
+        if let Some(figure) = document.figure(picture.thing) { return self.figure(&|nth| text.laid(picture, nth), figure, (picture.wide, picture.high), x, y); }
         let Some(Thing::Image { from, pose, .. }) = document.get(picture.thing) else { return };
         let (wide, high) = (picture.wide, picture.high);
         let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));

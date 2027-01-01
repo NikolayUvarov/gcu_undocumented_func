@@ -3,6 +3,7 @@
 use super::*;
 use crate::desk::figures;
 use crate::figure::{Figure, Inner, Inside, Line, Part, Step, Tint, Words, POINT};
+use crate::pictured::saved;
 use crate::pose::Pose;
 use crate::site::{Across, Down, Site, Wrap};
 use std::rc::Rc;
@@ -280,4 +281,120 @@ fn a_figure_is_kept_with_its_document() {
         s.key(key(KEY_RIGHT, MOD_SHIFT));
         sheets(&mut s, 100, 50);
     }
+}
+
+/// The pictures of a web page that is made of a document: each the PNG, its tag without that, and what stands around it.
+fn on_page(s: &mut Screen) -> Vec<(Vec<u8>, String, String)> {
+    let page = String::from_utf8(saved(s, "a.html")).unwrap();
+    let mut out = Vec::new();
+    let mut before = page.split("</head>").nth(1).unwrap();
+    while let Some((first, rest)) = before.split_once("<img src=\"data:image/png;base64,") {
+        let (data, rest) = rest.split_once('"').unwrap();
+        let (tag, after) = rest.split_once("/>").unwrap();
+        let around = first.rfind("<span").filter(|&at| !first[at..].contains("</span>")).map_or("", |_| &first[first.rfind("<p").unwrap()..]);
+        out.push((mime::base64_decode(data.as_bytes()).unwrap(), tag.to_string(), around.to_string()));
+        before = after;
+    }
+    out
+}
+/// Its dots on a ground of this colour, and how many there are in a row.
+fn dots_of(data: &[u8], under: u32) -> (Vec<u32>, usize) {
+    let mut dots = Vec::new();
+    let size = png::decode(data, under, 4096, &mut |_, row| dots.extend_from_slice(row)).unwrap();
+    assert_eq!(dots.len(), size.0 * size.1);
+    (dots, size.0)
+}
+
+/// A figure is a picture in a web page, clear where nothing is drawn, with its line beyond its edges.
+#[test]
+fn a_figure_is_in_a_web_page() {
+    let mut s = with("Here @ it is.", Figure { lower: 12 * POINT, ..sample(None) });
+    let [(data, tag, around)] = &on_page(&mut s)[..] else { panic!("one picture") };
+    // It is 80 by 40 dots on the page, seven and a half times as fine here, and the half of its line of three points is beyond it.
+    for under in [0xFF_FFFF, 0x12_3456] {
+        let (dots, w) = dots_of(data, under);
+        assert_eq!((w, dots.len() / w), (630, 330));
+        let at = |x: usize, y: usize| dots[y * w + x];
+        assert_eq!([at(0, 0), at(29, 100), at(31, 100), at(313, 200), at(316, 200), at(598, 200), at(601, 200), at(629, 329)], [ink(BLUE), ink(BLUE), ink(RED), ink(RED), under, under, ink(BLUE), ink(BLUE)]);
+    }
+    assert!(around.ends_with("<span style=\"display:inline-block;width:80px;aspect-ratio:80/40;vertical-align:-16px;max-width:100%;position:relative\">"), "{around}");
+    assert!(tag.contains("style=\"position:absolute;max-width:none;width:105%;height:110%;left:-2.5%;top:-5%\" data-write=\"width=13%\""), "{tag}");
+    // With nothing beyond its edges it has no place around it.
+    let mut plain = sample(None);
+    plain.parts.pop();
+    let [(data, tag, around)] = &on_page(&mut with("Here @ it is.", plain))[..] else { panic!("one picture") };
+    assert_eq!((dots_of(data, 0).1, around.as_str()), (600, ""));
+    assert!(tag.contains("alt=\"\" style=\"width:80px;aspect-ratio:80/40\""), "{tag}");
+}
+
+/// Where it stands beside, over or behind the words is told in the page, and is so when that is read again.
+#[test]
+fn a_figure_of_a_web_page_stands_where_it_did() {
+    // One whose place is measured from the sheet's edge, 40 mm below it, is 20 below the first line of an A4 sheet with such a margin.
+    let places = [
+        (Site::RIGHT, "<p>", "aspect-ratio:80/40;float:right;margin:0 0 4pt 9pt;max-width:100%;position:relative\">"),
+        (Site { across: Across::At(300), down: Down::Lower(50), wrap: Wrap::Over }, "<p style=\"position:relative\">", "aspect-ratio:80/40;max-width:none;position:absolute;left:30mm;top:5mm\">"),
+        (Site { across: Across::Middle, down: Down::Sheet(400), wrap: Wrap::Behind }, "<p style=\"position:relative\">", "aspect-ratio:80/40;max-width:none;position:absolute;left:50%;transform:translateX(-50%);top:75.59px;z-index:-1\">"),
+    ];
+    for (site, paragraph, style) in places {
+        let mut s = with("@It is there.", sample(Some(site)));
+        let page = String::from_utf8(saved(&mut s, "a.html")).unwrap();
+        let [(data, tag, around)] = &on_page(&mut s)[..] else { panic!("one picture") };
+        assert!(around.starts_with(paragraph) && around.ends_with(style), "{around}");
+        // 84 dots of 624 are 13 hundredths of the text.
+        assert!(tag.contains(" data-write=\"") && tag.contains("width=13%"), "{tag}");
+        let (document, _) = files::read(page.as_bytes()).unwrap();
+        let Some(Thing::Image { from, site: read, width, .. }) = document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })) else { panic!("{:?}", document.things) };
+        assert_eq!((*read, *width, document.source.picture(from, usize::MAX).as_ref() == Some(data)), (Some(site), 13, true));
+        assert!(!page.contains("body{padding-top"));
+        // Alone in its paragraph it leaves a line there, as on the pages, which is no line of the text when it is read again.
+        let page = String::from_utf8(saved(&mut with("@\n\nNext.", sample(Some(site))), "a.html")).unwrap();
+        assert!(page.contains("</span><br /></p>"), "{}", &page[page.len() - 400..]);
+        let texts = |document: &Document| document.paragraphs.iter().map(|paragraph| paragraph.text().to_string()).collect::<Vec<_>>();
+        assert_eq!(texts(&files::read(page.as_bytes()).unwrap().0), [OBJECT.to_string(), "Next.".into()]);
+    }
+}
+
+/// One that reaches into the margin above the text has room in the page, which has no such margin.
+#[test]
+fn a_figure_above_the_text_has_room_in_a_web_page() {
+    for (down, wrap, room) in [(Down::Sheet(50), Wrap::Over, Some("56.69")), (Down::Lower(-100), Wrap::Behind, Some("37.79")), (Down::Lower(-100), Wrap::Both, None)] {
+        let page = String::from_utf8(saved(&mut with("@Here.", sample(Some(Site { across: Across::Left, down, wrap }))), "a.html")).unwrap();
+        let found = page.split_once("body{padding-top:").map(|(_, rest)| rest.split_once("px}</style>").unwrap().0);
+        assert_eq!(found, room);
+        assert_eq!(files::read(page.as_bytes()).unwrap().0.paragraphs[0].text(), format!("{OBJECT}Here."));
+    }
+}
+
+/// Words in a figure are seen in its picture, and told to who does not see it; grounds that let something through still do.
+#[test]
+fn words_and_clear_grounds_of_a_figure_are_in_a_web_page() {
+    let mut figure = worded("Anchor", "", [20, 20, 160, 60], 0, false, None);
+    figure.parts[0].ground = Some(Tint { ink: RED, there: 128 });
+    let mut s = with("@ stands.", figure);
+    for thing in &mut s.editor.document.things { if let Thing::Kept(kept) = thing { kept.words = "An \"anchor\"".into(); } }
+    let [(data, tag, _)] = &on_page(&mut s)[..] else { panic!("one picture") };
+    assert!(tag.contains("alt=\"An &quot;anchor&quot;\""), "{tag}");
+    let (light, w) = dots_of(data, 0xFF_FFFF);
+    let (dark, _) = dots_of(data, 0);
+    let near = |dot: u32, wanted: [i32; 3]| (0..3).all(|n| ((dot >> (16 - 8 * n) & 255) as i32 - wanted[n as usize]).abs() <= 3);
+    assert!(near(light[5 * w + 5], [0xF0, 0x88, 0x88]) && near(dark[5 * w + 5], [0x70, 8, 8]), "{:06x} {:06x}", light[5 * w + 5], dark[5 * w + 5]);
+    // The letters are the same on both.
+    let letters = light.iter().zip(&dark).enumerate().filter(|(_, (a, b))| near(**a, [0; 3]) && near(**b, [0; 3])).map(|(nth, _)| (nth % w, nth / w)).collect::<Vec<_>>();
+    let scale = w as f64 / 200.0;
+    assert!(letters.len() > 300 && letters.iter().all(|&(x, y)| (20.0..180.0).contains(&(x as f64 / scale)) && (20.0..80.0).contains(&(y as f64 / scale))), "{}", letters.len());
+}
+
+/// What a web page has not of things that are kept is told before it is written.
+#[test]
+fn a_web_page_says_what_it_has_not_of_figures() {
+    let mut whole = with("@ stands.", sample(None));
+    assert_ne!(named(&mut whole, "a.html"), Outcome::Redraw);
+    let mut part = with("@ stands.", Figure { whole: false, ..sample(None) });
+    assert_eq!(named(&mut part, "a.html"), Outcome::Redraw);
+    has(&mut part, "shapes");
+    let mut none = with("@ stands.", sample(None));
+    for thing in &mut none.editor.document.things { if let Thing::Kept(kept) = thing { (kept.what, kept.drawn) = ("formula".into(), None); } }
+    assert_eq!(named(&mut none, "a.html"), Outcome::Redraw);
+    has(&mut none, "formulas");
 }

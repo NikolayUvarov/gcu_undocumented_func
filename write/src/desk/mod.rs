@@ -5,6 +5,7 @@
 pub mod drawing;
 pub mod figures;
 pub mod leaves;
+pub mod paint;
 pub mod pictures;
 pub mod ruler;
 pub mod spots;

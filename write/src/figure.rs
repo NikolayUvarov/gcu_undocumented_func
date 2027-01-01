@@ -64,6 +64,10 @@ pub struct Inner { pub after: usize, pub what: Inside }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Figure { pub wide: i32, pub high: i32, pub lower: i32, pub site: Option<Site>, pub parts: Vec<Part>, pub inner: Vec<Inner>, pub whole: bool }
 
+/// A figure as a picture for a web page: how far it goes beyond the place of the figure above, at the right, below and at the left, in
+/// parts of how high and how wide that is; and how far below its line it stands, for one whose place is measured from the sheet's edge.
+pub struct Painted { pub png: Vec<u8>, pub over: [f32; 4], pub down: Option<i32> }
+
 /// No length of a figure is longer: some two metres.
 pub const FAR: i32 = 6_000 * POINT;
 /// A length that a figure can have.

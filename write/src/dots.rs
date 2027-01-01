@@ -95,11 +95,8 @@ pub fn usual(data: &[u8], turn: Turn) -> Option<Vec<u8>> {
     whole.try_reserve_exact(w * h).ok()?;
     laid(&one, h, &mut line, &mut |line| whole.extend_from_slice(line));
     let (whole, (w, h)) = upright(whole, (w, h), turn)?;
-    let clear = whole.iter().any(|dot| dot >> 24 < 255);
-    let mut out = Vec::new();
-    if !clear && !one.exact() { Encoder::new(QUALITY).encode(&whole, w, h, w, &mut out); return Some(out); }
-    png_of(&whole, w, clear, &mut out);
-    Some(out)
+    if !one.exact() && whole.iter().all(|dot| dot >> 24 == 255) { let mut out = Vec::new(); Encoder::new(QUALITY).encode(&whole, w, h, w, &mut out); return Some(out); }
+    Some(png(&whole, w))
 }
 
 /// What an EMF or WMF draws, on white, as a PNG of some 200 dots an inch. None: it cannot be read, or there is no memory for it.
@@ -109,17 +106,18 @@ pub fn drawn(data: &[u8]) -> Option<Vec<u8>> {
     let by = (600.0 / w.max(h) as f64).max(2.0).min(mind::voice::math::sqrt(4e6 / (w * h) as f64)).min(LIMIT as f64 / w.max(h) as f64);
     let side = |n: usize| ((n as f64 * by) as usize).max(1);
     let (w, h, sheet) = (side(w), side(h), metafile::open(data)?);
-    let (mut whole, mut out) = (Vec::new(), Vec::new());
+    let mut whole = Vec::new();
     whole.try_reserve_exact(w * h).ok()?;
     whole.resize(w * h, 0xFF_FFFF);
     metafile::draw(&sheet, &mut whole, w, h);
-    png_of(&whole, w, false, &mut out);
-    Some(out)
+    for dot in &mut whole { *dot |= 0xFF00_0000; }
+    Some(png(&whole, w))
 }
 
-// A PNG of dots, `w` in a row; `clear`: with how much of each is seen.
-fn png_of(whole: &[u32], w: usize, clear: bool, out: &mut Vec<u8>) {
-    let (h, step) = (whole.len() / w, if clear { 4 } else { 3 });
+/// A PNG of dots, `w` in a row, each after how much of it is seen; only if some are not whole it says that.
+pub fn png(whole: &[u32], w: usize) -> Vec<u8> {
+    let clear = whole.iter().any(|dot| dot >> 24 < 255);
+    let (h, step, mut out) = (whole.len() / w, if clear { 4 } else { 3 }, Vec::new());
     let (mut rows, mut row) = (Rows::new(step * w, step, false), Vec::with_capacity(step * w));
     for line in whole.chunks_exact(w) {
         row.clear();
@@ -136,4 +134,5 @@ fn png_of(whole: &[u32], w: usize, clear: bool, out: &mut Vec<u8>) {
         out.extend_from_slice(body);
         out.extend_from_slice(&crc32_update(crc32_update(0, name), body).to_be_bytes());
     }
+    out
 }
