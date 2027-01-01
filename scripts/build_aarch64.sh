@@ -80,8 +80,8 @@ if [[ "${1:-}" == --fixtures ]]; then
     # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121);
     # the wm suite's window whose program says its size late (000-APP-0302); the updater suite's files written without a
     # pause (100005-KRN-0459); the svckill suite's client of the network, sound and a camera (500-ASR-0020); the dma suite's
-    # driver (205-KRN-0476).
-    for stub in secret storewrite clip updread latewin writes streams dma; do
+    # driver (205-KRN-0476); the usbaudio suite's program without the right to the microphone (205-DRV-0165).
+    for stub in secret storewrite clip updread latewin writes streams dma levels; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done

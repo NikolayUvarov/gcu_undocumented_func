@@ -26775,6 +26775,7 @@ def usbaudio_suite(args):
                     break
             require(log, again)
             if not codec:
+                refused_microphone_check(args, vm)
                 # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
                 vm.command("svc restart usb_host", timeout=60)
                 log = ""
@@ -26814,6 +26815,21 @@ def usbaudio_suite(args):
     if codec:
         audiostub_check(args)
         capture_stick_check(args)
+
+
+def refused_microphone_check(args, vm):
+    """205-DRV-0165 on aarch64: tests/levels_stub holds the audio client every program gets, and the gateway refuses it
+    the microphone and the levels; the same client plays (beep, before and after). The `audio` suite has it on x86."""
+    stub = ROOT / IMAGE / "fixture-levels.elf"
+    if not stub.exists():
+        print("SKIP: the microphone refused to a plain client: no tests/levels_stub build (scripts/build_aarch64.sh --fixtures)", flush=True)
+        return
+    out = vm.command("fixture-levels", timeout=30)
+    require(out, "LEVELS STUB: SET-VOLUME RIGHTS, SET-GAIN RIGHTS")
+    require(out, "LEVELS STUB: MICROPHONE RIGHTS, RIGHTS, RIGHTS")  # it did not ask for the microphone (205-KRN-0429)
+    require(out, "LEVELS STUB: RECORD-START RIGHTS, RECORD-READ RIGHTS, RECORD-STOP RIGHTS")
+    require(vm.service_logs("audio_gw", "HAS NO CAPTURE BADGE"), "[AUDIO] CAPTURE: PID ")
+    print("PASS: the microphone refused to a program with the plain audio client, which plays (205-DRV-0165)", flush=True)
 
 
 def audiostub_check(args):
