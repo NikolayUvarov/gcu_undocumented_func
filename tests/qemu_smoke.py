@@ -20784,6 +20784,8 @@ def small_store(args, temp, volume, newer, server, kept, certificates, size, cpu
                 if step == "5":
                     require(log, "[UPDATER] STORE: VERSION 5 KEPT AS PIN")
                     continue
+                # It lists what it keeps before it tries the running one, whose refusal comes last, later on a slow machine.
+                log = updater_log(vm, "VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH\n", 120)
                 for line in ("[UPDATER] SLOT B, VERSION 8", "[UPDATER] STORE: VERSION 8 NOT KEPT: THE STORE'S DISK IS SMALLER THAN IT AND WHAT IS KEPT",
                              "[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH"):
                     require(log, line)
@@ -34007,15 +34009,13 @@ def effector_suite(args, disk):
             time.sleep(1)
         require(vm.command("dmesg -s tls", raw=True), "REFUSED: NOT A PINNED KEY OR CERTIFICATE")
         assert not any(r["path"].endswith("/api/heartbeat") for r in list(rogue.requests)), list(rogue.requests)
-        # Not connected now: the gateway keeps the mark lit, grey (750-EFF-0015).
-        deadline = time.monotonic() + 30
-        while not vm.command("dmesg -s compositor", raw=True).rstrip().endswith("[COMPOSITOR] REMOTE MARK Effector: Unconnected") and time.monotonic() < deadline:
+        # Not connected now: the gateway keeps the mark lit, grey (750-EFF-0015). The marks' lines are one a minute by now, so
+        # the log names the state that stands within a minute (000-KRN-0493).
+        deadline, marks = time.monotonic() + 75, []
+        while not (marks and "REMOTE MARK Effector: Unconnected" in marks[-1]) and time.monotonic() < deadline:
             marks = [l for l in vm.command("dmesg -s compositor", raw=True).splitlines() if "REMOTE MARK Effector" in l]
-            if marks and marks[-1].endswith("Unconnected"):
-                break
             time.sleep(1)
-        marks = [l for l in vm.command("dmesg -s compositor", raw=True).splitlines() if "REMOTE MARK Effector" in l]
-        assert marks and marks[-1].endswith("Effector: Unconnected"), marks[-4:]
+        assert marks and "REMOTE MARK Effector: Unconnected" in marks[-1], marks[-4:]
         assert token not in vm.log and token not in session(), "the token reached the log"
         print("PASS: a server with another certificate refused before any request, the agent's mark grey meanwhile; the token "
               "never in the log", flush=True)
