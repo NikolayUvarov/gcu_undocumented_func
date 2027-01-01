@@ -126,11 +126,12 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // services whose restart writes them (100004-KRN-0464).
 // ABI 60 adds MEM_MAP_CACHED, a DMA region mapped cached where the bus is not coherent, and DMA_SYNC (76), by which its
 // driver writes lines back or drops them (205-KRN-0476).
+// ABI 61: INPUT_EVENT answers how many events the queue it went to still takes, and asks that alone with no event (000-KRN-0489).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 60;
+pub const ABI_VERSION: u32 = 61;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -809,7 +810,10 @@ pub const NOTICE_FRONT: usize = 1 << 62; // issue 160
 // bits 0-7: legacy byte for READ_KEY (raw scancode or UART byte; 0: none; in an absolute pointer event, its horizontal steps) · 8-23: key (KEY_*; 0: not decoded) ·
 // 24-31: modifiers (MOD_*) · 32: pressed · 40-63: Unicode character from the active layout (0: none).
 // INPUT_EVENT: arg1/arg2 = legacy bytes for an application / the focus owner, msg[0] = attention, msg[1]/msg[2] = full
-// event words for them (0: an event carrying only the byte).
+// event words for them (0: an event carrying only the byte). Result: how many more events the queue it went to takes, 0
+// when the next one drops its oldest; INPUT_ROOM_ALL where no queue takes any, as with attention or no program in front.
+// No byte and no word, without attention: nothing is sent and nobody woken, the answer is of the program in front (ABI 61).
+pub const INPUT_ROOM_ALL: usize = 1 << 16;
 pub const KEY_CHAR: u16 = 1; // a key that produced `ch`
 pub const KEY_ENTER: u16 = 2; pub const KEY_ESC: u16 = 3; pub const KEY_TAB: u16 = 4; pub const KEY_BACKSPACE: u16 = 5;
 pub const KEY_UP: u16 = 6; pub const KEY_DOWN: u16 = 7; pub const KEY_LEFT: u16 = 8; pub const KEY_RIGHT: u16 = 9;
