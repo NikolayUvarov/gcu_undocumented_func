@@ -273,7 +273,7 @@ impl Spot {
         if !text.pictures.iter().any(|picture| own(&picture)) { return Vec::new(); }
         let (_, sets) = text.glyphs(line, fonts);
         text.pictures.iter().filter(own).map(|picture| {
-            let (x, y) = if picture.aside() { (self.x + picture.x, picture.top(self.y)) } else { (self.x + line.x + self.far(text, line, &sets, picture.at, fonts), self.y + line.up - picture.high) };
+            let (x, y) = if picture.aside() { (self.x + picture.x, picture.top(self.y)) } else { (self.x + line.x + self.far(text, line, &sets, picture.at, fonts), self.y + line.up + picture.y - picture.high) };
             (picture, Self::byte(text, picture.at), [x, y, picture.wide, picture.high])
         }).collect()
     }

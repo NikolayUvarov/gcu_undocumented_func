@@ -1,5 +1,5 @@
 //! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, a WebP
-//! that is no exact one as a JPEG, and all others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
+//! that is no exact one as a JPEG, an EMF or WMF as the outlines that it has, and all others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
 use super::file::File;
 use crate::dots::{laid, Rows, LIMIT, QUALITY};
 use alloc::format;
@@ -9,10 +9,10 @@ use mind::exif::{self, Turn};
 use mind::gif::{Gif, CLEAR};
 use mind::jpeg::Encoder;
 use mind::png::Png;
-use mind::{bmp, gif, jpegdec, png, webp};
+use mind::{bmp, gif, jpegdec, metafile, png, webp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Jpeg(Jpeg), Png, Gif, Webp, Bmp }
+enum Kind { Jpeg(Jpeg), Png, Gif, Webp, Bmp, /** A list of what is to be drawn, EMF or WMF. */ Drawn }
 
 /// What a JPEG says of its colours: how many there are, and whether Adobe's programs wrote it, which turn four of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,12 @@ impl Picture {
         else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
         else if let Some(size) = gif::size(head) { (Kind::Gif, size, Turn::default()) }
         else if let Some(size) = webp::size(head) { (Kind::Webp, size, exif::read(head).turn) }
-        else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) } else { return Err("of a kind that is not known here") };
+        else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) }
+        else if let Some(size) = metafile::size(head) {
+            // In dots of which an inch has 96, as such a picture is told to be elsewhere.
+            let own = crate::pictures::size(head).map_or((size.0 * 4.0 / 3.0, size.1 * 4.0 / 3.0), |(wide, high)| (f64::from(wide), f64::from(high)));
+            (Kind::Drawn, ((own.0 as usize).max(1), (own.1 as usize).max(1)), Turn::default())
+        } else { return Err("of a kind that is not known here") };
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })
     }
@@ -52,6 +57,15 @@ impl Picture {
     pub fn lying(self) -> Self { Self { turn: Turn::default(), ..self } }
     /// How large it is shown.
     pub fn size(&self) -> (u32, u32) { let (w, h) = self.turn.size(self.stored); (w as u32, h as u32) }
+
+    /// How many dots of it can be told from one another: no end of them in one that is drawn, of which so many are enough.
+    pub fn fine(&self, most: usize) -> (u32, u32) {
+        let (wide, high) = self.size();
+        if self.kind != Kind::Drawn { return (wide, high); }
+        let more = mind::voice::math::sqrt(most as f64 / (f64::from(wide) * f64::from(high))).max(1.0);
+        ((f64::from(wide) * more) as u32, (f64::from(high) * more) as u32)
+    }
+    pub fn is_drawn(&self) -> bool { self.kind == Kind::Drawn }
 
     /// Writes it. What of it is damaged is white.
     pub fn write(&self, data: &[u8], number: u32, file: &mut File) -> Result<(), String> {
@@ -66,6 +80,7 @@ impl Picture {
             Kind::Png => match Png::open(data, LIMIT) { Ok(png) => as_png(&png, &about, number, file), Err(_) => white((w, h), &about, number, file) },
             Kind::Gif => match Gif::open(data, LIMIT) { Ok(gif) => as_gif(&gif, &about, number, file), Err(_) => white((w, h), &about, number, file) },
             Kind::Webp => match webp::Pictures::open(data, LIMIT).and_then(|mut all| all.next()) { Ok(Some(one)) => as_webp(&one, (w, h), &about, number, file), _ => white((w, h), &about, number, file) },
+            Kind::Drawn => match metafile::open(data) { Some(sheet) => super::sheets::write(&sheet, number, file), None => white((w, h), &about, number, file) },
             Kind::Bmp => {
                 let mut rows = Rows::new(3 * w, 3, false);
                 let mut line = Vec::with_capacity(3 * w);
@@ -181,7 +196,7 @@ fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut F
 
 impl Rows {
     /// Writes them as a picture of 8 bits a colour.
-    fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
+    pub(super) fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
         let (step, wide) = (self.step, self.wide());
         file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {step}/Columns {wide}>>"), &[&self.packed(h)])
     }

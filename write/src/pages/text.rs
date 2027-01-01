@@ -39,7 +39,8 @@ impl Dress {
 }
 
 /// A picture among the characters: which it is of them, its own size here, and the thing it is; `site`: where it stands, if it is none
-/// of the words: then `x` and `y` are that, from where the first line begins and from its top on; `fixed`: `y` is from the sheet's upper
+/// of the words: then `x` and `y` are that, from where the first line begins and from its top on, and else `y` is how far its foot is below
+/// that of the letters; `fixed`: `y` is from the sheet's upper
 /// edge on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, /** How wide and how high it is itself: one that is turned takes more room. */ pub own: [i32; 2], pub thing: Id, pub site: Option<Site>, pub x: i32, pub y: i32, pub fixed: bool, /** Where the text it is measured from begins, from where the first line does, and how wide that is. */ pub text: [i32; 2], /** The words of a head or a foot leave no room for one that is so high. */ pub loose: bool }
@@ -179,6 +180,7 @@ impl Text {
                     // Those over the words and behind them are where they are, and no smaller than they are.
                     let free = figure.site.is_some_and(|site| !site.wrap.takes());
                     text.stands((sides, sides), figure.site, look.object, at, set, if free { None } else if figure.site.is_some() && loose { Some(room.max(set.sheet.width)) } else { Some(room) });
+                    if let Some(own) = text.pictures.last_mut().filter(|own| own.site.is_none()) { own.y = (i64::from(figure.lower) * i64::from(own.high) / sides.1) as i32; }
                 }
                 // What a page has no place for: places of comments, charts.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
@@ -270,6 +272,11 @@ impl Text {
             from = to;
         }
         words.or(spaces).unwrap_or(own)
+    }
+    // The same with the pictures that stand in it.
+    fn highest(&self, range: Range<usize>) -> [i32; 2] {
+        let own = self.tall(range.clone());
+        self.pictures.iter().filter(|picture| !picture.aside() && range.contains(&picture.at)).fold(own, |[up, down], picture| [up.max(picture.high - picture.y), down.max(picture.y)])
     }
     /// The most characters that are measured at once.
     fn long(&self) -> usize { LONG.min(LARGE / self.dresses.iter().map(|(_, dress)| dress.way.size).max().unwrap_or(1).max(1) as usize) }
@@ -505,9 +512,7 @@ impl Text {
                     let gaps = (m.spaces[cut.end] - m.spaces[own.last().map_or(from, |tab| tab.at + 1 - range.start)]) as i64;
                     let both = align == Align::Both && (nth + 1 < count && (room - used) as i64 <= gaps * m.space as i64 * SPREAD || used > room) && (used <= room || own.last().is_none_or(|tab| !tab.over));
                     let x = match align { Align::Centre => (room - used).max(0) / 2, Align::Right => (room - used).max(0), _ => 0 };
-                    let high = self.pictures.iter().filter(|picture| !picture.aside() && (range.start + from..range.start + cut.end).contains(&picture.at)).map(|picture| picture.high).max().unwrap_or(0);
-                    let [up, down] = self.tall(range.start + from..range.start + cut.end);
-                    let up = up.max(high);
+                    let [up, down] = self.highest(range.start + from..range.start + cut.end);
                     // One that is wider than its room beside pictures goes below them, and a high one has the room of all its height.
                     // Spread words may stand closer by a third of each space.
                     let wider = whole < all && until < i32::MAX && (used - room) as i64 > if both { gaps * m.space as i64 / 3 } else { 0 };
@@ -564,10 +569,9 @@ impl Text {
             let both = align == Align::Both && !last && (room - used) as i64 <= gaps * m.space as i64 * SPREAD && among.last().is_none_or(|tab| !tab.over);
             let x = match align { Align::Centre => (room - used) / 2, Align::Right => room - used, _ => 0 };
             let of = own.start..own.start + cut.end;
-            let high = self.pictures.iter().filter(|picture| !picture.aside() && of.contains(&picture.at)).map(|picture| picture.high).max().unwrap_or(0);
-            let [up, down] = self.tall(of.clone());
+            let [up, down] = self.highest(of.clone());
             row.sets.extend(sets.into_iter().map(|set| Set { at: own.start + set.at, ..set }).take_while(|set| set.at < own.start + cut.next));
-            row.lines.push(Line { from: of.start, to: of.end, x: over + x, wide: if both { room } else { 0 }, hyphen: cut.hyphen, spaced: cut.next > cut.end && !cut.hyphen, up: up.max(high), down, over: free[0].0, gap: 0, joined: false, part: Some((over, over + whole)) });
+            row.lines.push(Line { from: of.start, to: of.end, x: over + x, wide: if both { room } else { 0 }, hyphen: cut.hyphen, spaced: cut.next > cut.end && !cut.hyphen, up, down, over: free[0].0, gap: 0, joined: false, part: Some((over, over + whole)) });
             row.next = own.start + cut.next;
         }
         row

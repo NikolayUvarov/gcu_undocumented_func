@@ -26,7 +26,7 @@ Learned while `write` came to draw what `.docx` files have drawn ([000-APP-0406]
 
 A shape of a name that is neither a rectangle nor a line nor an ellipse stands in few files: triangles in 22, five-pointed stars in 9, rounded rectangles in 8, and every other name in at most 5.
 
-**What `write` draws of them:** 658 drawings whole and 9 but for a part (440 and 168 before it drew their words and pictures, 000-APP-0407). What is not drawn at all is SmartArt, WordArt, groups with nothing but a picture of a kind it does not know (EMF, WMF), and shapes that have nothing to draw. The nine are in 0230, 0452, 0703, 1187, 1457, 1506, 1670 and 1715.
+**What `write` draws of them:** 658 drawings whole and 9 but for a part (440 and 168 before it drew their words and pictures, 000-APP-0407). What is not drawn at all is SmartArt, WordArt, groups with nothing but a picture of a kind it does not know (EMF and WMF until 000-APP-0414, [78](78-metafiles-in-word-files.md)), and shapes that have nothing to draw. The nine are in 0230, 0452, 0703, 1187, 1457, 1506, 1670 and 1715.
 
 **What their words and pictures say of themselves:**
 

@@ -262,3 +262,15 @@ fn likeness(bytes: &[u8], page: &[char; 128]) -> (i64, usize) {
     (score, counted)
 }
 
+/// A character of the font Symbol, which has letters of its own in the places of others (Unicode's table of it).
+pub fn symbol(ch: char) -> char {
+    const FROM_40: &str = "≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼";
+    const FROM_A0: &str = "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…│─↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√·¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪ ⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭";
+    let code = match ch as u32 { code @ 0xF020..=0xF0FF => code - 0xF000, code @ 0x20..=0xFF => code, _ => return ch };
+    match code {
+        0x22 => '∀', 0x24 => '∃', 0x27 => '∋', 0x2D => '−', 0x20..=0x3F => code as u8 as char,
+        0x40..=0x7E => FROM_40.chars().nth(code as usize - 0x40).unwrap_or(' '),
+        0xA0..=0xFE => FROM_A0.chars().nth(code as usize - 0xA0).unwrap_or(' '),
+        _ => ' ',
+    }
+}

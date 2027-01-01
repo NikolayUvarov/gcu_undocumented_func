@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text.** Drawn shapes and charts are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames,
+- **What `write` does not edit is kept as a thing in the text.** Drawn shapes, charts and the pictures of objects are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -85,9 +85,22 @@ The rules are those of `.odt` files:
   - They turn with their shape unless it says `upright="1"`, and those of the older way do not turn; `vert` and `layout-flow` turn them by a quarter. A line that does not break (`wrap="none"`) goes on beyond the shape.
   - The colour that the shape has for its words (`a:fontRef`) is that of words which say none.
 - **Pictures in groups and canvases** (`pic:pic`, `a:pic`, `v:imagedata`) are cut, mirrored and turned as they say. A picture that is the ground of a rectangle is drawn in it.
-- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds EMF and WMF, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt. Shadows, glows and the like are not drawn and not told.
+- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds TIFF and SVG, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt. Shadows, glows and the like are not drawn and not told.
 - **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
 - **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
+
+**Objects of other programs** (000-APP-0414; `w:object`): a part of a workbook, a formula, a drawing, a file behind an icon, a button or a field of a form (ActiveX). The file has a picture of each (`v:imagedata`), and that is what is drawn, as large as its shape says, or as `w:dxaOrig` and `w:dyaOrig` do.
+
+- **They cannot be opened or changed here,** and nothing in them is run: a press selects one, a key takes it out. The object and its picture stay in the file byte by byte.
+- **How far down one stands** in its line is what its run says (`w:position`), as Word has it for formulas; at most as far as it is high.
+
+**EMF and WMF pictures** (000-APP-0414, `libmind/src/metafile/`), in the text, in shapes and of objects. They are lists of what Windows is to draw.
+
+- **What is drawn:** lines, curves and grounds with their pens and brushes, paths, clips, bitmaps with their masks or with dots that are seen through, and words, in the fonts that `write` has, as wide as the file says. A WMF that has an EMF of the same picture within is drawn from that.
+- **What is only near to it:** hatches and patterns are one colour, the mean of them; a ground that goes from one colour to another does so in 64 steps.
+- **What is not drawn:** records that only the newer way has (EMF+; most such files have the older way too), and signs that no font here has, such as ∀, ⊂ and the pieces of tall brackets. Nothing tells of them yet. A picture of which nothing can be drawn is a grey place on the pages and an empty one in a PDF.
+- **A file that asks for too much** is drawn as far as it was read: 192 MiB for what it holds, and so much work for each dot.
+- **In a web page** they are their words, as browsers do not show them.
 
 **Charts** (000-APP-0413, `write/src/docx/charts.rs`, `write/src/office/charts/`): drawn from the numbers, names and formats that the file keeps in the chart's own part, at the size and the place the text has for it. The part, its workbook and its styles stay in the file byte by byte.
 

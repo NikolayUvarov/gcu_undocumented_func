@@ -15529,6 +15529,111 @@ def write_charts_check(args):
     print("PASS: a chart of a .docx file is on write's pages with its bars, its title, the words at its axes and a shape drawn over it; a press takes it, the file keeps its parts as they were and a PDF draws it", flush=True)
 
 
+def write_metafiles_check(args):
+    """000-APP-0414: pictures that say how they are drawn (WMF, EMF) are on the pages of `write`: one of a `.docx` file's text, and the
+    one that an object of another program has, which stands as far below the line of words as the file says. A press takes each; the
+    file keeps them as they were, and a PDF file has them as outlines."""
+    if not raw_tools():
+        print("SKIP: write's check of metafiles needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/drawingml/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ink = lambda rgb: int.from_bytes(bytes.fromhex(rgb), "little")
+    # Of 240 by 120 points, in 20 parts a point: red all over, with a green ellipse on its right half and a blue frame of 4 points on its left one.
+    def record(kind, *numbers):
+        data = b"".join(struct.pack("<H", number & 0xFFFF) for number in numbers)
+        return struct.pack("<IH", 3 + len(data) // 2, kind) + data
+    brush = lambda rgb: record(0x2FC, 0, ink(rgb), ink(rgb) >> 16, 0)
+    wmf = (struct.pack("<IHhhhhHIH", 0x9AC6CDD7, 0, 0, 0, 4800, 2400, 1440, 0, 0) + struct.pack("<HHHIHIH", 1, 9, 0x300, 0, 8, 0, 0) + record(0x103, 8) + record(0x20B, 0, 0) + record(0x20C, 2400, 4800)
+        + record(0x2FA, 5, 0, 0, 0, 0) + record(0x12D, 0) + brush("E01010") + record(0x12D, 1) + record(0x41B, 2400, 4800, 0, 0) + brush("10B010") + record(0x12D, 2) + record(0x418, 2400, 4800, 0, 2400)
+        + record(0x2FA, 0, 80, 0, ink("1010E0"), ink("1010E0") >> 16) + record(0x12D, 3) + record(0x2FC, 1, 0, 0, 0) + record(0x12D, 4) + record(0x41B, 2000, 2000, 400, 400) + record(0))
+    # Yellow, with a hole that a path of two squares leaves: 100 by 50 millimetres on a device of ten dots a millimetre.
+    def part(kind, *numbers): return struct.pack(f"<II{len(numbers)}i", kind, 8 + 4 * len(numbers), *numbers)
+    square = lambda left, top, right, low: part(27, left, top) + part(54, right, top) + part(54, right, low) + part(54, left, low) + part(61)
+    emf = (part(1, 0, 0, 999, 499, 0, 0, 10000, 5000, 0x464D4520, 0x10000, 0, 0, 0, 0, 0, 0, 1000, 500, 100, 50, 0, 0, 0, 0, 0) + part(37, 0x80000008 - (1 << 32)) + part(39, 1, 0, ink("E0D010"), 0) + part(37, 1)
+        + part(59) + square(0, 0, 1000, 500) + square(400, 100, 600, 400) + part(60) + part(62, 0, 0, 0, 0) + part(14, 0, 16, 20))
+    picture = (f'<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{240 * 12700}" cy="{120 * 12700}"/><wp:docPr id="1" name="Sign" descr="A sign"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="{office}/picture"><pic:pic>'
+        '<pic:nvPicPr><pic:cNvPr id="1" name="Sign"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdSign"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>'
+        f'<a:ext cx="{240 * 12700}" cy="{120 * 12700}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>')
+    made = ('<w:object w:dxaOrig="1200" w:dyaOrig="600"><v:shape id="s" style="width:60pt;height:30pt" o:ole=""><v:imagedata r:id="rIdMade" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Equation.3" ShapeID="s" DrawAspect="Content" ObjectID="_1" r:id="rIdOle"/></w:object>')
+    names = f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="{office}/wordprocessingDrawing" xmlns:a="{office}/main" xmlns:pic="{office}/picture" xmlns:r="{kinds}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"'
+    text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{picture}</w:r></w:p><w:p>{text("none ")}<w:r><w:rPr><w:position w:val="-24"/></w:rPr>{made}</w:r>{text(" more")}</w:p><w:p>{text("The end.")}</w:p>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    leads = lambda *all: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="{own}" Type="{kinds}/{kind}" Target="{to}"/>' for own, kind, to in all) + "</Relationships>"
+    parts = {"word/media/a.wmf": wmf, "word/media/b.emf": emf, "word/embeddings/ole1.bin": b"what the other program keeps"}
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="wmf" ContentType="image/x-wmf"/><Default Extension="emf" ContentType="image/x-emf"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", leads(("rId1", "officeDocument", "word/document.xml")))
+        out.writestr("word/_rels/document.xml.rels", leads(("rIdSign", "image", "media/a.wmf"), ("rIdMade", "image", "media/b.emf"), ("rIdOle", "oleObject", "embeddings/ole1.bin")))
+        out.writestr("word/document.xml", document)
+        for name, one in parts.items(): out.writestr(name, one)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-metafiles-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown():
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(250, 60, 780, 400)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/3 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=3/3 ")
+            found = shown()
+            vm.keep("write-metafiles", vm.screenshot())
+            of = lambda rgb: next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, bytes.fromhex(rgb)))), None)
+            red, green, blue, yellow = map(of, ("E01010", "10B010", "1010E0", "E0D010"))
+            # At 96 dots an inch it is 320 by 160 dots, its ellipse 160 by 160 with a soft edge, its frame 112 by 112 with the line.
+            assert near(red, (red or (0,))[0:1] + (red or (0, 0))[1:2] + (320, 160)), f"the red ground: {found}"
+            x, y = red[:2]
+            assert near(green, (x + 161, y + 1, 158, 158)) and near(green[4:], (20106,), 600), f"the green ellipse: {green}; the ground is at {red}"
+            assert near(blue, (x + 24, y + 24, 112, 112)) and near(blue[4:], (112 * 112 - 101 * 101,), 300), f"the blue frame: {blue}; the ground is at {red}"
+            # The other one is 80 by 40 dots, a fifth of it by three fifths open; its foot is 12 points below the line that the letters stand on.
+            assert yellow and near(yellow[2:4], (80, 40)) and near(yellow[4:], (80 * 40 - 16 * 24,), 80), f"the object: {yellow}"
+            letters = [nth for nth, row in enumerate(seen.rows(250 + x, 60 + yellow[1] - 20, yellow[0] - x - 6, 58)) if any(max(row[at:at + 3]) < 0x60 for at in range(0, len(row), 3))]
+            assert letters and abs(yellow[1] + 40 - (yellow[1] - 20 + letters[-1] + 1) - 16) <= 1, f"how far down the object is: {yellow}, the letters' rows {letters}"
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(x + 40, y + 10, "SELECTED=1:0-1:3 ")
+            press(yellow[0] + 8, yellow[1] + 20, "SELECTED=2:5-2:8 ")
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=3/3 AT=14/14 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-metafiles.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx")))
+        text = saved.read("word/document.xml").decode()
+        assert made in text and 'r:embed="rIdSign"' in text and "The end. More." in text, text
+        for name, one in parts.items(): assert saved.read(name) == one, name
+        file = raw("b.pdf")
+        assert b"/Subtype/Image" not in file and len(re.findall(rb"/Subtype\s*/Form", file)) == 2, re.findall(rb"/Subtype\s*/\w+", file)
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", file, re.S) if one[:1] == b"\x78")
+        for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".063 .063 .878 RG", b".878 .816 .063 rg"):
+            assert wanted in pages, (wanted, pages[:3000])
+    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them and a PDF has them as outlines", flush=True)
+
+
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
     saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
@@ -45081,6 +45186,7 @@ def main():
             write_pose_check(args)
             write_figures_check(args)
             write_charts_check(args)
+            write_metafiles_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)

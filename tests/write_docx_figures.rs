@@ -394,9 +394,9 @@ fn words_of_the_drawing_language_are_read() {
 #[test]
 fn pictures_among_shapes_are_read() {
     let empty = holding("");
-    let relations = part(&empty, "word/_rels/document.xml.rels").replace("</Relationships>", "<Relationship Id=\"rIdA\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.png\"/><Relationship Id=\"rIdB\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/b.emf\"/></Relationships>");
+    let relations = part(&empty, "word/_rels/document.xml.rels").replace("</Relationships>", "<Relationship Id=\"rIdA\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.png\"/><Relationship Id=\"rIdB\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/b.tif\"/></Relationships>");
     let of = |drawn: &str| {
-        let bytes = with(&holding(&body(drawn)), &[("word/_rels/document.xml.rels", &relations), ("word/media/a.png", "a picture"), ("word/media/b.emf", "another")]);
+        let bytes = with(&holding(&body(drawn)), &[("word/_rels/document.xml.rels", &relations), ("word/media/a.png", "a picture"), ("word/media/b.tif", "another")]);
         let mut all = figures(&opened(&bytes).unwrap());
         assert!(all.len() < 2);
         all.pop().map(|figure| (holds(&figure), figure.parts.len(), figure.whole))
@@ -418,6 +418,44 @@ fn pictures_among_shapes_are_read() {
     // The older way.
     let old = older("<v:group style=\"width:100pt;height:50pt\" coordsize=\"1000,500\"><v:shape style=\"position:absolute;left:100;top:100;width:200;height:200\" stroked=\"f\" filled=\"f\"><v:imagedata r:id=\"rIdA\" cropleft=\".1\"/></v:shape></v:group>");
     assert_eq!(of(&old), Some((vec![format!("0 10,10,20,20 word/media/a.png {}", pose([0, 0, 0, 100], false, 0))], 0, true)));
+}
+
+/// What another program made there has a picture, which is shown as large as the file says, and as far down as the run that it is in; what
+/// has none is not drawn.
+#[test]
+fn objects_show_the_picture_that_they_have() {
+    let empty = holding("");
+    let relations = part(&empty, "word/_rels/document.xml.rels").replace("</Relationships>", "<Relationship Id=\"rIdA\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/a.wmf\"/></Relationships>");
+    let bytes = |look: &str, style: &str, inner: &str| {
+        let object = format!("<w:r>{look}<w:object w:dxaOrig=\"3000\" w:dyaOrig=\"1000\" {NAMES}><v:shapetype id=\"_x0000_t75\" coordsize=\"21600,21600\" filled=\"f\" stroked=\"f\"/><v:shape type=\"#_x0000_t75\" style=\"{style}\" o:ole=\"\">{inner}</v:shape><o:OLEObject Type=\"Embed\" ProgID=\"Equation.3\" r:id=\"rIdB\"/></w:object></w:r>");
+        with(&holding(&body(&object)), &[("word/_rels/document.xml.rels", &relations), ("word/media/a.wmf", "a picture")])
+    };
+    let of = |look: &str, style: &str, inner: &str| figures(&opened(&bytes(look, style, inner)).unwrap()).pop().map(|figure| (holds(&figure), [figure.wide, figure.high, figure.lower].map(point).join(" "), figure.whole));
+    let picture = "<v:imagedata r:id=\"rIdA\" o:title=\"\"/>";
+    let plain = format!("{:?}", ([0; 4], false, 0));
+    let shown = |place: &str, sides: &str| Some((vec![format!("0 0,0,{place} word/media/a.wmf {plain}")], sides.into(), true));
+    assert_eq!(of("", "width:100pt;height:50pt", picture), shown("100,50", "100 50 0"));
+    // Its run says how far up it is, in halves of a point: no farther than it is high.
+    assert_eq!(of("<w:rPr><w:b/><w:position w:val=\"-24\"/></w:rPr>", "width:100pt;height:50pt", picture), shown("100,50", "100 50 12"));
+    assert_eq!(of("<w:rPr><w:position w:val=\"7\"/></w:rPr>", "width:100pt;height:50pt", picture), shown("100,50", "100 50 -3.5"));
+    assert_eq!(of("<w:rPr><w:position w:val=\"-2000\"/></w:rPr>", "width:100pt;height:50pt", picture), shown("100,50", "100 50 50"));
+    // That is seen, so nothing is told of it; of words that say it something is.
+    let down = "<w:rPr><w:position w:val=\"-24\"/></w:rPr>";
+    let told = |bytes: &[u8]| crate::files::unshown(&opened(bytes).unwrap()).len();
+    assert_eq!((told(&bytes(down, "width:100pt;height:50pt", picture)), told(&holding(&body(&format!("<w:r>{down}<w:t>words</w:t></w:r>"))))), (0, 1));
+    // As large as it was made, if nothing else is said.
+    assert_eq!(of("", "", picture), shown("150,50", "150 50 0"));
+    assert_eq!(of("", "width:100pt;height:50pt", ""), None);
+    // All of it stays in the file, and in what is kept of a document that is not saved.
+    let file = bytes("<w:rPr><w:position w:val=\"-24\"/></w:rPr>", "width:100pt;height:50pt", picture);
+    let mut document = opened(&file).unwrap();
+    let (again, _) = crate::packed::unpack(&crate::packed::pack(&document, Place::default())).unwrap();
+    assert_eq!(figures(&again), figures(&document));
+    document.paragraphs[0].rich.push("more", Look::default());
+    let out = made(&document).bytes;
+    assert!(part(&out, "word/document.xml").contains("more"));
+    let object = |file: &[u8]| { let text = part(file, "word/document.xml"); let from = text.find("<w:object").unwrap(); text[from..text.find("</w:object>").unwrap()].to_string() };
+    assert_eq!(object(&out), object(&file));
 }
 
 /// Shapes in the words of shapes are drawn as well, down to so many; those of a head lead where its part does.

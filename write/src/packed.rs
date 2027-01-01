@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 29;
+pub const FORM: u32 = 30;
 /// So deep words may stand in figures of words in figures.
 pub const DEEP: usize = 4;
 
@@ -80,7 +80,7 @@ fn figured(out: &mut Vec<u8>, figure: Option<&Figure>, within: &[&Rc<Document>])
     out.push(1 + u8::from(figure.whole));
     let signed = |out: &mut Vec<u8>, n: i32| number(out, ((n << 1) ^ (n >> 31)) as u32 as u64);
     let tinted = |out: &mut Vec<u8>, tint: &Tint| { out.extend(tint.ink); out.push(tint.there); };
-    for n in [figure.wide, figure.high] { signed(out, n); }
+    for n in [figure.wide, figure.high, figure.lower] { signed(out, n); }
     sited(out, figure.site.as_ref());
     number(out, figure.parts.len() as u64);
     for part in &figure.parts {
@@ -261,7 +261,8 @@ impl<'a> Reader<'a> {
         let signed = |from: &mut Self| { let n = from.small::<u32>()?; Some((n >> 1) as i32 ^ -((n & 1) as i32)) };
         let length = |from: &mut Self| signed(from).filter(|n| (0..=FAR).contains(n));
         let tint = |from: &mut Self| Some(Tint { ink: [from.byte()?, from.byte()?, from.byte()?], there: from.byte()? });
-        let (wide, high, site) = (length(self)?, length(self)?, self.site()?);
+        let (wide, high) = (length(self)?, length(self)?);
+        let (lower, site) = (signed(self).filter(|lower| lower.abs() <= high)?, self.site()?);
         let count = self.count(2)?;
         let parts = (0..count).map(|_| {
             let there = self.byte().filter(|there| *there < 4)?;
@@ -284,7 +285,7 @@ impl<'a> Reader<'a> {
             let ground = if how & 2 > 0 { Some([self.byte()?, self.byte()?, self.byte()?]) } else { None };
             Some(Inner { after, what: Inside::Words(Words { of, id, place, turn, long: how & 1 > 0, ground }) })
         }).collect::<Option<Vec<Inner>>>()?;
-        Some(Some(Figure { wide, high, site, parts, inner, whole }))
+        Some(Some(Figure { wide, high, lower, site, parts, inner, whole }))
     }
     fn site(&mut self) -> Option<Option<Site>> {
         let Some(how) = self.byte()?.checked_sub(1) else { return Some(None) };

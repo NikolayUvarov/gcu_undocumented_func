@@ -357,7 +357,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             } else if let Some(picture) = picture {
                 if picture.aside() { continue; }
                 self.shows(to, run.take(), y, tall);
-                self.picture(to, text, picture, (x + set.x, y), again)?;
+                self.picture(to, text, picture, (x + set.x, y + picture.y), again)?;
             } else {
                 self.of(to, of, dress.link);
                 let end = sets[nth + 1..].iter().find(|next| next.at > set.at).map_or(chars.len(), |next| next.at);
