@@ -4,6 +4,14 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
+# The first echo request of a neighbour the stack does not know (550-NET-0154); the feature is netstack's (550-NET-0099).
+[[test]]
+name = "first_ping"
+path = "first_ping.rs"
+
+[dev-dependencies]
+smoltcp = { version = "0.14", default-features = false, features = ["auto-icmp-echo-reply"] }
+
 [lib]
 path = "../network_budget_host.rs"
 

@@ -32954,14 +32954,68 @@ def proxy_check(args, disk):
           "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
 
 
+def _inet_sum(data):
+    total = sum(struct.unpack(f">{(len(data) + 1) // 2}H", data + b"\0" * (len(data) % 2)))
+    while total > 0xFFFF:
+        total = (total & 0xFFFF) + (total >> 16)
+    return struct.pack(">H", ~total & 0xFFFF)
+
+
+class Neighbour:
+    """A computer on the card's network, as raw Ethernet frames over QEMU's `-netdev socket,udp`: it knows the machine's
+    MAC and is not known to it."""
+    MAC, GUEST_MAC = bytes.fromhex("020000000002"), bytes.fromhex("525400123456")
+
+    def __init__(self):
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
+            free.bind(("127.0.0.1", 0))
+            self.guest = free.getsockname()
+        self.netdev = f"socket,id=n0,udp=127.0.0.1:{self.socket.getsockname()[1]},localaddr=127.0.0.1:{self.guest[1]}"
+
+    def frames(self, seconds):
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.socket.settimeout(left)
+            try:
+                yield self.socket.recv(2048)
+            except socket.timeout:
+                return
+
+    def ping(self, source, sequence, data, asked, hop=None, seconds=5):
+        """An echo request from `source` to 10.0.2.15, and its answer's data. The machine must ask for the hop's MAC first
+        where `asked`, and is told 5 ms later."""
+        us, guest, hop = socket.inet_aton(source), socket.inet_aton("10.0.2.15"), socket.inet_aton(hop or source)
+        message = struct.pack(">BBHHH", 8, 0, 0, 0x4D49, sequence) + data
+        message = message[:2] + _inet_sum(message) + message[4:]
+        header = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(message), sequence, 0, 64, 1, 0, us, guest)
+        header = header[:10] + _inet_sum(header) + header[12:]
+        self.socket.sendto(self.GUEST_MAC + self.MAC + b"\x08\0" + header + message, self.guest)
+        questions = 0
+        for frame in self.frames(seconds):
+            if frame[12:14] == b"\x08\x06" and frame[20:22] == b"\0\x01" and frame[38:42] == hop:
+                questions += 1
+                time.sleep(.005)
+                self.socket.sendto(frame[6:12] + self.MAC + frame[12:20] + b"\0\x02" + self.MAC + hop + frame[22:32], self.guest)
+            elif frame[12:14] == b"\x08\0" and frame[23] == 1 and frame[34] == 0 and frame[30:34] == us:
+                assert frame[:6] == self.MAC and frame[38:42] == message[4:8], frame.hex()
+                assert bool(questions) == asked, (source, sequence, questions)
+                return frame[42:42 + len(data)]
+        raise AssertionError(f"no answer to echo request {sequence} from {source}; asked for its hop {questions} times")
+
+
 def static_setup_check(args, disk):
     """000-NET-0054: QEMU user networking's static setup (10.0.2.15) is for a card with QEMU's own MAC prefix alone. A card
-    on a hub port with nothing else on it hears no DHCP: with QEMU's default MAC the stack takes the static setup, with
-    another MAC it stays without an address, as a real card on a real network waits for its lease."""
+    on a network where nothing answers DHCP: with QEMU's default MAC the stack takes the static setup, with another MAC it
+    stays without an address, as a real card on a real network waits for its lease.
+    550-NET-0154: on that network a computer the stack does not know pings the machine, and its first request is answered,
+    as is that of one behind the gateway (550-NET-0099: the stack answers echo requests)."""
     waited = None
     for mac in (None, "02:00:00:4d:43:01"):
+        peer = Neighbour()
         device = "virtio-net-pci,netdev=n0" + (f",mac={mac}" if mac else "")
-        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "hubport,id=n0,hubid=7", "-device", device])
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", peer.netdev, "-device", device])
         try:
             require(vm.service_logs("netstack", "WAITING FOR DHCP"), "[NETSTACK] CARD 0")
             start = time.monotonic()
@@ -32974,10 +33028,18 @@ def static_setup_check(args, disk):
                 log = vm.command("dmesg -s netstack", raw=True)
                 assert "[NETSTACK] STATIC" not in log and "10.0.2.15" not in log, log[-2000:]
                 require(vm.command("ip"), "IP: NoNetwork")
+            if mac is None:
+                for source, hop, data in (("10.0.2.77", None, b"first"), ("192.0.2.9", "10.0.2.2", bytes(range(256)) * 5)):
+                    for sequence, asked in ((1, True), (2, False)):
+                        assert peer.ping(source, sequence, data, asked, hop) == data
+                    if hop is None:
+                        time.sleep(1.1)  # smoltcp asks for no second address within a second
         finally:
             vm.close()
+            peer.socket.close()
     print(f"PASS: QEMU's static setup (000-NET-0054): 10.0.2.15 without DHCP on QEMU's MAC in {waited:.1f} s, none on "
-          f"another MAC in {max(8, 3 * waited):.0f} s", flush=True)
+          f"another MAC in {max(8, 3 * waited):.0f} s; the first ping of an unknown neighbour and of one behind the gateway "
+          "answered (550-NET-0154)", flush=True)
 
 
 def browse_check(args):

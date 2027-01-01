@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod dns;
+mod first;
 mod listen;
 mod name;
 mod policy;
@@ -157,14 +158,16 @@ fn note_received(frame: &[u8]) {
 // `offload`: the driver completes TCP and UDP checksums (it offers it and OFFLOAD is on). `ring`: the frame ring shared
 // with the driver (net.wit 1.2, issue 107), the lent capability and whether frames were queued since the last kick;
 // without one, every frame is a call.
+// `first`: the echo request kept until its hop is known; in `Tx` for what answers a received frame (first.rs).
 // `retry`: a ring to lend at the next kick, as the last attach had no time left to be sent; `silent`: a call had no
 // answer, said once until the driver answers again (000-NET-0044).
 struct Card { endpoint: Endpoint, index: usize, up: bool, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, wake: turn::Wake, kicked: u64, deadline: CardDeadline,
-              retry: bool, silent: bool }
+              retry: bool, silent: bool, first: first::First }
 // `answered`: the driver said it has the ring (its `attach` or a later kick answered `Ok`).
 struct Shared { _pages: Pages, cap: usize, ring: Ring, answered: bool }
 struct Rx<'a>(&'a [u8]);
-struct Tx<'a> { endpoint: Endpoint, index: usize, up: bool, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline }
+struct Tx<'a> { endpoint: Endpoint, index: usize, up: bool, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline,
+               first: Option<&'a mut first::First> }
 
 impl Card {
     // Lends the driver a fresh frame ring (at start, and after the driver said it holds none: a restart lost the old
@@ -262,6 +265,7 @@ impl smoltcp::phy::TxToken for Tx<'_> {
         let mut frame = [0u8; FRAME_MAX];
         let len = len.min(FRAME_MAX);
         let result = f(&mut frame[..len]);
+        if let Some(first) = self.first { first.answered(&frame[..len]); }
         if let Some(ring) = self.ring {
             // Through the shared ring: the checksum is left to the card with offload, else finished here. A full ring
             // drops the frame (TCP sends it again).
@@ -292,21 +296,29 @@ impl Device for Card {
     type RxToken<'a> = Rx<'a>;
     type TxToken<'a> = Tx<'a>;
     fn receive(&mut self, _: Instant) -> Option<(Rx<'_>, Tx<'_>)> {
-        self.deadline.remaining(now_ms())?;
+        let now = now_ms();
+        self.deadline.remaining(now)?;
         let ring = self.ring.as_ref().map(|shared| shared.ring);
-        let len = match ring {
-            // A malformed slot consumes one turn too; a peer cannot keep us skipping forever.
-            Some(ring) => match ring.receive(&mut self.frame) { Some(frame) if frame.len != 0 => frame.len, _ => return None },
-            None => match self.deadline.call(|| net::receive(self.endpoint, &mut self.frame)) { Ok(Ok(len)) => len.min(FRAME_MAX), _ => return None },
+        let len = match self.first.again(&mut self.frame, now) {
+            Some(len) => len,
+            None => {
+                let len = match ring {
+                    // A malformed slot consumes one turn too; a peer cannot keep us skipping forever.
+                    Some(ring) => match ring.receive(&mut self.frame) { Some(frame) if frame.len != 0 => frame.len, _ => return None },
+                    None => match self.deadline.call(|| net::receive(self.endpoint, &mut self.frame)) { Ok(Ok(len)) => len.min(FRAME_MAX), _ => return None },
+                };
+                RECEIVED_FRAMES[self.index].fetch_add(1, Ordering::Relaxed);
+                note_received(&self.frame[..len]);
+                self.first.came(&self.frame[..len]);
+                len
+            }
         };
-        RECEIVED_FRAMES[self.index].fetch_add(1, Ordering::Relaxed);
-        note_received(&self.frame[..len]);
-        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline }))
+        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline, first: Some(&mut self.first) }))
     }
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
         self.deadline.remaining(now_ms())?;
         let ring = self.ring.as_ref().map(|shared| shared.ring);
-        Some(Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline })
+        Some(Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline, first: None })
     }
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
@@ -421,7 +433,7 @@ impl Link {
         let info = match deadline.call(|| net::info(endpoint)) { Ok(Ok(info)) => info, _ => return None };
         let bytes = info.mac.to_be_bytes();
         let offers = deadline.call(|| net::offloads(endpoint)).is_ok_and(|o| o & 1 != 0);
-        let mut card = Card { endpoint, index, up: info.link, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false };
+        let mut card = Card { endpoint, index, up: info.link, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false, first: first::First::default() };
         card.attach();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])));
         config.random_seed = mind::time::rdtsc();
