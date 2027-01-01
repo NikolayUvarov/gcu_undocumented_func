@@ -128,5 +128,8 @@ both disks, and A was still confirmed. This is a firmware configuration
 difference observed under QEMU. No equivalent PC result is inferred.
 
 A third boot of that test disk with RAM changed from 1536 to 2048 MiB
-reported a different ID and hostname. A request for a portable media
-label independent of the machine's identity is in [requests-EFF](../../issues/requests-EFF.md).
+reported a different ID and hostname. This is the expected response
+to a change of machine print. This experiment did not distinguish two
+PCs with identical CPU and RAM. Tracking the medium independently of
+the host remains open in [800-LNK-0023](../../issues/800-LNK-0023-keep-the-effector-agent-across-a-write.md#boot-medium-and-machine-identity)
+and [the EFF request](../../issues/requests-EFF.md#boot-medium-and-machine-identity).
