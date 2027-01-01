@@ -7,6 +7,7 @@ mod cells;
 mod contents;
 pub mod ends;
 mod fields;
+mod charts;
 mod figures;
 mod inner;
 mod looks;

@@ -8,26 +8,26 @@ use std::rc::Rc;
 const NAMES: &str = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\"";
 /// A drawing of 100 by 50 points in the line of words, or so large.
 fn newer(inner: &str) -> String { sized(inner, 1_270_000, 635_000) }
-fn sized(inner: &str, wide: i64, high: i64) -> String {
+pub fn sized(inner: &str, wide: i64, high: i64) -> String {
     let kind = inner[1..].split([' ', '>']).next().unwrap();
     format!("<w:r><w:drawing {NAMES}><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"{wide}\" cy=\"{high}\"/><wp:docPr id=\"1\" name=\"one\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"{kind}\">{inner}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>")
 }
-fn placed(x: i64, y: i64, wide: i64, high: i64, more: &str) -> String { format!("<a:xfrm{more}><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{wide}\" cy=\"{high}\"/></a:xfrm>") }
+pub fn placed(x: i64, y: i64, wide: i64, high: i64, more: &str) -> String { format!("<a:xfrm{more}><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{wide}\" cy=\"{high}\"/></a:xfrm>") }
 /// A shape: where it is, its form and what is said of its looks.
-fn shape(place: &str, form: &str, look: &str) -> String { format!("<wps:wsp><wps:cNvSpPr/><wps:spPr>{place}{form}{look}</wps:spPr><wps:bodyPr/></wps:wsp>") }
-fn form(name: &str) -> String { format!("<a:prstGeom prst=\"{name}\"><a:avLst/></a:prstGeom>") }
+pub fn shape(place: &str, form: &str, look: &str) -> String { format!("<wps:wsp><wps:cNvSpPr/><wps:spPr>{place}{form}{look}</wps:spPr><wps:bodyPr/></wps:wsp>") }
+pub fn form(name: &str) -> String { format!("<a:prstGeom prst=\"{name}\"><a:avLst/></a:prstGeom>") }
 fn whole() -> String { placed(0, 0, 1_270_000, 635_000, "") }
-fn solid(ink: &str) -> String { format!("<a:solidFill><a:srgbClr val=\"{ink}\"/></a:solidFill>") }
+pub fn solid(ink: &str) -> String { format!("<a:solidFill><a:srgbClr val=\"{ink}\"/></a:solidFill>") }
 fn lined(inner: &str) -> String { format!("<a:noFill/><a:ln w=\"12700\">{}{inner}</a:ln>", solid("000000")) }
 fn older(inner: &str) -> String { format!("<w:r><w:pict {NAMES}>{inner}</w:pict></w:r>") }
 
-fn body(drawn: &str) -> String { format!("<w:p><w:r><w:t>one</w:t></w:r>{drawn}<w:r><w:t xml:space=\"preserve\"> two</w:t></w:r></w:p>") }
-fn figures(document: &Document) -> Vec<Rc<Figure>> { document.things.iter().filter_map(|thing| match thing { Thing::Kept(kept) => kept.drawn.clone(), _ => None }).collect() }
+pub fn body(drawn: &str) -> String { format!("<w:p><w:r><w:t>one</w:t></w:r>{drawn}<w:r><w:t xml:space=\"preserve\"> two</w:t></w:r></w:p>") }
+pub fn figures(document: &Document) -> Vec<Rc<Figure>> { document.things.iter().filter_map(|thing| match thing { Thing::Kept(kept) => kept.drawn.clone(), _ => None }).collect() }
 fn figure(drawn: &str) -> Option<Rc<Figure>> { let mut all = figures(&opened(&holding(&body(drawn))).unwrap()); assert!(all.len() < 2, "{drawn}"); all.pop() }
 /// Points with one figure behind the point, none for a 0.
-fn point(n: i32) -> String { let n = (f64::from(n) / f64::from(POINT) * 10.0).round() / 10.0; format!("{}", if n == 0.0 { 0.0 } else { n }) }
+pub fn point(n: i32) -> String { let n = (f64::from(n) / f64::from(POINT) * 10.0).round() / 10.0; format!("{}", if n == 0.0 { 0.0 } else { n }) }
 /// All that is drawn, in words.
-fn said(figure: &Figure) -> String {
+pub fn said(figure: &Figure) -> String {
     let mut out = format!("{}x{}", point(figure.wide), point(figure.high));
     for part in &figure.parts {
         out.push_str(" |");
@@ -44,7 +44,7 @@ fn said(figure: &Figure) -> String {
     out
 }
 /// The words and the pictures in what is drawn: behind which part, where, and how they are; `^`: words as long as they are.
-fn holds(figure: &Figure) -> Vec<String> {
+pub fn holds(figure: &Figure) -> Vec<String> {
     let at = |place: &[i32; 4]| place.map(point).join(",");
     figure.inner.iter().map(|one| match &one.what {
         Inside::Words(words) => {

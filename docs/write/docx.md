@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
-- **What `write` does not edit is kept as a thing in the text.** Drawn shapes are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames, charts,
+- **What `write` does not edit is kept as a thing in the text.** Drawn shapes and charts are drawn on the pages (below). The others, and all of them in the text view, are grey words: fields, frames,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
@@ -85,9 +85,20 @@ The rules are those of `.odt` files:
   - They turn with their shape unless it says `upright="1"`, and those of the older way do not turn; `vert` and `layout-flow` turn them by a quarter. A line that does not break (`wrap="none"`) goes on beyond the shape.
   - The colour that the shape has for its words (`a:fontRef`) is that of words which say none.
 - **Pictures in groups and canvases** (`pic:pic`, `a:pic`, `v:imagedata`) are cut, mirrored and turned as they say. A picture that is the ground of a rectangle is drawn in it.
-- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds EMF and WMF, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt, charts. Shadows, glows and the like are not drawn and not told.
+- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds EMF and WMF, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt. Shadows, glows and the like are not drawn and not told.
 - **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
 - **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
+
+**Charts** (000-APP-0413, `write/src/docx/charts.rs`, `write/src/office/charts/`): drawn from the numbers, names and formats that the file keeps in the chart's own part, at the size and the place the text has for it. The part, its workbook and its styles stay in the file byte by byte.
+
+- **Which kinds:** columns and lying bars, beside, on each other or as shares of 100 %; lines, areas, pies, rings, points, bubbles, webs, prices of stocks, and several of these at one or two pairs of axes.
+- **What belongs to one:** its title and those of the axes, the legend, lines across, ticks, what is said of each number, a table under it, lines from the highest to the lowest and bars between the first and the last; grounds, lines and letters, by the theme and the chart's style (`c:style`) where the file says none; places that the file gives to any of them; and the shapes that were drawn
+  over it (`c:userShapes`).
+- **An axis that says nothing of its ends and steps** gets them from its numbers, in steps of 1, 2 or 5 with a power of ten, as many as there is room for. The steps may be others than the program had that made the file.
+- **Numbers** are written in their format, or that of the axis (ISO/IEC 29500-1, 18.8.31): digits, groups of thousands, percents, powers, dates and times, ways of their own for those below nothing.
+- **What is only near to it:** solid kinds are drawn flat, a pie as it is seen from above. How wide words are is reckoned with the letters of `write`, so that lines of a long name or a legend may break elsewhere.
+- **What is not drawn, and told** as "charts": surfaces, trend lines, ranges of error, the second pie beside a pie, and pictures as grounds.
+- **They cannot be changed here,** nor their numbers: a press selects one, a key takes it out. The workbook in the file is not read, so numbers that were changed in it alone are not seen.
 
 **Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
 
