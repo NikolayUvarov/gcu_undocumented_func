@@ -73,6 +73,8 @@ pub const WAKE_POLL_NS: u64 = 200_000;
 pub const WAKE_POLLS: u32 = 10;
 pub const WAKE_WRITES: u32 = 20;
 pub const CREDIT_NS: u64 = 1_000_000_000;
+/// A frame of the station's waits no longer than this for buffers: the driver serves nothing else meanwhile, and `wlan` offers it again.
+pub const FRAME_CREDIT_NS: u64 = 1_000_000;
 /// Function 1's IO_READY awaited this long after its enable.
 pub const ENABLE_NS: u64 = 100_000_000;
 
@@ -230,12 +232,12 @@ pub fn send_message<S: Sdio>(s: &mut S, buffer: &mut [u8], length: usize) -> Res
 }
 
 /// Data frames (`length` bytes of records at the start of `buffer`) sent once more than two buffers are free
-/// (aic8800_fdrv's threshold): padded with `data_length`. The bytes sent.
-pub fn send_data<S: Sdio>(s: &mut S, buffer: &mut [u8], length: usize) -> Result<usize, Error<S::Fault>> {
+/// (aic8800_fdrv's threshold), waited for `limit_ns` at most: padded with `data_length`. The bytes sent.
+pub fn send_data<S: Sdio>(s: &mut S, buffer: &mut [u8], length: usize, limit_ns: u64) -> Result<usize, Error<S::Fault>> {
     let padded = data_length(length);
     if length == 0 || padded > buffer.len() { return Err(Error::Length(length)); }
     buffer[length..padded].fill(0);
-    credits(s, CREDIT_NS, |count| count > DATA_CREDITS_KEPT).map_err(|e| match e {
+    credits(s, limit_ns, |count| count > DATA_CREDITS_KEPT).map_err(|e| match e {
         Error::NoCredit(count, _) => Error::NoCredit(count, padded),
         other => other,
     })?;
