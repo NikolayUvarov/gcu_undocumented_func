@@ -66,6 +66,9 @@ const ICMP_IDENT: u16 = 0x4D49;
 const PINGS: usize = 16; // echo requests waiting for their replies, all clients together
 const ECHO_MAX: u16 = 1472; // an echo's data bytes: one frame on a 1500-byte MTU (socket.wit 2.6)
 const EPHEMERAL: u16 = 49152;
+// The first local port of this start, any of them (RFC 6056): a stack started anew that began at the same one met the
+// peers' ends of the connections its predecessor left, and its first connections waited out their time.
+fn first_port() -> u16 { EPHEMERAL + (mind::random::u64().unwrap_or_else(mind::time::rdtsc) % (u16::MAX - EPHEMERAL) as u64) as u16 }
 const SLOT_STATION: usize = 4; // the Wi-Fi station's client when one runs (550-NET-0018, 550-KRN-0097)
 const CARDS: usize = 3; // SLOT_DEV0, SLOT_DEV1 (one virtio_net instance per card) and the station, which answers once joined
 const DRIVERS: [usize; CARDS] = [SLOT_DEV0, SLOT_DEV1, SLOT_STATION];
@@ -514,7 +517,7 @@ impl Link {
 impl Stack {
     fn new() -> Self {
         Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
-               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
+               sequence: 0, next_port: first_port(), default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
     fn link(&mut self, index: usize) -> &mut Link { self.links[index].as_mut().expect("sockets live only on present links") }

@@ -22,6 +22,9 @@ const RETRY_MS: u64 = 500; // meanwhile, between tries
 // after its start, before it fails (000-KRN-0253: DRV's `run files &` just after `ahci` restarted, on a loaded machine).
 const RETURN_WAIT_MS: u64 = 2000;
 const RETURN_STEP_MS: usize = 20;
+// A request whose driver ended under it is asked again of the next one, this many times: its driver may be stopped again before it
+// is done, and a request that ends every driver must not be asked for ever; once only where the driver took SLOW_MS over it (000-KRN-0486).
+const REPEATS: usize = 3;
 const IDENTITY: usize = 256; // at most this many sectors read while mounting are kept, by hash, as the medium's identity
 
 // `silent_until`: until when the drive is not asked, after it did not answer; `missing_since`: when it answered "not
@@ -86,20 +89,23 @@ impl Disk {
         } else if self.silent_until != 0 {
             if !self.back() { return None; }
         }
-        let start = mind::time::uptime_ms() as u64;
-        let result = request(&mut self.device);
-        let now = mind::time::uptime_ms() as u64;
-        if result.is_some() { return result; }
-        // Slow: the drive does not answer (unplugged).
-        let slow = now.saturating_sub(start) >= SLOW_MS;
-        if !slow && !self.device.returned() { return None; }
-        if self.missing_since == 0 { self.missing_since = start; }
-        if self.device.returned() {
-            if !slow { mind::println!("[VFS] THE {} DRIVE ANSWERED NOT FOUND: ITS MEDIUM IS COMPARED BEFORE ANYTHING ELSE IS ASKED OF IT", crate::device_name(self.device.kind())); }
-            // At once: a driver that found its medium gone and back ends at its next request, for init to start it again.
-            if self.back_waiting() { return request(&mut self.device); }
+        for repeat in 0..=REPEATS {
+            let start = mind::time::uptime_ms() as u64;
+            let result = request(&mut self.device);
+            let now = mind::time::uptime_ms() as u64;
+            if result.is_some() { return result; }
+            // Slow: the drive does not answer (unplugged).
+            let slow = now.saturating_sub(start) >= SLOW_MS;
+            if !slow && !self.device.returned() { return None; }
+            if self.missing_since == 0 { self.missing_since = start; }
+            if self.device.returned() {
+                if !slow { mind::println!("[VFS] THE {} DRIVE ANSWERED NOT FOUND: ITS MEDIUM IS COMPARED BEFORE ANYTHING ELSE IS ASKED OF IT", crate::device_name(self.device.kind())); }
+                // At once: a driver that found its medium gone and back ends at its next request, for init to start it again.
+                if repeat < if slow { 1 } else { REPEATS } && self.back_waiting() { continue; }
+            }
+            if slow { self.not_answering(now); }
+            return None;
         }
-        if slow { self.not_answering(now); }
         None
     }
 
@@ -299,6 +305,9 @@ impl Sectors for Disk {
             let chunk = &data[at * SECTOR..(at + want) * SECTOR];
             let written = |tag: u32| tag >= from && tag - from < want as u32;
             self.identity.retain(|&(sector, _)| !written(sector)); // as `write` does: the medium may not hold them yet
+            // An unchanged copy goes before the request: a driver that dies in the middle of it leaves part of the run on
+            // the medium, and the copy would make it another one, or be read as the sector's data after a failure.
+            for index in 0..LINES { if written(self.tags[index]) && !self.dirty[index] { self.tags[index] = u32::MAX; } }
             if self.ask(|device| (device.write(from as u64, chunk) == Ok(want)).then_some(())).is_none() { return false; }
             for index in 0..LINES { if written(self.tags[index]) { (self.tags[index], self.dirty[index]) = (u32::MAX, false); } }
             at += want;
