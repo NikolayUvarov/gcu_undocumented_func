@@ -30,10 +30,11 @@ The first run on an AMD machine (2026-10-13, `fast-test` 28d9c3d, three boots, `
 
 ## The next runs (the maintainer, 2026-10-25)
 
-- **The medium:** MIND Core boots from a USB stick the maintainer attaches. Linux stays on the first NVMe disk, and switching is by `BootNext` ([000-KRN-0124](000-KRN-0124-switching-between-linux-and-mind-core.md)).
-- **The second NVMe disk (04:00.0) is someone else's Windows disk.**
-  - Nothing writes it, from Linux or from MIND Core.
-  - Its one possible use is to debug reading a Windows file system, read-only, should such a task be recorded.
+- **The medium:** MIND Core boots from a USB stick the maintainer attaches. Linux stays on its NVMe disk, and switching is by `BootNext` ([000-KRN-0124](000-KRN-0124-switching-between-linux-and-mind-core.md)).
+- **Neither internal NVMe disk is ours to write.** Nothing writes either, from Linux or from MIND Core.
+  - **Which is which** (corrected 2027-01-01 from MOB's audit of 2026-12-14; this line had the two systems the other way round): the Netac at 04:00.0 (1F40:1202) holds the Ubuntu root, the Patriot at 01:00.0 (1ED0:2283) the Windows layout ([the audit](../issues-audit/2026-12-14-ryzen-hardware-audit.md#disks-and-tpm)).
+  - **Named by PCI function, model and partitions, never by number:** Linux called the same Netac `nvme1n1`, then `nvme0n1`, then `nvme1n1` over three starts of one day.
+  - The Windows disk's one possible use is to debug reading a Windows file system, read-only, should such a task be recorded.
   - What the code does today: `vfs_server` mounts only the boot volume the bootloader named, the log partition on the same disk, a `MIND MODELS` volume read-only and the RAM disk. Another disk's sectors are read only to find the boot volume. The block store refuses a medium that is neither blank nor its own.
 - **The order:**
   1. the network, Wi-Fi (RTL8852BE, [213-DRV-0032](../issues-done/213-DRV-0032-rtl8852be-wifi.done)) and the wired card (RTL8168, [213-DRV-0031](213-DRV-0031-rtl8168-wired-network.md));

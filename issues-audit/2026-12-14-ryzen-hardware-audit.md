@@ -25,7 +25,7 @@ Hardware support is partial. Keep the USB as the MIND boot medium. Keep both int
 
 ## Disks and TPM
 
-**P1, confirmed documentation mismatch, PRT.** [213](../issues/213-amd-ryzen-pc.md) still describes the October arrangement. Identify by controller, model and partition layout each time. Do not use disk ordinal alone. [PRT request](../issues/requests-PRT.md#ryzen-disk-identification-mob-2026-12-14).
+**P1, confirmed documentation mismatch, PRT.** [213](../issues/213-amd-ryzen-pc.md) still describes the October arrangement. Identify by controller, model and partition layout each time. Do not use disk ordinal alone. Corrected there on 2027-01-01.
 
 | PCI function | Linux observation | MIND boot 149 |
 |---|---|---|
