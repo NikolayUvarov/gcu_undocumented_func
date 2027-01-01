@@ -246,15 +246,21 @@ class VM:
             time.sleep(wait)
 
     def last_service(self):
-        # The last PID the services and their threads took before the first program. netstack starts one for each card once its
-        # driver is attached (205-NET-0146), which a loaded machine may do after the prompt: waited for, 5 s at most.
+        # The last PID the services and their threads took before the first program. netstack starts a thread for each card once
+        # its driver is attached (205-NET-0146), which a loaded machine may do after the prompt. No list shows a thread, but it
+        # takes a PID: a number missing from `ps`, or, the last one of all, known by netstack's line. Waited for, 5 s at most.
         deadline = time.monotonic() + 5
         while True:
-            rows = re.findall(r"^(\d+) ([\w#-]+) (\S+)", self.command("ps", raw=True), re.M)
-            live = [name for _, name, state in rows if state != "EXITED"]
-            if live.count("netstack") in (0, 1 + sum(name in ("virtio_net", "virtio_net#1") for name in live)) or time.monotonic() > deadline:
-                first = min((int(pid) for pid, name, _ in rows if name not in SERVICES), default=math.inf)
-                return max((int(pid) for pid, name, _ in rows if name in SERVICES and int(pid) < first), default=0)
+            rows = [(int(pid), name, state) for pid, name, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", self.command("ps", raw=True), re.M)]
+            first = min((pid for pid, name, _ in rows if name not in SERVICES), default=math.inf)
+            listed = {pid for pid, name, _ in rows if pid < first}
+            last = max(listed, default=0)
+            cards = sum(name in ("virtio_net", "virtio_net#1") and state != "EXITED" for _, name, state in rows)
+            missing = cards - (last - len(listed - {0}))
+            if missing <= 0 or time.monotonic() > deadline:
+                return last
+            if self.log.count("WOKEN BY ITS DRIVER WHEN A FRAME COMES") >= cards:
+                return last + missing
             time.sleep(.1)
 
     def services(self):
@@ -3022,7 +3028,8 @@ def monitors_check(vm):
     a screenshot sends Enter to the program in front."""
     baseline = heap_used(vm)
     clock = int(re.search(r"PID=(\d+) NAME=clock BACKGROUND", vm.command("run clock &"))[1])
-    tasks = BASE + 2  # the services, clock and the monitor
+    # The services, clock and the monitor; a service's threads are in no list (205-NET-0146).
+    tasks = 1 + sum(state != "EXITED" for state in re.findall(r"^\d+ [\w#-]+ (\S+)", vm.command("ps", raw=True), re.M))
     require(vm.command(f"budget {clock} 20 100"), f"BUDGET PID={clock} 20 MS PER 100 MS")  # top shows it (000-APP-0034)
     # top: the task table agrees with ps; details, sorting, filter and tree.
     vm.send("top\n")
