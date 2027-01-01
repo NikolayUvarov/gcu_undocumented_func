@@ -31,6 +31,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Words with letters or a size of their own** (258-APP-0357) stand on one line with the others. The line is as high as the largest of
   them need; spaces alone make it no higher, as in Word and LibreOffice. The number of a list's item looks as the first words of it, and is smaller
   if it would not have the room.
+- **Letters stand farther apart, or closer** (000-APP-0422), by as many points as words or their kind say: the last row of the dialog of looks (F2), and of that of a whole kind (Shift+F2). So much is added behind every letter and every blank, as in Word, also behind the last one of a line, and lines are broken by it. Two letters that the font has as one sign (`fi`) are two then, a sign above a letter stays there, and no letter goes back behind the one before it. A program's text keeps its columns.
 - **Single paragraphs** have room, lines and indents of their own (258-APP-0358): "Room, lines, indents" in the menu Paragraph, or Shift+F6. In a
   `.docx` or `.odt` file they are what the paragraph or its style says there. The room between two paragraphs is the larger of what both ask for.
 - **No room between two of one kind** (000-APP-0385) is a box in the same dialog, and in that of a whole kind (Shift+F2). Such a paragraph asks for none at the side where another of its kind stands; what the other one asks for stays.

@@ -15,7 +15,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use crate::figure::{Figure, Painted, POINT};
 use crate::pictures::within;
-use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
+use crate::styles::{self as looks, allowed, between, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Told, Walls, USUAL};
 use alloc::string::{String, ToString};
@@ -75,7 +75,8 @@ impl<'a> Html<'a> {
                 Step::Open(Layer::Behind([r, g, b])) => self.out.push_str(&format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">")),
                 Step::Open(Layer::Font(font)) => self.out.push_str(&format!("<span style=\"font-family:{}\">", if font == Font::Sans { "Arimo,Arial,sans-serif" } else { "'PT Serif',serif" })),
                 Step::Open(Layer::Size(size)) => self.out.push_str(&format!("<span style=\"font-size:{}pt\">", points(size))),
-                Step::Close(Layer::Colour(_) | Layer::Behind(_) | Layer::Font(_) | Layer::Size(_)) => self.out.push_str("</span>"),
+                Step::Open(Layer::Apart(apart)) => self.out.push_str(&format!("<span style=\"letter-spacing:{}pt\">", between(apart))),
+                Step::Close(Layer::Colour(_) | Layer::Behind(_) | Layer::Font(_) | Layer::Size(_) | Layer::Apart(_)) => self.out.push_str("</span>"),
                 Step::Open(Layer::Link(id)) => if let Some(Thing::Link { to, title: words }) = document.get(id) {
                     let to = if harmless(to) { address(to) } else { String::new() };
                     self.out.push_str(&format!("<a href=\"{to}\"{}>", title(words)));
@@ -478,7 +479,8 @@ fn letters(manner: &Manner, body: Option<&Manner>) -> String {
     let mark = |on: bool, all: bool, yes: &'static str, no: &'static str| if on { yes } else if all && body.is_some() { no } else { "" };
     let all = body.unwrap_or(manner);
     let marks = mark(manner.capitals, all.capitals, ";text-transform:uppercase", ";text-transform:none").to_string() + mark(manner.small, all.small, ";font-variant:small-caps", ";font-variant:normal") + if body.is_some() { mark(manner.underlined, all.underlined, UNDERLINED, ";text-decoration:none") } else { "" };
-    format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour}{marks};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
+    let apart = if manner.apart != 0 { format!(";letter-spacing:{}pt", between(manner.apart)) } else if all.apart != 0 { ";letter-spacing:normal".into() } else { String::new() };
+    format!("font-family:{face};font-size:{}pt{apart};font-weight:{};font-style:{};line-height:{line}{colour}{marks};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
 }
 // A line under the words of a tag is drawn in all that is in it, so the page itself has none.
 const UNDERLINED: &str = ";text-decoration:underline";

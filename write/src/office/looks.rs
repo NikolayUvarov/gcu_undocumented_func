@@ -2,7 +2,7 @@
 //! kinds to look otherwise. Both sorts of files give their styles here as a `Book`, and are told what to put where.
 use super::mono;
 use crate::doc::*;
-use crate::styles::{sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, CODE, FIRST, FONTS, HEADING, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
+use crate::styles::{sort, Font, Line, Manner, Says, Styles, APART, ASIDE, BODY, CODE, FIRST, FONTS, HEADING, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
@@ -69,17 +69,18 @@ impl Look {
 }
 
 /// Does something with each of what may be said.
-macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(underlined); $does!(capitals); $does!(small); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
+macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(apart); $does!(bold); $does!(italic); $does!(underlined); $does!(capitals); $does!(small); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
 
 /// All of how a kind looks, as a style says it.
 fn whole(manner: &Manner, sort: usize) -> Says {
-    let Manner { font, size, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page } = *manner;
-    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), underlined: Some(underlined), capitals: Some(capitals), small: Some(small), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
+    let Manner { font, size, apart, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page } = *manner;
+    Says { font: Some(font), size: Some(size), apart: Some(apart), bold: Some(bold), italic: Some(italic), underlined: Some(underlined), capitals: Some(capitals), small: Some(small), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
 }
 
 /// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.
 pub fn bounded(mut says: Says, quote: bool) -> Says {
     says.size = says.size.map(|size| size.clamp(*SIZES.start(), *SIZES.end()));
+    says.apart = says.apart.map(|apart| apart.clamp(*APART.start(), *APART.end()));
     says.line = says.line.map(|line| match line { Line::Part(part) => Line::Part(part.clamp(*PARTS.start(), *PARTS.end())), Line::Least(high) if high < *LINES.start() => Line::Part(100), Line::Least(high) => Line::Least(high.min(*LINES.end())), Line::Exact(high) => Line::Exact(high.clamp(*LINES.start(), *LINES.end())) });
     (says.above, says.below) = (says.above.map(|room| room.min(ROOM)), says.below.map(|room| room.min(ROOM)));
     let aside = |n: i16| n.clamp(*ASIDE.start(), *ASIDE.end());

@@ -98,12 +98,12 @@ pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Parag
 pub(crate) fn unlisted(tail: &mut Paragraph) { if matches!(tail.kind, Kind::Contents(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops, tail.walls) = (Kind::Body, Align::Own, 0, Says::default(), None, 0); } }
 /// A paragraph without words has the size of the ones it had.
 fn emptied(paragraph: &mut Paragraph, look: Look) { if paragraph.text().is_empty() { if let Some(size) = look.size { paragraph.own.size = Some(size); } } }
-/// What more than half of a paragraph's words have of letters, a size and a colour was the look of a paragraph of its kind: one of another kind looks otherwise.
+/// What more than half of a paragraph's words have of letters, a size, room between them and a colour was the look of a paragraph of its kind: one of another kind looks otherwise.
 fn unlettered(rich: &Rich) -> Rich {
     let most = |has: fn(&Look) -> bool| rich.spans().filter(|(_, look)| has(look)).map(|(range, _)| range.len()).sum::<usize>() * 2 > rich.text.len();
-    let [font, size, colour] = [most(|look| look.font.is_some()), most(|look| look.size.is_some()), most(|look| look.colour.is_some())];
+    let [font, size, apart, colour] = [most(|look| look.font.is_some()), most(|look| look.size.is_some()), most(|look| look.apart.is_some()), most(|look| look.colour.is_some())];
     let mut rich = rich.clone();
-    if font || size || colour { rich.dress(0..rich.text.len(), |look| *look = Look { font: look.font.filter(|_| !font), size: look.size.filter(|_| !size), colour: look.colour.filter(|_| !colour), ..*look }); }
+    if font || size || apart || colour { rich.dress(0..rich.text.len(), |look| *look = Look { font: look.font.filter(|_| !font), size: look.size.filter(|_| !size), apart: look.apart.filter(|_| !apart), colour: look.colour.filter(|_| !colour), ..*look }); }
     rich
 }
 /// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
@@ -232,7 +232,7 @@ impl Editor {
         let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
         // A link goes on only inside of itself, and so do comments.
         let link = if at > 0 && at < paragraph.text().len() && look.link == next.link { look.link } else { 0 };
-        let look = if look.object != 0 { Look { marks: look.marks, font: look.font, size: look.size, face: look.face, ..Look::default() } } else { look };
+        let look = if look.object != 0 { Look { marks: look.marks, font: look.font, size: look.size, apart: look.apart, face: look.face, ..Look::default() } } else { look };
         let around = self.document.around(self.selected.cursor);
         let said = if around.is_empty() { 0 } else { self.document.things.iter().position(|thing| matches!(thing, Thing::Said(said) if *said == around)).map_or(0, |at| at as Id + 1) };
         // What is typed is nobody's change, whatever was done to the words beside it.
@@ -577,7 +577,7 @@ impl Editor {
         else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Caption | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops, tail.walls) = (Kind::Body, Align::Own, 0, Says::default(), None, 0); }
         else { halved(&self.document, &mut head, &mut tail); }
         // The letters of a heading are not those of the text after it.
-        let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
+        let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, apart: None, colour: None, ..look } };
         let mut by = alloc::vec![head, tail];
         let mut to = nth + 1;
         if let Some(item) = item {

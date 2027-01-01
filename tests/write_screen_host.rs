@@ -224,6 +224,8 @@ mod looks;
 mod dressed;
 #[path = "write_styles.rs"]
 mod restyled;
+#[path = "write_apart.rs"]
+mod spaced;
 #[path = "write_poses.rs"]
 mod posing;
 #[path = "write_places.rs"]

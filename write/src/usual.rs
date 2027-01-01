@@ -15,20 +15,20 @@ pub fn noted(paragraph: &Paragraph) -> bool { paragraph.within.iter().any(|frame
 pub fn size(styles: &Styles, paragraph: &Paragraph) -> u16 { let size = styles.of(sort(paragraph)).size; if noted(paragraph) { size * 9 / 11 } else { size } }
 
 /// How the words of a paragraph look of which nothing is said.
-pub struct Usual { font: Font, size: u16, colour: Option<[u8; 3]>, /** What its kind makes of them. */ pub marks: Marks }
+pub struct Usual { font: Font, size: u16, apart: i16, colour: Option<[u8; 3]>, /** What its kind makes of them. */ pub marks: Marks }
 
 impl Usual {
     pub fn of(styles: &Styles, paragraph: &Paragraph) -> Self {
         let manner = styles.manner(paragraph);
-        Self { font: manner.font, size: size(styles, paragraph), colour: manner.colour, marks: manner.marks() }
+        Self { font: manner.font, size: size(styles, paragraph), apart: manner.apart, colour: manner.colour, marks: manner.marks() }
     }
     /// What a look says beside that; black is what words without a colour are.
     pub fn beside(&self, look: Look) -> Look {
-        if (look.font, look.size, look.colour) == (None, None, None) { return look; }
+        if (look.font, look.size, look.apart, look.colour) == (None, None, None, None) { return look; }
         let code = look.marks & CODE != 0 && look.object == 0;
         // Code is smaller than the words around it, if its size is not said.
         let size = if code { self.size * 7 / 8 } else { self.size };
-        Look { font: look.font.filter(|own| !code && *own != Font::Mono && *own != self.font), size: look.size.filter(|own| *own != size), colour: look.colour.filter(|own| *own != self.colour.unwrap_or([0; 3]) || look.link != 0), ..look }
+        Look { font: look.font.filter(|own| !code && *own != Font::Mono && *own != self.font), size: look.size.filter(|own| *own != size), apart: look.apart.filter(|own| *own != self.apart), colour: look.colour.filter(|own| *own != self.colour.unwrap_or([0; 3]) || look.link != 0), ..look }
     }
 }
 
@@ -142,7 +142,7 @@ pub fn side(styles: &Styles, paragraph: &Paragraph) -> Align {
 /// What a paragraph's kind has anyway is not said of it, nor of its words.
 pub fn bare(styles: &Styles, paragraph: &mut Paragraph) {
     paragraph.own = own(styles, paragraph);
-    if paragraph.rich.runs.iter().all(|run| (run.look.font, run.look.size, run.look.colour) == (None, None, None)) { return; }
+    if paragraph.rich.runs.iter().all(|run| (run.look.font, run.look.size, run.look.apart, run.look.colour) == (None, None, None, None)) { return; }
     let usual = Usual::of(styles, paragraph);
     for run in &mut paragraph.rich.runs { run.look = usual.beside(run.look); }
 }
@@ -165,7 +165,7 @@ pub fn plainer(styles: &Styles, paragraphs: &mut [Paragraph]) -> usize {
 }
 
 #[derive(Clone, Default)]
-struct Count { there: bool, all: usize, fonts: [usize; 3], sizes: BTreeMap<u16, usize> }
+struct Count { there: bool, all: usize, fonts: [usize; 3], sizes: BTreeMap<u16, usize>, apart: BTreeMap<i16, usize> }
 
 /// The kinds as more than half of their paragraphs and words look, which say then only what they have beside that.
 pub fn led(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles { let now = lettered(was, paragraphs); placed(&now, paragraphs) }
@@ -215,10 +215,10 @@ fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     now
 }
 
-// The same for the letters and the size of their words. Notes and code follow their kind.
+// The same for the letters, the size and how far apart they are in their words. Notes and code follow their kind.
 fn lettered(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     let words = |look: &Look| look.marks & CODE == 0 && look.object == 0;
-    if !paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| words(&run.look) && (run.look.font, run.look.size) != (None, None))) { return *was; }
+    if !paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| words(&run.look) && (run.look.font, run.look.size, run.look.apart) != (None, None, None))) { return *was; }
     let mut counts: [Count; SORTS.len()] = core::array::from_fn(|_| Count::default());
     for paragraph in paragraphs.iter().filter(|p| !noted(p)) {
         let (count, usual) = (&mut counts[sort(paragraph)], was.of(sort(paragraph)));
@@ -229,25 +229,29 @@ fn lettered(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
             count.all += range.len();
             count.fonts[look.font.unwrap_or(usual.font) as usize] += range.len();
             *count.sizes.entry(look.size.unwrap_or(usual.size)).or_default() += range.len();
+            *count.apart.entry(look.apart.unwrap_or(usual.apart)).or_default() += range.len();
         }
     }
     let looks: [_; SORTS.len()] = core::array::from_fn(|nth| {
         let (count, usual) = (&counts[nth], was.of(nth));
         let font = [Font::Serif, Font::Sans].into_iter().find(|font| count.fonts[*font as usize] * 2 > count.all).filter(|_| usual.font != Font::Mono);
-        (font.unwrap_or(usual.font), count.sizes.iter().find(|(_, many)| **many * 2 > count.all).map_or(usual.size, |(size, _)| *size))
+        (font.unwrap_or(usual.font), count.sizes.iter().find(|(_, many)| **many * 2 > count.all).map_or(usual.size, |(size, _)| *size),
+            count.apart.iter().find(|(_, many)| **many * 2 > count.all).map_or(usual.apart, |(apart, _)| *apart))
     });
     let mut now = *was;
     for nth in (0..SORTS.len()).filter(|&nth| nth == BODY || counts[nth].there) {
-        let ((font, size), says) = (looks[nth], &mut now.all[nth]);
+        let ((font, size, apart), says) = (looks[nth], &mut now.all[nth]);
         // One that has what the body has goes on doing so, if that is the same.
         if nth == BODY || says.font.is_some() || font != looks[BODY].0 { says.font = Some(font); }
         if nth == BODY || says.size.is_some() || size != looks[BODY].1 { says.size = Some(size); }
+        if nth == BODY || says.apart.is_some() || apart != looks[BODY].2 { says.apart = Some(apart); }
     }
     for paragraph in paragraphs.iter_mut().filter(|p| !p.raw() && !noted(p)) {
-        let ((font, size), usual) = (looks[sort(paragraph)], was.of(sort(paragraph)));
+        let ((font, size, apart), usual) = (looks[sort(paragraph)], was.of(sort(paragraph)));
         for run in paragraph.rich.runs.iter_mut().filter(|run| words(&run.look)) {
             if usual.font != Font::Mono { run.look.font = Some(run.look.font.unwrap_or(usual.font)).filter(|own| *own != font); }
             run.look.size = Some(run.look.size.unwrap_or(usual.size)).filter(|own| *own != size);
+            run.look.apart = Some(run.look.apart.unwrap_or(usual.apart)).filter(|own| *own != apart);
         }
     }
     now

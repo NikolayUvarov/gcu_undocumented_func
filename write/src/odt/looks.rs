@@ -5,7 +5,7 @@ use crate::office::colour;
 use crate::office::looks::{Own, Put, Puts};
 use crate::office::xml::{added, attributes, children, first, inside, put, text, value, Attributes};
 use crate::stops::{self, Lead, Side, Stop, MOST};
-use crate::styles::{millimetres, points, Font, Line, Says};
+use crate::styles::{between, millimetres, points, Font, Line, Says};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,9 +21,13 @@ pub const LETTERS: [&str; 3] = [
     " fo:font-family=\"'Liberation Mono'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"",
 ];
 /// What is so where the file says nothing: as LibreOffice has it.
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), apart: Some(0), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
 
 fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse().ok().filter(|n: &f32| n.is_finite() && *n >= 0.0) }
+/// How much farther apart letters are, in 20ths of a point.
+pub fn apart(words: &Attributes) -> Option<i16> { value(words, APART).filter(|text| !text.contains('%')).map(|text| if text == "normal" { 0 } else { let n = inches(text) * 1440.0; (n + if n < 0.0 { -0.5 } else { 0.5 }).clamp(-32_000.0, 32_000.0) as i16 }) }
+pub const APART: &str = "fo:letter-spacing";
+pub fn spaced(apart: i16) -> String { if apart == 0 { "normal".into() } else { between(apart) + "pt" } }
 /// A size in 20ths of a point; one that is a part of what is around it is none.
 pub fn size(text: &str) -> Option<u16> { if text.contains('%') { None } else { Some(twips(text)) } }
 fn twips(text: &str) -> u16 { (inches(text) * 1440.0 + 0.5).clamp(0.0, 60_000.0) as u16 }
@@ -104,6 +108,7 @@ pub fn own(parts: &Parts) -> Own {
     };
     says.page = match value(block, "fo:break-before") { Some(before) => Some(before == "page"), None => value(&parts.own, "style:master-page-name").filter(|name| !name.is_empty()).map(|_| true) };
     if let Some(size) = value(words, "fo:font-size") { match part(size) { Some(part) => own.part = Some((part + 0.5).min(10_000.0) as u16), None => says.size = Some(twips(size)) } }
+    says.apart = apart(words);
     says.bold = value(words, "fo:font-weight").map(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600));
     says.italic = value(words, "fo:font-style").map(|style| matches!(style, "italic" | "oblique"));
     says.underlined = value(words, "style:text-underline-style").or(value(words, "style:text-underline-type")).map(|line| line != "none");
@@ -169,6 +174,7 @@ fn styled(mut parts: Parts, more: &Put) -> String {
     said_of(block, says);
     if let Some(page) = says.page { if !page { drop(&mut parts.own, &["style:master-page-name"]); } }
     if says.size.is_some() { large(words, says.size); }
+    if let Some(apart) = says.apart { put(words, APART, &spaced(apart)); }
     if let Some(bold) = says.bold { each(words, "font-weight", if bold { "bold" } else { "normal" }); }
     if let Some(italic) = says.italic { each(words, "font-style", if italic { "italic" } else { "normal" }); }
     if let Some(on) = says.underlined { underlined(words, on); }

@@ -292,7 +292,7 @@ struct On<'a> { masters: &'a Masters, papers: &'a [(usize, Paper)], things: &'a 
 
 /// What is wanted of a paragraph's style.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, /** The kind of pages that begins with it. */ master: Option<String>, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)>, /** The lines around it and what is behind it, if it can have any. */ walls: Option<Walls> }
+struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, /** The kind of pages that begins with it. */ master: Option<String>, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, no size, or not how far apart they are. */ words: bool, letters: bool, sizes: bool, apart: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)>, /** The lines around it and what is behind it, if it can have any. */ walls: Option<Walls> }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum In { Body, Cell, Box, Note, Head, Foot }
@@ -572,13 +572,14 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page.on(), master: None, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None, walls: walls::takes(here).then(|| self.of.document.boxed(here.walls)) };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page.on(), master: None, ends: None, words: false, letters: false, sizes: false, apart: false, within: place, stand: Place::default(), own: here.own, stops: None, walls: walls::takes(here).then(|| self.of.document.boxed(here.walls)) };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         let faces = &self.faces[usize::from(!core::ptr::eq(all, &self.of.document.paragraphs[..]))];
         (want.stand, want.own) = (Place::among(self.table, all, &self.there, nth, faces), allowed(&all[nth], here.own));
         want.stops = led(&all[nth]).map(|stops| (stops, self.styles.counted().from(self.table, &all[nth])));
         let says = |which: &dyn Fn(&Look) -> bool| all[nth].rich.runs.iter().any(|run| run.look.object == 0 && which(&run.look));
+        want.apart = says(&|look| look.apart.is_none());
         (want.words, want.letters, want.sizes) = (says(&|look| look.marks & CODE == 0), says(&|look| look.marks & CODE == 0 && look.font.is_none()), says(&|look| look.size.is_none()));
         let face = self.face(here.face, Family::Paragraph);
         want.count = self.ranks.of(here, &face, self.styles);
@@ -1013,11 +1014,12 @@ impl<'a> Writer<'a> {
         // Words in other letters than its own cannot say so themselves.
         let fixed = !code && (dress.says.on & CODE != 0 && want.words || dress.says.font.is_some() && want.letters);
         let sized = !code && dress.says.size.is_some() && want.sizes;
+        let spaced = !code && dress.says.apart.is_some() && want.apart;
         // That a page begins there is said of it alone, or by its style with a name.
         let turns = want.stand.page.is_some();
         let paged = if turns { dress.page && !want.page } else { dress.page != want.page } || want.page && want.master.as_deref() != self.styles.master(Family::Paragraph, face);
         let listed = want.count.is_none_or(|want| want == ranks::has_numbers(heading, self.styles.counts(face)));
-        if same && listed && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && want.walls.is_none_or(|walls| walls == stood.walls) && !self.foreign(face) { return (face.into(), dress.says); }
+        if same && listed && !fixed && !sized && !spaced && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && want.walls.is_none_or(|walls| walls == stood.walls) && !self.foreign(face) { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), SAID => self.sheet(CAPTION), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
@@ -1048,6 +1050,7 @@ impl<'a> Writer<'a> {
         if let Some((stops, by)) = want.stops.as_ref().filter(|_| !goes(&want, &self.styles.stands(&parts))) { looks::led(&mut parts.inside, &stops::shifted(stops::all(stops), *by), self.point); }
         if fixed { drop(&mut parts.words, &FONTS); (dress.says.on, dress.says.font) = (dress.says.on & !CODE, None); }
         if sized { drop(&mut parts.words, &LARGE); dress.says.size = None; }
+        if spaced { drop(&mut parts.words, &[looks::APART]); dress.says.apart = None; }
         if let Some(ends) = want.ends.filter(|ends| code && *ends != dress.ends) { put(&mut parts.block, "fo:margin-bottom", if ends { END } else { "0in" }); }
         // Nothing of its own: the style with a name is enough.
         let own = parts.own.iter().any(|(name, _)| !matches!(name.as_str(), "style:name" | "style:family" | "style:parent-style-name"));
@@ -1184,6 +1187,7 @@ impl<'a> Writer<'a> {
         let size = points(ground.size(look)) + "pt";
         let sizes = ["fo:font-size", "style:font-size-asian", "style:font-size-complex"].map(|name| (name, size.as_str()));
         says(&mut parts, &LARGE, &|says| ground.large(&says, look), &sizes);
+        says(&mut parts, &[looks::APART], &|says| ground.spaced(&says, look), &[(looks::APART, &looks::spaced(ground.apart(look)))]);
         let weight = if ground.wants(look, STRONG) != 0 { "bold" } else { "normal" };
         says(&mut parts, &["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"], &is(STRONG), &[("fo:font-weight", weight), ("style:font-weight-asian", weight), ("style:font-weight-complex", weight)]);
         let slant = if ground.wants(look, EMPHASIS) != 0 { "italic" } else { "normal" };

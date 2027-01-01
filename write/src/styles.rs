@@ -41,29 +41,30 @@ pub enum Line { Part(u16), Least(u16), Exact(u16) }
 /// What is said of a kind; what is not is as the body has it. Sizes and the room above and below are in 20ths of a point, how
 /// far a paragraph is set in in tenths of a millimetre; `first`: how much farther its first line is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub underlined: Option<bool>, /** In capitals (000-APP-0412). */ pub capitals: Option<bool>, /** In small ones, if not in those. */ pub small: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** There is no room between it and one of its kind beside it. */ pub close: Option<bool>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
+pub struct Says { pub font: Option<Font>, pub size: Option<u16>, /** How much farther apart its letters are than their font has them (000-APP-0422). */ pub apart: Option<i16>, pub bold: Option<bool>, pub italic: Option<bool>, pub underlined: Option<bool>, /** In capitals (000-APP-0412). */ pub capitals: Option<bool>, /** In small ones, if not in those. */ pub small: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** There is no room between it and one of its kind beside it. */ pub close: Option<bool>, /** Each begins a page. */ pub page: Option<bool>, /** No: the headings of its level have a number, and it has none. Only a heading itself says so. */ pub number: Option<bool> }
 
 /// How a kind looks, all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub underlined: bool, pub capitals: bool, pub small: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub close: bool, pub page: bool }
+pub struct Manner { pub font: Font, pub size: u16, pub apart: i16, pub bold: bool, pub italic: bool, pub underlined: bool, pub capitals: bool, pub small: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub close: bool, pub page: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Styles { pub all: [Says; SORTS.len()], /** How the headings of each level are numbered. */ pub numbers: Rules, /** How far the stops of tabs are from one another that no paragraph has, in tenths of a millimetre. */ pub step: u16 }
 
-/// What a text may have: letters of 2 to 200 points, 500 points of room, 300 mm to the sides and 100 mm of the first line.
+/// What a text may have: letters of 2 to 200 points, 20 points closer to 100 farther apart, 500 points of room, 300 mm to the sides and 100 mm of the first line.
 pub(crate) const SIZES: core::ops::RangeInclusive<u16> = 40..=4000;
+pub(crate) const APART: core::ops::RangeInclusive<i16> = -400..=2000;
 pub(crate) const PARTS: core::ops::RangeInclusive<u16> = 50..=500;
 pub(crate) const LINES: core::ops::RangeInclusive<u16> = 20..=10_000;
 pub(crate) const ROOM: u16 = 10_000;
 pub(crate) const ASIDE: core::ops::RangeInclusive<i16> = 0..=3000;
 pub(crate) const FIRST: core::ops::RangeInclusive<i16> = -1000..=1000;
 
-const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, underlined: false, capitals: false, small: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, close: false, page: false };
+const PLAIN: Manner = Manner { font: Font::Serif, size: 220, apart: 0, bold: false, italic: false, underlined: false, capitals: false, small: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, close: false, page: false };
 
 /// A new document's.
 impl Default for Styles {
     fn default() -> Self {
-        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None };
+        let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), apart: Some(0), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None };
         // Headings are not set in with the text, nor spread as it may be.
         let head = |size: Option<u16>, bold: bool, italic: bool, above: u16, below: u16| Says { size, bold: Some(bold), italic: Some(italic), align: Some(Align::Left), above: Some(above * 20), below: Some(below * 20), left: Some(0), right: Some(0), first: Some(0), ..Says::default() };
         Self { step: stops::USUAL, numbers: [None; LEVELS], all: [
@@ -109,12 +110,12 @@ impl Says {
     pub fn bare(self) -> Says { Says { bold: None, italic: None, underlined: None, capitals: None, small: None, ..self } }
     /// The same, and what it does not say as another one does.
     pub fn over(self, base: Says) -> Says {
-        Says { font: self.font.or(base.font), size: self.size.or(base.size), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), underlined: self.underlined.or(base.underlined), capitals: self.capitals.or(base.capitals), small: self.small.or(base.small), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), close: self.close.or(base.close), page: self.page.or(base.page), number: self.number.or(base.number) }
+        Says { font: self.font.or(base.font), size: self.size.or(base.size), apart: self.apart.or(base.apart), bold: self.bold.or(base.bold), italic: self.italic.or(base.italic), underlined: self.underlined.or(base.underlined), capitals: self.capitals.or(base.capitals), small: self.small.or(base.small), colour: self.colour.or(base.colour), align: self.align.or(base.align), above: self.above.or(base.above), below: self.below.or(base.below), line: self.line.or(base.line), left: self.left.or(base.left), right: self.right.or(base.right), first: self.first.or(base.first), close: self.close.or(base.close), page: self.page.or(base.page), number: self.number.or(base.number) }
     }
     /// Whether a text can be set so.
     pub fn sound(&self) -> bool {
         let line = |line: Line| match line { Line::Part(part) => PARTS.contains(&part), Line::Least(high) | Line::Exact(high) => LINES.contains(&high) };
-        self.size.is_none_or(|size| SIZES.contains(&size)) && [self.above, self.below].into_iter().flatten().all(|room| room <= ROOM) && self.line.is_none_or(line)
+        self.size.is_none_or(|size| SIZES.contains(&size)) && self.apart.is_none_or(|apart| APART.contains(&apart)) && [self.above, self.below].into_iter().flatten().all(|room| room <= ROOM) && self.line.is_none_or(line)
             && [self.left, self.right].into_iter().flatten().all(|aside| ASIDE.contains(&aside)) && self.first.is_none_or(|first| FIRST.contains(&first)) && self.align != Some(Align::Own)
     }
 
@@ -127,6 +128,7 @@ impl Says {
         let (points, mm) = (|n: u16| points(n) + "pt", |n: i16| millimetres(n) + "mm");
         put(&mut all, "font", self.font, other.font, |font| String::from(FONTS[font as usize].2));
         put(&mut all, "size", self.size, other.size, points);
+        put(&mut all, "spacing", self.apart, other.apart, |apart| between(apart) + "pt");
         put(&mut all, "bold", self.bold, other.bold, yes);
         put(&mut all, "italic", self.italic, other.italic, yes);
         put(&mut all, "underlined", self.underlined, other.underlined, yes);
@@ -155,6 +157,7 @@ impl Says {
         match name {
             "font" => put!(font, |value: &str| FONTS.iter().find(|(.., name)| *name == value).map(|(font, ..)| *font)),
             "size" => put!(size, points),
+            "spacing" => put!(apart, |value: &str| from_between(value.strip_suffix("pt")?)),
             "bold" => put!(bold, yes),
             "italic" => put!(italic, yes),
             "underlined" => put!(underlined, yes),
@@ -189,8 +192,8 @@ impl Styles {
     pub fn manner(&self, paragraph: &Paragraph) -> Manner { let says = self.all[sort(paragraph)]; self.whole(if paragraph.own == Says::default() { says } else { allowed(paragraph, paragraph.own).over(says) }) }
     fn whole(&self, says: Says) -> Manner {
         let says = says.over(self.all[BODY]);
-        let Says { font, size, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page, .. } = says;
-        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), underlined: underlined == Some(true), capitals: capitals == Some(true), small: small == Some(true) && capitals != Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), close: close == Some(true), page: page == Some(true) }
+        let Says { font, size, apart, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page, .. } = says;
+        Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), apart: apart.unwrap_or(0), bold: bold == Some(true), italic: italic == Some(true), underlined: underlined == Some(true), capitals: capitals == Some(true), small: small == Some(true) && capitals != Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), close: close == Some(true), page: page == Some(true) }
     }
     /// How a paragraph stands: as it says itself, or its kind.
     pub fn align(&self, paragraph: &Paragraph) -> Align { if paragraph.align == Align::Own { self.of(sort(paragraph)).align } else { paragraph.align } }
@@ -239,6 +242,7 @@ impl Manner {
     /// It in words, for people; `name`: a colour's.
     pub fn told(&self, name: impl Fn([u8; 3]) -> String) -> String {
         let mut all = alloc::vec![format!("{} {}", FONTS[self.font as usize].1, points(self.size))];
+        if self.apart != 0 { all.push(spaced(self.apart)); }
         if self.bold { all.push("bold".into()); }
         if self.italic { all.push("italic".into()); }
         if self.underlined { all.push("underlined".into()); }
@@ -258,6 +262,9 @@ impl Manner {
 
 /// 20ths of a point as points.
 pub fn points(n: u16) -> String { let part = n % 20 * 5; if part == 0 { format!("{}", n / 20) } else if part % 10 == 0 { format!("{}.{}", n / 20, part / 10) } else { format!("{}.{part:02}", n / 20) } }
+/// The same of how far letters are apart, which may be less than nothing; and in words.
+pub fn between(n: i16) -> String { format!("{}{}", if n < 0 { "-" } else { "" }, points(n.unsigned_abs())) }
+pub fn spaced(apart: i16) -> String { if apart == 0 { "letters as far apart as usual".into() } else { format!("letters {} pt {}", points(apart.unsigned_abs()), if apart < 0 { "closer" } else { "apart" }) } }
 pub fn millimetres(n: i16) -> String { format!("{}{}", if n < 0 { "-" } else { "" }, crate::paper::millimetres(n.unsigned_abs())) }
 /// A line's height, for people and typed.
 pub fn line(line: Line) -> String { match line { Line::Part(part) => format!("{part} %"), Line::Least(high) => format!("{} pt+", points(high)), Line::Exact(high) => format!("{} pt", points(high)) } }
@@ -270,6 +277,13 @@ fn hundredths(text: &str) -> Option<u32> {
 }
 /// The 20ths of a point in a number of points.
 pub fn from_points(text: &str) -> Option<u16> { u16::try_from((hundredths(text.trim())? * 20 + 50) / 100).ok() }
+pub fn from_between(text: &str) -> Option<i16> {
+    let text = text.trim();
+    let (minus, text) = text.strip_prefix(['-', '−']).map_or((false, text), |text| (true, text));
+    if !text.starts_with(|c: char| c.is_ascii_digit()) { return None; }
+    let n = i16::try_from(from_points(text)?).ok()?;
+    Some(if minus { -n } else { n })
+}
 /// The next larger or smaller of the sizes that programs offer.
 pub fn next_size(size: u16, larger: bool) -> u16 {
     const STEPS: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];

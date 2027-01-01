@@ -976,6 +976,23 @@ fn capitals_are_shown() {
     assert_eq!(told.elements(), "Document\n P A WORD and STRASSE ANN.\n");
 }
 
+/// Letters farther apart than their font has them stand so on the page, those after them as much farther on (000-APP-0422).
+#[test]
+fn letters_stand_apart() {
+    let places = |text: &str| {
+        let (out, _, left) = made(&files::read(format!("---\nwrite: 2\n---\n\n{text}\n").as_bytes()).unwrap().0, &|_, _| None);
+        assert!(left.is_empty(), "{left:?}");
+        let told = Told::new(out);
+        letters(&told.book.file, &told.book.pages[0], &mut Store::default(), &|| true).iter().filter(|letter| !letter.c.is_whitespace()).map(|letter| (letter.c, letter.at.0)).collect::<Vec<_>>()
+    };
+    let plain = places("words end");
+    for (says, apart) in [("3pt", 3.0), ("-0.5pt", -0.5), ("0.35pt", 0.35)] {
+        let wide = places(&format!("[words]{{spacing={says}}} end"));
+        assert_eq!(wide.len(), plain.len());
+        for (nth, (a, b)) in plain.iter().zip(&wide).enumerate() { assert!(a.0 == b.0 && (b.1 - a.1 - apart * nth.min(5) as f32).abs() < 0.06, "{says}: {plain:?}\n{wide:?}"); }
+    }
+}
+
 /// The same by the kind of a paragraph, whose number has it too (000-APP-0412); a picture among them is not underlined.
 #[test]
 fn capitals_of_a_kind_are_shown() {

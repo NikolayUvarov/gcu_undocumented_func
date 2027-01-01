@@ -100,7 +100,7 @@ fn markdown_says_them_after_its_first_line() {
 }
 
 /// Opens the dialog of a kind and goes through its fields: a text is typed instead of the one there, `>` and `<` choose.
-fn restyled(s: &mut Screen, sort: usize, answers: &[(usize, &str)]) -> Outcome {
+pub fn restyled(s: &mut Screen, sort: usize, answers: &[(usize, &str)]) -> Outcome {
     s.key(key(f(2), MOD_SHIFT));
     assert!(s.status().contains(" DIALOG=STYLES"), "{}", s.status());
     press(s, KEY_HOME);
@@ -110,7 +110,7 @@ fn restyled(s: &mut Screen, sort: usize, answers: &[(usize, &str)]) -> Outcome {
     let mut at = 0;
     for &(field, answer) in answers {
         while at < field { press(s, KEY_DOWN); at += 1; }
-        if answer.starts_with(['>', '<']) { for c in answer.chars() { press(s, if c == '>' { KEY_RIGHT } else { KEY_LEFT }); } } else if (3..6).contains(&field) || field > 10 { typed(s, answer); } else { for _ in 0..40 { press(s, KEY_BACKSPACE); } typed(s, answer); }
+        if answer.starts_with(['>', '<']) { for c in answer.chars() { press(s, if c == '>' { KEY_RIGHT } else { KEY_LEFT }); } } else if (3..6).contains(&field) || (11..13 + usize::from(sort != BODY)).contains(&field) { typed(s, answer); } else { for _ in 0..40 { press(s, KEY_BACKSPACE); } typed(s, answer); }
     }
     press(s, KEY_ENTER)
 }

@@ -105,7 +105,7 @@ fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, de
 }
 
 /// Whether words have what is said of them in braces beside their marks.
-fn dressed(look: &Look) -> bool { (look.colour, look.behind) != (None, None) || (look.font, look.size) != (None, None) }
+fn dressed(look: &Look) -> bool { (look.colour, look.behind) != (None, None) || (look.font, look.size, look.apart) != (None, None, None) }
 
 /// A paragraph's text so; `one`: it is written on one line.
 fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {

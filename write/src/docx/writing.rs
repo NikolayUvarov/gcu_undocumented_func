@@ -1068,9 +1068,9 @@ impl<'a> Writer<'a> {
         let has = |own: &Said, name: &str| own.iter().any(|(other, _)| other == name);
         if look.link == 0 && styles.link(&now(own).0.style) { drop(own, &["w:rStyle"]); }
         if look.object == 0 && now(own).1 { drop(own, &["w:vanish", "w:specVanish"]); if now(own).1 { drop(own, &["w:rStyle"]); } }
-        // A style of the file that says letters or a size where the words have none goes: nothing else can say so.
+        // A style of the file that says letters, a size or room between them where the words have none goes: nothing else can say so.
         if let Some(style) = own.iter().find(|(name, _)| name == "w:rStyle").map(|(_, whole)| styles.look(whole).0.says) {
-            if (style.font.is_some() && look.font.is_none() && look.marks & CODE == 0) || (style.size.is_some() && look.size.is_none()) { drop(own, &["w:rStyle"]); }
+            if (style.font.is_some() && look.font.is_none() && look.marks & CODE == 0) || (style.size.is_some() && look.size.is_none()) || (style.apart.is_some() && look.apart.is_none()) { drop(own, &["w:rStyle"]); }
         }
         if !lettered(own) {
             looks::font(own, None);
@@ -1081,6 +1081,10 @@ impl<'a> Writer<'a> {
         if !ground.large(&now(own).0.says, look) {
             looks::points(own, None);
             if !ground.large(&now(own).0.says, look) { looks::points(own, Some(ground.size(look))); }
+        }
+        if !ground.spaced(&now(own).0.says, look) {
+            drop(own, &["w:spacing"]);
+            if !ground.spaced(&now(own).0.says, look) { looks::spaced(own, ground.apart(look)); }
         }
         if link && !has(own, "w:rStyle") { let id = self.need(Family::Words, "Hyperlink"); put(own, "w:rStyle", &WORDS, format!("<w:rStyle w:val=\"{}\"/>", escaped(&id))); }
         for (marks, names, yes, no) in [

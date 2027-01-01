@@ -27,7 +27,7 @@ use crate::refers::{self, Target};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
-use crate::styles::{from_points, points, sort, FONTS, SIZES, SORTS};
+use crate::styles::{between, from_between, from_points, points, sort, spaced, APART, FONTS, SIZES, SORTS};
 use crate::usual::{self, Stand};
 use crate::walls::Walls;
 use crate::{blocks, boxes, hypertext, office, pdf, restyling, walling, walls, writing};
@@ -317,6 +317,7 @@ impl Screen {
         if let Some(colour) = look.behind { all.push(format!("on {}", colour_name(colour))); }
         if let Some(font) = look.font { all.push(FONTS[font as usize].1.to_lowercase()); }
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
+        if let Some(apart) = look.apart { all.push(spaced(apart)); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some(id) = self.editor.reference() { if let Some(Thing::Refer { by, .. }) = self.editor.document.get(id) { all.push(format!("reference {}", refers::WAYS[*by as usize].3)); } }
         if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, site, pose, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, site.map_or(String::new(), |site| site.told()), pose.told())); } }
@@ -693,7 +694,7 @@ impl Screen {
                 for (name, mark) in MARKS { form = form.tick(name, editor.marked(mark)); }
                 let ((inks, ink), (grounds, ground)) = (colours(look.colour, "As usual"), colours(look.behind, "None"));
                 let fonts = core::iter::once("As usual").chain(FONTS[..LETTERS].iter().map(|(_, name, _)| *name)).map(String::from).collect();
-                form.pick("Colour", inks, ink).pick("Behind it", grounds, ground).pick("Letters", fonts, look.font.map_or(0, |font| font as usize + 1)).text("Their size, in points; empty: as usual", &look.size.map_or(String::new(), points))
+                form.pick("Colour", inks, ink).pick("Behind it", grounds, ground).pick("Letters", fonts, look.font.map_or(0, |font| font as usize + 1)).text("Their size, in points; empty: as usual", &look.size.map_or(String::new(), points)).text("How much farther apart, in points; -0.5: closer", &look.apart.map_or(String::new(), between))
             }
             Asked::Style(sort) => restyling::form(&editor.document.styles, sort),
             Asked::Numbers => restyling::numbering(&editor.document.styles, editor.here()),
@@ -749,6 +750,7 @@ impl Screen {
                 let (colour, behind) = (picked(MARKS.len(), was.colour), picked(MARKS.len() + 1, was.behind));
                 let font = form.picked(MARKS.len() + 2).checked_sub(1).map(|nth| FONTS[nth].0);
                 let size = match form.typed(MARKS.len() + 3).trim() { "" => None, typed => match from_points(typed).filter(|size| SIZES.contains(size)) { Some(size) => Some(size), None => wrong!("the size is a number of points, 2 to 200") } };
+                let apart = match form.typed(MARKS.len() + 4).trim() { "" => None, typed => match from_between(typed).filter(|apart| APART.contains(apart)) { Some(apart) => Some(apart), None => wrong!("letters are -20 to 100 points farther apart") } };
                 self.editor.looks(|look| {
                     look.marks = look.marks & !marks.1 | marks.0;
                     for (_, mark) in MARKS { if marks.0 & mark != 0 { look.marks &= !opposite(mark); } }
@@ -756,6 +758,7 @@ impl Screen {
                     if colour != was.colour { look.colour = colour; }
                     if behind != was.behind { look.behind = behind; }
                     if size != was.size { look.size = size; }
+                    if apart != was.apart { look.apart = apart; }
                     // Code is in letters of one width: that was asked for now, or other letters were.
                     if font != was.font { look.font = font; if font.is_some() && marks.0 & CODE == 0 { look.marks &= !CODE; } }
                 })

@@ -200,6 +200,7 @@ impl Styles {
         let (mut says, words) = (Says::default(), &parts.words);
         if let Some(font) = self.font(words) { says.lettered(font); }
         if let Some(size) = value(words, "fo:font-size").and_then(looks::size) { says.sized(size); }
+        if let Some(apart) = looks::apart(words) { says.spaced(apart); }
         let mut mark = |mark: Marks, on: bool| if on { says.on |= mark } else { says.off |= mark };
         if let Some(weight) = value(words, "fo:font-weight") { mark(STRONG, weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)); }
         if let Some(style) = value(words, "fo:font-style") { mark(EMPHASIS, matches!(style, "italic" | "oblique")); }
@@ -419,9 +420,9 @@ impl Styles {
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }
 
-    /// Whether a style of the document alone gives what a document here has no place for: letters apart and the like.
+    /// Whether a style of the document alone gives what a document here has no place for: words in small letters and the like.
     pub fn more(&self, family: Family, name: &str) -> bool {
-        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, value)| name == "fo:letter-spacing" || name == "fo:text-transform" && matches!(value.as_str(), "lowercase" | "capitalize")))
+        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, value)| name == "fo:text-transform" && matches!(value.as_str(), "lowercase" | "capitalize")))
     }
 }
 

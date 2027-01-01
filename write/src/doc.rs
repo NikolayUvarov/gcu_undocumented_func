@@ -50,7 +50,7 @@ pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Look { pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
+pub struct Look { pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** How much farther apart they are than their font has them, in the same; closer below 0 (000-APP-0422). */ pub apart: Option<i16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: u32, pub look: Look }
@@ -167,13 +167,14 @@ pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id), /** A box beside t
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { #[default] Body, Title, Heading(u8), /** The title of a list of the headings down to this level, which stands below it (`contents`). */ Contents(u8), /** What is said of a picture or a table beside it (`series`). */ Caption, /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
 
-/// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is.
+/// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is. `next` is one more than that, so
+/// that no origin takes no room of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Origin { block: u32, nth: u32 }
+pub struct Origin { block: u32, next: core::num::NonZeroU32 }
 impl Origin {
-    pub fn of(block: usize, nth: usize) -> Self { Self { block: block as u32, nth: nth as u32 } }
+    pub fn of(block: usize, nth: usize) -> Self { Self { block: block as u32, next: core::num::NonZeroU32::MIN.saturating_add(nth as u32) } }
     pub fn block(self) -> usize { self.block as usize }
-    pub fn nth(self) -> usize { self.nth as usize }
+    pub fn nth(self) -> usize { self.next.get() as usize - 1 }
 }
 
 /// Whether a page begins with a paragraph, and the paper from there on if that is another one (`sheets`).

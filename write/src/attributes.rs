@@ -6,14 +6,14 @@ use crate::paper::Paper;
 use crate::pose::Pose;
 use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
-use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
+use crate::styles::{between, from_between, from_points, millimetres, points, Font, Says, APART, FONTS, SIZES};
 use crate::walls::{Told, Walls};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub apart: Option<i16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -70,6 +70,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             // Letters of one width are code, which has signs of its own.
             "font" => found.font = Some(FONTS.iter().find(|(font, _, name)| *name == value && *font != Font::Mono)?.0),
             "size" => found.size = Some(from_points(value.strip_suffix("pt")?).filter(|size| SIZES.contains(size))?),
+            "spacing" => found.apart = Some(from_between(value.strip_suffix("pt")?).filter(|apart| APART.contains(apart))?),
             "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=WIDEST).contains(width))?,
             "from-left" | "lower" | "from-top" | "wrap" => found.site.takes(name, value)?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
@@ -238,6 +239,7 @@ pub fn written(attributes: &Attributes) -> String {
     for (name, colour) in [("color", attributes.colour), ("background", attributes.behind)] { if let Some([r, g, b]) = colour { words.push(format!("{name}=#{r:02x}{g:02x}{b:02x}")); } }
     if let Some((.., name)) = FONTS.iter().find(|(font, ..)| Some(*font) == attributes.font) { words.push(format!("font={name}")); }
     if let Some(size) = attributes.size { words.push(format!("size={}pt", points(size))); }
+    if let Some(apart) = attributes.apart { words.push(format!("spacing={}pt", between(apart))); }
     if attributes.width > 0 { words.push(format!("width={}%", attributes.width)); }
     for (name, count) in [("down", attributes.down), ("across", attributes.across)] { if count > 1 { words.push(format!("{name}={count}")); } }
     words.extend(attributes.own.words(&Says::default()));
