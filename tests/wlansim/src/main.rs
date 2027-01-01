@@ -10,7 +10,7 @@
 // sets none. Its access point announces the country UZ in its beacons and probe responses; with the test-only feature
 // `no-country` it announces none (550-NET-0035). With the test-only feature `slow` (550-NET-0030) it answers nothing for its first LATE_MS, and for
 // SILENT_MS after the station asks (ARP) for SILENT_ADDRESS; asked for SHORT_ADDRESS, it gives leases of SHORT_LEASE_S
-// and answers no renewal (100005-NET-0132). When the station asks for GONE_ADDRESS the access point
+// and answers no renewal (100005-NET-0132); its first DHCP discovery goes unanswered (550-NET-0147). When the station asks for GONE_ADDRESS the access point
 // goes away (550-NET-0041): a deauthentication, then GONE_MS with no beacon and no answer, while the radio answers its
 // calls. A test service: in no image but the tests'.
 use dot11::frame::{self, Mac, BROADCAST, ETHERTYPE_EAPOL, FROM_DS, PROTECTED, SNAP, TO_DS, TYPE_DATA, TYPE_MANAGEMENT};
@@ -96,6 +96,8 @@ struct Sim {
     silent_until: Option<u64>,
     lease_s: u32,
     discovered: bool, // a DHCP discovery was the last thing answered
+    #[cfg(feature = "slow")]
+    unanswered_ms: Option<u64>, // when the first DHCP discovery was left without an answer; 0 once it came again
     // Until when (uptime, ms) the access point is away: no beacon, no answer to the station.
     gone_until: Option<u64>,
     away_once_left: bool,
@@ -363,6 +365,16 @@ impl Sim {
             if d[at] == 53 && len == 1 && at + 2 < d.len() { kind = d[at + 2]; }
             at += 2 + len;
         }
+        // The slow build leaves the first discovery without an answer and says when the station asks again (550-NET-0147).
+        #[cfg(feature = "slow")]
+        if kind == 1 {
+            let now = mind::time::uptime_ms() as u64;
+            match self.unanswered_ms {
+                None => { self.unanswered_ms = Some(now); return mind::println!("[WLANSIM] THE FIRST DHCP DISCOVER NOT ANSWERED"); }
+                Some(since) if since > 0 => { self.unanswered_ms = Some(0); mind::println!("[WLANSIM] DHCP DISCOVER AGAIN AFTER {} MS", now - since); }
+                _ => {}
+            }
+        }
         let answer = match kind { 1 => 2, 3 => 5, _ => return };
         // A request with no discovery before it is a renewal: with short leases the server lets it go unanswered.
         if answer == 5 && !self.discovered && self.lease_s != LEASE_S { return mind::println!("[WLANSIM] DHCP RENEWAL NOT ANSWERED"); }
@@ -449,7 +461,7 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut sim = Sim { channel: 0, filter: wlanhw::Filter::default(), queue: Vec::new(), waiters: Vec::new(), beacon_at: 0, sequence: 0,
                         associated: false, authenticator: None, expect: Expect::Nothing, tries: 0, tk: None, replay: Replay::default(), pn: 0,
-                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, gone_until: None, away_once_left: false };
+                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, #[cfg(feature = "slow")] unanswered_ms: None, gone_until: None, away_once_left: false };
     mind::println!("[WLANSIM] READY: {} ON CHANNEL {}", core::str::from_utf8(SSID).unwrap_or("?"), CHANNEL);
     // 801-NET-0085: as rtw89 on the Ryzen, which took its own channel after a restart: its `info` names the channel the
     // station tuned the one before to, so only the PID that answers tells the station it is a fresh radio.

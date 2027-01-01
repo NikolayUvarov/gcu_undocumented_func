@@ -28,7 +28,7 @@ pub static WATCHDOG_V103: AtomicUsize = AtomicUsize::new(0); // 1: the A733 regi
 pub static WATCHDOG: AtomicUsize = AtomicUsize::new(0); // the supported Allwinner watchdog base; 0: none
 pub static STATUS_LED: AtomicUsize = AtomicUsize::new(0); // the status LED's port on an Allwinner pin controller (100004-PRT-0019); 0: none
 pub static STATUS_PIN: AtomicUsize = AtomicUsize::new(0);
-// The H5's UART1, a second console channel (100004-KRN-0378): its base, SPI, and the CCU and pin controller it opens through; 0: none.
+// UART1, a second console channel (the H5's, 100004-KRN-0378; the A733's, 205-KRN-0390): its base, SPI, and the CCU and pin controller it opens through; 0: none.
 pub static SECOND_UART: AtomicUsize = AtomicUsize::new(0);
 pub static SECOND_LINE: AtomicUsize = AtomicUsize::new(0);
 pub static SECOND_CCU: AtomicUsize = AtomicUsize::new(0);

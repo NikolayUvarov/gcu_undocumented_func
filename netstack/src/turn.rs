@@ -3,6 +3,8 @@ pub const TURN_MS: u32 = 250;
 pub const CARD_MS: u32 = 2000;
 pub const WINDOW_MS: u64 = 5000;
 pub const LOOK_MS: u64 = 1000;
+// With less than this left of a card's time no call to it is begun: a driver answers in some ms, and what it did not answer in time is a frame lost.
+pub const CALL_MS: u32 = 20;
 const BUCKET_MS: u64 = 500;
 const BUCKETS: usize = (WINDOW_MS / BUCKET_MS) as usize + 1;
 
@@ -78,13 +80,13 @@ impl<const CARDS: usize> Turn<CARDS> {
     pub fn next(&mut self, now_ms: u64) -> Option<Visit> {
         if !self.advance(now_ms) || self.active.is_some() { return None; }
         let turn_left = self.end_ms.saturating_sub(now_ms).min(TURN_MS as u64);
-        if turn_left == 0 { return None; }
+        if turn_left < CALL_MS as u64 { return None; }
         while self.left != 0 {
             let index = self.next;
             self.next = (self.next + 1) % CARDS;
             self.left -= 1;
             let remaining_ms = (self.accounts[index].remaining(now_ms) as u64).min(turn_left) as u32;
-            if remaining_ms == 0 { self.passed[index] += 1; continue; }
+            if remaining_ms < CALL_MS { self.passed[index] += 1; continue; }
             let visit = Visit { index, started_ms: now_ms, remaining_ms };
             self.active = Some(visit);
             return Some(visit);

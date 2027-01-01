@@ -70,23 +70,38 @@ pub fn uart_divisor(clock: u32, rate: u32) -> Option<u16> {
     (divisor <= 0xFFFF && actual.abs_diff(rate as u64) * 50 <= rate as u64).then_some(divisor as u16)
 }
 
-/// Whether the H5's APB2 configuration (CCU + 0x058) clocks its UARTs from the 24 MHz oscillator undivided: source 1,
-/// N and M 0.
-pub fn h5_apb2_undivided(config: u32) -> bool { config & APB2_BITS == 1 << 24 }
-const APB2_BITS: u32 = 3 << 24 | 3 << 16 | 0x1F;
+/// How a board's second UART opens (100004-KRN-0378, 205-KRN-0390). `clock`: the register that chooses its clock, the bits
+/// that do, and what they read for the 24 MHz oscillator undivided. `writes`: each register read first and only its mask
+/// changed (address, mask, value), in order: the bus gate and the reset, TX, RX, RTS and CTS (PG6 to PG9) at function 2,
+/// and their pulls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondOpen { pub clock: (u64, u32, u32), pub writes: [(u64, u32, u32); 5] }
 
-/// What the kernel writes to open the H5's UART1, each register read first and only its mask changed (address, mask,
-/// value), in order: the bus gate (CCU + 0x06C bit 17), the reset (CCU + 0x2D8 bit 17), PG6 to PG9 function 2 (TX, RX,
-/// RTS, CTS), and pull-ups on PG7 and PG9, the inputs.
-pub fn h5_uart1_open(ccu: u64, pio: u64) -> [(u64, u32, u32); 5] {
+/// The A733's CCU, by which `second_open` knows its registers from the H5's.
+pub const A733_CCU: u64 = 0x0200_2000;
+
+/// The H5's: APB2 (CCU + 0x058) source 1, N and M 0; gate CCU + 0x06C bit 17, reset CCU + 0x2D8 bit 17; pull-ups on PG7
+/// and PG9, the inputs. The A733's: `apb-uart` (CCU + 0x538) source 0, M 0; CCU + 0xE04 bits 16 (reset) and 0 (gate); no
+/// pull, as Linux has it.
+pub fn second_open(ccu: u64, pio: u64) -> SecondOpen {
+    if ccu == A733_CCU {
+        let g = pio + 0x380;
+        return SecondOpen { clock: (ccu + 0x538, 7 << 24 | 0x1F, 0),
+            writes: [(ccu + 0xE04, 1 << 16, 1 << 16), (ccu + 0xE04, 1, 1), (g, 0xFF << 24, 0x22 << 24), (g + 0x04, 0xFF, 0x22), (g + 0x30, 0xFF << 12, 0)] };
+    }
     let g = pio + 6 * 0x24;
-    [(ccu + 0x06C, 1 << 17, 1 << 17), (ccu + 0x2D8, 1 << 17, 1 << 17), (g, 0xFF << 24, 0x22 << 24), (g + 0x04, 0xFF, 0x22),
-     (g + 0x1C, 3 << 14 | 3 << 18, 1 << 14 | 1 << 18)]
+    SecondOpen { clock: (ccu + 0x058, 3 << 24 | 3 << 16 | 0x1F, 1 << 24),
+        writes: [(ccu + 0x06C, 1 << 17, 1 << 17), (ccu + 0x2D8, 1 << 17, 1 << 17), (g, 0xFF << 24, 0x22 << 24), (g + 0x04, 0xFF, 0x22),
+            (g + 0x1C, 3 << 14 | 3 << 18, 1 << 14 | 1 << 18)] }
 }
 
-/// The bits at `at` the kernel keeps once it opened the H5's UART1: those it wrote, and APB2's source and dividers.
-pub fn h5_uart1_bits(ccu: u64, pio: u64, at: u64) -> u32 {
-    h5_uart1_open(ccu, pio).iter().filter(|w| w.0 == at).fold(if at == ccu + 0x058 { APB2_BITS } else { 0 }, |bits, w| bits | w.1)
+impl SecondOpen {
+    /// Whether the clock's register reads the 24 MHz oscillator undivided.
+    pub fn undivided(&self, config: u32) -> bool { config & self.clock.1 == self.clock.2 }
+    /// The bits at `at` the kernel keeps once it opened the UART: those it wrote, and its clock's source and dividers.
+    pub fn bits(&self, at: u64) -> u32 {
+        self.writes.iter().filter(|w| w.0 == at).fold(if at == self.clock.0 { self.clock.1 } else { 0 }, |bits, w| bits | w.1)
+    }
 }
 
 // The header right before the records, as PLATFORM_NODES hands them out.

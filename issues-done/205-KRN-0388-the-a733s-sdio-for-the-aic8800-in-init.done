@@ -15,7 +15,7 @@ KRN's review of 1c2014038 (2026-12-16). MOB makes it under this number on its br
 1. **The binding.** `common/a733_sdio.rs` binds the exact tuple of the candidate: SDC1 alone in its page, SPI 162, PG0..PG5 `sdc1`, R_PIO PM0..PM2, both rails named. Any other tuple is refused with a line.
 2. **Setup by init.** Masked writes, each read back, in the candidate's order:
    - SMHC1's clock and its gate and reset;
-   - PG0..PG5 function, pull and drive. PG6..PG9 (UART1, [205-KRN-0390](../issues/205-KRN-0390-the-a733s-uart1-a-second-console-channel.md)) are not touched;
+   - PG0..PG5 function, pull and drive. PG6..PG9 (UART1, [205-KRN-0390](205-KRN-0390-the-a733s-uart1-a-second-console-channel.done)) are not touched;
    - PM1 low 20 ms, then high 100 ms before the driver's first command. PM0 and PM2 are kept.
 3. **Grants to `aic8800`.**
    - SLOT_DEV0: SDC1's page alone.
@@ -56,4 +56,4 @@ Landed in round 257 (`main` 13f6ae31f665, 2026-12-24), made by MOB on 205-KRN-04
 
 ## Related
 
-[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.done), [205-KRN-0390](../issues/205-KRN-0390-the-a733s-uart1-a-second-console-channel.md), 205-KRN-0352 (the GMAC's delegation, the same shape).
+[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.done), [205-KRN-0390](205-KRN-0390-the-a733s-uart1-a-second-console-channel.done), 205-KRN-0352 (the GMAC's delegation, the same shape).
