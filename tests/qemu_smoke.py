@@ -39250,6 +39250,9 @@ def netbench_suite(args, disk):
             time.sleep(.5)
         else:
             raise AssertionError(("no minute with the segments sent again", minutes))
+        # Whether the card's share of the stack's time ran out, which used to cost a download its frames (000-NET-0156).
+        for line in re.findall(r"CARD 0 IN THE LAST MINUTE: .*(?:PASSED OVER|PAST ITS SHARE).*", vm.command("dmesg -s netstack", raw=True)):
+            print("  " + line.strip(), flush=True)
     finally:
         vm.close()
         tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close(); paced.shutdown(); paced_udp.close()
