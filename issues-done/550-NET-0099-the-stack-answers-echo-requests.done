@@ -1,6 +1,6 @@
-# 550-NET-0099 — The stack answers echo requests, as RFC 1122 asks of every host
+# 550-NET-0099 — The stack answers echo requests, as RFC 1122 asks of every host — done
 
-**Type:** `netstack` · **Owner:** `NET` (the kernel session) · **Priority:** P2 · **Status:** in progress (in `main` since round 183, c2318c10b3, 2026-11-28; DRV's run on the Ryzen left) · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), for [213-DRV-0031](213-DRV-0031-rtl8168-wired-network.md)'s bidirectional ping · **Constitution:** MC-12.1, MC-12.3
+**Type:** `netstack` · **Owner:** `NET` (the kernel session) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), for [213-DRV-0031](../issues/213-DRV-0031-rtl8168-wired-network.md)'s bidirectional ping · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,10 +26,16 @@
 
 - [x] `netstack` builds with the feature.
 - [x] The network groups pass: "x86: network, TLS and Effector", "aarch64: network, TLS and Effector". **Met** in round 183's gate.
-- [ ] **On the Ryzen** (DRV's run, 213-DRV-0031): a ping from the LAN to each card's address is answered.
-  - QEMU's user network sends the guest no echo request, so there is no QEMU case.
+- [x] **On real machines:** a ping from the LAN is answered. The Ryzen was retired on 2026-12-20, so its wired card was never pinged.
+  - **Over Wi-Fi, the Ryzen's:** a Windows machine got 29 of 30, 12 of 12 and 30 of 30 replies on boot 152 (MOB, 2026-12-14, [the audit](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-152-and-the-first-ping)).
+  - **Over the wire, the A733's:** 360 of 360 echoes of 1472 bytes beside 16 MiB each way (MOB, 2026-12-12, [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.done)).
+  - **In QEMU since 2027-01-01:** a peer of raw frames on QEMU's socket network pings the machine, in `static_setup_check` ([550-NET-0154](../issues/550-NET-0154-the-first-ping-of-an-unknown-neighbour.md)).
+
+## Resolution
+
+In `main` since round 183. The stack answers echo requests with smoltcp's `auto-icmp-echo-reply`; real machines over Wi-Fi and over the wire were pinged from the LAN. The first request of a neighbour it does not know was lost: 550-NET-0154.
 
 ## Related
 
-- [213-DRV-0031](213-DRV-0031-rtl8168-wired-network.md).
+- [213-DRV-0031](../issues/213-DRV-0031-rtl8168-wired-network.md).
 - `docs/network/station.md` and `docs/network/services.md` are unchanged: neither said the stack kept silent.
