@@ -32,6 +32,8 @@ esac
 
 disk=$(lsblk -nslo NAME,TYPE "$(findmnt -no SOURCE /)" 2>/dev/null | awk '$2 == "disk" {print $1; exit}')
 smart() { command -v smartctl >/dev/null && ((root)) && smartctl -i "/dev/$disk" >/dev/null 2>&1; }
+# The host test of the 16550 ends child processes by a fault on purpose (tests/console16550_host.rs).
+faults() { grep -E "$KERNEL" | grep -v ' in console16550-tests\['; }
 kernel_log() { [[ -n $(journalctl -k -n 1 -q --no-pager 2>/dev/null) ]]; }
 
 if [[ $mode == load && ${MIND_DIAG_INSIDE:-} != 1 ]]; then
@@ -123,7 +125,7 @@ look() {
         say "  SMART's counts: $(counts | tr '\n' ' ')"
     fi
     if kernel_log; then
-        value=$(journalctl -k -q --no-pager | grep -E "$KERNEL" | tail -8)
+        value=$(journalctl -k -q --no-pager | faults | tail -8)
         [[ -z $value ]] && good "the kernel's log since the start: no fault" || bad "the kernel's log since the start: $value"
         # How the start before this one ended: a machine that hung or lost its power says nothing of it.
         if value=$(journalctl -b -1 -q --no-pager -n 400 -o short-iso 2>/dev/null) && [[ -n $value ]]; then
@@ -178,7 +180,7 @@ if [[ $mode == load ]]; then
     ((behind == $(late))) || bad "$disk did not answer in time $(($(late) - behind)) times during the load"
     [[ $before == "$(counts)" ]] || bad "SMART's counts changed: $(diff <(echo "$before") <(counts) | grep '^[<>]' | tr '\n' ' ')"
     if kernel_log; then
-        value=$(journalctl -k -q --no-pager --since "$began" | grep -E "$KERNEL" | tail -8)
+        value=$(journalctl -k -q --no-pager --since "$began" | faults | tail -8)
         [[ -z $value ]] && good "the kernel's log during the load: no fault" || bad "the kernel's log during the load: $value"
     fi
     ((${board%% *}+0 < 105)) || say "  note: a part of the board reached ${board%% *} C, likely its voltage regulators: air should reach their heat sinks beside the processor"
