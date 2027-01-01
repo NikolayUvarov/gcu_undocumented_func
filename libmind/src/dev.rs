@@ -53,9 +53,16 @@ pub fn input_event(app: u8, shell: u8, background: bool) -> Result<()> {
 
 /// Decoded key event (see `mind::input::KeyEvent`) for the focused application and for the focus owner; `attention`
 /// returns the focus to the owner instead.
-pub fn input_key(app: usize, owner: usize, attention: bool) -> Result<()> {
-    check(syscall(SYSCALL_INPUT_EVENT, 0, 0, [attention as usize, app, owner, 0]).result).map(drop)
+pub fn input_key(app: usize, owner: usize, attention: bool) -> Result<()> { input_key_room(app, owner, attention).map(drop) }
+
+/// `input_key`, and how many more events the queue it went to takes: a sender of many waits at 0, as the next one would drop
+/// the oldest (ABI 61, 000-KRN-0489). INPUT_ROOM_ALL where no queue takes any.
+pub fn input_key_room(app: usize, owner: usize, attention: bool) -> Result<usize> {
+    check(syscall(SYSCALL_INPUT_EVENT, 0, 0, [attention as usize, app, owner, 0]).result)
 }
+
+/// How many events the program in front still takes; nothing is sent and nobody woken.
+pub fn input_room() -> Result<usize> { input_key_room(0, 0, false) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Frame { Unchanged, Dirty, NewSource, Busy }
@@ -142,12 +149,33 @@ impl Mmio {
 }
 
 /// Driver DMA region: virtual address for the CPU and physical address for the device.
-pub struct Dma { map: crate::mem::Mapping, physical: u64 }
+pub struct Dma { map: crate::mem::Mapping, physical: u64, cached: bool }
 
 impl Dma {
     pub fn map(slot: usize) -> Result<Self> {
         let physical = crate::mem::dma_physical(slot)? as u64;
-        crate::mem::Mapping::new(slot).map(|map| Self { map, physical })
+        crate::mem::Mapping::new(slot).map(|map| Self { map, physical, cached: false })
+    }
+    /// The region cached for the CPU also where the bus is not coherent (205-KRN-0476): for much data that a device writes
+    /// and the driver reads. `to_device` and `from_device` then keep the two in step; registers and rings stay with `map`.
+    pub fn map_cached(slot: usize) -> Result<Self> {
+        let physical = crate::mem::dma_physical(slot)? as u64;
+        crate::mem::Mapping::new_cached(slot).map(|map| Self { map, physical, cached: true })
+    }
+    /// Before the device reads [offset, offset + len): what the CPU wrote there is in memory.
+    pub fn to_device(&self, offset: usize, len: usize) -> Result<()> { self.sync(offset, len, DMA_TO_DEVICE) }
+    /// Before the device writes [offset, offset + len), and again before the CPU reads what it wrote: no line of it stays
+    /// in a cache. The range begins and ends on a 64-byte line, or what the CPU keeps beside it is lost with it or goes over it.
+    pub fn from_device(&self, offset: usize, len: usize) -> Result<()> { self.sync(offset, len, DMA_FROM_DEVICE) }
+    fn sync(&self, offset: usize, len: usize, direction: usize) -> Result<()> {
+        if !self.cached { return Ok(()); }
+        let mut done = 0;
+        while done < len {
+            let piece = (len - done).min(DMA_SYNC_MAX);
+            check(syscall(SYSCALL_DMA_SYNC, self.map.address() + offset + done, piece, [direction, 0, 0, 0]).result)?;
+            done += piece;
+        }
+        Ok(())
     }
     pub fn len(&self) -> usize { self.map.len() }
     pub fn is_empty(&self) -> bool { self.map.is_empty() }
