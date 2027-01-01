@@ -45,6 +45,8 @@ KRN's split, as proposed on 2026-11-21:
 
 **Found by that check, not the drivers':** with all four disks at once only the first two were listed. `init` gives `vfs_server` at most three whole disks (`BLOCK_DEVICES`), the live volume in memory is one, and a driver that runs with no disk takes one as well. On QEMU's `q35` (a SATA controller with no disk), started from a USB stick with one blank NVMe disk, `install` says `THE INSTALLER LISTS NO DISK`: `ata` and `ahci`, both without a disk, had the two places. Told to KRN on 2026-12-31 on `internal-dev-messages`.
 
+**2027-01-01:** 352-KRN-0473 is in `main`, so `drive_models_check` takes its four disks at once. The `iso` suite passes with it on x86-64 (LEG9); `install` lists `ATA QEMU HARDDISK`, `AHCI MIND TEST SATA DISK`, `NVME QEMU NVMe Ctrl` and `USB QEMU QEMU HARDDISK`. On aarch64 not run yet.
+
 ## Related
 
 - [352-KRN-0269](../issues-done/352-KRN-0269-the-installer-service.done) (the installer service), [requests-DRV.md](requests-DRV.md) (the request).

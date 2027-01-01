@@ -5,7 +5,7 @@
 #[path = "../common/fdt.rs"]
 mod fdt;
 
-use fdt::{board, console, cpus, h5_second_uart, reserved, Conduit, Led, SecondUart, Tree, Uart, UartKind, Watchdog, WatchdogKind};
+use fdt::{a733_second_uart, board, console, cpus, h5_second_uart, reserved, Conduit, Led, SecondUart, Tree, Uart, UartKind, Watchdog, WatchdogKind};
 
 // QEMU 8.2's `virt,acpi=off,gic-version=2,highmem=off` with four Cortex-A53 and 2 GiB, as U-Boot 2025.10 (Ubuntu's
 // u-boot-qemu) hands it to the loader through the UEFI configuration table.
@@ -412,6 +412,48 @@ fn the_h5s_uart1_on_its_exact_tuple_alone() {
         let tree = Tree::open(blob).unwrap();
         assert_eq!(h5_second_uart(&tree), None, "variant {i}");
         assert!(board(&tree).console.is_some(), "variant {i}: the console stays");
+    }
+}
+
+// The Orange Pi 4 Pro's UART1 as its vendor tree has it (values read on the board, 2026-12-31), the parts of the tuple given.
+struct Uart1<'a> { root: &'a str, ccu: &'a str, ccu_status: &'a str, status: &'a str, spi: u32, fifo: u32, lines: u32, width: Option<u32> }
+const UART1: Uart1 = Uart1 { root: "xunlong,orangepi-4-pro\0arm,sun60iw2p1", ccu: "allwinner,sun60iw2-ccu", ccu_status: "okay", status: "okay", spi: 3, fifo: 256, lines: 4, width: None };
+
+fn a733_uart1_tree(u: &Uart1) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", u.root).cells("#address-cells", &[2]).cells("#size-cells", &[2]).cells("interrupt-parent", &[2]);
+    w.begin("interrupt-controller@3400000").text("compatible", "arm,gic-v3").prop("interrupt-controller", &[])
+        .cells("phandle", &[1]).cells("#interrupt-cells", &[3]).cells("reg", &[0, 0x0340_0000, 0, 0x1_0000, 0, 0x0346_0000, 0, 0x10_0000]).end();
+    w.begin("wakeupgen").text("compatible", "allwinner,sunxi-wakeupgen").prop("interrupt-controller", &[]).cells("phandle", &[2])
+        .cells("#interrupt-cells", &[3]).cells("interrupt-parent", &[1]).end();
+    w.begin("ccu@2002000").text("compatible", u.ccu).text("status", u.ccu_status).cells("reg", &[0, 0x0200_2000, 0, 0x2000]).end();
+    w.begin("pinctrl@2000000").text("compatible", "allwinner,sun60iw2-pinctrl").cells("reg", &[0, 0x0200_0000, 0, 0x600]).end();
+    w.begin("uart@2501000").text("compatible", "allwinner,uart-v100").text("status", u.status).cells("reg", &[0, 0x0250_1000, 0, 0x400])
+        .cells("interrupts", &[0, u.spi, 4]).cells("sunxi,uart-fifosize", &[u.fifo]).cells("uart1_type", &[u.lines]);
+    if let Some(width) = u.width { w.cells("reg-io-width", &[width]); }
+    w.end().end(); w.finish()
+}
+
+#[test]
+fn the_a733s_uart1_on_its_exact_tuple_alone() {
+    // 205-KRN-0390: the AIC8800D80's Bluetooth, at 0x02501000 on SPI 3 behind the wake-up controller.
+    let blob = a733_uart1_tree(&UART1);
+    let tree = Tree::open(&blob).unwrap();
+    let uart1 = Some(SecondUart { base: 0x0250_1000, spi: 3, ccu: 0x0200_2000, pio: 0x0200_0000 });
+    assert_eq!(a733_second_uart(&tree), uart1);
+    assert_eq!(board(&tree).second_uart, uart1);
+    assert_eq!(h5_second_uart(&tree), None);
+    for blob in [ZERO_PLUS2, PINEPHONE, ZERO3, VIRT_V2, VIRT_V3] { assert_eq!(a733_second_uart(&Tree::open(blob).unwrap()), None); }
+    // One part of the tuple changed: another board of the SoC, another SoC, another or a disabled CCU, the UART off, on
+    // another SPI, with another FIFO or two lines, or with registers of another width.
+    let variants = [
+        Uart1 { root: "xunlong,orangepi-zero3\0arm,sun60iw2p1", ..UART1 }, Uart1 { root: "xunlong,orangepi-4-pro\0arm,sun60iw1p1", ..UART1 },
+        Uart1 { ccu: "allwinner,sun60iw1-ccu", ..UART1 }, Uart1 { ccu_status: "disabled", ..UART1 }, Uart1 { status: "disabled", ..UART1 },
+        Uart1 { spi: 2, ..UART1 }, Uart1 { fifo: 64, ..UART1 }, Uart1 { lines: 2, ..UART1 }, Uart1 { width: Some(1), ..UART1 },
+    ];
+    for (i, variant) in variants.iter().enumerate() {
+        let blob = a733_uart1_tree(variant);
+        assert_eq!(a733_second_uart(&Tree::open(&blob).unwrap()), None, "variant {i}");
     }
 }
 

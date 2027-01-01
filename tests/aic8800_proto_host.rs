@@ -118,8 +118,16 @@ fn data_keeps_two_credits_for_messages() {
     d.fw.borrow_mut().credits = VecDeque::from([2, 2, 3]);
     let mut buffer = [0u8; 1024];
     buffer[..4].copy_from_slice(&bus::record_header(100, bus::TYPE_DATA));
-    assert_eq!(bus::send_data(&mut d, &mut buffer, 104), Ok(512));
+    assert_eq!(bus::send_data(&mut d, &mut buffer, 104, bus::FRAME_CREDIT_NS), Ok(512));
     assert_eq!(d.fw.borrow().credit_reads, 3);
+    assert_eq!(d.fw.borrow().data.len(), 1);
+    // None freed: said so after the caller's own limit, and nothing is written.
+    d.fw.borrow_mut().credit = 2;
+    for limit in [bus::FRAME_CREDIT_NS, bus::CREDIT_NS] {
+        let start = d.now;
+        assert_eq!(bus::send_data(&mut d, &mut buffer, 104, limit), Err(Error::NoCredit(2, 512)));
+        assert!((limit..limit + 12_000_000).contains(&(d.now - start)));
+    }
     assert_eq!(d.fw.borrow().data.len(), 1);
 }
 
@@ -813,7 +821,7 @@ fn the_same_exchange_runs_through_sunxi_mmc_s_sdio_and_the_controller() {
     assert_eq!(host.bus.card.block_size(1), 512);
     assert_eq!((host.bus.card.cccr[0x02] & 2, host.bus.card.cccr[0xF2], host.bus.card.cccr[0x04]), (2, 0x7F, 0x07));
     host.bus.seen.clear();
-    let mut ctl = msg::Control::new(host);
+    let mut ctl = msg::Control::new(host, Box::leak(vec![0; msg::RX_MAX].into_boxed_slice()));
     let mut cfm = [0u8; 8];
     ctl.call(msg::DBG_MEM_READ_REQ, &msg::mem_read(fw::CHIP_ID_ADDR), &mut cfm, &mut |_| {}).unwrap();
     assert_eq!(msg::mem_read_cfm(&cfm), Ok((fw::CHIP_ID_ADDR, 0x0007_1234)));
@@ -824,4 +832,22 @@ fn the_same_exchange_runs_through_sunxi_mmc_s_sdio_and_the_controller() {
     let cmd53: Vec<(u32, u32)> = ctl.sdio.bus.seen.iter().filter(|c| c.index == 53).map(|c| (c.arg, c.blksz)).collect();
     let expect = |write: bool, address: u32, count: u16| (sdio::extended(write, 1, true, false, address, count), 512);
     assert_eq!(cmd53, [expect(true, bus::WR_FIFO, 1), expect(false, bus::RD_FIFO, 1), expect(true, bus::WR_FIFO, 3), expect(false, bus::RD_FIFO, 1)]);
+}
+
+#[test]
+fn the_wide_capabilities_are_the_vendors_but_for_what_this_station_does_not_do() {
+    // The vendor driver's message for the D80 with its defaults, as a sheet of facts gives it (hwdocs/aic8800.md).
+    let mut vendor = [0u8; msg::ME_CONFIG_PARAM];
+    let lines: [(usize, &[u8]); 5] = [
+        (0, &[0x63, 0x09, 0x1F, 0xFF, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0x96, 0, 0x01]),
+        (32, &[0x32, 0x71, 0x98, 0x03, 0xFE, 0xFF, 0x86, 0x01, 0xFE, 0xFF, 0x86, 0x01, 0, 0, 0x02, 0]),
+        (48, &[0, 0, 0x06, 0xE0, 0x2B, 0x58, 0x0D, 0xC0, 0xCF, 0x04, 0x02, 0x30, 0, 0, 0xFE, 0xFF]),
+        (64, &[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x38, 0x1C, 0xC7, 0x07, 0, 0]),
+        (96, &[0, 0, 0, 0, 0xE8, 0x03, 0x02, 0x01, 0x01, 0x01, 0, 0x01, 0x01, 0, 0, 0]),
+    ];
+    for (at, bytes) in lines { vendor[at..at + bytes.len()].copy_from_slice(bytes); }
+    let own = msg::MeConfig::WIDE.encode();
+    let differ: Vec<(usize, u8, u8)> = (0..vendor.len()).filter(|&k| vendor[k] != own[k]).map(|k| (k, vendor[k], own[k])).collect();
+    // A-MSDUs of 7935 bytes, MPDUs of 11454, a beamformer for several stations, power save.
+    assert_eq!(differ, [(1, 0x09, 0x01), (32, 0x32, 0x30), (34, 0x98, 0x90), (107, 1, 0)]);
 }

@@ -89,6 +89,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [71-the-firmware-under-the-gates-machines.md](71-the-firmware-under-the-gates-machines.md) | The firmware under the gate's virtual machines: AAVMF stops now and then before it loads anything, how often and for how long; OVMF 2025.11 has no network boot without a random source |
 | [70-usb-devices-made-in-python-for-qemu.md](70-usb-devices-made-in-python-for-qemu.md) | USB devices of our own in QEMU through `usb-redir`, for what its own never do (a refused or an unanswered request), and how long a control request may take: the standard's limits, and what a silent device did to every other one |
 | [69-the-disks-writes-logged-in-qemu.md](69-the-disks-writes-logged-in-qemu.md) | QEMU's `blklogwrites`: every write and flush of the boot disk in a log, from which the disk is rebuilt as a power cut leaves it; the log's format and its count that lags; what it showed: OVMF sends a SATA disk no flush when the loader asks for one, writes the volume at each boot, and a cut between the two copies of the allocation table leaves the second behind |
+| [75-measuring-a-network-whose-server-is-on-wifi.md](75-measuring-a-network-whose-server-is-on-wifi.md) | Measuring a network when the bench's server is in WSL and on Wi-Fi: what it does to the figures, transfers cut short because WSL lost its network and how to see it, what gave figures that could be compared |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

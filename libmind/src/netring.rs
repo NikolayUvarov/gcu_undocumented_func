@@ -79,6 +79,8 @@ impl Ring {
     pub fn sending(&self) -> bool { self.counter(TX_HEAD).load(Ordering::Acquire) != self.counter(TX_TAIL).load(Ordering::Acquire) }
     /// The driver queues a received frame; false while the receive ring is full.
     pub fn deliver(&self, frame: &[u8]) -> bool { self.push(RECEIVE, frame, 0, 0) }
+    /// Whether received frames wait here for the stack: `wait` of a driver that lent its frames to a ring counts them (205-NET-0146).
+    pub fn receiving(&self) -> bool { self.counter(RX_HEAD).load(Ordering::Acquire) != self.counter(RX_TAIL).load(Ordering::Acquire) }
     /// The stack takes the oldest received frame.
     pub fn receive(&self, out: &mut [u8; FRAME_MAX]) -> Option<Frame> { self.pop(RECEIVE, out) }
 }

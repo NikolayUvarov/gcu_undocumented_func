@@ -92,7 +92,7 @@ const INIT_PID: u64 = 1; // the kernel's first task
 const HOLDS: [&str; BOOT_IMAGES] = [
     "restart and process control", "observe privilege", "CMOS ports, RTC registers, a read-only I2C client for the HYM8563, or a clock in memory", "ports 0x60, 0x64; IRQ 1 and 12; input",
     "VirtIO input BARs and MSI-X vectors (or IRQs), up to two devices; 24 KiB DMA; input", "framebuffer; display", "ports 0x1F0-0x1F7, 0x3F6", "AHCI registers; 128 KiB DMA",
-    "xHCI registers; 512 KiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
+    "xHCI registers; 1 MiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
     "8 MiB of memory", "write clients of the block devices", "a USB client for serial converters", "the console UART (COM1's ports, the console's node, or the kernel's console channel) and its line, with link.conf's `uart`", "the serial line's client (a converter's, or the console UART's); a VFS client confined to data/link/; a log reader; an application's loader client", "a write client of its own disk (else of ramdisk#1) and of its copy's when there is one; keystore's client for its own secrets", "pin controller registers; a VFS client", "the embedded controller's two ports (ECDT)",
     "spawn privilege; a VFS client of system/own/ for the programs' own directories; the key service's client for the programs' secrets clients", "HD Audio registers and line, a second function's too; or AC97 ports and IRQ; or the H5's codec and DMA engine pages, init having opened its clocks and analog path; or the A733's I2S4 and DMA engine pages, init having opened their clocks and pins, and a client of sunxi_i2c#2 for its codec's registers; DMA", "an audio client; a read-only scope of models: with the model disk; its quota by its line of data/memory.conf, read at each start", "a VFS client (video/synthetic) and a display client (the camera mark)",
     "network card BAR and MSI-X vector (or ports and IRQ); 160 KiB DMA",
@@ -145,7 +145,7 @@ const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the servic
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
 const NVME_DMA_BYTES: usize = 128 * 1024; // queues, identify page, PRP list and a 64 KiB data buffer
 const VIRTIO_BLK_DMA_BYTES: usize = 128 * 1024; // the virtqueue, request headers and a 64 KiB data buffer
-const XHCI_DMA_BYTES: usize = 512 * 1024; // rings, contexts, scratchpad, a 64 KiB data buffer and a pool of pages (usb_host)
+const XHCI_DMA_BYTES: usize = 1024 * 1024; // rings, contexts, scratchpad, a 64 KiB data buffer and a pool of pages (usb_host)
 const AUDIO_DMA_BYTES: usize = (33 + 17) * 4096; // playback: 32 buffers + list; capture: 16 buffers + list
 const HDA_DMA_BYTES: usize = (32 + 16 + 3) * 4096; // the same rings, two buffer lists, CORB and RIRB (551-DRV-0010)
 const NET_DMA_BYTES: usize = 160 * 1024; // two virtqueues (64 KiB) and 48 frame buffers of 2 KiB
@@ -374,7 +374,8 @@ struct Init { low_off_attempted: bool, plans: [Option<Plan>; UNITS], pids: [u64;
               // The kernel's record of the last run it stopped on a fault, taken as the boot started (801-KRN-0265), and
               // the last run that did not end as asked, from its mark (801-UPD-0045).
               fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished>,
-              // The second console channel, the H5's UART1, kept for bt_hci's `uart` (100004-KRN-0378, 100004-BLT-0016).
+              // The second console channel, kept for bt_hci's `uart`: the H5's UART1 (100004-KRN-0378, 100004-BLT-0016), the
+              // A733's from bt_hci's first start (205-KRN-0390).
               second_console: Option<usize> }
 
 // The EMAC node's properties init passes on (100004-KRN-0305).
@@ -1188,13 +1189,17 @@ impl Init {
         done
     }
 
-    // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
-    fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
+    // SDC1, the radio's enable and Bluetooth's wake as Linux leaves them (205-DRV-0141, 205-BLT-0017): each masked write read
+    // back, PM3 low, PM1 low then high. The card clock's source is PLL-PERI0 where it runs, else the oscillator (205-DRV-0193);
+    // the card clock at divider 0, for the driver.
+    fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<u64> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
                       node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?,
                       node_update(b.ccu, a733_sdio::MSI_LITE1, 0, 0)?];
         mind::println!("[INIT] A733 SDC1 FOUND: CLOCK {:#X}, GATE {:#X}, MSI-LITE1 {:#X}, PG {:#X}, PM {:#X}, PM DATA {:#X}", before[0], before[1], before[5], before[2], before[3], before[4]);
-        for w in a733_sdio::SETUP {
+        let pll = node_update(b.ccu, a733_sdio::PLL_PERI0, 0, 0)?;
+        let clock = a733_sdio::clock(pll);
+        for w in a733_sdio::setup(clock) {
             let node = match w.block { a733_sdio::Block::Ccu => b.ccu, a733_sdio::Block::Pins => b.pins, a733_sdio::Block::RPins => b.r_pio };
             let actual = node_update(node, w.offset, w.mask, w.value)?;
             if actual & w.mask != w.value & w.mask {
@@ -1203,8 +1208,9 @@ impl Init {
             }
             if w.settle_ms > 0 { let _ = mind::time::sleep(w.settle_ms); }
         }
-        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED");
-        Ok(())
+        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, {}, PG0..PG5 SDC1, PM1 PULSED, PM3 LOW", if clock == a733_sdio::PERIPHERALS { "PLL-PERI0'S 400 MHZ OVER 4" } else { "24 MHZ OSCILLATOR" });
+        if clock == a733_sdio::OSCILLATOR { mind::println!("[INIT] A733 SDC1: PLL-PERI0 {:#X} IS NOT AT 1200 MHZ, LOCKED: THE RADIO'S BUS STAYS AT 12 MHZ OR LESS", pll); }
+        Ok(clock.card_hz)
     }
 
     // The A733's NPU where it runs jobs: with link.conf's `npu-job` alone (178-KRN-0341, 178-KRN-0470).
@@ -1783,8 +1789,22 @@ impl Init {
             // A USB Bluetooth controller's HCI driver (700-KRN-0176, for 700-BLT-0001): usb_host's client badged for the
             // wireless controller interface alone, as usb_serial's is for converters, and a reader for its patch.
             "bt_hci" => {
-                if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
+                // The A733's AIC8800D80 on UART1 (205-BLT-0017): the kernel opens the line, driving its pins, only once
+                // aic8800 was started, which had read the chip's rails on. The driver waits for the patches aic8800 puts
+                // in with the Wi-Fi's. Without that chip, or its line, a USB controller, as elsewhere.
+                if self.nodes.a733_sdio.is_some() && self.second_console.is_none() && self.running(service_index("aic8800")) {
+                    match platform::cap(PLATFORM_CONSOLE, 1, 0) {
+                        Ok(channel) => { self.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED FOR BT_HCI (THE A733'S UART1)"); }
+                        Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?}): BT_HCI GETS A USB CONTROLLER", error),
+                    }
+                }
+                if let Some(channel) = self.second_console.filter(|_| self.nodes.a733_sdio.is_some()) {
+                    grants.copy(SLOT_DEV0, channel, 0);
+                    let _ = core::fmt::Write::write_str(&mut args, "uart rate=1500000 wait=60");
+                } else {
+                    if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
+                    grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
+                }
                 // A reader's client of vfs_server for the controller's patch and configuration in data/firmware/rtl_bt/.
                 if self.running(service_index("vfs_server")) { grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); }
                 // The input privilege, as usb_hid's, for a Bluetooth keyboard's and mouse's reports (700-KRN-0280, for 700-BLT-0008).
@@ -2027,6 +2047,11 @@ impl Init {
             "a733_gmac" => {
                 let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
                 self.gmac_open()?;
+                // The MAC's own line, first of the node's four (205-DRV-0196); one the kernel refuses leaves the driver polling, said once.
+                match minted.mint(PLATFORM_NODE_IRQ, b.mac, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] a733_gmac: SPI 172 NOT LENT ({:?}): THE DRIVER POLLS", e),
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.mac, 0)?, 0);
                 grants.copy(SLOT_MEM, self.dma(index, a733_gmac::DMA_BYTES)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
@@ -2063,16 +2088,21 @@ impl Init {
             // The A733's AIC8800D80 on SDC1 (205-KRN-0388, for 205-DRV-0141): only once init read BLDO5 and CLDO1 on at
             // 1.8 V through sunxi_i2c#1 (205-KRN-0389); SDC1's clock, reset and PG0..PG5 set as Linux leaves them, PM1
             // (WLAN_REG_ON) pulsed, then SDC1's page and the driver's own read-only client of the PMIC. Its firmware comes in a read-only scope of data/firmware/aic8800d80
-            // (`scopes_of`). Polled: no line.
+            // (`scopes_of`). SDC1's line, for the chip's own interrupt (205-DRV-0192).
             "aic8800" => {
                 let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
                 // Nothing drives the pins into a chip whose supplies MIND has not read on (205-KRN-0389).
                 let (bldo5, cldo1) = self.radio_rails()?;
                 // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
-                if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                let hz = match self.sdio_open(&b) { Ok(hz) => hz, Err(e) => { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); } };
                 // A wlanfm 1.1 server for wlan, as bcm_fmac's (205-KRN-0400); without it the driver keeps its bench scans.
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "aic8800")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
+                // A line the kernel refuses leaves the driver polling, said once.
+                match minted.mint(PLATFORM_NODE_IRQ, b.sdc1, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] aic8800: SDC1'S SPI 162 NOT LENT ({:?}): THE DRIVER POLLS", e),
+                }
                 // Its own read of the same three registers before CMD5.
                 grants.add(a733_rails::PMIC_SLOT, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
                 // R_PIO's page, for the driver's own WLAN_REG_ON pulse at each start: init holds no platform privilege by a
@@ -2080,7 +2110,7 @@ impl Init {
                 // From the loan on, the kernel refuses init's writes there: R_TWI2's pins are set first (205-KRN-0360).
                 let page = self.r_pio.lend(self.nodes.a733_twi.as_ref(), node_update, || minted.mint(PLATFORM_MMIO, b.r_pio, 0))?;
                 grants.add(a733_sdio::R_PIO_SLOT, page, 0);
-                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ, bldo5, cldo1));
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, hz, bldo5, cldo1));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
@@ -2373,7 +2403,8 @@ impl Init {
             }
             // The stack holds only a client of the card driver (B.6): frames, no device.
             "netstack" => {
-                grants.add(SLOT_SERVICE, self.server(&mut minted, "netstack")?, ALL);
+                // With the badge right: it mints the client its own waiting threads call through, BADGE_LOOP (205-NET-0146).
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "netstack")?, ALL | CAP_BADGE);
                 for (slot, driver) in [SLOT_DEV0, SLOT_DEV1].into_iter().zip(self.wired_cards()) {
                     if let Some(driver) = driver { self.lend(&mut grants, slot, driver)?; }
                 }
@@ -4258,8 +4289,9 @@ fn boot(info: &'static BootInfo) {
     if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The A733's display engine as the firmware left it (205-DRV-0142).
     if let Some(de) = init.nodes.a733_de { a733_display(de, init.fb.0); }
-    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
-    if cfg!(target_arch = "aarch64") {
+    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it. The A733's is opened as bt_hci
+    // starts (205-KRN-0390), and no other board has one.
+    if cfg!(target_arch = "aarch64") && init.nodes.a733_sdio.is_none() {
         match platform::cap(PLATFORM_CONSOLE, 1, 0) {
             Ok(channel) => { init.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED, KEPT FOR BT_HCI"); }
             Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?})", error),
