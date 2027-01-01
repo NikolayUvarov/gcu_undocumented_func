@@ -32,3 +32,17 @@ Ubuntu 26.04 (OVMF 2025.11-3ubuntu7.3, QEMU 10.2.1, TCG), QEMU's default network
 
 - So a test that expects a network entry among the boot variables gives its machine RDRAND or a VirtIO random device.
 - OVMF 2024.02 lists `UEFI PXEv4` with `qemu64` alone, and with RDRAND as well.
+
+## AAVMF 2025.11 stops at once on QEMU's `-cpu max`
+
+Ubuntu 26.04 (AAVMF 2025.11-3ubuntu7.4, QEMU 10.2.1, TCG), on `un-i9`, 2026-12-31, each processor started once up to `BdsDxe`:
+
+| Firmware | `-cpu` | |
+|---|---|---|
+| 2025.11 | `max`; also `max` without LPA2, without SVE and SME, or without pointer authentication | stops: CPU 0 at 0x5200, the exception vector |
+| 2025.11 | `cortex-a72`, `cortex-a710`, `neoverse-n1`, `neoverse-n2`, `neoverse-v1`, `a64fx` | starts |
+| 2024.02-2ubuntu0.10, Ubuntu 24.04's | `max` | starts |
+
+- **Unlike the stop above, it happens every time,** and starting the machine once more does not help.
+- **The cause was not looked for** beyond the features named in the table.
+- **What the suites do:** `scripts/fetch_aavmf.sh` gives them Ubuntu 24.04's firmware where the system's is 2025 or newer (000-KRN-0485).

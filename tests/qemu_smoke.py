@@ -44176,6 +44176,14 @@ def boot_suite(args, disk):
     efivar_check(args, disk)
 
 
+def timed(suites):
+    # Each suite with a line of how long it took, for the gate's groups to be cut by measured times (000-KRN-0487).
+    for suite in suites:
+        start = time.monotonic()
+        yield suite
+        print(f"NOTE: suite {suite}: {time.monotonic() - start:.0f} s", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64", help="aarch64: QEMU virt with the aarch64_root build (scripts/build_aarch64.sh)")
@@ -44184,9 +44192,9 @@ def main():
     parser.add_argument("--machine", help="QEMU -machine; aarch64: in place of virt,gic-version=3,highmem=off (issue 205: highmem=on, gic-version=2); x86: added properties (211-PRT-0003: pit=off)")
     parser.add_argument("--memory", help="QEMU -m (default 512; e.g. 6G: RAM above 4 GiB)")
     parser.add_argument("--disk", choices=("default", "nvme", "ahci"), default="default", help="the boot disk's bus: nvme puts it on an NVMe controller (issue 205), ahci on a SATA disk of an AHCI controller (000-DRV-0064)")
-    parser.add_argument("--aavmf-code", default="/usr/share/AAVMF/AAVMF_CODE.fd")
+    parser.add_argument("--aavmf-code", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_CODE.fd")
     parser.add_argument("--uboot", help="aarch64: U-Boot's qemu_arm64 u-boot.bin as the firmware in place of AAVMF, no ACPI with --machine virt,acpi=off (100000-PRT-0009)")
-    parser.add_argument("--aavmf-vars", default="/usr/share/AAVMF/AAVMF_VARS.fd")
+    parser.add_argument("--aavmf-vars", default=os.environ.get("MIND_AAVMF", "/usr/share/AAVMF") + "/AAVMF_VARS.fd")
     parser.add_argument("--cpu-model", help="QEMU -cpu model, e.g. max: AVX state saved with XSAVE (issue 153)")
     parser.add_argument("--firmware", default="OVMF.fd")
     parser.add_argument("--busy-elf", help="test-only ELF built from tests/busy_app.rs")
@@ -44320,7 +44328,7 @@ def main():
         suites = ["normal", "shell", "bench", "vfs", "store", "storefaults", "net", "tls", "effector"] + (["busy", "smp"] if args.busy_elf else []) + (["updater"] if args.updater_elf else [])  # the suites that run on virt (issues 202-203)
     if args.suites:
         suites = args.suites.split(",")
-    for suite in suites:
+    for suite in timed(suites):
         if suite == "block":
             block_suite(args, args.block_elf)
             continue
@@ -44425,11 +44433,15 @@ def main():
         if suite == "vfs":
             vfs_suite(args)
             continue
-        if suite == "edit":
+        if suite == "edit":  # the editor and calc, and write's first letter in edit_suite
             edit_suite(args)
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            calc_large_check(args)
+            calc_kept_check(args)
+            continue
+        if suite == "write":  # apart from `edit` for the gate's groups (000-KRN-0487)
             write_kept_check(args)
             write_odt_check(args)
             write_docx_check(args)
@@ -44464,8 +44476,8 @@ def main():
             write_comments_check(args)
             write_changes_check(args)
             write_recording_check(args)
-            calc_large_check(args)
-            calc_kept_check(args)
+            continue
+        if suite == "read":  # read, gallery and camera's window
             read_check(args)
             read_worker_check(args)
             read_book_check(args)

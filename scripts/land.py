@@ -24,7 +24,7 @@ request's own track takes it back with a **Withdraws:** line naming it.
 State: $LAND_WORK (default $TMPDIR/mind-land). Effector's API key: the file $EFFECTOR_KEY_FILE, sent only in the
 X-API-Key header and never printed (docs/effector.md, section 2). $LAND_TRAILER is appended to the merge messages.
 """
-import argparse, datetime, hashlib, json, os, pathlib, re, subprocess, sys, threading, time, urllib.error, urllib.request
+import argparse, datetime, hashlib, json, os, pathlib, re, statistics, subprocess, sys, threading, time, urllib.error, urllib.request
 
 ROOT = pathlib.Path(os.environ.get("LAND_REPO") or pathlib.Path(__file__).resolve().parent.parent)
 WORK = pathlib.Path(os.environ.get("LAND_WORK") or pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / "mind-land")
@@ -262,6 +262,11 @@ MACHINES = {
     "acc2": {"agent": "acc-2_a01a5832facb", "run_as": None, "env": ""},
     # x32-128 (i9-14900K, 2026-11-03, the maintainer): the agent runs as gater, in sh; clones under its home.
     "x32": {"agent": "x32-128_f5832ee52625", "run_as": None, "env": "", "home": "/home/gater"},
+    # Ubuntu 26.04, the agent runs as gater (000-KRN-0439, 000-KRN-0485). TMPDIR lies in the home: /tmp is in memory there,
+    # and AppArmor lets swtpm write into the home alone.
+    "uni9": {"agent": "un-i9_5c30140bf806", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
+    "dev26": {"agent": "dev-ubuntu26_76f5ad8dacc7", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
+    "ms7808": {"agent": "un-MS-7808_791569e096e0", "run_as": None, "env": "export LC_ALL=C.UTF-8", "home": "/home/gater", "tmp": "$HOME/tmp"},
 }
 # Lanes: one queue of the track on one machine ("x32-2": its second clone there, docs/effector.md, section 3, rule 1).
 BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["build (aarch64)"]}
@@ -271,75 +276,120 @@ BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["buil
 # the models), aarch64 nowhere on i9 (WSL2) and nowhere on PCU, whose clean aarch64 build took up to an hour (r246b,
 # r250); PCU builds x86 and runs its short groups (the maintainer, 2026-12-19, 000-KRN-0419).
 POOL_PARTS = {"i9": {"x86"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"x86"},
-              "x32": {"host", "x86", "aarch64"}}
+              "x32": {"host", "x86", "aarch64"}, "uni9": {"x86", "aarch64"}, "dev26": {"x86", "aarch64"}, "ms7808": {"x86", "aarch64"}}
 # Two lanes on x32-128 (32 threads, PL1 = PL2 = 200 W), each its own clone; the Ryzen's were retired on 2026-12-20
 # (000-KRN-0422).
+# un-MS-7808 and dev-ubuntu26 since their groups and hour of load of 2026-12-31 and root's look (the maintainer, 2027-01-01,
+# 000-KRN-0485).
 POOLS = {
-    "pool": ["i9", "acc1", "acc2", "pcu", "x32", "x32-2"],
-    "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2"],
+    "pool": ["i9", "acc1", "acc2", "pcu", "x32", "x32-2", "ms7808", "dev26"],
+    "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2", "ms7808", "dev26"],
 }
 BUILT_BY = {"host": "x86", "x86": "x86", "aarch64": "aarch64"}  # the image a part's groups read
-# A clean build of each image (and the x86 test programs), round 43; a machine not named here takes acc-1's.
-BUILD_SECONDS = {"i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500},
-                 "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"x86": 1200}}
+# A clean build of each image (and the x86 test programs), 2026-12-30 and 31, both lanes' at once on x32-128 (000-KRN-0487);
+# a machine not named here takes acc-1's.
+BUILD_SECONDS = {"i9": {"x86": 1200}, "acc1": {"x86": 1650, "aarch64": 1430}, "acc2": {"x86": 1970, "aarch64": 1700},
+                 "x32": {"x86": 920, "aarch64": 800}, "pcu": {"x86": 5800}, "uni9": {"x86": 1200, "aarch64": 1330},
+                 "dev26": {"x86": 3100, "aarch64": 2700}, "ms7808": {"x86": 3110, "aarch64": 2900}}
 build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["acc1"][arch])
 DEFAULT_SECONDS = 600
-# Seconds each group took in round 235's gate (bbe1f205fb9e, 2026-12-12: acc-1, acc-2 and x32-128's two lanes), and the
-# groups added since, timed alone. A gate's records replace them, but only records of the same set of groups (estimates),
-# so a gate after groups are added or split plans from these (000-KRN-0364).
+# Seconds each group took on acc-1, acc-2 and x32-128 on 2026-12-29 to 31, the median; the groups split by 000-KRN-0487 by
+# their suites' times on un-i9. A gate's records replace them, but only records of the same set of groups (estimates), so a
+# gate after groups are added or split plans from these (000-KRN-0364).
 SECONDS = {
-    "host tests": 1500, "host tests, crates": 1700, "models (TLC)": 201, "NRL checks": 52, "network driver without legacy": 6,
-    "x86: 16 CPUs": 116, "x86: AVX state": 92, "x86: AVX state, one CPU": 56, "x86: NVMe boot disk": 130,
-    "x86: RAM above 4 GiB": 1516, "x86: Secure Boot with our keys": 23, "x86: TSC measured again": 50,
-    "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
-    "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
-    "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1213,
-    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network, TLS and Effector": 2306,
-    "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
-    "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
-    "x86: the cable with no words": 899, "x86: the updater and an update through the link": 1696,
-    "x86: the watchdog": 522, "x86: the window manager": 907, "x86: x2APIC": 256,
-    # 000-KRN-0364: COM's and AGT's clients against their stubs, timed alone on 4 CPUs in the kernel session's container.
-    "x86: the communication clients and the agents": 513,
-    "aarch64: 16 CPUs": 165, "aarch64: GICv2 with GICv2m": 997, "aarch64: NVMe boot disk": 99,
-    "aarch64: RAM, ACPI and PCI above 4 GiB": 236, "aarch64: USB image": 216,
-    "aarch64: a developer's release through the Effector agent": 97,
-    "aarch64: a release that loses the server, rolled back": 734, "aarch64: an update from the previous release": 92,
-    "aarch64: an update through the link": 825, "aarch64: boot and fault containment": 165,
-    "aarch64: files and the block store": 1023, "aarch64: network above 4 GiB": 779,
-    "aarch64: network, TLS and Effector": 1690, "aarch64: programs, shell and four CPUs": 526,
-    "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
-    "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
-    "aarch64: the communication clients and the agents": 476,
-    # 351-ASR-0005, timed on LEG9 beside other work.
-    "x86: power lost during an update": 340, "aarch64: power lost during an update": 455,
+    "NRL checks": 75, "POSIX and cross-toolchain on x86": 28, "host tests": 590, "host tests, crates": 128,
+    "models (TLC)": 205, "network driver without legacy": 7, "x86: 16 CPUs": 116, "x86: AVX state": 121,
+    "x86: AVX state, one CPU": 72, "x86: Linux programs under linuxrt": 74, "x86: NVMe boot disk": 187,
+    "x86: RAM above 4 GiB": 1812, "x86: Secure Boot with our keys": 22, "x86: TLS and Effector": 1600,
+    "x86: TSC measured again": 50, "x86: USB image": 238,
+    "x86: a developer's release through the Effector agent": 305,
+    "x86: a release that loses the server, rolled back": 824, "x86: an update from the previous release": 356,
+    "x86: boot, display, shell, memory, clock": 1697, "x86: files and block writes": 1560,
+    "x86: git, builds and portable programs": 142, "x86: keys, shell, tools": 1586, "x86: network": 1480,
+    "x86: network benchmark": 72, "x86: no PIT": 140, "x86: one CPU": 304, "x86: padded vector area": 176,
+    "x86: power lost during an update": 278, "x86: protection probes": 54, "x86: reproducible build": 750,
+    "x86: scheduling, isolation, heap": 268, "x86: services, storage, audio": 2094,
+    "x86: the cable with no words": 1169, "x86: the communication clients and the agents": 463,
+    "x86: the documents of write": 1387, "x86: the editor, tables and readers": 1134,
+    "x86: the updater and an update through the link": 2032, "x86: the watchdog": 517,
+    "x86: the window manager": 1386, "x86: x2APIC": 308, "aarch64: 16 CPUs": 178, "aarch64: GICv2 with GICv2m": 1231,
+    "aarch64: NVMe boot disk": 205, "aarch64: RAM, ACPI and PCI above 4 GiB": 239, "aarch64: TLS and Effector": 1370,
+    "aarch64: USB image": 237, "aarch64: a developer's release through the Effector agent": 224,
+    "aarch64: a release that loses the server, rolled back": 816,
+    "aarch64: an update from the previous release": 1044, "aarch64: an update through the link": 1162,
+    "aarch64: boot and fault containment": 171, "aarch64: files and the block store": 1322,
+    "aarch64: git, builds and portable programs": 233, "aarch64: network": 1000, "aarch64: network above 4 GiB": 1011,
+    "aarch64: power lost during an update": 2061, "aarch64: programs, shell and four CPUs": 764,
+    "aarch64: the board from a device tree, under U-Boot": 124, "aarch64: the cable with no words": 869,
+    "aarch64: the communication clients and the agents": 516, "aarch64: the link": 393,
+    "aarch64: the updater and the modes": 1620, "aarch64: tools": 428,
 }
+
+
+def recorded(work):
+    """The results of each gate's record in $LAND_WORK, oldest first: [(expected, [result])]."""
+    out = []
+    for record in sorted(pathlib.Path(work).glob("gate-*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            data = json.loads(record.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and "results" in data:
+            passed = [r for r in data["results"] if r.get("state") == "PASS" and r.get("seconds") and r.get("lane", "-") != "-"]
+            out.append((data.get("expected", []), passed))
+    return out
+
+
+def paces(work):
+    """{machine: factor}: how long each takes for a group beside the median of all, over the groups that it and another
+    have passed in the last PACE_GATES gates' records; PACE where fewer than PACE_GROUPS tell it (000-KRN-0483). Not all
+    records: the suites grow, so a machine with new ones alone would look slow (000-KRN-0485)."""
+    times, builds = {}, {b for names in BUILDS.values() for b in names}
+    for _, results in recorded(work)[-PACE_GATES:]:
+        for r in results:
+            if r["group"] not in builds and r["seconds"] >= PACE_SECONDS:
+                times.setdefault(r["group"], {}).setdefault(r["lane"].split("-")[0], []).append(r["seconds"])
+    ratios = {}
+    for machines in times.values():
+        if len(machines) > 1:
+            own = {machine: statistics.median(taken) for machine, taken in machines.items()}
+            for machine, taken in own.items():
+                ratios.setdefault(machine, []).append(taken / statistics.median(own.values()))
+    return {**PACE, **{machine: round(statistics.median(found), 2) for machine, found in ratios.items() if len(found) >= PACE_GROUPS}}
+
+
+def build_times(work):
+    """{machine: {image: seconds}} of the last build of each in the gates' records; one that found its tree built says
+    nothing (000-KRN-0483)."""
+    last = {}
+    for _, results in recorded(work):
+        for r in results:
+            if r["group"].startswith("build") and r["seconds"] >= PACE_SECONDS:
+                last.setdefault(r["lane"].split("-")[0], {})[r["group"]] = r["seconds"]
+    return {machine: {arch: sum(done[name] for name in names) for arch, names in BUILDS.items() if all(name in done for name in names)}
+            for machine, done in last.items()}
 
 
 def estimates(work, expected):
     """{group: seconds}: SECONDS, then the passes recorded by each gate in $LAND_WORK of these very groups, oldest first
     (a group that keeps its name after a split is not timed by its former suites)."""
     seconds = dict(SECONDS)
-    for record in sorted(pathlib.Path(work).glob("gate-*.json"), key=lambda p: p.stat().st_mtime):
-        try:
-            data = json.loads(record.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or set(data.get("expected", [])) != set(expected):
-            continue
-        seconds.update({r["group"]: r["seconds"] for r in data.get("results", []) if r.get("state") == "PASS" and r.get("seconds")})
+    for groups, results in recorded(work):
+        if set(groups) == set(expected):
+            seconds.update({r["group"]: r["seconds"] for r in results})
     return seconds
 
 
 # The quick checks a pool runs before any other group a lane can take: each takes minutes and fails a round that would
 # otherwise run two hours first (round 229's NRL checks); then the longest first (000-KRN-0419).
 FIRST = ("network driver without legacy", "NRL checks", "models (TLC)")
-# A machine much slower than the others takes only groups it ends within SLOW_CAP seconds by its factor, so that it never
-# holds the gate's last group (000-KRN-0419): PCU's 4 CPUs.
-SLOW = {"pcu": 1.5}
-SLOW_CAP = 1200
+# How long a machine takes for a group beside the others, until the gates' records say it (`paces`, 000-KRN-0483): PCU's
+# 4 CPUs, and two of the machines of 000-KRN-0485 (un-i9 is as fast as acc-1).
+PACE = {"pcu": 1.6, "ms7808": 1.4, "dev26": 1.55}
+PACE_GATES, PACE_GROUPS, PACE_SECONDS = 8, 5, 60  # a pace needs this many groups of the last gates, each at least so long
+LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
-# Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
+# Groups a machine does not take in the pool (000-KRN-0227): the network, TLS and Effector suites, one group then, failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
@@ -347,24 +397,46 @@ SLOW_CAP = 1200
 # guest, and the update from the previous release builds that release too: 4197 s there held round 257's gate for 21
 # minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
 # and held round 260's pool for 18 minutes (000-KRN-0452). play reads its large cover there for longer than the
-# sound it plays (000-KRN-0439).
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
-            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"},
-            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu"}}
+# sound it plays (000-KRN-0439). un-MS-7808's sound breaks up in `rec` in the same way (000-KRN-0485).
+# The reproducible build is two clean builds one after the other: 2437 to 3307 s on acc-1 and acc-2, the longest group of a
+# gate once the others are split, so it goes to a machine that builds in a third of that (000-KRN-0487).
+KEPT_OFF = {"x86: network": {"x32", "i9"}, "x86: TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
+            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu", "acc1", "acc2", "dev26", "ms7808"},
+            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu", "ms7808"}}
 
 
-def pick(queue, lane, ready, seconds, broken=()):
+def pool_end(queue, lanes, seconds, pace):
+    """When the pool would end if the work left were shared out exactly: {lane: when it is free} in, the same clock out."""
+    left = sum(seconds.get(group, DEFAULT_SECONDS) for _, group in queue)
+    rate = lambda lane: 1 / pace.get(lane.split("-")[0], 1)
+    working, speed, done = sorted(lanes, key=lanes.get), 0, 0
+    end = 0
+    for index, lane in enumerate(working):
+        speed, done = speed + rate(lane), done + lanes[lane] * rate(lane)
+        end = (left + done) / speed
+        if index + 1 == len(working) or end <= lanes[working[index + 1]]:
+            break
+    return end
+
+
+def pick(queue, lane, ready, seconds, broken=(), lanes=None, pace=None):
     """The (part, group) `lane` takes next from `queue`: a quick check of FIRST, else the longest it can run, so the long
     groups start first and the short ones fill the ends (in simulation this beat preferring a part already built, by 2 to
-    3 minutes); a SLOW machine only what it ends within SLOW_CAP. An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF its machine goes to another."""
+    3 minutes). An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF
+    its machine goes to another. With `lanes`, {lane: when it is free}, and each machine's `pace`: one that it would end
+    later than the whole pool, its build included, is left to a faster lane, if one is there to run it (000-KRN-0483)."""
     machine = lane.split("-")[0]
-    able = [entry for entry in queue if entry[0] in POOL_PARTS[machine] and BUILT_BY[entry[0]] not in broken
-            and machine not in KEPT_OFF.get(entry[1], ())]
-    if machine in SLOW:
-        able = [e for e in able if seconds.get(e[1], DEFAULT_SECONDS) * SLOW[machine] <= SLOW_CAP]
+    runs = lambda entry, other: entry[0] in POOL_PARTS[other] and other not in KEPT_OFF.get(entry[1], ())
+    able = [entry for entry in queue if runs(entry, machine) and BUILT_BY[entry[0]] not in broken]
     first = [e for e in able if e[1] in FIRST]
     if first:
         return min(first, key=lambda e: FIRST.index(e[1]))
+    if lanes and able:
+        pace = PACE if pace is None else pace
+        own, end = pace.get(machine, 1), pool_end(queue, lanes, seconds, pace)
+        cost = lambda e: (0 if BUILT_BY[e[0]] in ready else build_seconds(lane, BUILT_BY[e[0]])) + seconds.get(e[1], DEFAULT_SECONDS) * own
+        faster = {other.split("-")[0] for other in lanes if pace.get(other.split("-")[0], 1) < own}
+        able = [e for e in able if lanes[lane] + cost(e) <= end or not any(runs(e, other) for other in faster)]
     return max(able, key=lambda e: (seconds.get(e[1], DEFAULT_SECONDS), e[1]), default=None)
 
 
@@ -400,8 +472,9 @@ def lane_minutes(results):
     return {lane: (round(minutes), groups) for lane, (minutes, groups) in out.items()}
 
 
-def simulate(lanes, queue, seconds):
+def simulate(lanes, queue, seconds, pace=None):
     """{lane: [group]} and the minutes until the last ends, as a pool would run `queue` if every estimate held."""
+    pace = PACE if pace is None else pace
     queue, free = list(queue), {lane: 0.0 for lane in lanes}
     ready, taken = {lane: set() for lane in lanes}, {lane: [] for lane in lanes}
     # The lanes of one machine build every image they may read before either's suites (000-KRN-0397).
@@ -412,14 +485,14 @@ def simulate(lanes, queue, seconds):
             for lane in shared:
                 ready[lane] = set(archs); free[lane] = max(sum(build_seconds(l, a) for a in archs) for l in shared)
     while queue:
-        lane = min((l for l in lanes if pick(queue, l, ready[l], seconds)), key=lambda l: (free[l], lanes.index(l)), default=None)
+        lane = min((l for l in lanes if pick(queue, l, ready[l], seconds, lanes=free, pace=pace)), key=lambda l: (free[l], lanes.index(l)), default=None)
         if lane is None:
             break
-        part, group = pick(queue, lane, ready[lane], seconds)
+        part, group = pick(queue, lane, ready[lane], seconds, lanes=free, pace=pace)
         queue.remove((part, group))
         if BUILT_BY[part] not in ready[lane]:
             ready[lane].add(BUILT_BY[part]); free[lane] += build_seconds(lane, BUILT_BY[part])
-        free[lane] += seconds.get(group, DEFAULT_SECONDS) * SLOW.get(lane.split("-")[0], 1)
+        free[lane] += seconds.get(group, DEFAULT_SECONDS) * pace.get(lane.split("-")[0], 1)
         taken[lane].append(group)
     return taken, round(max(free.values(), default=0) / 60), queue
 
@@ -581,19 +654,23 @@ class Gate:
         # {lane: (session, PIN)}: the queue each lane holds, kept in `leases_path` (mode 0600) so that a gate started again
         # renews it; renewed every RENEW_SECONDS until `stopped` (000-KRN-0419).
         self.leases, self.leases_path, self.stopped, self.fresh = {}, None, threading.Event(), set()
-        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; once no group runs it runs
-        # again alone, and a second failure ends the gate red. `busy` counts the operations running, `failed` the groups
-        # waiting for their run alone, `ready` each lane's images built.
+        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; it runs again on a machine where
+        # nothing else runs, as soon as there is one (000-KRN-0487), and a second failure ends the gate red. `busy` counts the
+        # operations running, `running` those of each machine, `failed` the groups waiting for their run alone, `ready`
+        # each lane's images built.
         self.held = threading.Condition(self.lock)
         self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
+        self.running = {}
         self.rerun_lane = None
         self.treeless = set()  # the pool's lanes that took groups in an earlier run and have no tree yet (000-KRN-0455)
+        # {machine: factor} and {lane: when it is free}, for `pick` (000-KRN-0483).
+        self.pace, self.free = dict(PACE), {}
 
     def lane(self, name):
         machine, _, n = name.partition("-")
         suffix = f"-{n}" if n else ""
         home = f"{MACHINES[machine].get('home', '/home/un')}/mind-core/{TRACK}{suffix}"
-        return MACHINES[machine], f"{home}/gcu_undocumented_func", f"/tmp/mind-{TRACK}{suffix}"
+        return MACHINES[machine], f"{home}/gcu_undocumented_func", f"{MACHINES[machine].get('tmp', '/tmp')}/mind-{TRACK}{suffix}"
 
     def prelude(self, name):
         machine, clone, tmp = self.lane(name)
@@ -726,12 +803,12 @@ class Gate:
                 self.held.wait_for(lambda: not self.hold or self.red)
                 if self.red:
                     return None
-            self.busy += 1
+            self.busy += 1; self.running[name.split("-")[0]] = self.running.get(name.split("-")[0], 0) + 1
         try:
             status, code, output = self.submit(machine, command, GRACE, f"{TRACK} landing gate {self.tag}: {group} on {name}", key, lane=name)
         finally:
             with self.held:
-                self.busy -= 1
+                self.busy -= 1; self.running[name.split("-")[0]] -= 1
                 self.held.notify_all()
         rows = parse_summary(output)
         if not rows:
@@ -774,6 +851,8 @@ class Gate:
             shared = [lane for lane in lanes if lane.split("-")[0] == machine]
             if len(shared) > 1:
                 self.building[machine] = set(shared)
+        archs = {lane: {BUILT_BY[part] for part, _ in queue if part in POOL_PARTS[lane.split("-")[0]]} for lane in lanes}
+        self.free = {lane: time.monotonic() + sum(build_seconds(lane, arch) for arch in archs[lane]) for lane in lanes}
         confirm = threading.Thread(target=self.confirm, args=(lanes, part_of))
         confirm.start()
         threads = [threading.Thread(target=self.pool_lane, args=(lane, queue, part_of, seconds, taken, taken_path)) for lane in lanes]
@@ -807,35 +886,50 @@ class Gate:
             return others[0] if others else ran
         return self.rerun_lane if self.rerun_lane in self.trees and able(self.rerun_lane) else ran
 
+    def quiet_lane(self, lanes):
+        """Where the first failed group can run again now with nothing beside it: `again_lane` once no operation runs; before
+        that a lane whose machine runs nothing and is no slow one (its pace below 1.5), the rerun lane first and the one it
+        failed on last. None while there is none. A build waits for the whole pool, as before."""
+        part, group, ran = self.failed[0]
+        if self.busy == 0:
+            return self.again_lane(part, group, ran, lanes)
+        if any(group in names for names in BUILDS.values()):
+            return None
+        fits = lambda lane: (lane in self.trees and not self.running.get(lane.split("-")[0]) and part in POOL_PARTS[lane.split("-")[0]]
+                             and lane.split("-")[0] not in KEPT_OFF.get(group, ())
+                             and self.pace.get(lane.split("-")[0], 1) < 1.5)
+        return next((lane for lane in [self.rerun_lane, *(lane for lane in lanes if lane != ran), ran] if lane and fits(lane)), None)
+
     def confirm(self, lanes, part_of):
-        """While the pool runs: once no operation runs, each failed group runs again, alone; a second failure ends the
-        gate red, so that a round's red costs minutes, not the rest of the gate (the maintainer, 2026-12-19)."""
+        """While the pool runs: each failed group runs again, alone on its machine (`quiet_lane`), and no other group starts
+        until it has; a second failure ends the gate red, so that a round's red costs minutes, not the rest of the gate (the
+        maintainer, 2026-12-19). What runs elsewhere meanwhile goes on to its end."""
         while True:
             with self.held:
-                self.held.wait_for(lambda: self.done or (self.failed and self.busy == 0))
+                self.held.wait_for(lambda: self.quiet_lane(lanes) if self.failed else self.done)
                 if not self.failed:
                     return
-                failed, self.failed = self.failed, []
+                lane = self.quiet_lane(lanes)
+                part, group, ran = self.failed.pop(0)
             red = None
-            for part, group, ran in failed:
-                lane = self.again_lane(part, group, ran, lanes)
-                built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
-                arch = next((a for a, names in BUILDS.items() if group in names), None)
-                entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
-                self.log(f"{lane}: {group} runs again, alone")
-                self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
-                last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
-                if not last or last[-1] != "PASS":
-                    red = group
-                    break
-                if arch:
-                    self.ready.setdefault(lane, set()).add(arch)
+            built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
+            arch = next((a for a, names in BUILDS.items() if group in names), None)
+            entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
+            self.log(f"{lane}: {group} runs again, alone")
+            self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
+            last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
+            if not last or last[-1] != "PASS":
+                red = group
+            elif arch:
+                self.ready.setdefault(lane, set()).add(arch)
             with self.held:
                 if red:
                     self.red = red
-                else:
+                elif not self.failed:
                     self.hold = False
                 self.held.notify_all()
+                if not red and self.failed:
+                    continue
             self.log(f"{red} failed again: the gate stops red (000-KRN-0419)" if red else "the failed groups passed alone; the pool goes on")
             if red:
                 return
@@ -869,6 +963,9 @@ class Gate:
         try:
             self.pool_lane_work(name, queue, part_of, seconds, taken, taken_path)
         finally:
+            with self.held:
+                self.free.pop(name, None)
+                self.held.notify_all()
             self.drop_lease(name)
 
     def pool_lane_work(self, name, queue, part_of, seconds, taken, taken_path):
@@ -906,14 +1003,20 @@ class Gate:
                 part = part_of[group]
             else:
                 with self.held:
-                    entry = pick(queue, name, ready, seconds, broken)
+                    now = time.monotonic()
+                    free = {lane: now if lane == name else max(now, at) for lane, at in self.free.items()}
+                    entry = pick(queue, name, ready, seconds, broken, free, self.pace)
                     if entry is None:
-                        if not self.treeless:
+                        if not self.treeless and pick(queue, name, ready, seconds, broken) is None:
                             return
-                        self.held.wait_for(lambda: not self.treeless or self.red)  # one of them may give its groups back
+                        # A lane without its tree may give its groups back, and a faster lane that is to take what is left
+                        # here may be lost or late: looked at again each LOOK_AGAIN.
+                        self.free[name] = now
+                        self.held.wait(timeout=LOOK_AGAIN)
                         continue
                     queue.remove(entry)
                     part, group = entry
+                    self.free[name] = now + (0 if BUILT_BY[part] in ready else build_seconds(name, BUILT_BY[part])) + seconds.get(group, DEFAULT_SECONDS) * self.pace.get(machine, 1)
                     taken.setdefault(name, []).append(group)
                     taken_path.write_text(json.dumps(taken, indent=1))
             arch = BUILT_BY[part]
@@ -953,7 +1056,11 @@ def cmd_gate(args):
     pool_lanes = [lane for lane in POOLS[args.preset] if not lanes or lane in lanes]
     queue = [(part_of[g], g) for g in expected if g not in builds]
     seconds = estimates(WORK, expected)
-    taken, minutes, left = simulate(pool_lanes, queue, seconds)
+    pace = paces(WORK)
+    for machine, times in build_times(WORK).items():
+        BUILD_SECONDS.setdefault(machine, {}).update(times)
+    print("paces: " + ", ".join(f"{machine} {pace.get(machine, 1):.2f}" for machine in dict.fromkeys(lane.split("-")[0] for lane in pool_lanes)))
+    taken, minutes, left = simulate(pool_lanes, queue, seconds, pace)
     for lane, groups in taken.items():
         print(f"{lane} (estimated): " + "; ".join(groups))
     print(f"pool {args.preset}: about {minutes} minutes if the estimates hold" + (f"; no lane runs {left}" if left else ""))
@@ -968,7 +1075,7 @@ def cmd_gate(args):
     out = WORK / f"gate-{commit[:12]}.json"
     effector = Effector()
     gate = Gate(commit, tag, effector, out, exact)
-    gate.rerun_lane = args.rerun_lane
+    gate.rerun_lane, gate.pace = args.rerun_lane, pace
     # The lanes' reservations: those an earlier run of this gate kept are renewed, not taken again (000-KRN-0419).
     gate.leases_path = WORK / f"gate-{commit[:12]}-leases.json"
     try:
