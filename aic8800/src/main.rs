@@ -36,6 +36,7 @@ mod identify;
 mod line;
 #[allow(dead_code)]
 mod msg;
+mod queue;
 #[allow(dead_code)]
 mod radio;
 #[allow(dead_code)]
@@ -351,10 +352,12 @@ fn run(args: &str) {
     // The bus was tried by reads alone when it was raised: a chip that does not take its firmware at high speed is started
     // again, from its reset, and gets it at 25 MHz (205-DRV-0193).
     let mut limit = sdio::HIGH_HZ;
+    // The longest read of the chip, and the frames received until the station takes them (205-DRV-0197).
+    let (Some(mut read), Some(mut frames)) = (Pages::new(msg::RX_MAX), Pages::new(radio::FRAMES_BYTES)) else { say(format_args!("NO MEMORY FOR THE RECEIVED FRAMES")); return };
     let mut ctl = loop {
         let Some(speed) = select(&mut port, clocks, setup.card_base_hz, limit) else { return };
         let start = mind::time::monotonic_ns();
-        let mut ctl = msg::Control::new(port);
+        let mut ctl = msg::Control::new(port, read.as_mut_slice());
         let again = match bus::init(&mut ctl.sdio) {
             Err(e) => { say(format_args!("FUNCTION 1 SET-UP FAILED: {:?}", e)); true }
             Ok(_) => match fw::load(&mut ctl, &mut files, &fw::Options::DEFAULT, &mut table, &mut log) {
@@ -425,7 +428,7 @@ fn run(args: &str) {
             Err(e) => { say(format_args!("THE CHIP'S LINE NOT BOUND ({:?})", e)); false }
         });
         say(format_args!("THE CHIP IS READ {}", if irq.is_some() { "WHEN ITS INTERRUPT COMES" } else { "EVERY 10 MS: NO LINE" }));
-        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say), irq);
+        serve::run(radio::Radio::new(ctl, frames.as_mut_slice(), radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say), irq);
     }
     for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
         if band == "5 GHZ" && !radio.five_ghz { continue; }

@@ -488,10 +488,10 @@ pub fn connect_ind(param: &[u8]) -> Result<Connected, Bad> {
 pub fn disconnect_ind(param: &[u8]) -> Result<(u16, u8), Bad> { need(param, 3)?; Ok((u16_at(param, 0), param[2])) }
 
 /// The firmware's message channel over the bus: one request at a time, its confirm awaited, the rest handed on.
-pub struct Control<S: Sdio> { pub sdio: S, tx: [u8; TX_MAX], rx: [u8; RX_MAX], pub counts: Counts }
+pub struct Control<'b, S: Sdio> { pub sdio: S, tx: [u8; TX_MAX], rx: &'b mut [u8], pub counts: Counts }
 
-/// The receive buffer: 32 blocks; a longer read is drained and refused.
-pub const RX_MAX: usize = 32 * bus::BLOCK;
+/// The receive buffer: the longest read the chip's status can name.
+pub const RX_MAX: usize = bus::RX_BLOCKS_MAX * bus::BLOCK;
 /// A confirm awaited this long (Linux's 6 s); the receive status polled at once this many times, then with a pause.
 pub const CONFIRM_NS: u64 = 6_000_000_000;
 pub const BUSY_POLLS: u32 = 64;
@@ -501,8 +501,9 @@ pub const POLL_NS: u64 = 100_000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts { pub sent: u32, pub reads: u32, pub records: u32, pub stray: u32, pub bad: u32 }
 
-impl<S: Sdio> Control<S> {
-    pub fn new(sdio: S) -> Self { Control { sdio, tx: [0; TX_MAX], rx: [0; RX_MAX], counts: Counts::default() } }
+impl<'b, S: Sdio> Control<'b, S> {
+    /// `rx`: RX_MAX bytes; a read longer than a shorter one is drained and refused.
+    pub fn new(sdio: S, rx: &'b mut [u8]) -> Self { Control { sdio, tx: [0; TX_MAX], rx, counts: Counts::default() } }
 
     /// Request `id` sent with `param`, without waiting.
     pub fn post(&mut self, id: u16, param: &[u8]) -> Result<(), Error<S::Fault>> {
@@ -541,7 +542,7 @@ impl<S: Sdio> Control<S> {
     /// One receive, its records to `each` in order; whether anything was read. A record that runs past the read is
     /// refused after those before it went.
     pub fn poll(&mut self, each: &mut dyn FnMut(Record<'_>)) -> Result<bool, Error<S::Fault>> {
-        let length = bus::receive(&mut self.sdio, &mut self.rx)?;
+        let length = bus::receive(&mut self.sdio, self.rx)?;
         if length == 0 { return Ok(false); }
         self.counts.reads += 1;
         for record in bus::records(&self.rx[..length]) {
