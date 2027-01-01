@@ -119,7 +119,8 @@ class CaptureStick(Device):
     def __init__(self, path):
         super().__init__(path)
         self.alt, self.streaming, self.streams, self.packets = 0, False, 0, 0
-        self.lose = None  # the packet of the stream that comes in error, its bytes gone; then None again
+        # After so many more packets, of whichever stream, the next one that ends inside a frame comes in error, its bytes gone; then None again.
+        self.lose = None
 
     def unplug(self):
         self.streaming = False
@@ -167,7 +168,9 @@ class CaptureStick(Device):
             size = SIZES[self.sent % len(SIZES)]
             while len(self.sound) < size:
                 self.sound += struct.pack("<hh", LEFT, RIGHT) * 48
-            if self.sent == self.lose:
+            if self.lose:
+                self.lose -= 1
+            if self.lose == 0 and size % 4:
                 self.lose = None
                 self.send(ISO, struct.pack("<BBH", ENDPOINT, IO_ERROR, 0), self.sent)
             else:
