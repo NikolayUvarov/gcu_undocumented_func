@@ -69,7 +69,9 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 
 **`un-i9` before its BIOS update** (the maintainer's plan, 2026-12-31): Gigabyte B360M D3H-CF, BIOS F15 of 2021-11-05, microcode 0xf8, Linux 7.0.0-56, the clock source `tsc`, the governor `powersave`. 9f02a02697 alone, passed: the network, TLS and Effector 3128 s, the files 4099 s, keys, shell and tools 1701 s, the window manager 1430 s; build (aarch64) 1327 s, aarch64's programs 1044 s, boot 220 s, USB image 316 s, NVMe 210 s. "x86: services, storage, audio" failed in its last but one suite, `link`, for the check's own fault: `effector485`'s `log` gives the first 64 KiB of a log that was longer by then (LNK is told).
 
-- [ ] After the update: nothing runs there before the maintainer's word. Then `gater_diag.sh` as `gater` with 20 minutes of load, the board's fifth sensor beside the 109 C of before, and one group whose time is above. A BIOS update puts the settings back to the maker's, so the limits of power and the fans are looked at anew.
+**`un-i9` after the update,** 2027-01-01, 16bc576146 alone: build (x86) 1030 s, the x86 test programs 451 s, keys, shell and tools 1725 s, where it took 1701 s before, so the update changed nothing in its pace. The board's fifth sensor, every 5 s: 96 C at most in the build, 90 or more for nine minutes, never 100; 45 C in the suites. The board's third sensor shows the processor's own heat, so the fifth is another place; on Gigabyte's boards of that time it is mostly the voltage regulators (`VRM MOS` in the BIOS), which is a guess here.
+
+- [ ] `un-i9` in the gate: after the maintainer's fan, the same build and 20 minutes of load once more, beside 96 C and 119 C.
 
 **`un-MS-7808`,** 2026-12-31: its hour of load passed (62 C at most, the file written and read back 59 times, no slowing down), as `gater`; root's look is still to come. 6add330e08 (a trial tree), alone: boot, display, shell, memory and clock 1972 s, the window manager 1694 s, NVMe 315 s, the USB image 434 s passed. "x86: services, storage, audio" failed in `rec`: the sound broke up into pieces of 0.1 to 0.5 s, as on PCU, so the group is kept off it.
 
