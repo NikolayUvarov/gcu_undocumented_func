@@ -120,6 +120,12 @@
 #                  keystore logs it; from device.key, or from the old disk's newest boot log for a sealed key), and a
 #                  write whose machine's kept key another kept machine holds too is refused before the writer opens,
 #                  both named. The key itself is never printed.
+#   --media-label=<text> name the disk written (800-LNK-0023): the label beside its marker, 1 to 80 bytes of UTF-8. Every
+#                  write leaves data/bootdisk/medium.conf on the disk, outside the slots (scripts/boot_medium.py): a random
+#                  ID of the disk itself and a label, by which Effector tells one disk in several machines. The disk
+#                  written keeps its own; one without gets a new ID, with the name Windows gives the disk as its label.
+#                  Neither is a machine's: no --keep option carries them to another disk.
+#   --new-media-id give the disk written a new ID although it has one: after a disk was copied sector by sector.
 #                  With --keep-wifi, --keep-effector or --keep-settings, the old disk must be inserted before the write,
 #                  not only when the writer asks: if it is not, the script asks for it and waits (OLD_DISK_WAIT, 600 s;
 #                  Enter skips). A disk Windows keeps offline (two MIND disks share one MBR signature) or a card reader
@@ -197,7 +203,7 @@ fi
 
 MODE_WORDS="development maintenance link-console remote-update link-remote-update"
 NO_BUILD=0; COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; MMC_WRITE=0; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
-MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=(); EFFECTOR_FROM=""; NAMED=(); EFFECTOR_MODE=0; EFFECTOR_ALLOW=(); ALLOW_RULES=()
+MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=(); EFFECTOR_FROM=""; NAMED=(); EFFECTOR_MODE=0; EFFECTOR_ALLOW=(); ALLOW_RULES=(); MEDIA_LABEL=""; NEW_MEDIA_ID=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --commit) COMMIT="${2:?usage: $0 --commit <id> <disk number>}"; shift 2 ;;
@@ -229,6 +235,8 @@ while [[ $# -gt 0 ]]; do
                    [[ $MACHINE =~ ^[A-Za-z0-9_-]{1,68}$ ]] || { echo "--machine <id>: 1 to 68 of A-Z a-z 0-9 _ -, as --list-machines shows it: $MACHINE" >&2; exit 1; } ;;
         --old-disk) OLD_DISK="${2:?usage: $0 --old-disk <n> <disk number>}"; OLD_GIVEN=1; NAMED+=("$1"); shift 2
                     [[ $OLD_DISK =~ ^[0-9]+$ ]] || { echo "--old-disk <n>: the old disk's number (--list), digits: $OLD_DISK" >&2; exit 1; } ;;
+        --media-label=*) MEDIA_LABEL="${1#--media-label=}"; python3 "$REPO/scripts/boot_medium.py" label -- "$MEDIA_LABEL" || exit 1; shift ;;
+        --new-media-id) NEW_MEDIA_ID=1; shift ;;
         --new-device-key) NEW_KEY=1; NAMED+=("$1"); shift ;;
         --mode=*) m="${1#--mode=}"; words=()
                   for w in ${m//,/ }; do
@@ -1182,8 +1190,8 @@ put_effector_allow() {
 }
 
 # Everything else the owner set (800-LNK-0024): data/ and system/ but for what other options carry with their own
-# care (keystore, the network policy's merge, the agent) and what the script puts itself.
-SETTINGS_SKIP_DATA=(effector firmware wallpapers link wifitest.txt wifi-ofdm.txt wifijoin.txt)
+# care (keystore, the network policy's merge, the agent), what the script puts itself, and the disk's own marker.
+SETTINGS_SKIP_DATA=(effector bootdisk firmware wallpapers link wifitest.txt wifi-ofdm.txt wifijoin.txt)
 SETTINGS_SKIP_SYSTEM=(keystore netpolicy effector)
 # Copies the volume at $1's settings into $SETTINGS_KEEP, whole or not at all; echoes how many files.
 keep_settings_from() {
@@ -1226,6 +1234,64 @@ put_settings() {
     sudo umount "$dir"; rmdir "$dir"
     winps "\$ProgressPreference = 'SilentlyContinue'; Write-VolumeCache -DriveLetter $letter" > /dev/null || true
     return $status
+}
+
+# The disk's own marker (800-LNK-0023, scripts/boot_medium.py): read from disk $DISK before the write, put back after it.
+# One line: `here`, the disk's name and its medium.conf in base64, `-` for none; or `absent`, `offline`, or `mounting`.
+read -r -d '' PS_MEDIUM <<'PS' || true
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$d = Get-Disk -Number __DISK__ -ErrorAction SilentlyContinue
+if (-not $d -or -not $d.Size) { 'absent'; exit 0 }
+if ($d.IsOffline) { 'offline'; exit 0 }
+$v = @(Get-Partition -DiskNumber __DISK__ -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.FileSystemLabel -eq 'MIND CORE' })
+$l = $v | Where-Object { $_.DriveLetter } | Select-Object -First 1
+if ($v.Count -and -not $l) { 'mounting'; exit 0 }
+$name = '-'; $text = '-'
+if ($d.FriendlyName) { $name = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FriendlyName)) }
+if ($l) {
+    $f = "$($l.DriveLetter):\data\bootdisk\medium.conf"
+    if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) { $b = [IO.File]::ReadAllBytes($f); if ($b.Length -gt 513) { $b = $b[0..512] }; $text = [Convert]::ToBase64String($b) }
+}
+"here $name $text"
+PS
+read -r -d '' PS_MEDIUM_PUT <<'PS' || true
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$d = '__LETTER__:\data\bootdisk'; $f = "$d\medium.conf"; $b = [Convert]::FromBase64String('__TEXT__')
+New-Item -ItemType Directory -Force $d | Out-Null
+[IO.File]::WriteAllBytes($f, $b)
+Write-VolumeCache -DriveLetter '__LETTER__'
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) -ne '__TEXT__') { exit 1 }
+PS
+MEDIUM_NAME=- MEDIUM_OLD=-
+medium_state() { winps "${PS_MEDIUM//__DISK__/$DISK}" | tr -d '\r\n'; }
+# What disk $DISK is called and its marker, into MEDIUM_NAME and MEDIUM_OLD; a disk not there yet is waited for, as above.
+read_medium() {
+    local state end=$((SECONDS + OLD_DISK_WAIT)) tty=0
+    state=$(medium_state) || state=""
+    if [[ $state != "here "* ]]; then
+        echo ">>> Insert the $(medium) to be written (disk $DISK) now: its own marker, data/bootdisk/medium.conf, is read before the write. Waiting up to $((OLD_DISK_WAIT / 60)) min; Enter goes on without it, and the $(medium) gets a new ID."
+        [[ $state == offline ]] && echo ">>> Disk $DISK is offline in Windows: take the other MIND disk out (both carry the same MBR signature)."
+        if (: < /dev/tty) 2> /dev/null; then exec 3< /dev/tty; tty=1; fi
+        while [[ $state != "here "* ]] && (( SECONDS < end )); do
+            if (( tty )); then if read -r -t 3 _ <&3; then break; fi; else sleep 3; fi
+            state=$(medium_state) || state=""
+        done
+        (( tty )) && exec 3<&-
+    fi
+    [[ $state =~ ^here\ ([A-Za-z0-9+/=-]+)\ ([A-Za-z0-9+/=-]+)$ ]] || return 0
+    MEDIUM_NAME=${BASH_REMATCH[1]} MEDIUM_OLD=${BASH_REMATCH[2]}
+}
+# The marker on the volume just written: the disk's own, or a new one (scripts/boot_medium.py).
+put_medium() {
+    local letter next args=()
+    [[ -n $MEDIA_LABEL ]] && args+=("--label=$MEDIA_LABEL")
+    [[ $NEW_MEDIA_ID == 1 ]] && args+=(--new-id)
+    next=$(python3 "$REPO/scripts/boot_medium.py" next "$MEDIUM_OLD" "$MEDIUM_NAME" ${args[@]+"${args[@]}"}) || return 1
+    letter=$(winps "${PS_LETTER//__MANIFEST__/$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)}" | tr -d '\r\n')
+    [[ $letter =~ ^[A-Z]$ ]] || { echo "medium: no volume MIND CORE holding this build (its MANIFEST) within 60 s" >&2; return 1; }
+    local script="${PS_MEDIUM_PUT//__LETTER__/$letter}"
+    winps "${script//__TEXT__/$(head -1 <<< "$next")}" > /dev/null || { echo "medium: data/bootdisk/medium.conf NOT written on $letter:" >&2; return 1; }
+    echo "$(sed -n 2p <<< "$next"), on $letter:, read back"
 }
 
 if [[ "${1:-}" == "--list" ]]; then
@@ -1325,6 +1391,7 @@ if agent_kept; then AGENT_KEPT=1; fi
 if [[ -n $EFFECTOR_FROM && $AGENT_KEPT == 1 ]]; then
     echo "effector-from: not used: the card keeps machine $MACHINE's own agent ($(find "$EFFECTOR_KEEP" -type f | wc -l) file(s) kept)"
 fi
+read_medium
 echo ">>> Opening an elevated PowerShell to write $IMAGE_WIN to disk $DISK (UAC, then type ERASE $DISK)."
 # -NoExit keeps the window open so the result stays readable; -Wait returns here when it is closed.
 winps "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-File','\"$WRITER_WIN\"','-DiskNumber','$DISK','-Image','\"$IMAGE_WIN\"'"
@@ -1345,6 +1412,7 @@ fi
 if [[ -z $IMAGE_FILE && -z $BOARD && -x scripts/disk_copy.sh ]]; then
     scripts/disk_copy.sh scripts/mac mac mac || echo ">>> mac/startup-disk.sh NOT copied: run scripts/disk_copy.sh scripts/mac mac mac." >&2
 fi
+put_medium || echo ">>> The disk's own marker, data/bootdisk/medium.conf, NOT put on the $(medium): Effector cannot tell it in another machine." >&2
 for flag in ${FLAGS[@]+"${FLAGS[@]}"}; do put_flag "$flag" || echo ">>> data/${flag%%:*} NOT put on the disk." >&2; done
 if [[ $WIFIJOIN == 1 ]]; then put_wifijoin || echo ">>> The Wi-Fi network NOT put on the disk." >&2; fi
 if [[ -n $LINK_BAUD ]]; then put_link "$LINK_BAUD" || echo ">>> link.conf NOT put on the disk." >&2; fi

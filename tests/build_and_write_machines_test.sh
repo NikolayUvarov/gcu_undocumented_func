@@ -19,8 +19,8 @@ done
 eval "$(awk '/^BOARD_TIME_LINES=\(/ { on = 1 } on { print } on && /^\)$/ { exit }' "$ROOT/scripts/build_and_write.sh")"
 (( ${#BOARD_TIME_LINES[@]} == 6 )) || { echo "FAIL: BOARD_TIME_LINES not found in build_and_write.sh"; exit 1; }
 TIME=$(printf '%s|' "${BOARD_TIME_LINES[@]}")
-SETTINGS_SKIP_DATA=(effector firmware wallpapers link wifitest.txt wifi-ofdm.txt wifijoin.txt)
-SETTINGS_SKIP_SYSTEM=(keystore netpolicy effector)
+# The writer's own lists of what no machine's settings hold.
+eval "$(grep -E '^SETTINGS_SKIP_(DATA|SYSTEM)=\(' "$ROOT/scripts/build_and_write.sh")"
 KEPT_FILES=(wifi.kept device.key device.sealed device.locked wifi.country)
 KEY_FILES=(device.key device.sealed device.locked)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT

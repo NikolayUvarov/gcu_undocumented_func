@@ -74,6 +74,12 @@ The saved files may hold the agent's token: never printed, logged or committed.
   - When nothing was saved before either, `--keep-effector` now says loudly that the agent is not kept.
   - Checked on the host with a stand-in for Windows: the disk found on the third poll, and the wait ended at its time when it never came.
 
+- **2027-01-01, the disk's own marker, the writer's half.** `scripts/build_and_write.sh` leaves `data/bootdisk/medium.conf` on every disk it writes (`scripts/boot_medium.py`; the format in [docs/write-disk.md](../docs/write-disk.md), sent to EFF on 2027-01-01, its place corrected in `EFF/2027-01-01T1215Z-LNK-the-marker-lies-in-data-bootdisk.md`).
+  - **The disk written keeps its own,** read before the write and put back after it, with any options or none. One without a marker gets 16 random bytes, and the name Windows gives it as its label. `--media-label=` names it, `--new-media-id` tells two copies apart.
+  - **It is not among a machine's settings:** `--keep-settings` leaves `data/bootdisk/` out, so another disk never gets it. Images hold none.
+  - **Checked on the host:** the file's rules, what a write leaves on a disk with and without a marker, and the script's steps with a stand-in for Windows: a whole write of a board's card, its marker back as it was, with `--media-label=` and with `--new-media-id`. On this PC the two pieces of PowerShell ran on Windows itself: the first read two disks that hold no MIND Core, the second wrote and read back the file in a scratch folder.
+  - **Not done:** no disk was written with it. Nothing on MIND Core reads the file yet: the agent's half is EFF's. A disk made by another tool (`scripts/write_usb_linux.py`, `dd`, the installer of 352-UPD-0048) has no marker.
+
 ## Related
 
 [800-LNK-0014](../issues-done/800-LNK-0014-build-and-write-in-the-repository.done), 750-EFF-0012, 750-EFF-0013.

@@ -153,6 +153,20 @@ On Windows, `05_write_usb_windows.ps1` writes USB disks only (README, "Write the
   - **Insert the old disk before the write,** with `--keep-wifi`, `--keep-effector` or `--keep-settings`: what it keeps is saved from it before the writer opens. If it is not there, the script asks for it and waits up to 10 minutes; Enter goes on without it, and what was saved before is put back.
   - **Shut the machine down or reboot it before you take its disk out.** MIND Core's file service keeps recent changes in a cache. A `rm`, a `mv` and a `mkdir` reach the disk when they are done, and a written file when it is closed (000-KRN-0212). A disk pulled from a running machine may still lack the last changes to a file open for writing, such as a log. Before that change, on 2026-10-24, the Effector agent's `effector.conf` was lost this way. `sync` in the shell flushes everything.
 - **`--keep-settings`** keeps everything the owner set: `--keep-wifi` and `--keep-effector`, plus the rest of `data/` and `system/`. That covers the time zone (`data/clock.conf`), the desktop (`data/wm.conf` and its picture), `data/memory.conf`, `data/services.txt`, `data/mode.conf`, the installed apps and the owner's files. They are saved into the machine's `settings/` and put back first, so an option given now (`--mode=` and the others) still wins (800-LNK-0024). Not kept: what the script puts itself (`data/firmware`, `data/wallpapers`, the test flags) and `data/link`.
+- **The disk's own marker** (800-LNK-0023). Every write leaves `data/bootdisk/medium.conf` on the disk, outside both slots, so an update does not touch it:
+
+  ```text
+  version 1
+  id 0123456789abcdef0123456789abcdef
+  label Transcend
+  ```
+
+  - **What it is for:** one disk may start several machines. The ID names the disk, not the machine, and gives no right to anything.
+  - **A disk keeps its own,** with any options or none. One without a marker gets a new ID of 16 random bytes, and the name Windows gives the disk as its label. No `--keep` option carries a marker to another disk, and no image holds one.
+  - **`--media-label=<text>`** names the disk: 1 to 80 bytes of UTF-8 with no control characters.
+  - **`--new-media-id`** gives a new ID to a disk that has one: use it on one of two disks after a copy sector by sector, since both then have the same.
+  - **The disk must be in before the writer opens.** If it is not, the script asks for it and waits up to 10 minutes. Enter goes on without it, and the disk then gets a new ID.
+  - **A reader** takes a file of at most 512 bytes with each key once and no other (`scripts/boot_medium.py`, `parse`). Anything else is a disk without a marker.
 - **Each machine's settings are kept apart** (801-LNK-0046), in `~/.config/mind/machines/<id>/`, mode 700: `keystore/`, `netpolicy/`, `effector/`, `settings/` and `machine.txt` (the ID, the host name, the agent's machine print, the date saved, the old disk's commit, and `board <name>` for a board's card or `board -` for a PC; no secret). A machine is put only on its own kind of disk.
   - **`<id>`** is the machine's Effector agent ID as the old disk records it (`system/effector/agent_id`, else `data/effector/agent_id`). Without an agent, it is `host-<name>`, from `data/machine/name` (the shell's `hostname`) or `effector.conf`'s `hostname`. The device key never names a machine: the disk holds no public part of it, only the secret seed.
   - **Before the write,** the old disk is read into its own machine's directory. The copy it replaces stays beside it as `.prev`. A disk that names no machine is not read.

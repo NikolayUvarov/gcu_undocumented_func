@@ -7,6 +7,7 @@ A board's card written again with --keep-* (100004-LNK-0057): its own agent, dev
 new agent, and the refusals that keep one machine's identity off another's disk. --effector-allow: the owner's policy rules on
 the card, checked by the script as the gateway's parser and put as the shell's `effector policy allow` puts them, both
 compared with that Rust code built from this tree."""
+import base64
 import hashlib
 import os
 import re
@@ -48,6 +49,10 @@ class ModeWords(unittest.TestCase):
 
     def test_link_console_still_needs_link_dev(self):
         self.assertIn("--mode=link-console needs --link-dev", self.refused("--mode=development,link-console,link-remote-update"))
+
+    def test_a_label_no_medium_may_have(self):
+        for label in ("", " a", "a\tb", "x" * 81):
+            self.assertIn("a medium's label is 1 to 80 bytes", self.refused(f"--media-label={label}"))
 
     def test_nothing_is_left_behind(self):
         self.refused("--mode=remote-update")
@@ -176,6 +181,7 @@ class Board(unittest.TestCase):
                   '    print("orangepi-zero-plus2\\tH5\\norangepi-zero3\\tH618"); sys.exit(0)\n'
                   f'open("{log}", "a").write("card " + " ".join(sys.argv[1:]) + "\\n")\n'
                   'out = pathlib.Path(sys.argv[sys.argv.index("--output") + 1]); out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(b"card")\n', repo)
+        shutil.copy(ROOT / "scripts/boot_medium.py", repo / "scripts")
         self.stub("scripts/proprietary.sh", f'#!/bin/sh\necho "proprietary $*" >> {log}\n', repo)
         self.stub("scripts/disk_copy.sh", f'#!/bin/sh\necho "disk_copy $*" >> {log}\n', repo)
         (repo / "05_write_usb_windows.ps1").write_text("")
@@ -187,6 +193,7 @@ class Board(unittest.TestCase):
                   'if "link.conf" in code:\n    conf = code.split("-Value \'")[1].split("\'")[0]\n    print(f"link: E:\\\\link.conf written ({conf}), read back")\n'
                   'if "Write-Output $v.DriveLetter; exit 0" in code:\n    print("E")\n'
                   'if "Get-Disk -Number" in code and "\'fresh\'" in code:\n    print(os.environ.get("OLD_STATE", "E"))\n'
+                  'if "here $name $text" in code:\n    print(os.environ.get("DISK_MEDIUM", "here RGlzaw== -"))\n'
                   'if "Start-Process powershell -Verb RunAs" in code and os.environ.get("NEW_CARD"):\n'
                   '    shutil.rmtree(os.environ["CARD_VOLUME"]); shutil.copytree(os.environ["NEW_CARD"], os.environ["CARD_VOLUME"])\n')
         # The old disk's wait polls every 3 s: no time passes here.
@@ -214,6 +221,25 @@ class Board(unittest.TestCase):
         self.assertIn("link: E:\\link.conf written (baud=115200 run dev uart), read back", done.stdout)
         self.assertIn("mode.conf", shell)
         self.assertIn("The card of orangepi-zero3 from", done.stdout)
+
+    def test_the_disks_own_marker(self):
+        """800-LNK-0023: medium.conf read before the write goes back after it; a disk without one gets a new one."""
+        self.repository()
+        text = b"version 1\nid 00112233445566778899aabbccddeeff\nlabel red stick\n"
+        self.env["DISK_MEDIUM"] = f"here {base64.b64encode(b'Ultra Fit').decode()} {base64.b64encode(text).decode()}"
+        put = re.compile(r"\\data\\bootdisk'; \$f = \"\$d\\medium\.conf\"; \$b = \[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)")
+        written = []
+        for words in ([], ["--media-label=blue stick"], ["--new-media-id"]):
+            (self.root / "powershell.log").unlink(missing_ok=True)
+            done = self.run_script("--board", "orangepi-zero3", *words, "7")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            found = put.findall((self.root / "powershell.log").read_text())
+            self.assertEqual(len(found), 1, done.stdout[-900:] + done.stderr)
+            written.append(base64.b64decode(found[0]).decode())
+        self.assertEqual(written[0], text.decode(), "the disk's own marker comes back as it was")
+        self.assertIn("id 00112233445566778899aabbccddeeff\nlabel blue stick\n", written[1])
+        self.assertNotIn("00112233445566778899aabbccddeeff", written[2])
+        self.assertRegex(written[2], r"^version 1\nid [0-9a-f]{32}\n")
 
     def test_mmc_write_on_a_boards_card(self):
         """--mmc-write (100004-LNK-0054): the word in a board's link.conf, implying --link; refused for a PC's disk."""
