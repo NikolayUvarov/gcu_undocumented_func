@@ -142,12 +142,33 @@ impl Mmio {
 }
 
 /// Driver DMA region: virtual address for the CPU and physical address for the device.
-pub struct Dma { map: crate::mem::Mapping, physical: u64 }
+pub struct Dma { map: crate::mem::Mapping, physical: u64, cached: bool }
 
 impl Dma {
     pub fn map(slot: usize) -> Result<Self> {
         let physical = crate::mem::dma_physical(slot)? as u64;
-        crate::mem::Mapping::new(slot).map(|map| Self { map, physical })
+        crate::mem::Mapping::new(slot).map(|map| Self { map, physical, cached: false })
+    }
+    /// The region cached for the CPU also where the bus is not coherent (205-KRN-0476): for much data that a device writes
+    /// and the driver reads. `to_device` and `from_device` then keep the two in step; registers and rings stay with `map`.
+    pub fn map_cached(slot: usize) -> Result<Self> {
+        let physical = crate::mem::dma_physical(slot)? as u64;
+        crate::mem::Mapping::new_cached(slot).map(|map| Self { map, physical, cached: true })
+    }
+    /// Before the device reads [offset, offset + len): what the CPU wrote there is in memory.
+    pub fn to_device(&self, offset: usize, len: usize) -> Result<()> { self.sync(offset, len, DMA_TO_DEVICE) }
+    /// Before the device writes [offset, offset + len), and again before the CPU reads what it wrote: no line of it stays
+    /// in a cache. The range begins and ends on a 64-byte line, or what the CPU keeps beside it is lost with it or goes over it.
+    pub fn from_device(&self, offset: usize, len: usize) -> Result<()> { self.sync(offset, len, DMA_FROM_DEVICE) }
+    fn sync(&self, offset: usize, len: usize, direction: usize) -> Result<()> {
+        if !self.cached { return Ok(()); }
+        let mut done = 0;
+        while done < len {
+            let piece = (len - done).min(DMA_SYNC_MAX);
+            check(syscall(SYSCALL_DMA_SYNC, self.map.address() + offset + done, piece, [direction, 0, 0, 0]).result)?;
+            done += piece;
+        }
+        Ok(())
     }
     pub fn len(&self) -> usize { self.map.len() }
     pub fn is_empty(&self) -> bool { self.map.is_empty() }

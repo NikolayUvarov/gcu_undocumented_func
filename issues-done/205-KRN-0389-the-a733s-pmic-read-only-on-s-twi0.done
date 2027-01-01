@@ -31,6 +31,8 @@ for three registers of the AXP8191.
 
 Landed in round 257 (`main` 13f6ae31f665, 2026-12-24), made by MOB on 205-KRN-0400's branch and reviewed by KRN on 2026-12-20. The host tests of the tuple and of the badge's refusals pass. The three values were read on the board on 2026-12-16, for that build only (MC-12.1). The badge limits `aic8800`'s client, not what R_PIO's page lets it reach, as stated above.
 
+**Later (205-KRN-0399, 2026-12-30):** the PMIC is no longer read only on this board. `init` writes one value of one register, 0x21 = 0xBE, which switches the ES8389's BLDO4 on, through a badge of its own on `sunxi_i2c#1`. `aic8800`'s badge still only reads. See [205-KRN-0399](../issues/205-KRN-0399-the-a733s-analogue-audio-in-init.md).
+
 ## Related
 
 [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.done) (R_TWI2, another bus), 100004-KRN-0366 (the first `sunxi_i2c` instance).

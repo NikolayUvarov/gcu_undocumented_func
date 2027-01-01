@@ -71,7 +71,7 @@ FIRMWARE_STARTS = 4  # on an overloaded host it stopped twice in a row
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "sunxi_i2c#2", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "sunxi_ve", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1729,8 +1729,8 @@ def normal_suite(vm):
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
     # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1; 178-KRN-0341
-    # part B: nor the A733's NPU (and no `npu-job`).
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "a733_npu"):
+    # part B: nor the A733's NPU (and no `npu-job`); 205-KRN-0477: nor its video engine.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "sunxi_i2c#2", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "a733_npu", "sunxi_ve"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 205-DRV-0141, 205-KRN-0400: aic8800 says why in its own words; wlan takes wlansim, the first radio that runs.
@@ -11033,7 +11033,9 @@ def cameras_suite(args):
     with "2"), tests/video_stub reads the first for 15 s while another reads the second for 3 s, each its own pattern (its
     counter half a minute ahead); the camera a program holds is busy for a third, and a number past the two is not
     found. 158-DRV-0083 (video.wit 1.1): a pattern's three modes listed, each opened in turn with frames of its size,
-    and `opened` names the mode. With APP's `camera -c` (158-APP-0147) in the tree, the same through `camera`."""
+    and `opened` names the mode. With APP's `camera -c` (158-APP-0147) in the tree, the same through `camera`.
+    205-KRN-0477: a USB controller beside it, so that the gateway holds usb_host's client as well as vfs_server's: both
+    were granted into its slot 3, and with USB in the machine video/synthetic was not found."""
     if not raw_tools():
         print("SKIP: cameras suite needs mkfs.fat, fsck.fat and mtools", flush=True)
         return
@@ -11044,14 +11046,15 @@ def cameras_suite(args):
         # QEMU's HD Audio: the microphone camera -a records hears a test tone where this host's QEMU and ALSA can give
         # one, silence at its rate otherwise (205-APP-0196). QEMU's ALSA reads its configuration from its environment.
         tone = tone_microphone(args, Path(temp)) if args.arch == "x86_64" else None
-        sound_card = {"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        sound_card = {} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        extra = (*(tone[0] if tone else ()), "-device", "qemu-xhci,id=cxhci")
         if args.arch == "x86_64" and not tone:
             print("NOTE: cameras: QEMU's microphone gives silence: this host's QEMU or ALSA cannot give it a test tone", flush=True)
         before = os.environ.get("ALSA_CONFIG_PATH")
         try:
             if tone:
                 os.environ["ALSA_CONFIG_PATH"] = tone[1]
-            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra, **sound_card)
         finally:
             if before is None:
                 os.environ.pop("ALSA_CONFIG_PATH", None)
@@ -11059,6 +11062,7 @@ def cameras_suite(args):
                 os.environ["ALSA_CONFIG_PATH"] = before
         try:
             require(vm.service_logs("video_gw", "SYNTHETIC SOURCE"), "[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk, TWO PATTERNS")
+            assert "usb_host" in vm.services(), vm.services()
             require(vm.command("videostub 2 1", timeout=30), "VIDEO STUB: OPEN CAMERA 2 320X240 AT 10/S: NotFound (2 CAMERAS LISTED)")
             # The first pattern is read for 15 s in the background: the second's run and the third's refusal fall in it.
             started = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 0 15 &"))
@@ -11091,7 +11095,7 @@ def cameras_suite(args):
             followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             beside = cameras_beside_check(vm)
-            sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
+            sound = camera_sound_check(vm, tone[2] if tone else None) if tone or sound_card else None
             segmented = camera_segments_check(vm) if sound else None
             require(vm.command("sync"), "OK")
         finally:
@@ -43303,6 +43307,33 @@ def store_disk_check(args, disk):
     print("PASS: the block store's index on an 8 GiB disk has its 2^20 slots (its memory quota fits them)", flush=True)
 
 
+def dma_check(args, disk):
+    """205-KRN-0476: a DMA region mapped cached and DMA_SYNC. tests/dma_stub runs in usb_host's place, whose registers and
+    region of 512 KiB it holds: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
+    DMA_SYNC takes ranges of up to 256 KiB within the mapping made so, and refuses every other range, mapping and direction;
+    what is written through one mapping is read through the other. QEMU's CPUs have no caches to be out of step: that a
+    device sees what the driver wrote, and the driver what the device wrote, is shown on the A733 (docs/boards)."""
+    stub = ROOT / IMAGE / "fixture-dma.elf" if args.arch == "aarch64" else \
+        Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-dma-target/x86_64-unknown-none/release/dma_stub"
+    if not stub.exists():
+        print("SKIP: dma: no tests/dma_stub build (scripts/x86_fixtures.sh, build_aarch64.sh --fixtures)", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="mind-dma-") as temp:
+        volume = Path(temp) / "volume"
+        shutil.copytree(disk, volume, ignore=shutil.ignore_patterns("smoke-*"))
+        shutil.copyfile(stub, volume / "usb_host.elf")
+        sign_manifest.sign_volume(volume)
+        vm = VM(args, str(volume), extra=("-device", "qemu-xhci"))
+        try:
+            log = vm.service_logs("usb_host", "[DMA] ENDED")
+        finally:
+            vm.close()
+    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] 524288 BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true",
+                "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
+    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, 512 KiB each way through DMA_SYNC; "
+          "registers, memory, other flags, ranges that leave the mapping, more than 256 KiB, other mappings and other directions refused", flush=True)
+
+
 def efivar_check(args, disk):
     """351-KRN-0027 (x86, OVMF), 351-KRN-0028 (aarch64, AAVMF): efivar reads the firmware's boot variables through the
     kernel's UEFI runtime services, only after the user allows it; BootNext set to the firmware's own shell boots that
@@ -44681,6 +44712,9 @@ def main():
                 rec_opus_check(args)  # 269-APP-0273, on a fourth
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
+                continue
+            if suite == "dma":  # a test driver in usb_host's place (205-KRN-0476)
+                dma_check(args, disk)
                 continue
             if suite == "efivar":  # aarch64 (AAVMF); on x86 the boot suite runs it
                 efivar_check(args, disk)
