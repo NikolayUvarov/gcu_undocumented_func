@@ -32,7 +32,7 @@ APP measured it (QEMU TCG, x86-64, 300 letters sent at once to `write`): 150 to 
 
 - [x] Host: `tests/input_queue_host.rs`. The room goes down with each event and up with each read; an empty event takes none; a sender that waits at 0 loses none of 300.
 - [ ] QEMU: a burst over the serial line reaches a busy program whole. That needs the shell's part, 000-APP-0393 (APP), on top of this branch.
-- [ ] The kernel suites on x86-64 and aarch64.
+- [x] The kernel suites on x86-64 and aarch64: the gate's groups passed on trial trees of the next round with this change, 2027-01-01 (0308d91da3, c8b45eb50b, aa171671aa and 16bc576146, on acc-1, acc-2 and x32-128), "x86: scheduling, isolation, heap", "x86: one CPU", "x86: keys, shell, tools" and "aarch64: programs, shell and four CPUs" among them.
 
 ## Related
 
