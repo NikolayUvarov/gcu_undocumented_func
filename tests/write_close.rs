@@ -117,14 +117,14 @@ fn press_undo(s: &mut Screen) { s.key(letter('u', MOD_CTRL)); }
 #[test]
 fn web_pages_have_it() {
     let document = of("{room-between=no}\none\n\n{room-between=no}\ntwo\n\nthree\n\n{room-between=no}\nfour\n\n# five");
-    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     let said = |words: &str| page.split("<p").find(|one| one.contains(&format!(">{words}</p>"))).unwrap().split('>').next().unwrap().to_string();
     assert_eq!([said("one"), said("two"), said("three"), said("four")].map(|one| (one.contains("margin-top:0pt"), one.contains("margin-bottom:0pt"), one.contains("data-write=\"room-between=no\""))), [(false, true, true), (true, true, true), (false, false, false), (true, false, true)], "{page}");
     let again = web::read(&page).unwrap();
     assert_eq!(again.paragraphs.iter().map(|p| (p.own.close, p.own.above, p.own.below)).collect::<Vec<_>>(), document.paragraphs.iter().map(|p| (p.own.close, None, None)).collect::<Vec<_>>());
     // A kind's word is in the page as the text has it.
     let document = files::read(b"---\nwrite: 2\nwrite-body: room-between=no\n---\n\none\n\ntwo\n").unwrap().0;
-    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("room-between=no") && page.contains("margin-top:0pt"), "{page}");
     assert_eq!(web::read(&page).unwrap().styles, document.styles);
 }

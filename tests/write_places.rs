@@ -202,7 +202,7 @@ fn files_keep_it() {
         assert_eq!(again.paragraphs.iter().map(|p| crate::usual::said(&again.styles, p)).collect::<Vec<_>>(), want, "{path}");
         s.saved(Ok(1));
     }
-    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains(" data-write=\"above=12pt line=18pt+ left=12.5mm right=5mm first=-12.5mm\""), "{page}");
     assert_eq!(web::read(&page).unwrap().paragraphs.iter().map(|p| p.own).collect::<Vec<_>>(), want);
 }
@@ -226,7 +226,7 @@ fn a_paragraph_begins_no_page_though_its_kind_does() {
         assert_eq!(again.paragraphs.iter().map(|p| crate::usual::begins(&again.styles, p)).collect::<Vec<_>>(), [false, false, false, true], "{path}");
         s.saved(Ok(1));
     }
-    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("<h1 style=\"break-before:auto\" data-write=\"new-page=no\">two</h1>"), "{page}");
     assert_eq!(web::read(&page).unwrap().paragraphs.iter().map(|p| p.own).collect::<Vec<_>>(), [PLAIN, Says { page: Some(false), ..PLAIN }, PLAIN, PLAIN]);
     menu(&mut s, "Paragraph", "Begins a page");
