@@ -1,6 +1,6 @@
-# 205-NET-0149 — `wlan` asks a FullMAC radio only when there is something to ask for, and serves the stack's frame ring
+# 205-NET-0149 — `wlan` asks a FullMAC radio only when there is something to ask for, and serves the stack's frame ring — done
 
-**Type:** improvement (`wlan`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2106Z-NET-205-net-0149-and-0150-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** 205-NET-0151 · **Roadmap:** 205, 100 · **Constitution:** MC-2.11, MC-6.4, MC-12.1, MC-12.3
+**Type:** improvement (`wlan`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2106Z-NET-205-net-0149-and-0150-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-NET-0151 · **Roadmap:** 205, 100 · **Constitution:** MC-2.11, MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -65,4 +65,12 @@ The logs are `RI22-36.txt` (SHA-256 1dbc9a1291eed993…) and `RI23-40.txt` (8968
 
 ## Related
 
-[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.md), 205-NET-0150 (the send buffer, the limit of uploads), 205-DRV-0197 and 205-DRV-0198 (the radio's receive side).
+[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.done), 205-NET-0150 (the send buffer, the limit of uploads), 205-DRV-0197 and 205-DRV-0198 (the radio's receive side).
+
+## Resolution
+
+**2027-01-01.** `wlan` serves the same frame ring as the wired drivers, and asks a FullMAC radio for frames and events only when it was told of some.
+
+**Evidence** (MC-12.1): one Orange Pi 4 Pro, one evening. At 5 GHz a median of 3270 KiB/s down instead of about 820, and 864 up from the same send buffer instead of 279; at 2.4 GHz 618 down instead of 376 (with a quicker kernel too). The radio's driver killed twice under a download: the card's address back after 6.8 and 6.6 s, both downloads whole. QEMU: `net`, `slowradio`, `svckill`. Host tests.
+
+**Limits:** the server was a computer on Wi-Fi itself, so the figures are of the whole path.

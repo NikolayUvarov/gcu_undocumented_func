@@ -1,6 +1,6 @@
-# 205-DRV-0196: the A733's wired card is read when its interrupt comes
+# 205-DRV-0196: the A733's wired card is read when its interrupt comes — done
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** 205-NET-0146 in `main` · **Roadmap:** D, H / 205 · **Constitution:** MC-3.1, MC-5.4, MC-6.4
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-NET-0146 in `main` · **Roadmap:** D, H / 205 · **Constitution:** MC-3.1, MC-5.4, MC-6.4
 
 ## Problem
 
@@ -93,4 +93,12 @@ Interrupts gathered over several frames (the card's receive watchdog), for a str
 
 ## Related
 
-[205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.md), [205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt), [hwdocs/a733-gmac.md](../hwdocs/a733-gmac.md).
+[205-DRV-0140](../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.done), [205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt), [hwdocs/a733-gmac.md](../hwdocs/a733-gmac.md).
+
+## Resolution
+
+**2027-01-01.** `a733_gmac` waits for the card's interrupt instead of looking every millisecond. In a stream it looks by itself again, since an interrupt for each frame cost a third of the processor time more.
+
+**Evidence** (MC-12.1): one Orange Pi 4 Pro on 100 Mbit/s. In one boot of 28 slots: a ping 0.51 ms on average instead of 0.95, downloads 10651 KiB/s instead of 10756. An idle minute: 2027 runs of the driver instead of about 17700. Three kills under a download, the next ping answered within 1.11 s each time. Host tests.
+
+**Not known:** why an upload is less than half as quick by the interrupt without the rule for streams. **Not covered:** a link of 1 Gbit/s.

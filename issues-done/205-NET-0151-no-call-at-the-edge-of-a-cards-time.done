@@ -1,6 +1,6 @@
-# 205-NET-0151 — No call to a card is begun with less than 20 ms of its time left
+# 205-NET-0151 — No call to a card is begun with less than 20 ms of its time left — done
 
-**Type:** bug (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2333Z-NET-0151-0152-and-the-ring.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** 205-NET-0146 · **Roadmap:** 205, 100 · **Constitution:** MC-5.2, MC-12.1
+**Type:** bug (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2333Z-NET-0151-0152-and-the-ring.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-NET-0146 · **Roadmap:** 205, 100 · **Constitution:** MC-5.2, MC-12.1
 
 ## Problem
 
@@ -20,8 +20,14 @@ On the Orange Pi 4 Pro (A733), with an upload at 5 GHz that keeps the card at it
 
 - [x] Host tests (`tests/network_budget_host.rs`): with 19 ms left no call is begun, with 20 and 21 one is, and the other card has its whole turn each time. A card that answers in 3 ms is never given less, up to its limit.
 - [x] The A733: no frame UNANSWERED with the card at its limit. RI22 and RI23 (this rule in a bench image, 2026-12-31): 0 in every minute, with 145208 to 154638 visits passed over a minute in the busiest of RI22. RI30, the change as it is here with the rest of the stack (2027-01-01): 0 in every minute for both cards, with up to 147296 visits passed over a minute, over transfers of 64 MiB each way and the kills of both cards' drivers.
-- [ ] QEMU x86-64 and aarch64: the gate's group "network, TLS and Effector".
+- [x] QEMU x86-64 and aarch64: the gate's group "network, TLS and Effector". Passed on 6673e7a500, 2027-01-01.
 
 ## Related
 
-[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.md); 205-NET-0149 (with the ring the card no longer reaches its limit there); 550-NET-0030 (the time a card may take).
+[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.done); 205-NET-0149 (with the ring the card no longer reaches its limit there); 550-NET-0030 (the time a card may take).
+
+## Resolution
+
+**2027-01-01.** No call to a card's driver is begun with less than 20 ms of its time left. A card at its limit stops up to 20 ms earlier in each 5 s.
+
+**Evidence** (MC-12.1): on one Orange Pi 4 Pro 8 to 25 calls a minute had no answer at the limit before the change, and none in any minute since, in four boots with up to 154638 visits passed over a minute. Host tests on both sides of the 20 ms.

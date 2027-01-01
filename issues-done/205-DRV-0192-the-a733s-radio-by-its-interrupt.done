@@ -1,6 +1,6 @@
-# 205-DRV-0192: the A733's radio is read when its interrupt comes
+# 205-DRV-0192: the A733's radio is read when its interrupt comes — done
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
 
 ## Problem
 
@@ -32,4 +32,12 @@ Asked by KRN. The driver wakes about 200 times a second with no traffic (RI4: 19
 
 ## Related
 
-[205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-BLT-0017](205-BLT-0017-the-a733s-aic8800-bluetooth-over-uart1.md).
+[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-BLT-0017](../issues/205-BLT-0017-the-a733s-aic8800-bluetooth-over-uart1.md).
+
+## Resolution
+
+**2027-01-01.** `aic8800` reads the radio when its interrupt comes, and looks by itself only every 50 ms. `init` lends it the one line.
+
+**Evidence** (MC-12.1): on one Orange Pi 4 Pro an hour of pings with 153830 interrupts by its 32nd minute, none missed, 3 of 261400 pings lost; a driver stopped while it listened started again and joined; host tests.
+
+**Left to NET:** `wlan` still asks the driver every 10 ms, so an idle radio is no quieter than before.

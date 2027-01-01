@@ -1,6 +1,6 @@
-# 550-NET-0147 — A DHCP discovery with no answer is repeated after 4 s
+# 550-NET-0147 — A DHCP discovery with no answer is repeated after 4 s — done
 
-**Type:** improvement (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T1731Z-NET-two-waits-and-the-discover-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.1, MC-12.3
+**Type:** improvement (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T1731Z-NET-two-waits-and-the-discover-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,8 +26,16 @@ At 5 GHz the first one was answered in 4 joins of 4. A person sees it as "joined
 ## Acceptance criteria
 
 - [x] QEMU x86-64: the DISCOVER comes again 4 s after the first one, and the card has its lease (`slowradio`, 2026-12-31: again after 4002 ms, with its lease).
-- [ ] The gate's group "x86: network, TLS and Effector".
+- [x] The gate's group "x86: network, TLS and Effector". Passed on 6673e7a500, 2027-01-01.
 
 ## Related
 
-[205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt) (the board runs were made for it); [000-NET-0050](000-NET-0050-dhcp-sends-the-machines-name.md) (the client's other options); [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (the radio).
+[205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt) (the board runs were made for it); [000-NET-0050](../issues/000-NET-0050-dhcp-sends-the-machines-name.md) (the client's other options); [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done) (the radio).
+
+## Resolution
+
+**2027-01-01.** `netstack` repeats a DISCOVER that got no answer after 4 s, as RFC 2131 suggests, not after 10.
+
+**Evidence** (MC-12.1): `slowradio` leaves the first one unanswered and sees the second after 4002 ms, with its lease, on x86-64; every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text.
+
+**Not known:** why the A733's first DISCOVER is lost at 2.4 GHz in some joins. The shorter repeat hides it.

@@ -1,6 +1,6 @@
-# 205-NET-0146 — The network stack and `wlan` are woken by their cards, not only by a look every 10 ms
+# 205-NET-0146 — The network stack and `wlan` are woken by their cards, not only by a look every 10 ms — done
 
-**Type:** improvement (`netstack`, `wlan`, `virtio_net`, `rtl8168`, `a733_gmac`, `libmind`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T1731Z-NET-two-waits-and-the-discover-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** 205, 100 · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** improvement (`netstack`, `wlan`, `virtio_net`, `rtl8168`, `a733_gmac`, `libmind`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T1731Z-NET-two-waits-and-the-discover-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** 205, 100 · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -54,7 +54,7 @@ NET's conditions are in the message named above.
 
 - [x] Host tests: only a call with the loop's own badge is a wake; a service that may not badge its endpoint keeps to its period; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms; a busy loop keeps the thread until its clients stop; a stream keeps it and a talk does not; the frames of a long wait are no stream (`tests/held_wait_host.rs`, 11 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
 - [x] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1 (below).
-- [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`. So far on x86-64 with 4 CPUs, in a tree of this change with 500-ASR-0004's, 550-NET-0147, 0148 and trials of 205-NET-0149 and 0150 (2026-12-31): `net` whole (56 PASS; the download over SFTP skipped, no `sshd` on the host) and `slowradio` (3 PASS).
+- [x] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`. So far on x86-64 with 4 CPUs, in a tree of this change with 500-ASR-0004's, 550-NET-0147, 0148 and trials of 205-NET-0149 and 0150 (2026-12-31): `net` whole (56 PASS; the download over SFTP skipped, no `sshd` on the host) and `slowradio` (3 PASS). 2027-01-01, on 6673e7a500: every group passed whole on both architectures, "power lost during an update" with 000-KRN-0494's repair in it; `slowradio` only on the earlier tree.
 - [x] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020): QEMU x86-64, 4 CPUs, the same tree (2026-12-31).
 - [x] The A733 with this change, not its prototype (2026-12-31, RI8, RI10, RI11 and RI13): the table above. Lost: none of 35350 wired pings, 7 of 28700 at 5 GHz, one of 15100 at 2.4 GHz. RI13's image then ran an hour at 2.4 GHz (RI14): 3 of 261400 lost, no visit passed over.
 - [x] What an idle machine spends, before and after (below).
@@ -119,4 +119,14 @@ So the held calls add nothing to an idle machine. They do not make it quieter ei
 
 ## Related
 
-[205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt) (the radio's interrupt); 550-NET-0147 (the lost DISCOVER, found in the same runs); [205-NET-0120](../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) (the wired card under load).
+[205-DRV-0192](https://github.com/NikolayUvarov/gcu_undocumented_func/tree/claude/205-DRV-0192-the-a733s-radio-by-its-interrupt) (the radio's interrupt); 550-NET-0147 (the lost DISCOVER, found in the same runs); [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) (the wired card under load).
+
+## Resolution
+
+**2027-01-01.** A thread holds each card's `wait`, in `netstack` and in `wlan`, and calls its service when a frame comes (`libmind/src/held_wait.rs`). A frame no longer waits for the look every 10 ms, which stays.
+
+**Evidence** (MC-12.1): on one Orange Pi 4 Pro the quickest answer to a ping takes 1.3 to 1.4 ms by wire instead of 5.5, and 2.8 to 2.9 ms at 5 GHz instead of 11.4; an hour of pings at 2.4 GHz lost 3 of 261400. In QEMU: every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text. Host tests.
+
+**What it costs:** a program that asks without a pause on one CPU spends 28 % more instructions on a download and 19 % more on an upload. By the wall clock no difference showed in ten rounds.
+
+**In the test harness:** the thread takes a PID that no list shows, so `last_service()` counts it and `monitors_check` counts the tasks that `ps` lists.

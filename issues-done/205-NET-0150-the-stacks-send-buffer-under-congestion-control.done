@@ -1,6 +1,6 @@
-# 205-NET-0150 — A connection sends from 32 KiB under congestion control, not from 8 KiB without
+# 205-NET-0150 — A connection sends from 32 KiB under congestion control, not from 8 KiB without — done
 
-**Type:** improvement (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2106Z-NET-205-net-0149-and-0150-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** 205-NET-0151 · **Roadmap:** 205, 100 · **Constitution:** MC-5.2, MC-12.1, MC-12.3
+**Type:** improvement (`netstack`) · **Owner:** `NET` (numbered by it, written by `DRV`: `DRV/2026-12-31T2106Z-NET-205-net-0149-and-0150-yes.md` on `internal-dev-messages`) · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-NET-0151 · **Roadmap:** 205, 100 · **Constitution:** MC-5.2, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -82,4 +82,10 @@ Downloads did not depend on it. With a kernel whose calls cost about half (000-K
 
 ## Related
 
-[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.md), 205-NET-0149 (what a frame costs over Wi-Fi), 801-NET-0088 and 801-NET-0092 (the receive buffer).
+[205-NET-0146](205-NET-0146-the-loop-woken-by-its-cards.done), 205-NET-0149 (what a frame costs over Wi-Fi), 801-NET-0088 and 801-NET-0092 (the receive buffer).
+
+## Resolution
+
+**2027-01-01.** A connection sends from a buffer of 32 KiB under congestion control, and gets smaller ones when memory is short.
+
+**Evidence** (MC-12.1): on one Orange Pi 4 Pro uploads by wire went from 1592 to 4009 KiB/s, and over Wi-Fi at 5 GHz from 864 to about 1820. Over 50 ms with 1 % loss in QEMU the same file took 33 s instead of 60. Host tests of the memory running out; every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text.

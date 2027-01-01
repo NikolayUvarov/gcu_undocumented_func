@@ -1,6 +1,6 @@
-# 205-DRV-0201: a radio's driver stopped in the middle of a transfer is followed by one that starts
+# 205-DRV-0201: a radio's driver stopped in the middle of a transfer is followed by one that starts — done
 
-**Type:** Bug (`aic8800`) · **Owner:** DRV · **Priority:** P1 · **Status:** in progress (2027-01-01) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-5.2, MC-12.1
+**Type:** Bug (`aic8800`) · **Owner:** DRV · **Priority:** P1 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-5.2, MC-12.1
 
 ## Problem
 
@@ -24,8 +24,16 @@ The words say that the driver had been stopped in the middle of a read (CMD53): 
 
 ## What a download does meanwhile
 
-The 20 downloads of 16 MiB, each cut by a kill 0.6 to 1.3 s after its start, took 10.4 to 11.5 s (5 of them), 17.3 to 18.2 s (12) and 25.2 s (one), all whole; the script ended the other two after 27 and 29 s, one of them on its way again. Without a kill they take 3.3 s. The steps are those of the server's own timer: a sender that hears nothing repeats after a time that it doubles, so the bytes come again at about 6, 13 or 26 s, whichever is the first after the link is back. Nothing on the board makes the server ask sooner; that is a question for [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md).
+The 20 downloads of 16 MiB, each cut by a kill 0.6 to 1.3 s after its start, took 10.4 to 11.5 s (5 of them), 17.3 to 18.2 s (12) and 25.2 s (one), all whole; the script ended the other two after 27 and 29 s, one of them on its way again. Without a kill they take 3.3 s. The steps are those of the server's own timer: a sender that hears nothing repeats after a time that it doubles, so the bytes come again at about 6, 13 or 26 s, whichever is the first after the link is back. Nothing on the board makes the server ask sooner; that is a question for [801-NET-0089](../issues/801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md).
 
 ## Related
 
-[205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (the check); [205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.md) (the card's interrupt left on by a stopped driver); [205-DRV-0200](205-DRV-0200-the-a733s-radio-serves-a-station-started-anew.md), whose board run found it.
+[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done) (the check); [205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.done) (the card's interrupt left on by a stopped driver); [205-DRV-0200](205-DRV-0200-the-a733s-radio-serves-a-station-started-anew.done), whose board run found it.
+
+## Resolution
+
+**2027-01-01.** A start of `aic8800` takes over a controller whose FIFO is the CPU's and whose transfer was cut short, and resets it and the chip. One with DMA on is refused as before.
+
+**Evidence** (MC-12.1): a host test with the registers the board left; on one Orange Pi 4 Pro 20 kills under a download, six in the middle of a transfer, the card back after each in 5.9 to 6.8 s.
+
+**What it does not change:** a download goes on when its server next repeats, about 6, 13 or 26 s after the kill.

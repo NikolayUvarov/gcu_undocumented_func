@@ -1,6 +1,6 @@
-# 205-DRV-0194: a join the AIC8800's firmware ends with no access point's word is asked for once more
+# 205-DRV-0194: a join the AIC8800's firmware ends with no access point's word is asked for once more — done
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** 205-DRV-0193 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-6.4, MC-12.1
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-DRV-0193 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-6.4, MC-12.1
 
 ## Problem
 
@@ -43,4 +43,12 @@ One boot of the bench image RI17 on the evening of 2026-12-31, the same access p
 
 ## Related
 
-[205-DRV-0193](205-DRV-0193-the-a733s-radio-bus-at-its-full-clock.md), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+[205-DRV-0193](205-DRV-0193-the-a733s-radio-bus-at-its-full-clock.done), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+
+## Resolution
+
+**2027-01-01.** A join that the firmware ends with status 1 and no access point named is asked once more before it is refused.
+
+**Evidence** (MC-12.1): host tests, which fail without the repeat.
+
+**Not shown:** a repeat on the board. None of 41 joins in one boot ended so, where 4 of the first 15 of the evening had. Why those did is not known.

@@ -1,6 +1,6 @@
-# 205-DRV-0200: the A733's radio serves a station started anew
+# 205-DRV-0200: the A733's radio serves a station started anew — done
 
-**Type:** Bug (`aic8800`) · **Owner:** DRV · **Priority:** P2 · **Status:** in progress (2027-01-01) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-5.2, MC-12.4
+**Type:** Bug (`aic8800`) · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-5.2, MC-12.4
 
 ## Problem
 
@@ -29,4 +29,10 @@ A network that the user joined without `--remember` is known to nobody after `wl
 
 ## Related
 
-[205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done); [205-NET-0149](205-NET-0149-wlan-serves-the-frame-ring.md), whose board run found it; 100005-NET-0131 (the other way round: the radio's driver ends and the station goes on).
+[205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done); [205-NET-0149](205-NET-0149-wlan-serves-the-frame-ring.done), whose board run found it; 100005-NET-0131 (the other way round: the radio's driver ends and the station goes on).
+
+## Resolution
+
+**2027-01-01.** `aic8800` ends a link that stands when limits or a join come, as `bcm_fmac` does, so a `wlan` that `init` started anew can use the radio.
+
+**Evidence** (MC-12.1): a host test that fails without the change; on one Orange Pi 4 Pro `wlan` killed twice while joined, and the user's join went up with traffic each time.
