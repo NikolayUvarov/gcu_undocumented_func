@@ -55,7 +55,7 @@ cargo test --quiet --manifest-path marain/Cargo.toml --target-dir "$OUT/marain-t
 cargo test --quiet --manifest-path passlock/Cargo.toml --target-dir "$OUT/wpa-target" # the device key under a passphrase, Argon2id against RFC 9106 (308-NET-0055)
 cargo test --quiet --manifest-path ownkeys/Cargo.toml --target-dir "$OUT/wpa-target" # a program's own keys: RFC 9580's samples and GnuPG's (261-NET-0143)
 cargo test --quiet --manifest-path nnpkg/Cargo.toml --target-dir "$OUT/nnpkg-target" # nnd's package checks and clients on NRL's pinned model (262-APP-0112)
-cargo test --quiet --manifest-path tests/network_budget/Cargo.toml --target-dir "$OUT/network-budget-target" # the deadlines (550-NET-0031) and a listening port's backlog (110-NET-0052, tests/listen_host.rs)
+cargo test --quiet --manifest-path tests/network_budget/Cargo.toml --target-dir "$OUT/network-budget-target" # the deadlines (550-NET-0031), a listening port's backlog (110-NET-0052, tests/listen_host.rs) and the first echo request of an unknown neighbour (550-NET-0154, tests/network_budget/first_ping.rs)
 cargo test --quiet --manifest-path tests/tls_exporter/Cargo.toml --target-dir "$OUT/tls-exporter-target" # the TLS service's exporter against OpenSSL's (111-NET-0073)
 cargo test --quiet --manifest-path tests/nts/Cargo.toml --target-dir "$OUT/nts-target" # timed's NTS: AES-SIV against RFC 5297, NTS-KE, the fields, the parsers fuzzed (111-NET-0075)
 cargo test --quiet --manifest-path bt_host/Cargo.toml --target-dir "$OUT/bt-host-target" # the Bluetooth host stack: links, L2CAP, pairing, SDP, AVDTP, SBC, HID, LE (700-BLT-0005 to 0009); tests/bt_h4_host.rs, the UART transport (100004-BLT-0016)
