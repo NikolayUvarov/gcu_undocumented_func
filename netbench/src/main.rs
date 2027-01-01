@@ -73,14 +73,22 @@ fn report(what: &str, bytes: u64, (ns, stack, drivers): (u64, Option<u64>, Optio
     mind::println!("NETBENCH {} {} BYTES {} MS {} KIB/S NETSTACK {} US/MIB DRIVERS {} US/MIB", what, bytes, ns / 1_000_000, rate, per(stack).as_str(), per(drivers).as_str());
 }
 
+// How long a client waits for the stack's answer while a card brings frames (000-NET-0156): a call that took this long or more is counted.
+const LATE_NS: u64 = 5_000_000;
+
 fn download(address: u32, port: u16, bytes: u64) {
     let handle = flow("CONNECT", socket::tcp_connect(STACK, address, port, 5000));
     let mut line = FixedBuf::<32>::new(); let _ = write!(line, "DOWN {}\n", bytes);
     let phase = Phase::start();
     send_all(handle, line.as_bytes());
     let (mut got, mut buffer) = (0u64, [0u8; 4096]);
+    let (mut calls, mut late, mut longest) = (0u64, 0u64, 0u64);
     loop {
-        match socket::tcp_receive(STACK, handle, 4096, &mut buffer) {
+        let asked = mind::time::monotonic_ns();
+        let answer = socket::tcp_receive(STACK, handle, 4096, &mut buffer);
+        let waited = mind::time::monotonic_ns().saturating_sub(asked);
+        (calls, late, longest) = (calls + 1, late + (waited >= LATE_NS) as u64, longest.max(waited));
+        match answer {
             Ok(Ok(n)) => got += n as u64,
             Ok(Err(socket::Error::Again)) => {}
             Ok(Err(socket::Error::Closed)) => break,
@@ -92,6 +100,7 @@ fn download(address: u32, port: u16, bytes: u64) {
     let _ = socket::close(STACK, handle);
     if got != bytes { mind::println!("NETBENCH DOWN SHORT: {} OF {} BYTES", got, bytes); }
     report("DOWN", got, result);
+    mind::println!("NETBENCH DOWN WAITS: {} CALLS, THE LONGEST {} US, {} OF {} MS OR MORE", calls, longest / 1000, late, LATE_NS / 1_000_000);
 }
 
 fn upload(address: u32, port: u16, bytes: u64) {
