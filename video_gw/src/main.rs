@@ -8,7 +8,9 @@ extern crate alloc;
 // for), then the synthetic test pattern of mind::video when the boot disk asks for it with `video/synthetic` (two when
 // it begins with `2`). Every USB camera is listed, by its handle's order (158-DRV-0072), and each has a stream of its
 // own: two programs show two cameras at once, and a program's `open` of another camera switches it (158-DRV-0082). A
-// Motion JPEG frame is decoded by the board's video engine where init gave a client of it (205-DRV-0186), else here.
+// Motion JPEG frame is decoded by the board's video engine where init gave a client of it (205-DRV-0186), else by a thread
+// beside this loop (158-DRV-0203).
+mod beside;
 mod choices;
 mod engine;
 mod trust;
@@ -55,8 +57,8 @@ const BULK_ROUND_NS: u64 = 20_000_000; // a bulk camera's transfers are taken th
 // A UVC camera (its control interface stays claimed): the streaming interface's handle, what its descriptors say, its
 // name, what `cameras` says it gives, and its modes as `modes` lists them (158-DRV-0083), each with the probe's indexes.
 // `settle`: a bulk camera's stop after its stream closed, and its settling (158-DRV-0082); `halt_ms`: its last clear-halt's
-// time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again).
-struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
+// time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again). `speed`: usb_host's.
+struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32, speed: u8 }
 
 // A camera's open stream: the camera (its streaming handle), the frame size it sends, the frames assembled from its
 // packets (or bulk transfers), and counts for the log.
@@ -72,17 +74,27 @@ struct Live {
     // one pump took from usb_host's queue (USB_BUFFER at most): where a gap between pumps comes from (205-DRV-0157).
     phases: [u64; PHASES], most_taken: usize,
     // The frame being converted for its reader: a copy, since a pump meanwhile may end the next one (158-DRV-0083).
-    copy: Vec<u8>,
+    // `flight`: it is with the video engine, which holds another beside it (205-DRV-0202), or with a thread, whose picture
+    // is made in `spare`, pages that then change places with the stream's (158-DRV-0203).
+    copy: Vec<u8>, flight: Option<Flight>, spare: Option<Pages>,
     // The time its probe and commit took, which a camera reset a moment before answers late (158-DRV-0082).
     probe_ms: u32,
     // A Motion JPEG stream (158-DRV-0084): frames decoded and dropped, the decodes' time in all and at most, when one last
     // decoded, why the first was dropped, and whether the picture holds a dropped frame's rows.
-    // `trust`: what the video engine did of them, and whether it is still asked (205-DRV-0186).
-    mjpeg: bool, trust: trust::Trust, decoded: u32, dropped: u32, decode_ns: u64, longest_decode_ns: u64, decoded_ns: u64, why: &'static str, torn: bool,
+    // `trust`: what the video engine did of them, and whether it is still asked (205-DRV-0186). `here`: how many of them the
+    // gateway's loop decoded, for want of a thread or memory (158-DRV-0203).
+    mjpeg: bool, trust: trust::Trust, decoded: u32, here: u32, dropped: u32, decode_ns: u64, longest_decode_ns: u64, decoded_ns: u64, why: &'static str, torn: bool,
     // The streaming interface's number; the camera's error codes asked after frames it marked in error, by code (8: a
     // reserved one, 9: not answered), and the count of such frames when last asked (158-DRV-0082).
     interface: u16, codes: [u32; 10], asked_at: u32,
 }
+
+// A frame that becomes a picture elsewhere: where, the read's frame number and time, and the gateway's own time for it.
+#[derive(Clone, Copy)]
+struct Flight { with: With, due: (u32, u64), spent_ns: u64 }
+// The video engine, by the picture's number there, or a thread of the gateway's, by the job's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum With { Engine(u32), Thread(u32) }
 
 // A camera's error codes asked at most this often a stream: each ask is a control transfer while it streams.
 const ERROR_ASKS: u32 = 8;
@@ -113,8 +125,10 @@ fn seat(streams: &[Stream], pid: u64) -> Option<(usize, usize)> {
     streams.iter().enumerate().find_map(|(i, s)| s.readers.iter().position(|r| r.pid == pid).map(|r| (i, r)))
 }
 
-// `engine`: the board's decoder of Motion JPEG frames, beside the USB they come by.
-struct Usb { host: Option<Host>, cameras: Vec<Camera>, looked: usize, engine: Option<engine::Engine> }
+// `engine`: the board's decoder of Motion JPEG frames, beside the USB they come by. `flights`: the pictures it holds, the first
+// one to be taken first; `full`: it had no room for a second beside that one. `beside`: the threads that decode the others.
+struct Usb { host: Option<Host>, cameras: Vec<Camera>, looked: usize, engine: Option<engine::Engine>, flights: Vec<u32>, full: bool, beside: beside::Threads }
+const FLIGHTS: usize = 2;
 
 // An open that waits for its camera to finish its stop and settle (158-DRV-0082): its answer deferred, so the gateway
 // serves the other programs meanwhile; it holds the camera as a stream does. `since_ns`: when it was asked.
@@ -135,6 +149,8 @@ impl Stream {
         let torn = matches!(&self.source, Source::Camera(live) if live.torn || live.gone);
         self.made.filter(|f| choices::at_once(Some(f.sequence), self.readers[r].seen, torn))
     }
+
+    fn flight(&self) -> Option<With> { match &self.source { Source::Camera(live) => live.flight.map(|f| f.with), Source::Pattern(_) => None } }
 
     fn key(&self) -> Key { match &self.source { Source::Pattern(n) => Key::Pattern(*n), Source::Camera(live) => Key::Camera(live.camera) } }
 
@@ -221,8 +237,9 @@ fn timing(live: &Live) -> String {
         if live.dropped == 0 { String::new() } else { format!("; {} FRAMES DROPPED (THE FIRST: {})", live.dropped, live.why.to_uppercase()) }
     } else {
         let by = match live.trust { t if t == Default::default() => String::new(), t => format!(", {} BY THE VIDEO ENGINE{}{}", t.decoded, if t.failures == 0 { String::new() } else { format!(", WHICH FAILED AT {}", t.failures) },
-            if t.asks() { String::new() } else { format!(" (NOT ASKED ANY MORE: {})", t.refused) }) };
-        format!("; MJPEG: {} DECODED IN {} MS EACH{}, THE LONGEST {} MS, {} DROPPED{}", live.decoded, live.decode_ns / live.decoded.max(1) as u64 / 1_000_000, by, live.longest_decode_ns / 1_000_000,
+            if t.refused.is_empty() { String::new() } else { format!(" (NOT ASKED {}: {})", if t.for_now() { "FOR NOW" } else { "ANY MORE" }, t.refused) }) };
+        let here = if live.here == 0 { String::new() } else { format!(", {} IN THE GATEWAY'S LOOP", live.here) };
+        format!("; MJPEG: {} DECODED IN {} MS EACH{}{}, THE LONGEST {} MS, {} DROPPED{}", live.decoded, live.decode_ns / live.decoded.max(1) as u64 / 1_000_000, by, here, live.longest_decode_ns / 1_000_000,
             live.dropped, if live.why.is_empty() { String::new() } else { format!(" (THE FIRST: {})", live.why.to_uppercase()) })
     };
     format!("[VIDEO]   {} PUMPS IN {} MS, THE LONGEST GAP {} MS{}{}", live.pumps, (mind::time::monotonic_ns() - live.opened_ns) / 1_000_000, live.longest_gap_ns / 1_000_000,
@@ -248,8 +265,8 @@ fn leave(s: &mut Stream, r: usize, how: &str) {
 // are said a line each, since a log record holds 200 bytes (158-DRV-0082); the frames' counts are given.
 fn report(live: &Live) -> String {
     let c = live.assembler.causes;
-    mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE; ENDED BY EOF {}, BY FID {}",
-        c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.by_eof, c.by_fid);
+    mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE, {} EMPTY; ENDED BY EOF {}, BY FID {}",
+        c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.empty, c.by_eof, c.by_fid);
     mind::println!("[VIDEO]   {} PACKETS OF {} BYTES, {} DAMAGED, FIRST HEADER {:02X?}", live.packets, live.bytes, live.damaged, &live.header[..live.header_len]);
     if live.bits.0 != 0 { mind::println!("[VIDEO]   ITS HEADERS' BITS: {:02X} IN ANY, {:02X} IN ALL", live.bits.0, live.bits.1); }
     let asked: u32 = live.codes.iter().sum();
@@ -297,7 +314,7 @@ impl Usb {
             log_formats(&described);
             let modes = camera_modes(&described, info.speed);
             log_modes(&modes);
-            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
+            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches(), speed: info.speed });
             self.cameras.sort_by_key(|c| c.streaming);
             let order: Vec<String> = self.cameras.iter().enumerate().map(|(n, c)| format!("{} \"{}\"", n, c.name)).collect();
             mind::println!("[VIDEO] CAMERAS: {}", order.join(", "));
@@ -487,7 +504,8 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         Err(e) => { mind::println!("[VIDEO] \"{}\": NOT KEPT POLLED BY USB_HOST ({:?}): READ BY WAITING TRANSFERS, A CAMERA BESIDE IT MAY STARVE", camera.name, e); false }
     };
     let (endpoint, setting, bulk) = if info.bulk { (info.endpoint, 0, Some(uvc::Bulk::new(answer.max_payload()))) } else {
-        let Some(alternate) = info.alternate(answer.max_payload()) else { mind::println!("[VIDEO] \"{}\": NO ISOCHRONOUS SETTING", camera.name); return Err(idl::Error::Invalid) };
+        let needed = if exact { bytes as u64 * 10_000_000 / answer.interval().max(1) as u64 } else { 0 };
+        let Some(alternate) = info.setting(answer.max_payload(), needed, camera.speed) else { mind::println!("[VIDEO] \"{}\": NO ISOCHRONOUS SETTING", camera.name); return Err(idl::Error::Invalid) };
         host.select(camera.streaming, alternate.setting).map_err(|e| failed("SETTING", e))?;
         (alternate.endpoint, alternate.setting, None)
     };
@@ -499,8 +517,8 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         return Err(idl::Error::NoMemory);
     };
     Ok(Live { camera: camera.streaming, assembler, bulk, size, endpoint, setting, interval_ns: answer.interval().max(1) as u64 * 100,
-        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, bits: (0, 0xFF), given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), probe_ms,
-        mjpeg, trust: Default::default(), decoded: 0, dropped: 0, decode_ns: 0, longest_decode_ns: 0, decoded_ns: 0, why: "", torn: false, interface: number, codes: [0; 10], asked_at: 0 })
+        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, bits: (0, 0xFF), given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), flight: None, spare: None, probe_ms,
+        mjpeg, trust: Default::default(), decoded: 0, here: 0, dropped: 0, decode_ns: 0, longest_decode_ns: 0, decoded_ns: 0, why: "", torn: false, interface: number, codes: [0; 10], asked_at: 0 })
 }
 
 // The camera's stream stopped, with what it got: an isochronous camera back to setting 0. A bulk one's stream in
@@ -539,7 +557,7 @@ fn pump_all(streams: &mut [Stream], except: Option<usize>, usb: &mut Usb) -> boo
     for (i, s) in streams.iter_mut().enumerate() {
         let Source::Camera(live) = &mut s.source else { continue };
         any = true;
-        if Some(i) == except || live.gone { continue; }
+        if Some(i) == except || live.gone || choices::rests(usb.flights.len(), live.pumped_ns, mind::time::monotonic_ns()) { continue; }
         let Some(host) = usb.host.as_mut() else { continue };
         if let Err(e) = pump(host, live) { mind::println!("[VIDEO] PID {}'S CAMERA STOPPED ANSWERING ({:?}): {}", s.owner, e, report(live)); failed = Some((e, live.camera)); break; }
     }
@@ -594,7 +612,10 @@ fn open_stream(streams: &mut Vec<Stream>, usb: &mut Usb, sender: u64, camera: u8
             started
         }
     };
-    match (source, Pages::new(width as usize * height as usize * 4)) {
+    let bytes = width as usize * height as usize * 4;
+    // Where memory is short the other streams' second pages are given up: their frames are decoded in the loop if need be.
+    let pages = Pages::new(bytes).or_else(|| { for s in streams.iter_mut() { if let Source::Camera(live) = &mut s.source { live.spare = None; } } Pages::new(bytes) });
+    match (source, pages) {
         (Err(e), _) => Err(e),
         (Ok(Source::Camera(live)), None) => { let _ = stop(usb, &live); Err(idl::Error::NoMemory) }
         (Ok(_), None) => Err(idl::Error::NoMemory),
@@ -711,7 +732,7 @@ fn read_into(streams: &mut [Stream], mine: Option<(usize, usize)>, usb: &mut Usb
 fn next_camera(streams: &mut [Stream], at: usize, usb: &mut Usb) -> Result<idl::Frame, idl::Error> {
     let due = streams[at].due();
     loop {
-        let (done, taken) = poll_camera_at(streams, at, usb, due);
+        let (done, taken) = poll_camera_at(streams, at, usb, due, false);
         if let Some(result) = done { return result; }
         pump_all(streams, Some(at), usb);
         if streams[at].source.gone() { return Err(idl::Error::NotFound); }
@@ -722,15 +743,16 @@ fn next_camera(streams: &mut [Stream], at: usize, usb: &mut Usb) -> Result<idl::
 // One look at camera stream `at` for the read of frame `sequence`, due at `due`: its packets taken, and the frame given
 // into its pixels when it is due and a newer picture came, or half a camera frame later than the camera's next one was
 // expected. A Motion JPEG frame that does not decode is dropped and the next one waited for (158-DRV-0084). None: not
-// yet; Err(NotFound) without a frame shown for FIRST_MS, or when the camera is gone. Also the bytes taken.
-fn poll_camera_at(streams: &mut [Stream], at: usize, usb: &mut Usb, (sequence, due): (u32, u64)) -> (Option<Result<idl::Frame, idl::Error>>, usize) {
+// yet; Err(NotFound) without a frame shown for FIRST_MS, or when the camera is gone. Also the bytes taken. `later`: a picture
+// given to the video engine is taken by the gateway's loop (`land`), None until then; else here, those before it first.
+fn poll_camera_at(streams: &mut [Stream], at: usize, usb: &mut Usb, (sequence, due): (u32, u64), later: bool) -> (Option<Result<idl::Frame, idl::Error>>, usize) {
     let Source::Camera(live) = &streams[at].source else { return (Some(Err(idl::Error::NotOpen)), 0) };
     let handle = live.camera;
     let Some(name) = usb.camera(handle).map(|c| c.name).filter(|_| !live.gone) else { return (Some(Err(idl::Error::NotFound)), 0) };
     let camera = &name;
     let Some(host) = usb.host.as_mut() else { return (Some(Err(idl::Error::NotFound)), 0) };
     let Source::Camera(live) = &mut streams[at].source else { return (Some(Err(idl::Error::NotOpen)), 0) };
-    let taken = match pump(host, live) {
+    let taken = match if choices::rests(usb.flights.len(), live.pumped_ns, mind::time::monotonic_ns()) { Ok(0) } else { pump(host, live) } {
         Ok(n) => n,
         Err(e) => {
             mind::println!("[VIDEO] \"{}\" STOPPED ANSWERING ({:?}): {}", camera, e, report(live));
@@ -742,22 +764,24 @@ fn poll_camera_at(streams: &mut [Stream], at: usize, usb: &mut Usb, (sequence, d
     let fresh = live.assembler.good > live.given;
     // The last picture again when no newer came, unless it holds a dropped frame's rows.
     let again = !live.torn && now >= due.max(live.good_ns) + live.interval_ns * 3 / 2;
+    match live.flight.map(|f| f.with) {
+        Some(With::Engine(_)) => return (if later { None } else { landed(streams, at, usb, sequence).map(Ok) }, taken),
+        Some(With::Thread(number)) => return (finished(streams, at, usb, number).map(Ok), taken),
+        None => {}
+    }
     if now >= due && live.assembler.good > 0 && (fresh || again) {
-        let shown = if !fresh && live.mjpeg && live.decoded > 0 { Ok(()) } else { convert(streams, at, usb) }; // MJPEG: already in the pixels
-        match shown {
-            Ok(()) => {
-                let (width, height) = (streams[at].width, streams[at].height);
-                let sequence = choices::number(sequence, streams[at].sequence);
-                let frame = idl::Frame { sequence, timestamp_us: due / 1000, width: width as u16, height: height as u16, bytes: 0 };
-                (streams[at].sequence, streams[at].made) = (sequence, Some(frame));
-                return (Some(Ok(frame)), taken);
+        // A Motion JPEG frame shown before is in the pixels already.
+        let shown = if !fresh && live.mjpeg && live.decoded > 0 { Ok(()) } else {
+            match ahead(streams, at, usb, (sequence, due)) {
+                Ahead::Begun | Ahead::Full if later => return (None, taken),
+                Ahead::Begun => return (landed(streams, at, usb, sequence).map(Ok), taken),
+                Ahead::Full => { land(streams, usb); return (None, taken); }
+                Ahead::Beside => return (None, taken),
+                Ahead::No => convert(streams, at, usb),
+                Ahead::Bad(why) => Err(why),
             }
-            Err(why) => {
-                let Source::Camera(live) = &mut streams[at].source else { return (Some(Err(idl::Error::NotOpen)), taken) };
-                (live.dropped, live.torn) = (live.dropped + 1, true);
-                if live.why.is_empty() { live.why = why; mind::println!("[VIDEO] \"{}\": A FRAME DROPPED: {}", camera, why.to_uppercase()); }
-            }
-        }
+        };
+        if let Some(frame) = made(streams, at, usb, (sequence, due), shown) { return (Some(Ok(frame)), taken); }
     }
     // Frames dropped one after another still end the wait FIRST_MS after the last one shown.
     let Source::Camera(live) = &mut streams[at].source else { return (Some(Err(idl::Error::NotOpen)), taken) };
@@ -771,18 +795,135 @@ fn poll_camera_at(streams: &mut [Stream], at: usize, usb: &mut Usb, (sequence, d
     (None, taken)
 }
 
-// Camera stream `at`'s last good frame into its pixels, in bands of BAND_ROWS rows with every camera's stream pumped
+// What came of camera stream `at`'s frame for the read due at `due`: made in its pixels, or dropped.
+fn made(streams: &mut [Stream], at: usize, usb: &Usb, (sequence, due): (u32, u64), shown: Result<(), &'static str>) -> Option<idl::Frame> {
+    let s = &mut streams[at];
+    let Source::Camera(live) = &mut s.source else { return None };
+    match shown {
+        Ok(()) => {
+            let sequence = choices::number(sequence, s.sequence);
+            let frame = idl::Frame { sequence, timestamp_us: due / 1000, width: s.width as u16, height: s.height as u16, bytes: 0 };
+            (s.sequence, s.made) = (sequence, Some(frame));
+            Some(frame)
+        }
+        Err(why) => {
+            (live.dropped, live.torn) = (live.dropped + 1, true);
+            if live.why.is_empty() { live.why = why; mind::println!("[VIDEO] \"{}\": A FRAME DROPPED: {}", usb.camera(live.camera).map_or("", |c| c.name.as_str()), why.to_uppercase()); }
+            None
+        }
+    }
+}
+
+// A Motion JPEG frame decoded, which took the gateway `took`.
+fn decoded(live: &mut Live, took: u64) {
+    (live.decoded, live.decode_ns, live.longest_decode_ns, live.decoded_ns, live.torn) = (live.decoded + 1, live.decode_ns + took, live.longest_decode_ns.max(took), mind::time::monotonic_ns(), false);
+}
+
+// The last good frame copied, as a pump meanwhile may end the next one. Err: no memory for it, or a Motion JPEG frame of another size.
+fn copied(live: &mut Live) -> Result<(usize, usize), &'static str> {
+    live.given = live.assembler.good;
+    live.copy.clear();
+    if live.copy.try_reserve(live.assembler.ready().len()).is_err() { return Err("no memory for the frame's copy"); }
+    live.copy.extend_from_slice(live.assembler.ready());
+    let size = (live.size.width as usize, live.size.height as usize);
+    if live.mjpeg && jpegdec::size(&live.copy) != Some(size) { return Err("a frame of another size, or no frame header"); }
+    Ok(size)
+}
+
+// What became of a frame offered to the video engine: it is with it; it waits for room there; it is with a thread of the
+// gateway's or waits for one; the gateway's loop makes it a picture; it is none.
+enum Ahead { Begun, Full, Beside, No, Bad(&'static str) }
+
+// Camera stream `at`'s last good frame, for the read due at `due`, given to the video engine beside the one it holds, so
+// that it works on this one while that one is made pixels and given (205-DRV-0202); what the engine does not take, a thread.
+fn ahead(streams: &mut [Stream], at: usize, usb: &mut Usb, due: (u32, u64)) -> Ahead {
+    // A stream closed meanwhile leaves its picture to the engine's service, which drops it at the next start.
+    usb.flights.retain(|&n| streams.iter().any(|s| s.flight() == Some(With::Engine(n))));
+    let Source::Camera(live) = &mut streams[at].source else { return Ahead::No };
+    if !live.mjpeg { return Ahead::No; }
+    if let Some(engine) = usb.engine.as_mut().filter(|_| live.trust.asks(mind::time::monotonic_ns())) {
+        let first = usb.flights.first().copied();
+        if usb.flights.len() == FLIGHTS || first.is_some() && usb.full { return Ahead::Full; }
+        let (began, given) = (mind::time::monotonic_ns(), live.given);
+        let size = match copied(live) { Ok(size) => size, Err(why) => return Ahead::Bad(why) };
+        match engine.start(&live.copy, size, first.unwrap_or(0), &mut live.trust) {
+            engine::Started::Yes(number) => {
+                live.flight = Some(Flight { with: With::Engine(number), due, spent_ns: mind::time::monotonic_ns() - began });
+                usb.flights.push(number);
+                return Ahead::Begun;
+            }
+            engine::Started::NoRoom if first.is_some() => { (live.given, usb.full) = (given, true); return Ahead::Full; }
+            _ => {}
+        }
+    } else {
+        if usb.beside.full() { return Ahead::Beside; }
+        if let Err(why) = copied(live) { return Ahead::Bad(why); }
+    }
+    if hand(&mut streams[at], usb, due) { Ahead::Beside } else { Ahead::No }
+}
+
+// The frame copied for camera stream `s`, for the read due at `due`, given to a thread; false where there is none for it
+// or no memory for its pages.
+fn hand(s: &mut Stream, usb: &mut Usb, due: (u32, u64)) -> bool {
+    let (width, height) = (s.width, s.height);
+    let Source::Camera(live) = &mut s.source else { return false };
+    let Some(pixels) = live.spare.take().or_else(|| Pages::new(width * height * 4)) else { return false };
+    let size = (live.size.width as usize, live.size.height as usize);
+    match usb.beside.give(beside::Job { copy: core::mem::take(&mut live.copy), size, pixels, width, height, made: Ok(()), took_ns: 0 }) {
+        Ok(number) => { live.flight = Some(Flight { with: With::Thread(number), due, spent_ns: 0 }); true }
+        Err(job) => { (live.copy, live.spare) = (job.copy, Some(job.pixels)); false }
+    }
+}
+
+// Camera stream `at`'s picture that a thread makes as job `number`, once it is done: in the stream's pixels, or dropped.
+fn finished(streams: &mut [Stream], at: usize, usb: &mut Usb, number: u32) -> Option<idl::Frame> {
+    let mut job = usb.beside.take(number)?;
+    let Stream { frame, source: Source::Camera(live), .. } = &mut streams[at] else { return None };
+    let flight = live.flight.take()?;
+    if job.made.is_ok() { core::mem::swap(frame, &mut job.pixels); decoded(live, job.took_ns); }
+    (live.copy, live.spare) = (job.copy, Some(job.pixels));
+    made(streams, at, usb, flight.due, job.made)
+}
+
+// The picture given to the video engine first, waited for and taken into its stream's pixels; a thread's, or decoded here,
+// if the engine failed at it. That stream.
+fn land(streams: &mut [Stream], usb: &mut Usb) -> Option<usize> {
+    if usb.flights.is_empty() { return None; }
+    let number = usb.flights.remove(0);
+    usb.full = false;
+    let at = streams.iter().position(|s| s.flight() == Some(With::Engine(number)))?;
+    pump_all(streams, None, usb);
+    let began = mind::time::monotonic_ns();
+    let Stream { frame, width, height, source: Source::Camera(live), .. } = &mut streams[at] else { return None };
+    let flight = live.flight.take()?;
+    let shown = if usb.engine.as_mut().is_some_and(|e| e.take(number, frame, *width, *height, &mut live.trust)) {
+        decoded(live, flight.spent_ns + mind::time::monotonic_ns() - began);
+        Ok(())
+    } else if hand(&mut streams[at], usb, flight.due) { return Some(at); } else { decode(streams, at, usb) };
+    made(streams, at, usb, flight.due, shown);
+    Some(at)
+}
+
+// Camera stream `at`'s picture at the video engine waited for here, those before it first: its frame `sequence`, unless it was dropped.
+fn landed(streams: &mut [Stream], at: usize, usb: &mut Usb, sequence: u32) -> Option<idl::Frame> {
+    while matches!(streams[at].flight(), Some(With::Engine(_))) && !usb.flights.is_empty() { land(streams, usb); }
+    streams[at].made.filter(|f| f.sequence >= sequence && !matches!(&streams[at].source, Source::Camera(live) if live.torn))
+}
+
+// Camera stream `at`'s last good frame into its pixels here, in bands of BAND_ROWS rows with every camera's stream pumped
 // between two, so a large frame does not outlast usb_host's queue for them (158-DRV-0083): YUY2 converted, Motion JPEG
-// decoded (158-DRV-0084). Err: why a Motion JPEG frame was not shown.
+// decoded where no thread could be had (158-DRV-0084). Err: why a Motion JPEG frame was not shown.
 fn convert(streams: &mut [Stream], at: usize, usb: &mut Usb) -> Result<(), &'static str> {
+    let Source::Camera(live) = &mut streams[at].source else { return Ok(()) };
+    copied(live)?;
+    decode(streams, at, usb)
+}
+
+// The copied frame into the pixels, as `convert` says.
+fn decode(streams: &mut [Stream], at: usize, usb: &mut Usb) -> Result<(), &'static str> {
     let (width, height) = (streams[at].width, streams[at].height);
     let Source::Camera(live) = &mut streams[at].source else { return Ok(()) };
-    live.given = live.assembler.good;
-    let (size, mjpeg, mut copy) = ((live.size.width as usize, live.size.height as usize), live.mjpeg, core::mem::take(&mut live.copy));
-    // A copy: a pump meanwhile may end the next frame. One that finds no memory drops the frame.
-    copy.clear();
-    if copy.try_reserve(live.assembler.ready().len()).is_err() { live.copy = copy; return Err("no memory for the frame's copy"); }
-    copy.extend_from_slice(live.assembler.ready());
+    let (size, mjpeg, copy) = ((live.size.width as usize, live.size.height as usize), live.mjpeg, core::mem::take(&mut live.copy));
     let pixels = streams[at].frame.as_mut_slice().as_mut_ptr() as *mut u32;
     let result = if !mjpeg {
         for band in (0..height).step_by(BAND_ROWS) {
@@ -791,42 +932,57 @@ fn convert(streams: &mut [Stream], at: usize, usb: &mut Usb) -> Result<(), &'sta
             pump_all(streams, None, usb);
         }
         Ok(())
-    } else if jpegdec::size(&copy) != Some(size) {
-        Err("a frame of another size, or no frame header")
     } else {
         let started = mind::time::monotonic_ns();
-        let mut rows = 0usize;
-        let decoded = if by_engine(streams, at, usb, &copy, size) { Ok(size) } else { jpegdec::decode(&copy, size.0.max(size.1), &mut |y, row| {
-            let out = unsafe { core::slice::from_raw_parts_mut(pixels, width * height) };
-            video::scale_row(y, row, size.1, out, width, height);
-            rows += 1;
-            if rows % BAND_ROWS == 0 { pump_all(streams, None, usb); }
-        }) };
+        let out = unsafe { core::slice::from_raw_parts_mut(pixels, width * height) };
+        let done = jpeg(&copy, size, out, (width, height), &mut || { pump_all(streams, None, usb); });
         let took = mind::time::monotonic_ns() - started;
-        if let Source::Camera(live) = &mut streams[at].source {
-            if decoded.is_ok() {
-                (live.decoded, live.decode_ns, live.longest_decode_ns, live.decoded_ns, live.torn) = (live.decoded + 1, live.decode_ns + took, live.longest_decode_ns.max(took), mind::time::monotonic_ns(), false);
-            }
-        }
-        decoded.map(drop)
+        if let (Ok(_), Source::Camera(live)) = (&done, &mut streams[at].source) { live.here += 1; decoded(live, took); }
+        done
     };
     if let Source::Camera(live) = &mut streams[at].source { live.copy = copy; }
     result
 }
 
-// Camera stream `at`'s frame `jpeg`, of `size`, decoded and scaled into its pixels by the video engine, every camera's
-// stream pumped while it works; false: not by it, the pixels as they were.
-fn by_engine(streams: &mut [Stream], at: usize, usb: &mut Usb, jpeg: &[u8], size: (usize, usize)) -> bool {
-    let Source::Camera(Live { mut trust, .. }) = streams[at].source else { return false };
-    let Some(mut engine) = usb.engine.take() else { return false };
-    let done = engine.start(jpeg, size, &mut trust) && {
-        pump_all(streams, None, usb);
-        let s = &streams[at];
-        engine.take(&s.frame, s.width, s.height, &mut trust)
-    };
-    if let Source::Camera(live) = &mut streams[at].source { live.trust = trust; }
-    usb.engine = Some(engine);
-    done
+// A Motion JPEG frame of `size` decoded into `out`, a picture of `width` × `height`; `between` every BAND_ROWS rows.
+fn jpeg(frame: &[u8], size: (usize, usize), out: &mut [u32], (width, height): (usize, usize), between: &mut dyn FnMut()) -> Result<(), &'static str> {
+    let mut rows = 0usize;
+    jpegdec::decode(frame, size.0.max(size.1), &mut |y, row| {
+        video::scale_row(y, row, size.1, out, width, height);
+        rows += 1;
+        if rows % BAND_ROWS == 0 { between(); }
+    }).map(drop)
+}
+
+// A thread's job: its frame decoded into its pages.
+fn make(job: &mut beside::Job) {
+    let started = mind::time::monotonic_ns();
+    let out = unsafe { core::slice::from_raw_parts_mut(job.pixels.as_mut_slice().as_mut_ptr() as *mut u32, job.width * job.height) };
+    job.made = jpeg(&job.copy, job.size, out, (job.width, job.height), &mut || {});
+    job.took_ns = mind::time::monotonic_ns() - started;
+}
+
+// Reads that waited for their frame, answered once it is there, the camera gone, or FIRST_MS without one. `look`: each one's
+// camera is looked at too; else only the frames made are given.
+fn answer(streams: &mut [Stream], usb: &mut Usb, readings: &mut Vec<Reading>, look: bool) {
+    let mut j = 0;
+    while j < readings.len() {
+        let at = seat(streams, readings[j].owner);
+        let done = match at {
+            None => Some(Err(idl::Error::NotOpen)),
+            Some((i, r)) if streams[i].unseen(r).is_some() => streams[i].unseen(r).map(Ok),
+            Some((i, _)) if look => poll_camera_at(streams, i, usb, readings[j].due, true).0,
+            Some(_) => None,
+        };
+        match done {
+            None => j += 1,
+            Some(result) => {
+                let mut r = readings.swap_remove(j);
+                let answer = result.map(|frame| at.map_or(0, |(i, seat)| give(&mut streams[i], seat, &mut r.out, r.capacity, frame)));
+                finish_read(r, answer);
+            }
+        }
+    }
 }
 
 // How many test patterns `video/synthetic` on the boot disk asks for: one, or two when its text begins with "2".
@@ -839,11 +995,13 @@ fn synthetic() -> usize {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
     let patterns = synthetic();
     let host = if mind::dev::cap_info(mind::usb::SLOT_VIDEO).0 == CAP_KIND_ENDPOINT { Host::with_buffer(USB, USB_BUFFER).ok() } else { None };
     let engine = if mind::dev::cap_info(mind::nodes::SLOT_PICTURE).0 == CAP_KIND_ENDPOINT { Some(engine::Engine::new(PICTURE)) } else { None };
-    let mut usb = Usb { host, cameras: Vec::new(), looked: 0, engine };
+    // A CPU is left for the loop where there is more than one: its packets do not wait for a picture.
+    let beside = beside::Threads::new((info.cpu_count.max(2) - 1).min(LISTED), make);
+    let mut usb = Usb { host, cameras: Vec::new(), looked: 0, engine, flights: Vec::new(), full: false, beside };
     usb.look();
     if patterns > 0 { mind::println!("[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk{}", if patterns > 1 { ", TWO PATTERNS" } else { "" }); }
     if usb.cameras.is_empty() && patterns == 0 { mind::println!("[VIDEO] NO CAMERA{}", if usb.host.is_none() { " (NO USB)" } else { " ON USB NOW" }); }
@@ -851,7 +1009,7 @@ fn main(_info: &'static BootInfo) {
     let mut streams: Vec<Stream> = Vec::new();
     let mut waiting: Vec<Waiting> = Vec::new();
     let mut readings: Vec<Reading> = Vec::new();
-    let mut marked = 0usize;
+    let (mut marked, mut last) = (0usize, 0u64); // `last`: when the engine's last picture was taken, or last held none
     loop {
         // The mark is lit while a stream is open; a stream whose owner ended is closed.
         while let Some(j) = readings.iter().position(|r| !mind::process::alive(r.owner)) { finish_read(readings.swap_remove(j), Err(idl::Error::NotOpen)); }
@@ -880,37 +1038,27 @@ fn main(_info: &'static BootInfo) {
             if result.is_ok() { marked = mind::time::uptime_ms(); }
             let _ = idl::reply_open(w.call, result);
         }
+        usb.beside.sweep(|number| streams.iter().any(|s| s.flight() == Some(With::Thread(number))));
         let at = mind::time::monotonic_ns();
+        if usb.flights.is_empty() { last = at; }
         let live = pump_all(&mut streams, None, &mut usb);
         note(&mut streams, PUMPS, mind::time::monotonic_ns() - at);
         let at = mind::time::monotonic_ns();
-        // Reads that waited for their frame, answered once it is there, the camera gone, or FIRST_MS without one.
-        let mut j = 0;
-        while j < readings.len() {
-            let at = seat(&streams, readings[j].owner);
-            let done = match at {
-                None => Some(Err(idl::Error::NotOpen)),
-                Some((i, r)) if streams[i].unseen(r).is_some() => streams[i].unseen(r).map(Ok),
-                Some((i, _)) => poll_camera_at(&mut streams, i, &mut usb, readings[j].due).0,
-            };
-            match done {
-                None => j += 1,
-                Some(result) => {
-                    let mut r = readings.swap_remove(j);
-                    let answer = result.map(|frame| at.map_or(0, |(i, seat)| give(&mut streams[i], seat, &mut r.out, r.capacity, frame)));
-                    finish_read(r, answer);
-                }
-            }
+        answer(&mut streams, &mut usb, &mut readings, true);
+        // The engine's first picture, its readers answered at once: it works on the second meanwhile.
+        if choices::land_first(usb.flights.len(), streams.iter().map(|s| s.readers.len()).sum(), readings.len(), mind::time::monotonic_ns() - last) {
+            if land(&mut streams, &mut usb).is_some() { answer(&mut streams, &mut usb, &mut readings, false); }
+            last = mind::time::monotonic_ns();
         }
         note(&mut streams, READS, mind::time::monotonic_ns() - at);
-        let wait = if stopping || !waiting.is_empty() || !readings.is_empty() { 1 } else if live { PUMP_MS } else if !streams.is_empty() { MARK_MS as u32 } else { 0 };
+        let wait = if stopping || !waiting.is_empty() || !readings.is_empty() || !usb.flights.is_empty() { 1 } else if live { PUMP_MS } else if !streams.is_empty() { MARK_MS as u32 } else { 0 };
         let at = mind::time::monotonic_ns();
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait);
         note(&mut streams, WAIT, mind::time::monotonic_ns() - at);
         let request = match received {
             Ok(request) => request,
-            Err(mind::Error::Other(ERR_TIMEOUT)) => continue,
-            Err(_) => continue,
+            // No request came: the next turn takes the engine's picture.
+            Err(_) => { last = 0; continue; }
         };
         let handled = mind::time::monotonic_ns();
         let sender = request.sender;
@@ -969,7 +1117,7 @@ fn main(_info: &'static BootInfo) {
                 // A camera read whose frame is not there yet waits with its answer deferred, its buffer in a slot of its
                 // own, so the gateway serves the other programs meanwhile (158-DRV-0082); else it is answered now.
                 let due = camera_stream.map(|(i, _)| streams[i].due());
-                let now_or_later = camera_stream.zip(due).map(|((i, _), due)| poll_camera_at(&mut streams, i, &mut usb, due).0);
+                let now_or_later = camera_stream.zip(due).map(|((i, _), due)| poll_camera_at(&mut streams, i, &mut usb, due, true).0);
                 match (due, now_or_later) {
                     (Some(due), Some(None)) if readings.len() < READINGS => match defer_read(sender, capacity, pixels, due) {
                         Some(reading) => { drop(call); readings.push(reading); Ok(()) }

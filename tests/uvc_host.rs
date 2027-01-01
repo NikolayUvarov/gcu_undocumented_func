@@ -128,6 +128,26 @@ fn the_alternate_setting_carries_the_payload() {
     assert_eq!(Camera::default().alternate(100), None);
 }
 
+// 158-DRV-0204: the settings carry 128, 3072 and 1600 bytes a microframe here. What a camera committed to is not trusted below
+// what its frames take.
+#[test]
+fn a_setting_carries_the_frames_though_the_camera_told_less() {
+    let camera = parse(&camera_descriptor()).unwrap();
+    let setting = |committed, needed| camera.setting(committed, needed, 3).map(|a| a.setting);
+    let yuy2 = |width: u64, height: u64, rate: u64| width * height * 2 * rate;
+    for committed in [1, 1000, 1600, 3000, 3072, 5000] { assert_eq!(setting(committed, 0), camera.alternate(committed).map(|a| a.setting), "{committed}: told and nothing to add"); }
+    assert_eq!(setting(0, yuy2(1280, 720, 5)), Some(3), "9.2 MB a second: 1600 bytes a microframe carry 12.7");
+    assert_eq!(setting(0, yuy2(1280, 720, 10)), Some(2));
+    assert_eq!(setting(100, yuy2(640, 480, 30)), Some(2), "18.4 MB a second and 100 bytes told");
+    assert_eq!(setting(0, yuy2(160, 120, 5)), Some(1), "a small picture has the least setting still");
+    assert_eq!(setting(3000, yuy2(160, 120, 5)), Some(2), "what it told is kept where it is more");
+    assert_eq!(setting(0, 0), Some(2), "nothing told and frames of any size: the largest");
+    assert_eq!(setting(0, yuy2(1280, 1024, 30)), Some(2), "none carries them: the largest");
+    assert_eq!(camera.setting(0, yuy2(160, 120, 5), 4).map(|a| a.setting), Some(2), "above high speed: the largest");
+    assert_eq!(camera.setting(1000, yuy2(1280, 720, 30), 4).map(|a| a.setting), Some(3), "above high speed what it told counts");
+    assert_eq!(Camera::default().setting(0, 1, 3), None);
+}
+
 #[test]
 fn the_probe_by_version_and_its_answer() {
     assert_eq!((probe_length(0x0100), probe_length(0x0110), probe_length(0x0150)), (26, 34, 48));
@@ -181,6 +201,18 @@ fn errors_lost_payloads_and_odd_headers() {
     assert_eq!(a.feed(&long, false), Some(true));
     assert_eq!(a.ready(), &[5, 6, 7, 8]);
     assert_eq!((a.good, a.broken, a.last_bytes), (1, 4, 4));
+}
+
+// 158-DRV-0204: a camera that sends frames of four bytes between its pictures: none takes a picture's place.
+#[test]
+fn a_frame_too_short_for_a_picture_leaves_the_last_one() {
+    let mut a = Assembler::try_new(100_000, false).expect("memory");
+    let picture = [7u8; 300];
+    assert_eq!(a.feed(&payload(EOF, &picture), false), Some(true));
+    for n in 0..5 { assert_eq!(a.feed(&payload(if n % 2 == 0 { FID } else { 0 } | EOF, &[0xFF, 0xD8, 0xFF, 0xD9]), false), Some(false)); }
+    assert_eq!((a.ready(), a.good, a.broken, a.causes.empty, a.causes.size), (&picture[..], 1, 5, 5, 0));
+    assert_eq!(a.feed(&payload(EOF, &[1; LEAST - 1]), false), Some(false));
+    assert_eq!(a.feed(&payload(FID | EOF, &[1; LEAST]), false), Some(true));
 }
 
 #[test]

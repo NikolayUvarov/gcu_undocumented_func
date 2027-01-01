@@ -16,7 +16,7 @@ On USB 2 a camera sends its larger sizes and higher rates as MJPEG alone: uncomp
 ## Acceptance criteria
 
 - [ ] Host cases: frames recorded from the Ryzen's two cameras decode to the picture Linux decodes, within a stated error; truncated and corrupted frames are dropped.
-- [ ] The decoder is fuzzed with the other parsers.
+- [x] The decoder is fuzzed with the other parsers: `mutated_frames_never_panic` in `tests/image_host.rs`, in every run of the host tests, with its results in [docs/assurance/README.md](../docs/assurance/README.md#fuzzing-the-jpeg-decoder-158-drv-0084).
 - [x] On the Ryzen an MJPEG mode of each camera is opened and shown, with its frame rate and decode time recorded (MC-12.1). (2026-11-22: shown in the maintainer's look, both cameras at 1280×720; the rates and decode times are in progress item 4: camera 0 alone 12 ms a frame at 1280×720 and 15 frames a second in that light, camera 1 64 ms alone and 24 to 30 ms beside camera 0 at 12 to 15 a second.)
 
 ## Progress (2026-11-21)

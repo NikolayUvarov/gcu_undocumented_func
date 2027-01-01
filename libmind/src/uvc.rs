@@ -101,6 +101,11 @@ pub struct Alternate { pub setting: u8, pub endpoint: u8, pub packet: u16, pub i
 impl Alternate {
     /// The bytes it moves an interval.
     pub fn bytes(&self) -> u32 { (self.packet & 0x7FF) as u32 * ((self.packet >> 11 & 3) as u32 + 1) }
+    /// The bytes of frames it carries a second at `speed`, high or below, a payload header of 12 bytes an interval aside.
+    fn carries(&self, speed: u8) -> u64 {
+        let a_second: u64 = if speed == 3 { 8000 } else { 1000 };
+        self.bytes().saturating_sub(12) as u64 * (a_second >> (self.interval.clamp(1, 16) - 1))
+    }
 }
 
 /// A camera as its configuration descriptor describes it: the first streaming interface and its formats.
@@ -191,8 +196,7 @@ impl Camera {
     /// above high speed, where the bursts of the SuperSpeed companion descriptor are not read.
     pub fn capacity(&self, speed: u8) -> Option<u64> {
         if self.bulk || speed >= 4 { return None; }
-        let a_second: u64 = if speed == 3 { 8000 } else { 1000 };
-        Some(self.alternates.iter().map(|a| a.bytes().saturating_sub(12) as u64 * (a_second >> (a.interval.clamp(1, 16) - 1))).max().unwrap_or(0))
+        Some(self.alternates.iter().map(|a| a.carries(speed)).max().unwrap_or(0))
     }
 
     /// The frame size to stream for a picture of `width` × `height` at `rate` a second, of those the gateway decodes
@@ -228,6 +232,16 @@ impl Camera {
     pub fn alternate(&self, bytes: u32) -> Option<Alternate> {
         let list = self.alternates.iter().copied();
         list.clone().filter(|a| a.bytes() >= bytes).min_by_key(Alternate::bytes).or_else(|| list.max_by_key(Alternate::bytes))
+    }
+
+    /// The same for frames that take `needed` bytes a second (0: not known, as Motion JPEG's are not) from a device of
+    /// `speed`: the least setting that carries those too, and the largest for a camera that told nothing. A camera of the
+    /// A733's board committed to payloads of 0 bytes in one mode, and on the least setting no frame of it ever ended (158-DRV-0204).
+    pub fn setting(&self, committed: u32, needed: u64, speed: u8) -> Option<Alternate> {
+        // Above high speed what a setting carries is not known here (`capacity`).
+        if committed == 0 && (needed == 0 || speed >= 4) { return self.alternate(u32::MAX); }
+        let carrying = self.alternates.iter().copied().filter(|a| speed >= 4 || a.carries(speed) >= needed);
+        carrying.filter(|a| a.bytes() >= committed).min_by_key(Alternate::bytes).or_else(|| self.alternate(u32::MAX))
     }
 }
 
@@ -266,6 +280,8 @@ impl Probe {
 
 /// The bytes a frame buffer of frames that vary (Motion JPEG) starts at.
 pub const GROWING: usize = 128 * 1024;
+/// No JPEG picture has fewer: its start, a frame header and a scan header of one component, its end.
+pub const LEAST: usize = 27;
 
 /// Payload header bits (UVC 1.5, 2.4.3.3): the frame ID, toggled every frame; the end of a frame; an error.
 pub const FID: u8 = 1;
@@ -276,7 +292,7 @@ pub const ERR: u8 = 0x40;
 /// A frame ends at EOF or when the frame ID changes. It is good when no payload of it was in error and it has the bytes
 /// its encoding fixes; for one that fixes none (Motion JPEG), any but some, and JPEG's end when packets were lost there.
 pub struct Assembler {
-    filling: Vec<u8>, ready: Vec<u8>, capacity: usize, exact: bool, fid: Option<u8>, bad: bool, why: u8,
+    filling: Vec<u8>, ready: Vec<u8>, capacity: usize, exact: bool, least: usize, fid: Option<u8>, bad: bool, why: u8,
     /// Frames ended good and broken, and the bytes of the last that ended.
     pub good: u32, pub broken: u32, pub last_bytes: usize,
     /// Why frames broke, and how every frame ended (158-DRV-0082).
@@ -285,26 +301,27 @@ pub struct Assembler {
 
 /// Why frames broke (a frame counts once for each cause it had: its payloads' error bit, a host controller's error, a
 /// payload header that does not parse, more bytes than a frame holds, a bulk payload that started without a valid header
-/// or whose transfer failed, or the wrong size alone), and how frames ended (a changed frame ID, or EOF).
+/// or whose transfer failed, the wrong size alone, or too few bytes for a picture), and how frames ended (a changed frame ID, or EOF).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Causes { pub error_bit: u32, pub damaged: u32, pub header: u32, pub overflow: u32, pub bulk_start: u32, pub bulk_failed: u32, pub size: u32, pub by_fid: u32, pub by_eof: u32 }
+pub struct Causes { pub error_bit: u32, pub damaged: u32, pub header: u32, pub overflow: u32, pub bulk_start: u32, pub bulk_failed: u32, pub size: u32, pub empty: u32, pub by_fid: u32, pub by_eof: u32 }
 
 const WHY_ERROR: u8 = 1; const WHY_DAMAGED: u8 = 2; const WHY_HEADER: u8 = 4; const WHY_OVERFLOW: u8 = 8; const WHY_START: u8 = 16; const WHY_FAILED: u8 = 32;
 
 impl Assembler {
     /// Frames of `bytes` bytes (`exact`) or of up to `bytes`.
     pub fn new(bytes: usize, exact: bool) -> Self {
-        Self { filling: Vec::with_capacity(bytes), ready: Vec::with_capacity(bytes), capacity: bytes, exact, fid: None, bad: false, why: 0, good: 0, broken: 0, last_bytes: 0, causes: Causes::default() }
+        Self { filling: Vec::with_capacity(bytes), ready: Vec::with_capacity(bytes), capacity: bytes, exact, least: 1, fid: None, bad: false, why: 0, good: 0, broken: 0, last_bytes: 0, causes: Causes::default() }
     }
     /// The same, None when the memory is not there (158-DRV-0084): frames of a fixed size get their two buffers whole;
     /// frames of up to `bytes` (Motion JPEG) start at GROWING bytes and grow as their frames do, since a camera's
-    /// maximum is many times its frames (the Ryzen's: 1.8 MB for frames of 0.1 MB, and two streams' maxima did not fit).
+    /// maximum is many times its frames (the Ryzen's: 1.8 MB for frames of 0.1 MB, and two streams' maxima did not fit). One
+    /// of fewer than LEAST bytes is no picture, and does not take the place of the last that was (158-DRV-0204).
     pub fn try_new(bytes: usize, exact: bool) -> Option<Self> {
         let first = if exact { bytes } else { bytes.min(GROWING) };
         let (mut filling, mut ready) = (Vec::new(), Vec::new());
         filling.try_reserve_exact(first).ok()?;
         ready.try_reserve_exact(first).ok()?;
-        Some(Self { filling, ready, capacity: bytes, exact, fid: None, bad: false, why: 0, good: 0, broken: 0, last_bytes: 0, causes: Causes::default() })
+        Some(Self { filling, ready, capacity: bytes, exact, least: if exact { 1 } else { LEAST }, fid: None, bad: false, why: 0, good: 0, broken: 0, last_bytes: 0, causes: Causes::default() })
     }
 
     /// One payload; `damaged` when the host controller reported an error for it. Some(good) when a frame ended with it;
@@ -346,14 +363,14 @@ impl Assembler {
     fn end(&mut self) -> Option<bool> {
         let bytes = self.filling.len();
         if bytes == 0 && !self.bad { return None; }
-        let good = !self.bad && if self.exact { bytes == self.capacity } else { bytes > 0 };
+        let good = !self.bad && if self.exact { bytes == self.capacity } else { bytes >= self.least };
         if good { core::mem::swap(&mut self.filling, &mut self.ready); self.good += 1; } else {
             self.broken += 1;
             let (w, c) = (self.why, &mut self.causes);
             for (bit, count) in [(WHY_ERROR, &mut c.error_bit), (WHY_DAMAGED, &mut c.damaged), (WHY_HEADER, &mut c.header), (WHY_OVERFLOW, &mut c.overflow), (WHY_START, &mut c.bulk_start), (WHY_FAILED, &mut c.bulk_failed)] {
                 if w & bit != 0 { *count += 1; }
             }
-            if w == 0 { c.size += 1; }
+            if w == 0 && self.exact { c.size += 1; } else if w == 0 { c.empty += 1; }
         }
         self.last_bytes = bytes;
         self.filling.clear();

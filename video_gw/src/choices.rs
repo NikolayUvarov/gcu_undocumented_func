@@ -127,3 +127,18 @@ impl Settle {
         self.ms != was
     }
 }
+
+/// How long requests are taken before the video engine's next picture: about as long as it works on one. One request can
+/// take far longer, as when the CPU decodes a camera's picture (90 ms).
+pub const LAND_NS: u64 = 10_000_000;
+
+/// Whether the gateway takes the picture the video engine holds first before it looks for another request (205-DRV-0202), with
+/// `flights` pictures there, `waiting` of the streams' `readers` with a read that waits, and `since_ns` gone since the last
+/// one was taken. A program asks for its next picture right after it was given one, in two requests. Were the engine's picture waited
+/// for before they are taken, every other program would stand in the queue and the engine have one picture at a time.
+pub fn land_first(flights: usize, readers: usize, waiting: usize, since_ns: u64) -> bool { flights > 0 && (waiting >= readers || since_ns >= LAND_NS) }
+
+/// Whether a camera's packets are left for the next look: pictures are with the engine, and they were taken less than
+/// `PUMPED_NS` ago. usb_host's queue holds more than that, and each look costs a call.
+pub fn rests(flights: usize, pumped_ns: u64, now: u64) -> bool { flights > 0 && now.saturating_sub(pumped_ns) < PUMPED_NS }
+pub const PUMPED_NS: u64 = 3_000_000;

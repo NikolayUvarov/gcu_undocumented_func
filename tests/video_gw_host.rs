@@ -250,14 +250,36 @@ fn numbers_only_grow_when_two_reads_were_promised_the_same_frame() {
 }
 
 #[test]
-fn an_engine_that_keeps_failing_is_asked_no_more_and_one_bad_frame_changes_nothing() {
+fn an_engine_that_keeps_failing_is_let_alone_for_a_while_and_one_bad_frame_changes_nothing() {
     let mut t = trust::Trust::default();
     // Seven failures between two good frames, as often as they come.
-    for _ in 0..5 { for _ in 0..7 { t.failed(); assert!(t.asks()); } t.decoded(); }
-    assert_eq!((t.decoded, t.failures, t.asks()), (5, 35, true));
-    for n in 0..8 { assert!(t.asks(), "{n}"); t.failed(); }
-    assert_eq!((t.asks(), t.refused), (false, "IT FAILED EIGHT TIMES IN A ROW"));
+    for _ in 0..5 { for _ in 0..7 { t.failed(5); assert!(t.asks(5)); } t.decoded(); }
+    assert_eq!((t.decoded, t.failures, t.asks(5)), (5, 35, true));
+    for n in 0..8 { assert!(t.asks(5), "{n}"); t.failed(5); }
+    assert_eq!((t.asks(4 + trust::AGAIN_NS), t.for_now(), t.refused), (false, true, "IT FAILED EIGHT TIMES IN A ROW"));
+    // Then one frame: a failure more, and it is let alone as long again; a picture, and it is asked as before.
+    let again = 5 + trust::AGAIN_NS;
+    assert!(t.asks(again));
+    t.failed(again);
+    assert!(!t.asks(again) && !t.asks(again + trust::AGAIN_NS - 1) && t.asks(again + trust::AGAIN_NS));
+    t.decoded();
+    assert_eq!((t.asks(0), t.for_now(), t.decoded, t.failures, t.refused), (true, false, 6, 44, ""));
+    for _ in 0..7 { t.failed(again); assert!(t.asks(again)); }
     let mut t = trust::Trust::default();
     t.never("NOT A PICTURE IT DECODES");
-    assert!(!t.asks() && t != trust::Trust::default());
+    assert!(!t.asks(u64::MAX) && !t.for_now() && t != trust::Trust::default());
+}
+
+#[test]
+fn the_requests_that_wait_are_taken_before_the_engines_picture() {
+    use choices::{land_first, rests, LAND_NS, PUMPED_NS};
+    // Four programs read: none is waited for when nothing is with the engine.
+    for waiting in 0..=4 { assert!(!land_first(0, 4, waiting, LAND_NS)); }
+    // One that was just given its picture asks for the next one: both of its requests first.
+    assert!(!land_first(1, 4, 3, 0) && !land_first(2, 4, 3, LAND_NS - 1));
+    assert!(land_first(2, 4, 4, 2));
+    // A program that asks for no more pictures, or asks without end, holds up none, nor does one whose pictures the CPU decodes.
+    assert!(land_first(1, 4, 3, LAND_NS) && land_first(1, 1, 0, 90_000_000));
+    // Packets are taken at each look while the engine is idle, and every PUMPED_NS while it is not.
+    assert!(!rests(0, 1000, 1001) && rests(1, 1000, 1000 + PUMPED_NS - 1) && !rests(1, 1000, 1000 + PUMPED_NS) && !rests(2, 5, 4 + 2 * PUMPED_NS));
 }

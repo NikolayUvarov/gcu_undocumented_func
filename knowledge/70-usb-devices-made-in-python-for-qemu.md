@@ -1,10 +1,10 @@
 # USB devices made in Python for QEMU, and how long a request may take
 
-Learned in 205-DRV-0170, [211-DRV-0008](../issues-done/211-DRV-0008-usb-mouse-on-real-hardware.done) and 000-DRV-0185, 2026-12-30 and 2026-12-31. Everything measured here was measured on LEG9 with QEMU 8.2.2, x86_64 under TCG, 4 CPUs (MC-12.1). It says nothing of a real device.
+Learned in 205-DRV-0170, [211-DRV-0008](../issues-done/211-DRV-0008-usb-mouse-on-real-hardware.done) and 000-DRV-0185, 2026-12-30 and 2026-12-31; the camera in 158-DRV-0203, 2027-01-01. Everything measured here was measured on LEG9 with QEMU 8.2.2, x86_64 under TCG, 4 CPUs (MC-12.1). It says nothing of a real device.
 
 ## A device of our own behind `usb-redir`
 
-QEMU's devices never fail their setup, never stall a class request and never fall silent. A device that does is written as a small program: QEMU's `usb-redir` passes every request of the guest to a socket, and the program answers. `tests/usbredir_stub.py` has the shared part (`Device`) and three devices: a capture stick that only records, a keyboard whose mouse interface cannot be set up, and one that answers nothing at all.
+QEMU's devices never fail their setup, never stall a class request and never fall silent. A device that does is written as a small program: QEMU's `usb-redir` passes every request of the guest to a socket, and the program answers. `tests/usbredir_stub.py` has the shared part (`Device`) and four devices: a capture stick that only records, a camera of Motion JPEG, a keyboard whose mouse interface cannot be set up, and one that answers nothing at all.
 
 - **The protocol** is usbredir's, from its published description (`docs/usb-redirection-protocol.md` of the spice project's usbredir). Only facts were taken from it, no code.
 - **The greeting's own header is 12 bytes,** with an identifier of 32 bits. Every later one is 16 bytes, with 64 bits, once both sides announced that capability. QEMU's xHCI wants the capabilities for packet sizes, 64-bit identifiers and 32-bit bulk lengths.
@@ -12,6 +12,9 @@ QEMU's devices never fail their setup, never stall a class request and never fal
 - **An interrupt IN endpoint** is started by QEMU with `start_interrupt_receiving` at the guest's first poll. The program then sends its reports unasked, as `interrupt_packet`.
 - **A request may be left unanswered.** The guest's driver gives it up, and QEMU sends `cancel_data_packet` with the request's identifier. The program answers with the status "cancelled".
 - **The order of the options matters:** `-device usb-redir,bus=xhci.0` fails with "Bus 'xhci.0' not found" when the controller comes after it. Plugged in by QMP's `device_add`, the device has no such trap, and the plug itself is tested.
+- **A camera** (`MotionCamera`) needs little: a control and a streaming interface, one Motion JPEG format with one frame size, one isochronous setting, and an answer to the probe and the commit. Each isochronous packet carries a payload header of 2 bytes (the frame's identifier, toggled for each picture, and its end) and up to 1022 bytes of JPEG. One packet of 1024 bytes a millisecond carries 1 MB/s. Two such cameras stream at once on one `qemu-xhci`, and no packet came damaged in 40 s.
+  - **A write with data** (the probe, the commit) is answered with the length the guest sent. QEMU takes that as the bytes moved.
+  - **Pictures of one colour each** show at a glance whether a picture was given whole and from which camera. `plain_jpeg` writes them without an encoder: every quantization step is 1, a size of a DC difference has a code of 4 bits, a block's end one of 1 bit. A picture of 640×480 takes 9 KB. Cut short before its end marker, it is a frame that the class calls good and the decoder refuses.
 - **Speeds:** low speed was used on the xHCI and on `pci-ohci`, high speed on `usb-ehci`.
 
 ## How long a control request may take

@@ -11122,6 +11122,7 @@ def cameras_suite(args):
             closed = [int(n) for n in re.findall(r"\[VIDEO\] PID \d+ CLOSED AFTER (\d+) FRAMES", log)]
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
+            switched = cameras_switch_check(vm)
             followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             beside = cameras_beside_check(vm)
@@ -11140,11 +11141,91 @@ def cameras_suite(args):
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          f"; one program went from one pattern to the other and back three times, at most {switched} ms without a picture, and was refused one that another program read, whose stream lost no frame (158-DRV-0082)"
           f"; {followed} (205-DRV-0166)"
           f"; beside {beside[1][0]} frames recorded, a still of the same stream (frame {beside[0]}), a recording of its {beside[1][1]} frames, the application with a photo "
           f"and then with the camera to itself, and pixwin's window (205-APP-0195)"
           + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
              f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
+
+
+def motion_cameras_check(args):
+    """158-DRV-0203: two cameras of Motion JPEG (tests/usbredir_stub.py, over QEMU's usb-redir), whose pictures have one
+    colour each, another every time, one camera's red and the other's blue; each ninth of the second is cut short. Both are read
+    at once: every picture given is whole, of its own camera, and was decoded by a thread, none in the gateway's loop. A
+    program killed while its picture is decoded leaves the other's stream alone, and its camera opens again. 158-DRV-0204: the
+    blue camera commits to payloads of 0 bytes, and its larger setting is taken, which its pictures need; it sends a frame of four
+    bytes after each picture, which takes no picture's place."""
+    import usbredir_stub
+    args = with_usb_redir(args)
+    width, height, rate = 640, 480, 15
+    red = [usbredir_stub.plain_jpeg(width, height, (60 + 4 * n, 100, 200)) for n in range(25)]
+    blue = [usbredir_stub.plain_jpeg(width, height, (60 + 4 * n, 200, 100), 2400 if n % 9 == 8 else None) for n in range(25)]
+    with tempfile.TemporaryDirectory(prefix="smoke-motion-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-camera-") as short:
+        image, _, _ = raw_fat_image(Path(temp), extra={"videostub.elf": Path(args.video_elf).read_bytes()})
+        extra, cameras = ["-device", "qemu-xhci,id=mxhci"], []
+        for name, frames in (("red", red), ("blue", blue)):
+            cameras.append(usbredir_stub.MotionCamera(Path(short) / name, f"{name} camera", frames, width, height, rate, odd=name == "blue"))
+            cameras[-1].start()
+            extra += ["-chardev", f"socket,id={name},path={Path(short) / name}", "-device", f"usb-redir,chardev={name},bus=mxhci.0,id={name}"]
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+        try:
+            # The cameras in the gateway's order, which is usb_host's.
+            listed = ""
+            for _ in range(40):
+                listed = vm.command("videostub 9 1", timeout=30)
+                if "(2 CAMERAS LISTED)" in listed:
+                    break
+                time.sleep(.5)
+            require(listed, "(2 CAMERAS LISTED)")
+            vm.service_logs("video_gw")
+            plain = re.compile(r"VIDEO STUB: CAMERA (\d): (\d+) FRAMES IN \d+ MS, SEQUENCE \d+\.\.\d+, FIRST AFTER \d+ MS, THE LONGEST READ (\d+) MS, 640X480, (\d+) OF ONE COLOUR, (\d+) NOT, (\d+) CHANGES, (\d+) RED")
+            def read(text):
+                got = plain.search(text.replace("\r", ""))
+                assert got, text
+                camera, frames, longest, whole, mixed, changes, reds = map(int, got.groups())
+                name = re.search(rf'OPENED CAMERA {camera} "(red|blue) camera" 640X480 AT 15/S: MODE 0, MJPEG 640X480 AT 15/S\n', text.replace("\r", ""))
+                assert name and mixed == 0 and whole == frames >= 10 and changes >= frames - 1 - frames // 4 and reds == (frames if name[1] == "red" else 0), text
+                return name[1], frames, longest
+            started = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 0 10 640x480 15 &"))
+            assert started, vm.log[-1500:]
+            beside = read(vm.command("videostub plain 1 6 640x480 15", timeout=60))
+            alone = read(vm.program_logs(started[1], "RED", tries=120))
+            assert beside[0] != alone[0], (beside, alone)
+            # Killed in the middle of a read, which waits for a picture that a thread decodes.
+            killed = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 0 60 640x480 15 &"))
+            other = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub plain 1 12 640x480 15 &"))
+            assert killed and other, vm.log[-1500:]
+            log = ""
+            for _ in range(60):
+                log += vm.service_logs("video_gw")
+                if log.count("FIRST FRAME AFTER") >= 4:
+                    break
+                time.sleep(.25)
+            vm.command(f"kill {killed[1]}")
+            again = read(vm.command("videostub plain 0 4 640x480 15", timeout=60))
+            went_on = read(vm.program_logs(other[1], "RED", tries=120))
+            assert again[0] == alone[0] and went_on[0] == beside[0], (again, went_on)
+            for _ in range(40):
+                log += vm.service_logs("video_gw")
+                if log.count("; MJPEG: ") >= 5:
+                    break
+                time.sleep(.25)
+            decoded = re.findall(r"; MJPEG: (\d+) DECODED IN (\d+) MS EACH, THE LONGEST (\d+) MS, (\d+) DROPPED", log)
+            assert len(decoded) == 5 and "IN THE GATEWAY'S LOOP" not in log, log
+            dropped = sum(int(d[3]) for d in decoded)
+            assert dropped and re.search(r'\[VIDEO\] "blue camera": A FRAME DROPPED: ', log), log
+            # The blue camera's pictures are those cut short, one of nine, and its frames of four bytes are none (158-DRV-0204).
+            assert dropped * 5 < sum(int(d[0]) for d in decoded), (decoded, log)
+            assert set(re.findall(r'"(?:red|blue) camera" \(ITS 640X480 MJPEG, SETTING (\d)\)', log)) == {"2"}, log
+            assert not [c.error for c in cameras if c.error and vm.process.poll() is None], [c.error for c in cameras]
+        finally:
+            vm.close()
+            for camera in cameras:
+                camera.close()
+    print(f"PASS: cameras of Motion JPEG: two read at once, {alone[1]} and {beside[1]} pictures of 640x480, each whole and of its own camera, decoded by threads beside the gateway's loop "
+          f"({'/'.join(d[1] for d in decoded)} ms each), {dropped} cut frames dropped; a program killed in a read left the other's stream going, and its camera opened again (158-DRV-0203); "
+          f"the camera that commits to payloads of 0 bytes had its larger setting, and its frames of 4 bytes took no picture's place (158-DRV-0204)", flush=True)
 
 
 def cameras_modes_check(vm):
@@ -11164,10 +11245,36 @@ def cameras_modes_check(vm):
                         rf"{width}X{height}, THE COUNTER {30 * int(rate)} AHEAD\n", text)
         assert got and int(got[1]) >= 2 * int(rate) * 7 // 10, (index, text)  # a loaded machine draws 640x480 at 30 slower
         frames.append(f"{width}x{height}: {got[1]}")
-    require(text, "VIDEO STUB: CAMERA 1: 3 OFFERED MODES OPENED, 0 REFUSED")
+    require(text, "VIDEO STUB: CAMERA 1: 3 OFFERED MODES OPENED, 0 REFUSED, 0 ENDED BY A READ")
     # A size none of the modes has: the pattern draws it, and `opened` names no mode.
     require(vm.command("videostub 1 1 256x192 10", timeout=30).replace("\r", ""), 'VIDEO STUB: OPENED CAMERA 1 "test pattern 2" 256X192 AT 10/S: MODE 65535, SYNTHETIC 256X192 AT 10/S\n')
     return ", ".join(frames)
+
+
+def cameras_switch_check(vm):
+    """158-DRV-0082: one program goes from a pattern to the other and back three times, four streams in all; then while
+    another program reads the second, which refuses it, and it goes back to the first: the other's stream has every
+    frame. Returns the most a switch left without a picture, for the summary."""
+    text = vm.command("videostub switch 0 1 3 2", timeout=60).replace("\r", "")
+    alone = re.search(r"VIDEO STUB: FROM CAMERA 0 TO 1 AND BACK, 3 TIMES: 4 STREAMS, 0 REFUSED, AT MOST (\d+) MS WITHOUT A PICTURE\n", text)
+    assert alone and 0 < int(alone[1]) < 2000, text
+    assert [int(a) for a in re.findall(r"THE COUNTER (\d+) AHEAD", text)] == [0, 300, 0, 300], text
+    beside = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 1 15 &"))
+    assert beside, vm.log[-1500:]
+    log = ""
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {beside[1]} OPENED test pattern 2" in log:
+            break
+        time.sleep(.25)
+    require(log, f"PID {beside[1]} OPENED test pattern 2")
+    text = vm.command("videostub switch 0 1 2 2", timeout=60).replace("\r", "")
+    require(text, "VIDEO STUB: CAMERA 1 REFUSED: Busy")
+    require(text, "VIDEO STUB: FROM CAMERA 0 TO 1 AND BACK, 2 TIMES: 2 STREAMS, 1 REFUSED, AT MOST ")
+    live = vm.program_logs(beside[1], "FRAMES IN", tries=120)
+    got = re.search(r"VIDEO STUB: CAMERA 1: (\d+) FRAMES IN \d+ MS, SEQUENCE (\d+)\.\.(\d+), FIRST AFTER \d+ MS, THE LONGEST READ \d+ MS, 320X240, THE COUNTER 300 AHEAD", live)
+    assert got and int(got[1]) >= 142 and int(got[3]) - int(got[2]) + 1 - int(got[1]) <= 3, live
+    return alone[1]
 
 
 def cameras_follow_check(vm):
@@ -44422,6 +44529,7 @@ def main():
             continue
         if suite == "cameras":
             cameras_suite(args)
+            motion_cameras_check(args)
             continue
         if suite == "link":
             link_suite(args)
