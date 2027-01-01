@@ -59,7 +59,9 @@ The logs are `RI22-36.txt` (SHA-256 1dbc9a1291eed993…) and `RI23-40.txt` (8968
 - [x] QEMU x86-64, 4 CPUs: `net` (56 PASS; the download over SFTP skipped, no `sshd` on the host), `slowradio` (3 PASS), `svckill`, in a tree of this change with 205-NET-0146, 550-NET-0147, 0148, 500-ASR-0004's and a trial of 205-NET-0150 (2026-12-31).
 - [x] The A733 at 5 GHz: `netbench` and the stack's counters with step 1 alone and with the ring (above).
 - [x] The A733 at 2.4 GHz with the ring (above).
-- [ ] No event missed. On the A733 (RI26): joined at 5 GHz, left, joined at 2.4 GHz; the stack got its address back and kept its connection. A link lost: host tests. A radio's driver restarted under traffic: @BOARD@
+- [x] No event missed. On the A733 (RI26): joined at 5 GHz, left, joined at 2.4 GHz; the stack got its address back and kept its connection. A link lost: host tests. A radio's driver restarted under traffic (RI30, 2027-01-01, `aic8800` killed twice in the middle of a download): `wlan` withdrew the link, set the country again and joined the network of this boot by itself. The stack had its address on that card again 6.8 and 6.6 s after the kill, and the ring carried on. Both downloads of 16 MiB ended whole; the server sent again 12.8 and 12.0 s after its last byte.
+
+`wlan` itself killed in the same run: the stack attached its ring to the new one within 10 ms, but the radio's driver refused the new station its limits and its join, as it was still joined for the old one. That is the driver's, in `main` too, and is mended in 205-DRV-0200.
 
 ## Related
 
