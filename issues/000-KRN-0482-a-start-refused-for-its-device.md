@@ -27,7 +27,7 @@
 
 ## Progress — 2026-12-31
 
-- **The log's check, tried whole.** On `un-i7-930` the block store's line of the minute came after the forged one, not between, and `dmesg_check` failed: only the first half of its condition was in its three tries. All of it is now. With a stand-in for the machine two such answers are passed over and a third fails; the `services` suite passes (x86-64, 1 CPU, this session's container).
+- **The log's check, tried whole.** On `un-i7-930` the block store's line of the minute came after the forged one, not between, and `dmesg_check` failed: only the first half of its condition was in its three tries. All of it is now. With a stand-in for the machine two such answers are passed over and a third fails; the `services` suite passes (x86-64, 1 CPU, this session's container). "x86: one CPU" passed with it on x32-128 (0308d91da3) and "x86: services, storage, audio" on acc-1 (c8b45eb50b), trial trees of 2027-01-01.
 
 ## Related
 
