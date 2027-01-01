@@ -65,7 +65,7 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 | `un-i9`, BIOS F17a of 2025-06-12, microcode still 0xf8, both limits of power still 95 W | no fault | no fault, not slowed down, but **the board's fifth sensor reached 119 C**, 10 more than before the update |
 | `dev-ubuntu26` | `gater` not in the group `kvm`; its clock 89 s behind, as the machine's own firewall refused what went out to the time servers (the maintainer mended both: 0.3 ms at 08:25 UTC); the processor slowed down for its heat for 38 minutes in 38 hours; the faults in the kernel's log are our own host test's, which makes them on purpose | 20 minutes from 08:17 UTC beside its hour of 2026-12-31: no fault in the kernel's log, the processor at its 100 C and slowed down for a third of the time (399 s); a file of 4 GB written and read back 15 times, 173 s at most, as the disk is a hard one. Its verdict stays `FAILED` until the next start, for errors of 2026-12-31 14:28 to 14:30 (+05) on `sdc`, the disk of `/work`, which the gate does not use |
 
-**`un-MS-7808` and `dev-ubuntu26` join the gate** from the round of 2027-01-02 (the maintainer, 2027-01-01): the lanes `ms7808` and `dev26`, x86 and aarch64, neither with the reproducible build, `ms7808` without the sound group too. `un-i7-930` stays out, as its system lies on a hard disk and it takes 1.6 times acc-1's time.
+**`un-MS-7808` and `dev-ubuntu26` join the gate** from the round of 2027-01-02 (the maintainer, 2027-01-01): the lanes `ms7808` and `dev26`, x86 and aarch64, neither with the reproducible build, `ms7808` without the sound group too, and neither with the two x86 groups that put a release through the emulated cable (below). `un-i7-930` stays out, as its system lies on a hard disk and it takes 1.6 times acc-1's time.
 
 **`un-i9` before its BIOS update** (the maintainer's plan, 2026-12-31): Gigabyte B360M D3H-CF, BIOS F15 of 2021-11-05, microcode 0xf8, Linux 7.0.0-56, the clock source `tsc`, the governor `powersave`. 9f02a02697 alone, passed: the network, TLS and Effector 3128 s, the files 4099 s, keys, shell and tools 1701 s, the window manager 1430 s; build (aarch64) 1327 s, aarch64's programs 1044 s, boot 220 s, USB image 316 s, NVMe 210 s. "x86: services, storage, audio" failed in its last but one suite, `link`, for the check's own fault: `effector485`'s `log` gives the first 64 KiB of a log that was longer by then (LNK is told).
 
@@ -94,6 +94,18 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 | acc-1, acc-2 | 1 | 28 and 33 min |
 
 **What they would give,** in simulation by `land.py`'s estimates (it says nothing of runs again): 226 min on the four lanes of today, 189 with `un-i9`, 188 with `dev-ubuntu26` and `un-MS-7808`, 162 with all three. `un-i7-930` adds nothing to these.
+
+**The trial of the next round's tree,** b9b84a90be, 2027-01-01, each machine alone:
+
+| Machine | Passed | Failed |
+|---|---|---|
+| `un-i9`, its case closed | builds 1025, 458 and 1270 s; the documents of `write` 1452 s; the editor, tables and readers 1168 s; aarch64's TLS and Effector 1421 s, tools 503 s, boot and fault containment 221 s | — |
+| `dev-ubuntu26` | builds 2327 and 563 s; the window manager 1494 s; the cable with no words 2569 s; the watchdog 518 s; RAM above 4 GiB 2009 s | — |
+| `un-MS-7808` | builds 2384 and 781 s; the window manager 1710 s | the updater and an update through the link, 5931 s: the suite `updater` passed in 3510 s (x32-128: about 1210), then `mindlink put -r` of the release, 162 files of 62 MB, was cut off after its 2400 s |
+
+**The emulated cable is slow on both older processors.** x32-128 puts such a release in 729 to 1146 s and runs "the cable with no words" in about 1230. Each byte of the emulated UART and USB leaves the guest several times, which is likely what costs more on an i7-3770 and an i7-7700K; it is not measured. `KEPT_OFF` in `scripts/land.py` keeps the two groups off both machines.
+
+**`un-i9`'s fifth sensor with the case closed:** 97 C at most in the build, beside 96 with it open. The suites: 52 C at most.
 
 ## Related
 
