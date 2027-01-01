@@ -34,4 +34,4 @@ Kept in the card and not changed in smoltcp, so the crate stays as it is publish
 
 ## Related
 
-[550-NET-0099](550-NET-0099-the-stack-answers-echo-requests.md) (echo requests answered at all), [205-NET-0120](../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) (a first echo missing on the A733), [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md) (the same address set again).
+[550-NET-0099](../issues-done/550-NET-0099-the-stack-answers-echo-requests.done) (echo requests answered at all), [205-NET-0120](../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) (a first echo missing on the A733), [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md) (the same address set again).

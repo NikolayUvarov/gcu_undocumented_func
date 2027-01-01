@@ -21,7 +21,7 @@ A SoftMAC radio has no link of its own, so nothing changes there.
 ## Acceptance criteria
 
 - [x] Host: a fresh station ends the link of one that ended, asks a radio without one nothing, and takes the radio's word of it as nothing new (`tests/wlan_fullmac_host.rs`).
-- [ ] QEMU: `net` and `slowradio` pass (their radio is a SoftMAC one, so they show only that nothing else changed).
+- [x] QEMU: `net` with its slow radio passes (their radio is a SoftMAC one, so they show only that nothing else changed): "x86: network" on acc-1 and "aarch64: network above 4 GiB" on x32-128, c8b45eb50b, a trial tree, 2027-01-01.
 - [x] On a board with a FullMAC radio: `wlan` killed while joined, with and without `--remember` (DRV, the Orange Pi 4 Pro, AIC8800D80, 5 GHz, each kill 0.7 s into a download, 2027-01-01; this `wlan` at 7f6c90dd40 on a tree of 205-NET-0146 to 0151, 205-DRV-0189 to 0201 and 000-KRN-0490 to 0492; the log of ring RI33-7, sha256 4848e84274f94426…):
 
 | `wlan` killed | What followed |

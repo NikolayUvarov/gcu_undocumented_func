@@ -36,7 +36,7 @@ No system call and no service interface changes; `vfs.wit`'s text no longer name
 - [x] QEMU: the start above works from the same slow disk: `write` was started 82.6 s after its command and took the next keys, where the same image without the change ended with the wrong words after 82.6 s. One run each, 2026-12-31, on a trial tree (c57194920f) with this change.
 - [x] QEMU: a scope that ended while the program was read is told as said above. A build whose limit was 30 s, reads held to 170 KB/s: refused after 51 s with those words, and the loader's log named slot 7.
 - [x] QEMU: the whole `link` suite with `link`'s part (x86-64, 4 CPUs, TCG, this session's container, an image of 2026-12-31 with this change, 2027-01-01): every client of an ended program is given up at the next request for one.
-- [ ] The gate's groups.
+- [x] The gate's groups that start programs, on trial trees of the next round, 2027-01-01. With `link`'s part (c8b45eb50b): "x86: services, storage, audio", "x86: the cable with no words" and "x86: the communication clients and the agents" on acc-1; "aarch64: the link", "aarch64: an update through the link", "aarch64: the cable with no words" and both groups of git, builds and portable programs on x32-128. Before it (0308d91da3): "x86: files and block writes", "x86: the editor, tables and readers", "x86: keys, shell, tools" and "aarch64: programs, shell and four CPUs".
 
 ## Related
 
