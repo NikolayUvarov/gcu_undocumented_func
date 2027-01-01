@@ -345,18 +345,21 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
             (None, false) => mind::process::spawn_raw(&text[..len], image, &grants[..count], screen | workers, quota).map(|pid| (pid, 0)),
         }
     };
-    let mut result = spawn(memory_mib);
+    // What the launcher lent may have ended while the program was read (000-KRN-0488): the kernel would refuse the start
+    // for a capability it cannot name.
+    let gone = extra.iter().find(|&&(_, handle)| mind::dev::cap_info(handle).0 == CAP_KIND_NONE);
+    if let Some((slot, _)) = gone { mind::println!("[LOADER] {}: NOT STARTED: WHAT ITS LAUNCHER LENT FOR SLOT {} ENDED WHILE IT WAS READ", shown, slot); }
+    let mut result = if gone.is_none() { spawn(memory_mib) } else { Err(Error::Other(ERR_IO)) };
     // More than loader's quota (the frame pool) asked: the kernel refuses before it moves a grant, and the program gets
     // all of loader's quota instead, which the frame pool limits further anyway (000-KRN-0134).
     if memory_mib as usize > HEAP_MAX_BYTES >> 20 && matches!(result, Err(Error::Other(ERR_LIMIT))) {
-        if let Ok(started) = spawn(SPAWN_MEMORY_ALL as u16) {
-            mind::println!("[LOADER] {}: {} MiB ASKED, MORE THAN LOADER'S QUOTA: GIVEN ALL OF IT", core::str::from_utf8(task.as_bytes()).unwrap_or("?"), memory_mib);
-            result = Ok(started);
-        }
+        // The second start's own error is the one to tell: the first was about the memory alone.
+        result = spawn(SPAWN_MEMORY_ALL as u16);
+        if result.is_ok() { mind::println!("[LOADER] {}: {} MiB ASKED, MORE THAN LOADER'S QUOTA: GIVEN ALL OF IT", core::str::from_utf8(task.as_bytes()).unwrap_or("?"), memory_mib); }
     }
     let _ = ipc::drop_cap(cap); // the kernel has already copied the image; the buffer is freed when the function returns
     if let Some(((_, handle), _)) = runtime { let _ = ipc::drop_cap(handle); }
-    // The scope is the program's alone for as long as it runs, whenever it first opens it; unused, it ends in a minute.
+    // The scope is the program's alone for as long as it runs, whenever it first opens it; unused, it would end.
     if let Some((handle, badge, files)) = own {
         match result {
             Ok((pid, _)) => { if !matches!(mind::idl::vfs::adopt(files, badge, pid), Ok(Ok(()))) { mind::println!("[LOADER] {}: ITS OWN DIRECTORY NOT KEPT FOR PID {}", task.as_str(), pid); } }
