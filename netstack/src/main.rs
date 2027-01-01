@@ -57,6 +57,7 @@ const STALL_MS: u64 = 5000;
 const UDP_PACKETS: usize = 8;
 const UDP_BUFFER: usize = 8192;
 const POLL_MS: u32 = 10;
+const DISCOVER_AGAIN: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(4); // RFC 2131, 4.1; smoltcp's own is 10 s (550-NET-0147)
 const FALLBACK_MS: u64 = 3000; // without a DHCP lease by then: QEMU user networking's static setup
 const HOLD_MS: u64 = 30_000; // a lease held through a link down this long at most, while its connections wait (801-NET-0089)
 // QEMU's own MAC prefix (52:54:00), its default for a card: that setup is for such a card alone, never a real one on a real
@@ -433,6 +434,9 @@ impl Link {
         let mut sockets = SocketSet::new(Vec::new());
         let mut client = dhcpv4::Socket::new();
         client.set_outgoing_options(options);
+        let mut retry = client.get_retry_config();
+        retry.discover_timeout = DISCOVER_AGAIN;
+        client.set_retry_config(retry);
         let dhcp = sockets.add(client);
         let ring = match card.ring.as_ref() { Some(shared) if shared.answered => " (FRAME RING)", Some(_) => " (FRAME RING LENT, NO ANSWER YET)", None => "" };
         mind::println!("[NETSTACK] CARD {} READY{}{}, WAITING FOR DHCP", index, ring, if offers { " (CHECKSUM OFFLOAD AVAILABLE)" } else { "" });
