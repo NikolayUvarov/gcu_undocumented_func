@@ -274,7 +274,7 @@ pub const ERR: u8 = 0x40;
 
 /// Frames from payloads. A payload starts with a header of bHeaderLength bytes; its second byte holds FID, EOF and ERR.
 /// A frame ends at EOF or when the frame ID changes. It is good when no payload of it was in error and it has the bytes
-/// its encoding fixes (any, but some, for one that does not).
+/// its encoding fixes; for one that fixes none (Motion JPEG), any but some, and JPEG's end when packets were lost there.
 pub struct Assembler {
     filling: Vec<u8>, ready: Vec<u8>, capacity: usize, exact: bool, fid: Option<u8>, bad: bool, why: u8,
     /// Frames ended good and broken, and the bytes of the last that ended.
@@ -310,7 +310,7 @@ impl Assembler {
     /// One payload; `damaged` when the host controller reported an error for it. Some(good) when a frame ended with it;
     /// the last good frame stays in `ready` until another good one ends.
     pub fn feed(&mut self, payload: &[u8], damaged: bool) -> Option<bool> {
-        if payload.len() < 2 { return None; } // an empty packet carries nothing
+        if payload.len() < 2 { if damaged { self.mark(WHY_DAMAGED); } return None; } // an empty packet carries nothing
         let header = payload[0] as usize;
         if header < 2 || header > payload.len() { self.mark(WHY_HEADER); return None; }
         let info = payload[1];
@@ -319,9 +319,12 @@ impl Assembler {
         self.finish(info).or(ended)
     }
 
-    // A payload's header: a changed frame ID ends the frame before it; an error or damage spoils the frame.
+    // A payload's header: a changed frame ID ends the frame before it; an error or damage spoils the frame. A damaged packet
+    // may stand for lost ones before it (usb.wit), so it spoils the frame it ends as well, unless that one's end is there.
     fn begin(&mut self, info: u8, damaged: bool) -> Option<bool> {
-        let ended = if self.fid.is_some_and(|f| f != info & FID) { let e = self.end(); if e.is_some() { self.causes.by_fid += 1; } e } else { None };
+        let changed = self.fid.is_some_and(|f| f != info & FID);
+        if changed && damaged && !self.filling.is_empty() && !self.exact && !self.filling.ends_with(&[0xFF, 0xD9]) { self.mark(WHY_DAMAGED); }
+        let ended = if changed { let e = self.end(); if e.is_some() { self.causes.by_fid += 1; } e } else { None };
         self.fid = Some(info & FID);
         if damaged { self.mark(WHY_DAMAGED); }
         if info & ERR != 0 { self.mark(WHY_ERROR); }

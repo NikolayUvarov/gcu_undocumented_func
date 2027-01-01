@@ -192,6 +192,37 @@ fn a_frame_of_any_size_for_motion_jpeg() {
     assert_eq!(a.good, 1);
 }
 
+// 000-DRV-0189: usb_host marks the first packet after lost ones. When that is the next picture's first, the loss was the end
+// of the picture before it.
+#[test]
+fn a_picture_whose_end_was_lost_is_not_good() {
+    let mut a = Assembler::new(100, false);
+    assert_eq!(a.feed(&payload(0, &[0xFF, 0xD8, 1, 2]), false), None);
+    // Its last packet, with EOF, never came: the next picture's first one says so.
+    assert_eq!(a.feed(&payload(FID, &[0xFF, 0xD8, 3, 4]), true), Some(false), "the end of the first is not there");
+    assert_eq!(a.feed(&payload(FID | EOF, &[0xFF, 0xD9]), false), Some(false), "what was lost may have been the second's start too");
+    // The end is there: only an empty packet with EOF was lost, or the second's start.
+    assert_eq!(a.feed(&payload(0, &[0xFF, 0xD8, 0xFF, 0xD9]), false), None);
+    assert_eq!(a.feed(&payload(FID, &[0xFF, 0xD8]), true), Some(true));
+    assert_eq!(a.ready(), &[0xFF, 0xD8, 0xFF, 0xD9]);
+    assert_eq!(a.feed(&payload(FID | EOF, &[0xFF, 0xD9]), false), Some(false));
+    // Nothing of a picture before it: nothing ends, and the new one is spoiled.
+    assert_eq!(a.feed(&payload(0, &[0xFF, 0xD8]), true), None);
+    assert_eq!(a.feed(&payload(EOF, &[0xFF, 0xD9]), false), Some(false));
+    // A damaged packet without bytes spoils the picture it came in.
+    assert_eq!(a.feed(&payload(FID, &[0xFF, 0xD8]), false), None);
+    assert_eq!(a.feed(&[], true), None);
+    assert_eq!(a.feed(&payload(FID | EOF, &[0xFF, 0xD9]), false), Some(false));
+    assert_eq!((a.good, a.broken, a.causes.damaged), (1, 5, 5));
+    // A picture of a fixed size is judged by its bytes.
+    let mut a = Assembler::new(4, true);
+    assert_eq!(a.feed(&payload(0, &[1, 2, 3, 4]), false), None);
+    assert_eq!(a.feed(&payload(FID, &[5, 6]), true), Some(true));
+    let mut a = Assembler::new(4, true);
+    assert_eq!(a.feed(&payload(0, &[1, 2]), false), None);
+    assert_eq!(a.feed(&payload(FID, &[5, 6]), true), Some(false));
+}
+
 // 158-DRV-0072: a bulk camera's payloads span transfers; the header is at a payload's start only.
 #[test]
 fn bulk_payloads_span_transfers_and_end_short_or_at_their_size() {
