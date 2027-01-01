@@ -39193,7 +39193,9 @@ def lost_frames_check(vm, port):
     else:
         raise AssertionError(("no repeats named", log[-2500:], vm.command("dmesg -s netstack", raw=True)[-2500:]))
     line = again.search(log)
-    times = [float(at) for at in line[3].split(", ")]
+    sent = [float(at) for at in line[3].split(", ")]
+    # Once the frames go through, the other segments lost follow at once; 10 ms later the stack's line counts them as another time.
+    times = [at for index, at in enumerate(sent) if index == 0 or at - sent[index - 1] >= .5]
     apart = [b - a for a, b in zip(times, times[1:])]
     doubled = apart[-2:]
     assert int(line[2]) >= 3 and len(times) in (3, 4) and 1.8 <= doubled[0] <= 3 and 3.8 <= doubled[1] <= 5, (line[0], apart)
