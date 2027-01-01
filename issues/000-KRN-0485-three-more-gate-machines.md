@@ -62,6 +62,14 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 
 **`un-MS-7808`,** 2026-12-31: its hour of load passed (62 C at most, the file written and read back 59 times, no slowing down), as `gater`; root's look is still to come. 6add330e08 (a trial tree), alone: boot, display, shell, memory and clock 1972 s, the window manager 1694 s, NVMe 315 s, the USB image 434 s passed. "x86: services, storage, audio" failed in `rec`: the sound broke up into pieces of 0.1 to 0.5 s, as on PCU, so the group is kept off it.
 
+**`dev-ubuntu26`,** 2026-12-31 and 2027-01-01, alone, 3e1f198b2c (a trial tree of the next round): builds 2293, 542 and 2726 s; the network 1564 s, TLS and Effector 1710 s, the files 4408 s, aarch64's network 1089 s and TLS and Effector 1560 s passed. Three groups failed, none for the machine's fault:
+
+| Group | Why | Mended |
+|---|---|---|
+| x86: services, storage, audio | the cable's check read the first 64 KiB of a longer log, as on `un-i9`; its suites of sound passed | 800-LNK-0072 |
+| x86: the updater and an update through the link | `small_store` read the log between two lines | 351-UPD-0072 |
+| host tests | the C++ runtime lacks a symbol that Ubuntu 26.04's compiler asks for | DEV is told; the gate runs them on x32-128 alone |
+
 **How fast each is,** beside acc-1, acc-2 and x32-128 in the runs of 2026-12-29 to 31, the median over the groups, and a clean build of the x86 image with its test programs:
 
 | Machine | A group | The x86 build |
