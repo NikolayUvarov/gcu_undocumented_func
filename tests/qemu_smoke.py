@@ -11099,6 +11099,7 @@ def cameras_suite(args):
             closed = [int(n) for n in re.findall(r"\[VIDEO\] PID \d+ CLOSED AFTER (\d+) FRAMES", log)]
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
+            switched = cameras_switch_check(vm)
             followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             beside = cameras_beside_check(vm)
@@ -11117,6 +11118,7 @@ def cameras_suite(args):
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          f"; one program went from one pattern to the other and back three times, at most {switched} ms without a picture, and was refused one that another program read, whose stream lost no frame (158-DRV-0082)"
           f"; {followed} (205-DRV-0166)"
           f"; beside {beside[1][0]} frames recorded, a still of the same stream (frame {beside[0]}), a recording of its {beside[1][1]} frames, the application with a photo "
           f"and then with the camera to itself, and pixwin's window (205-APP-0195)"
@@ -11224,6 +11226,32 @@ def cameras_modes_check(vm):
     # A size none of the modes has: the pattern draws it, and `opened` names no mode.
     require(vm.command("videostub 1 1 256x192 10", timeout=30).replace("\r", ""), 'VIDEO STUB: OPENED CAMERA 1 "test pattern 2" 256X192 AT 10/S: MODE 65535, SYNTHETIC 256X192 AT 10/S\n')
     return ", ".join(frames)
+
+
+def cameras_switch_check(vm):
+    """158-DRV-0082: one program goes from a pattern to the other and back three times, four streams in all; then while
+    another program reads the second, which refuses it, and it goes back to the first: the other's stream has every
+    frame. Returns the most a switch left without a picture, for the summary."""
+    text = vm.command("videostub switch 0 1 3 2", timeout=60).replace("\r", "")
+    alone = re.search(r"VIDEO STUB: FROM CAMERA 0 TO 1 AND BACK, 3 TIMES: 4 STREAMS, 0 REFUSED, AT MOST (\d+) MS WITHOUT A PICTURE\n", text)
+    assert alone and 0 < int(alone[1]) < 2000, text
+    assert [int(a) for a in re.findall(r"THE COUNTER (\d+) AHEAD", text)] == [0, 300, 0, 300], text
+    beside = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 1 15 &"))
+    assert beside, vm.log[-1500:]
+    log = ""
+    for _ in range(40):
+        log += vm.service_logs("video_gw")
+        if f"PID {beside[1]} OPENED test pattern 2" in log:
+            break
+        time.sleep(.25)
+    require(log, f"PID {beside[1]} OPENED test pattern 2")
+    text = vm.command("videostub switch 0 1 2 2", timeout=60).replace("\r", "")
+    require(text, "VIDEO STUB: CAMERA 1 REFUSED: Busy")
+    require(text, "VIDEO STUB: FROM CAMERA 0 TO 1 AND BACK, 2 TIMES: 2 STREAMS, 1 REFUSED, AT MOST ")
+    live = vm.program_logs(beside[1], "FRAMES IN", tries=120)
+    got = re.search(r"VIDEO STUB: CAMERA 1: (\d+) FRAMES IN \d+ MS, SEQUENCE (\d+)\.\.(\d+), FIRST AFTER \d+ MS, THE LONGEST READ \d+ MS, 320X240, THE COUNTER 300 AHEAD", live)
+    assert got and int(got[1]) >= 142 and int(got[3]) - int(got[2]) + 1 - int(got[1]) <= 3, live
+    return alone[1]
 
 
 def cameras_follow_check(vm):

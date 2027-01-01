@@ -34,8 +34,8 @@ The maintainer (2026-11-21): switching must be possible from inside the applicat
 - [x] `video.wit` is 1.1; a program built against 1.0 runs against the new gateway (a host case of the old wire: `tests/idl_host.rs`, `a_video_1_0_program_works_with_a_1_1_gateway`).
 - [x] `modes` lists each of the Ryzen's cameras' YUY2 modes as Linux lists them; the differences, if any, are named. (2026-11-22: the same sizes in the same order at the same intervals for both cameras; `rate` alone differs, whole frames a second rounded down, 3 where Linux shows 3.750 fps. Host case `the_ryzens_cameras_list_their_yuy2_modes_as_linux_does`.)
 - [ ] Each offered mode opens and delivers frames of its size at its rate, within a stated tolerance; the figures recorded for that machine and those cameras (MC-12.1).
-- [ ] The `cameras` suite checks `modes` and a change of mode, in the gate.
-- [ ] With APP's part: in `camera`, a key steps through the camera's modes and another through the cameras, and the picture follows.
+- [x] The `cameras` suite checks `modes` and a change of mode, in the gate (`cameras_modes_check`; the group "x86: keys, shell, tools", green in round 264, 2026-12-31).
+- [x] With APP's part: in `camera`, a key steps through the camera's modes and another through the cameras, and the picture follows ([158-APP-0152](../issues-done/158-APP-0152-a-key-that-steps-through-the-cameras-modes.done) and [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done); on the Ryzen in the maintainer's runs of 2026-11-22 for the cameras and 2026-12-02 for the modes).
 
 ## Progress (2026-11-21)
 
@@ -143,6 +143,17 @@ This holds for that machine, those cameras and that release (MC-12.1).
 - **The one difference:** `rate`, whole frames a second rounded down, says 3 for camera 0's 1920×1080 and 2048×1536 YUY2, where Linux shows 3.750 fps. The `interval` field carries the exact value.
 - `/dev/video1` and `/dev/video3` are the cameras' metadata nodes and list no format.
 - **Host case:** `tests/uvc_host.rs`, `the_ryzens_cameras_list_their_yuy2_modes_as_linux_does`.
+
+**Four cameras' modes on the Orange Pi 4 Pro, 2027-01-01** (image RI53: the gateway of 205-DRV-0202 and `videostub step CAMERA 4`; log RI53-28, sha256 f7bfa782…, private). The tolerance: in those 4 s the program gets every picture the camera gives, but one; where the camera gives more than was asked, the rate asked. The cameras' own rates are in [hwdocs/a733-usb.md](../hwdocs/a733-usb.md#what-the-four-cameras-give-in-their-modes-158-drv-0083).
+
+| Camera | Offered | Opened | Within the tolerance | The others |
+|---|---|---|---|---|
+| 0, 26E0:6203 | 83 | 42 | 41 | YUY2 1280×720 at 5: none, and the program ended there |
+| 1, 0471:A6CD | 17 | 17 | 17 | |
+| 2, 534D:2109 | 47 | 47 | 45 | 1280×1024 and 1280×960 at 60: 6 a second |
+| 3, 0471:A6CA | 15 | 15 | 15 | |
+
+The three others are [158-DRV-0204](158-DRV-0204-what-every-mode-of-four-cameras-showed.md)'s. Camera 0's other 41 modes are tried with it.
 
 ## Related
 

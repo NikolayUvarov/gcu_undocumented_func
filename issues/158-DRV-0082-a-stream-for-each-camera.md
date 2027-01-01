@@ -29,9 +29,9 @@
 
 ## Acceptance criteria
 
-- [ ] `cameras` runs in the gate and passes: two cameras streaming to two programs at once; a held camera is `busy` for another program.
+- [x] `cameras` runs in the gate and passes: two cameras streaming to two programs at once; a held camera is `busy` for another program (the group "x86: keys, shell, tools", green in round 264, 2026-12-31).
 - [ ] On the Ryzen two windows show the two cameras at once for five minutes, with the frame counts recorded; the maintainer saw both pictures move. This holds for that machine and those cameras (MC-12.1).
-- [ ] One program switches between the cameras while the other window stays live.
+- [x] One program switches between the cameras while the other window stays live (in QEMU, and for five minutes on the Orange Pi 4 Pro beside two other programs, 2027-01-01; in the maintainer's look of 2026-11-22 on the Ryzen, [158-DRV-0083](158-DRV-0083-a-cameras-modes-listed-and-chosen.md)).
 - [x] `idl/video.wit` is unchanged by this task (its 1.1 is 158-DRV-0083's; `usb.wit` 1.6 is this task's, for the bulk streams).
 
 ## Progress (2026-11-21)
@@ -210,6 +210,15 @@ This holds for that machine, those cameras and that release (MC-12.1).
   - **The mend:** `look` claims once more at once after such a refusal, so that look already drops the old cameras. `Host::claim` itself stays as it is, since `usb_storage`'s recovery reads that refusal as a new instance. Not run on the Ryzen yet. No QEMU device is a camera.
 
 **For a successor:** the state on 2026-11-22, the branches, how the Ryzen runs are made and the helpers are in [000-DRV-0094](../issues-done/000-DRV-0094-an-isochronous-in-ring-does-not-run-dry-while-its-client-is-slow.done#for-a-successor-state-on-2026-11-22-1850-utc).
+
+**One program between two cameras, 2027-01-01.** `tests/video_stub` has `switch CAMERA OTHER TIMES SECONDS [WxH] [RATE]`: it opens one, closes it, opens the other and comes back, as `camera`'s key does, and says how long it had no picture. The `cameras` suite runs it twice (`cameras_switch_check`):
+- over both patterns, three times: four streams, each with its own pattern's counter;
+- while another program reads the second pattern: the switch is refused `busy`, the program goes back to the first, and the other's stream misses no more than three frames of 150.
+
+**Five minutes on the Orange Pi 4 Pro, 2027-01-01** (image RI53, log RI53-28, sha256 f7bfa782…, private), three programs at 1280×720 in Motion JPEG:
+- **Camera 2** was read for 300 s: 8940 good pictures and 30 broken, 8748 to the program (29.2 a second, at most 246 ms apart).
+- **Camera 3** was read for 300 s: 4852 and 11, 4995 to the program with the last one repeated (16.6 a second, at most 259 ms apart).
+- **Meanwhile one program went from camera to camera:** 21 streams of cameras 0 and 1 in turn, each losing at most one picture; three of camera 0 with camera 3 refused `busy` in between; then cameras 1 and 0 ten times at 640×480 in YUY2.
 
 ## Related
 
