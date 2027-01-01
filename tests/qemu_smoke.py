@@ -30726,11 +30726,15 @@ def static_setup_check(args, disk):
         device = "virtio-net-pci,netdev=n0" + (f",mac={mac}" if mac else "")
         vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "hubport,id=n0,hubid=7", "-device", device])
         try:
-            require(vm.service_logs("netstack", "WAITING FOR DHCP"), "[NETSTACK] CARD 0")
-            start = time.monotonic()
+            log = vm.service_logs("netstack", "WAITING FOR DHCP")
+            require(log, "[NETSTACK] CARD 0")
             if mac is None:
-                require(vm.service_logs("netstack", "[NETSTACK] STATIC"), "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
-                waited = time.monotonic() - start
+                # The harness looks at the boot for a while first, so one read may have had both lines; the time between them is the log's.
+                log += "" if "[NETSTACK] STATIC" in log else vm.service_logs("netstack", "[NETSTACK] STATIC")
+                require(log, "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
+                told = vm.command("dmesg -s netstack", raw=True)
+                began, ended = (float(re.search(rf"\[ *(\d+\.\d+)\][^\n]*{line}", told)[1]) for line in ("WAITING FOR DHCP", r"\[NETSTACK\] STATIC"))
+                waited = ended - began
             else:
                 # Three times as long as QEMU's MAC needed, and at least 8 s: still no address.
                 time.sleep(max(8, 3 * waited))
