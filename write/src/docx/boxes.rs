@@ -3,6 +3,8 @@
 use super::reading::{length, sides, site, styled, told, EMUS};
 use super::writing::{holder, stood};
 use crate::boxes::Boxed;
+use crate::doc::{Document, Thing};
+use crate::office::own::Inks;
 use crate::office::xml::{children, find, first, inside, past};
 use crate::office::colour;
 use crate::paper::Paper;
@@ -195,6 +197,11 @@ pub fn look(raw: &str, paper: &Paper, theme: &Theme) -> Boxed {
     let Some(raw) = &hollow(raw) else { return Boxed::usual() };
     let own = match find(raw, "wps:wsp") { Some(found) => newer(raw, &raw[found.inside], theme), None => older(raw) };
     Boxed { site: site(raw, paper, &Pose::default()).unwrap_or(Site::LEFT), ..own }.sound()
+}
+/// The colours that shapes have for words which say none (`a:fontRef`), by the boxes that they are here; black is none.
+pub fn inks(document: &Document, theme: &Theme) -> Inks {
+    let of = |raw: &str| { let shape = &raw[find(raw, "wps:wsp")?.inside]; ink(inside(&shape[find(shape, "a:fontRef")?.whole]), theme, None).filter(|ink| *ink != [0; 3]) };
+    document.originals.iter().filter(|(&id, raw)| raw.contains("<a:fontRef") && matches!(document.get(id), Some(Thing::Box(_)))).filter_map(|(&id, raw)| Some((id, of(raw)?))).collect()
 }
 fn newer(raw: &str, shape: &str, theme: &Theme) -> Boxed {
     let parts = children(shape);

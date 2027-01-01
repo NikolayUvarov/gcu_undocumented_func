@@ -76,7 +76,7 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     super::ranks::read(&mut document, &styles, None);
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
-    single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
+    single(&mut document, &there, (&book, &names), &Default::default(), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
     document.widened(files, &|raw, paper, own| drawn(raw, &styles, paper, own));
     crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, &styles, paper));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }

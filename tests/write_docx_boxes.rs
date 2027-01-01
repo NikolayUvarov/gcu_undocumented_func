@@ -141,6 +141,71 @@ fn a_box_is_left_as_it_is_and_changed() {
     assert_eq!(boxes(&opened(&made(&other).bytes).unwrap()), ["align=right from-top=60mm wrap=left width=40mm lines=2pt,dashed,#0000ff stands=bottom room=1,2,3,4mm"]);
 }
 
+/// Words that say no colour have that of their shape, if it has one for them; written again they do not say it.
+#[test]
+fn words_take_the_colour_of_their_shape() {
+    let style = |ink: &str| format!("<wps:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"0\"/><a:effectRef idx=\"0\"/><a:fontRef idx=\"minor\">{ink}</a:fontRef></wps:style>");
+    let run = |says: &str, text: &str| format!("<w:r>{}<w:t>{text}</w:t></w:r>", if says.is_empty() { String::new() } else { format!("<w:rPr>{says}</w:rPr>") });
+    let said = format!("<w:p>{}{}{}</w:p><w:p>{}</w:p>", run("", "plain"), run("<w:color w:val=\"FF0000\"/>", "red"), run("<w:color w:val=\"auto\"/>", "black"), run("<w:b/>", "bold"));
+    let inks = |document: &Document| -> Vec<String> { document.paragraphs[2..].iter().flat_map(|p| p.rich.spans().map(|(range, look)| format!("{}{}", &p.text()[range], look.colour.map_or(String::new(), |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")))).collect::<Vec<_>>()).collect() };
+    let white = style("<a:schemeClr val=\"lt1\"/>");
+    let drawn = Shape { style: &white, words: &said, ..SHAPE }.drawn();
+    let file = holding(&body(&drawn));
+    let document = opened(&file).unwrap();
+    assert_eq!(inks(&document), ["plain#ffffff", "red#ff0000", "black", "bold#ffffff"]);
+    // The words around it are as they were; black, which is what words are anyway, and no colour are none.
+    assert!(document.paragraphs[..2].iter().all(|p| p.rich.runs.iter().all(|run| run.look.colour.is_none())));
+    for none in ["<a:schemeClr val=\"dk1\"/>", ""] { assert_eq!(inks(&read(&Shape { style: &style(none), words: &said, ..SHAPE }.drawn())), ["plain", "red#ff0000", "black", "bold"]); }
+    assert_eq!(content(&document), (part(&file, "word/document.xml"), Left::new()));
+    // Another word of that colour says none, one that has none is said to be black, and all is there again.
+    let mut other = document.clone();
+    let white = Look { colour: Some([0xFF; 3]), ..Look::default() };
+    for (text, look) in [(" more", white), (" dark", Look::default()), (" blue", Look { colour: Some([0, 0, 0xFF]), ..Look::default() })] { other.paragraphs[2].rich.push(text, look); }
+    other.paragraphs[2].origin = None;
+    let (text, left) = content(&other);
+    let inner = &text[text.find("<w:txbxContent>").unwrap()..text.find("</w:txbxContent>").unwrap()];
+    let colours: Vec<&str> = inner.split("<w:color w:val=\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+    assert_eq!((colours, left), (vec!["FF0000", "auto", "auto", "0000FF"], Left::new()), "{inner}");
+    assert_eq!(inks(&opened(&made(&other).bytes).unwrap()), ["plain#ffffff", "red#ff0000", "black", " more#ffffff", " dark", " blue#0000ff", "bold#ffffff"]);
+    // So it is when the shape is another one, and in a new box, whose shape has no colour for them, they say it.
+    let id = 1 + other.things.iter().position(|thing| matches!(thing, Thing::Box(_))).unwrap();
+    if let Some(Thing::Box(one)) = other.things.get_mut(id - 1) { one.walls.room = [40; 4]; }
+    let again = opened(&made(&other).bytes).unwrap();
+    assert_eq!(inks(&again), inks(&other));
+    other.originals.remove(&(id as Id));
+    let (text, _) = content(&other);
+    assert!(text.contains("<w:color w:val=\"FFFFFF\"/>") && !text.contains("a:fontRef"), "{text}");
+    assert_eq!(inks(&opened(&made(&other).bytes).unwrap()), inks(&other));
+}
+
+/// So has a number of the page that stands in it, and letters filled with several colours have none of it; words given another colour are
+/// not filled any more.
+#[test]
+fn numbers_and_filled_letters_in_a_shape() {
+    let style = "<wps:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"0\"/><a:effectRef idx=\"0\"/><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></wps:style>";
+    let fill = "<w14:textFill xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w14:gradFill><w14:gsLst><w14:gs w14:pos=\"0\"><w14:srgbClr w14:val=\"0000FF\"/></w14:gs></w14:gsLst></w14:gradFill></w14:textFill>";
+    let said = format!("<w:p><w:r><w:t xml:space=\"preserve\">page </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p><w:p><w:r><w:rPr>{fill}</w:rPr><w:t>filled</w:t></w:r></w:p>");
+    let file = holding(&body(&Shape { style, words: &said, ..SHAPE }.drawn()));
+    let document = opened(&file).unwrap();
+    let inks = |document: &Document, nth: usize| -> Vec<Option<[u8; 3]>> { document.paragraphs[nth].rich.runs.iter().map(|run| run.look.colour).collect() };
+    let white = Some([0xFF; 3]);
+    assert_eq!((inks(&document, 2), inks(&document, 3)), (vec![white; 2], vec![None]));
+    assert!(matches!(document.get(document.paragraphs[2].rich.runs[1].look.object), Some(Thing::Count(Count::Page))));
+    let mut other = document.clone();
+    for nth in [2, 3] { other.paragraphs[nth].rich.push("!", Look::default()); other.paragraphs[nth].origin = None; }
+    let (text, _) = content(&other);
+    // Only the new word says that it is black: the others are as they were.
+    assert_eq!((text.matches("<w:color ").count(), text.matches("<w:color w:val=\"auto\"/>").count(), text.matches("<w14:textFill").count()), (2, 2, 1), "{text}");
+    let again = opened(&made(&other).bytes).unwrap();
+    assert_eq!((inks(&again, 2), inks(&again, 3)), (vec![white, white, None], vec![None; 2]));
+    let red = Some([0xFF, 0, 0]);
+    for (nth, run) in [(2, 1), (3, 0)] { other.paragraphs[nth].rich.runs[run].look.colour = red; }
+    let (text, _) = content(&other);
+    assert!(text.matches("<w:color w:val=\"FF0000\"/>").count() >= 2 && !text.contains("textFill"), "{text}");
+    let again = opened(&made(&other).bytes).unwrap();
+    assert_eq!((inks(&again, 2), inks(&again, 3)), (vec![white, red, None], vec![red, None]));
+}
+
 /// A box of the older way keeps its shape while only its words change; one that looks otherwise is drawn in the newer way.
 #[test]
 fn a_box_of_the_older_way_is_changed() {
