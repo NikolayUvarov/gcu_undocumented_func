@@ -50,6 +50,8 @@ The tree of version 8 read back whole. Not run: a store that other owners fill, 
 
 **Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the MacBook Pro's next two updates (LNK).
 
+**2027-01-01:** `small_store` failed once on `dev-ubuntu26`, which is no machine of the gate yet (3e1f198b2c, a trial tree): the updater lists the versions it keeps before it tries to keep the running one, and the check read the log between the two. It waits for the last line now. The updater did what it should.
+
 ## Related
 
 [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done).

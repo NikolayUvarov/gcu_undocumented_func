@@ -20785,6 +20785,8 @@ def small_store(args, temp, volume, newer, server, kept, certificates, size, cpu
                 if step == "5":
                     require(log, "[UPDATER] STORE: VERSION 5 KEPT AS PIN")
                     continue
+                # It lists what it keeps before it tries the running one, whose refusal comes last, later on a slow machine.
+                log = updater_log(vm, "VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH\n", 120)
                 for line in ("[UPDATER] SLOT B, VERSION 8", "[UPDATER] STORE: VERSION 8 NOT KEPT: THE STORE'S DISK IS SMALLER THAN IT AND WHAT IS KEPT",
                              "[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH"):
                     require(log, line)
