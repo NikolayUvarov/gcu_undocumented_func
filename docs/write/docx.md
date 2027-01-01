@@ -37,7 +37,7 @@ The rules are those of `.odt` files:
 | a title, headings, a quote, a program's text | `w:p` with a style named `Title`, `heading 1`…`heading 6`, `Quote`, `HTML Preformatted`, whatever its identifier, or one based on such a style |
 | a program's text of several lines | one paragraph with `w:br` between the lines; paragraphs of such a style that follow one another are read as one |
 | a rule | an empty paragraph with a line below it |
-| a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns |
+| a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns. Within a paragraph both are on the pages where they are (000-APP-0418) |
 | strong, slanted, struck, underlined, raised, lowered, in capitals, colours | the words' own `w:rPr`; capitals are `w:caps` and small ones `w:smallCaps` (000-APP-0410), of which a word has one: both are all capitals in Word. Those that the style of a kind of paragraphs says are the kind's (000-APP-0412), as its bold and slanted letters and its underlining are; of another style they are the words' own. A colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd`. Letters filled in a way of their own (`w14:textFill`) without a `w:color` are black here, and stay filled until they are given another colour |
 | code in a line | the style `HTML Code`, or a font whose letters are all of one width |
 | a list | `w:numPr` with a list of the file's or a new one; an item's later paragraphs have its indent and no number |
@@ -194,6 +194,17 @@ The rules are those of `.odt` files:
 - **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
   printer's number of the old size (`w:code`). Sections with other sheets, and columns, stay as they are.
 - A file without a section gets one at its end.
+
+**Columns** (000-APP-0418) are what `w:cols` of a section says: how many (`w:num`), how far apart (`w:space`, half an inch if it says nothing), each of its own width where the section says so (`w:equalWidth="0"` and a `w:col` for each), and a line between them (`w:sep`). The pages and a PDF have them so; they are not made or changed in `write`, and the file keeps them:
+
+- **Where the columns end:** before a section that goes on below them (`continuous`) they are as high as one another, and no higher than they must be. Before a page's end, and at the end of the text, they are filled one after another.
+- **A section of the type `nextColumn`** goes on in the next column of the one before it if it has as many columns, more than one. Else it begins a page. So Word does it ([knowledge/79](../../knowledge/79-columns-in-word-files.md)).
+- **A `w:br` of a column** within a paragraph goes on in the next column, in the last one on the next page. A section whose columns are ended so is not made even beyond it.
+- **A paragraph** that goes on in a column of another width has its lines there as wide as that. One with a picture beside its words keeps its width, and so does a table that is parted.
+- **A table** that is wider than its column and has others beside it is made as wide as the column, with what it may stand out of it.
+- **The notes** of a page stand at the foot of the column that names them.
+- **An empty paragraph that only carries a section's end** takes no room, unless it is all that the section has.
+- **What is not done:** pictures whose place is said from the page or its margin count from the column their paragraph is in, as they do from the text elsewhere; one that is wider than its column lies over the next one, whose words do not go around it. Numbers of lines (`w:lnNumType`) and lines around pages (`w:pgBorders`) are told and kept.
 
 **How the kinds of paragraphs look** (258-APP-0356) is what the styles of the file say, with all they are based on, the file's own
 defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in single lines:

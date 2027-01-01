@@ -94,9 +94,16 @@ const ROW: usize = 2_000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub first: i32 }
 
+/// What begins within a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn { Page, Column }
+impl Turn { fn of(kept: &Kept) -> Option<Self> { match kept.what.as_str() { "page break" => Some(Self::Page), "column break" => Some(Self::Column), _ => None } } }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Turns { pub first: Option<Turn>, pub within: Vec<(usize, Turn)>, pub last: Option<Turn> }
+
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
 #[derive(Clone)]
-pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The words in its figures. */ figured: Vec<(Id, Vec<Laid>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set> }
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, /** So many lines stand elsewhere, and the next one begins with this character. */ pub rest: (usize, usize), pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The words in its figures. */ figured: Vec<(Id, Vec<Laid>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set>, /** Where a page or a column ends within it: before its words, behind a character that ends a line, behind all of them. */ pub turns: Turns }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -120,7 +127,7 @@ impl Text {
     pub fn made(set: &Setting, nth: usize, paragraph: &Paragraph, small: bool, room: i32) -> Self {
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, rest: (0, 0), style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new(), turns: Turns::default() };
         // It looks as the kind does, whatever the first words do.
         if let Some(number) = set.numbers.head(nth) {
             let dress = text.dress_of(Look { marks: text.style.marks, ..Look::default() });
@@ -134,6 +141,9 @@ impl Text {
             text.dressed_to(0, dress);
         }
         let mut tags = 0;
+        // Up to where there is something that is seen: a page that ends behind all of it leaves no line for the next one.
+        let turns = !small && !paragraph.within.iter().any(Frame::cages);
+        let until = if !turns { 0 } else { paragraph.rich.spans().filter(|(_, look)| !matches!(set.document.get(look.object), Some(Thing::Kept(kept)) if kept.stands != Stands::Words && kept.drawn.is_none() && kept.what != "tab")).map(|(range, _)| range.end).last().unwrap_or(0) };
         // Not within a cell or a note, one that is none of the words may be wider than the text.
         let loose = !small && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::Box(_)));
         for (range, mut look) in paragraph.rich.spans() {
@@ -181,6 +191,10 @@ impl Text {
                     let free = figure.site.is_some_and(|site| !site.wrap.takes());
                     text.stands((sides, sides), figure.site, look.object, at, set, if free { None } else if figure.site.is_some() && loose { Some(room.max(set.sheet.width)) } else { Some(room) });
                     if let Some(own) = text.pictures.last_mut().filter(|own| own.site.is_none()) { own.y = (i64::from(figure.lower) * i64::from(own.high) / sides.1) as i32; }
+                }
+                Some(Thing::Kept(kept)) if turns && Turn::of(kept).is_some() => {
+                    let turn = Turn::of(kept);
+                    if range.start >= until { text.turns.last = turn; } else if text.chars.len() == text.lead { text.turns.first = turn; } else { text.add(HARD, at); text.turns.within.extend(turn.map(|turn| (text.chars.len() - 1, turn))); }
                 }
                 // What a page has no place for: places of comments, charts.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
@@ -446,12 +460,16 @@ impl Text {
     /// Makes its lines, `room` wide, the first one narrower by `aside`: it stands so much farther in.
     pub fn lay(&mut self, set: &Setting, room: i32, aside: i32, align: Align, fonts: &mut Fonts) {
         let (whole, long) = (room, self.long());
-        let (mut lines, mut kept, mut tabs) = (Vec::new(), Vec::new(), self.tabs.clone());
+        let (mut lines, mut kept, mut tabs) = (self.lines.clone(), self.sets.clone(), self.tabs.clone());
+        // Lines that are there stay, and the others begin behind them.
+        let begins = self.rest.1;
+        lines.truncate(self.rest.0);
+        kept.truncate(kept.partition_point(|set| set.at < begins));
         let left = self.stand.left;
         let mut track = Track::new(set, self.stopped(), [left, aside], left + whole, self.stand.wide);
         // How far down the next line begins, and how high one is mostly.
         let (mut y, usual) = (0, self.style.up + self.style.down);
-        for part in self.parts() {
+        for part in self.parts().filter(|part| part.end >= begins).map(|part| part.start.max(begins)..part.end) {
             if self.fixed {
                 let range = part;
                 let cells = (room / fonts.width('0', self.plain()).max(1)).max(1) as usize;
@@ -579,6 +597,12 @@ impl Text {
 
     // Where the writer ended a line there is an end of words too.
     fn ends(&self, lines: &mut [Line], at: usize) { if at < self.chars.len() { if let Some(line) = lines.last_mut() { line.spaced = true; } } }
+
+    /// The lines of it up to one stay as they were, and the others are still to be laid.
+    pub fn goes_on(&mut self, was: &Self, nth: usize) {
+        self.rest = (nth, was.lines[nth].from);
+        (self.lines, self.sets, self.tabs) = (was.lines.clone(), was.sets.clone(), was.tabs.clone());
+    }
 
     /// How far down from its first line its pictures go that words stand beside.
     pub fn hangs(&self) -> i32 { self.pictures.iter().filter(|picture| picture.takes()).map(|picture| picture.y + picture.high).max().unwrap_or(0) }

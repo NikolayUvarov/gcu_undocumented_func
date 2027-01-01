@@ -178,7 +178,7 @@ fn pages_show_them() {
         let none = |_: &str| None;
         let set = Setting::new(&document, &none);
         let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-        while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
+        while let Some(page) = pager.next(&set, &mut fonts) { for piece in page.pieces.into_iter().map(|put| put.piece) { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
         all
     };
     let style = |size: u16, font: Font| { let mut styles = Styles::default(); (styles.all[BODY].size, styles.all[BODY].font) = (Some(size), Some(font)); let style = Style::of(&styles, &one_of(BODY), false); (style.up, style.down) };
@@ -208,7 +208,7 @@ fn signs_of_items_are_as_their_words() {
     let none = |_: &str| None;
     let set = Setting::new(&document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-    while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
+    while let Some(page) = pager.next(&set, &mut fonts) { for piece in page.pieces.into_iter().map(|put| put.piece) { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
     assert_eq!(all.iter().map(|sign| (sign.0, sign.1)).collect::<Vec<_>>(), [(Face::Sans, 320), (Face::Plain, 176), (Face::Plain, 176), (Face::Plain, all[3].1)]);
     // One that needs more room begins earlier, and is smaller if there is too little for it.
     assert!(all[0].2 <= all[1].2 && all[1].2 == all[2].2 && all[3].2 < all[0].2 && (320..960).contains(&all[3].1), "{all:?}");

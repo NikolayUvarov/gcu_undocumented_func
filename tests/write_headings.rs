@@ -100,7 +100,7 @@ fn the_text_shows_them() {
 
 /// The words of each paragraph on a page as they are seen, a tab for a tab, with how many of them are its number.
 fn seen(s: &mut Screen, page: usize) -> Vec<(String, usize)> {
-    s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(page, set).unwrap().page.pieces.iter().filter_map(|(_, piece)| match &piece.what { What::Line { text, nth: 0, .. } => Some((text.chars.iter().map(|&c| if c == '\u{2003}' { '\t' } else { c }).collect(), text.lead)), _ => None }).collect())
+    s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(page, set).unwrap().page.pieces.iter().filter_map(|put| match &put.piece.what { What::Line { text, nth: 0, .. } => Some((text.chars.iter().map(|&c| if c == '\u{2003}' { '\t' } else { c }).collect(), text.lead)), _ => None }).collect())
 }
 
 #[test]

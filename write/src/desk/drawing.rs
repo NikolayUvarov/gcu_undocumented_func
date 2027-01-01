@@ -70,14 +70,19 @@ impl Easel<'_, '_> {
         self.floats(page, false);
         for under in [true, false] {
             if !under { self.under(&|part| !part.boxed()); }
-            for part in [&page.pieces, &page.notes] { self.rounds(sheet.left, page.top, part.iter().map(|(y, piece)| (*y, piece)), under); }
-            self.rounds(sheet.left, 0, page.ends.iter().map(|(y, piece)| (*y, piece)), under);
-            for (y, piece) in page.pieces.iter().chain(&page.notes) { self.piece(sheet.left, page.top + y, piece, under); }
+            for part in [&page.pieces, &page.notes] { self.rounds(sheet.left, page.top, part.iter().map(|put| ([put.x, put.y], &put.piece)), under); }
+            self.rounds(sheet.left, 0, page.ends.iter().map(|(y, piece)| ([0, *y], piece)), under);
+            for put in page.pieces.iter().chain(&page.notes) { self.piece(sheet.left + put.x, page.top + put.y, &put.piece, under); }
             for (y, piece) in &page.ends { self.piece(sheet.left, *y, piece, under); }
         }
         self.waves(&|part| !part.boxed());
         self.floats(page, true);
-        if let Some(y) = page.line { self.thin(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
+        for bar in &page.bars {
+            let (x0, x1, y0, y1) = (self.scale.px(sheet.left + bar.x), self.scale.px(sheet.left + bar.x + bar.wide), self.scale.px(page.top + bar.y), self.scale.px(page.top + bar.y + bar.high));
+            // As thin as it is, it is always seen.
+            let (wide, high) = if bar.wide > bar.high { (x1 - x0, self.scale.px(bar.high).max(1)) } else { (self.scale.px(bar.wide).max(1), y1 - y0) };
+            self.to.fill(self.left + x0, self.top + y0, wide, high, self.paper.colour(bar.ink, None));
+        }
         if let Some(down) = sheet.number().filter(|_| numbered && page.counted(self.set)) {
             let way = Way { size: NUMBER, ..Style::body(self.set.document).way() };
             let chars: Vec<char> = format!("{}", page.number).chars().collect();
@@ -102,7 +107,7 @@ impl Easel<'_, '_> {
     // The pictures of a page that stand over its words, or behind them.
     fn floats(&mut self, page: &Page, over: bool) {
         let left = page.sheet.left;
-        for (y, piece) in page.all() { piece.floats(left, y, &mut |text, picture, x, y| if if over { picture.over() } else { picture.behind() } { self.float(text, picture, x, y); }); }
+        for ([x, y], piece) in page.all() { piece.floats(left + x, y, &mut |text, picture, x, y| if if over { picture.over() } else { picture.behind() } { self.float(text, picture, x, y); }); }
     }
 
     // Under a word that is not known: three dots high at 100, and no thinner than a dot.
@@ -114,7 +119,7 @@ impl Easel<'_, '_> {
     }
 
     // The lines around paragraphs, or what is behind these.
-    fn rounds<'p>(&mut self, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>, under: bool) {
+    fn rounds<'p>(&mut self, left: i32, top: i32, pieces: impl Iterator<Item = ([i32; 2], &'p Piece)>, under: bool) {
         let all = Rounds::of(pieces);
         if under { for ([x, y, wide, high], ground) in all.grounds { self.fill(left + x, top + y, wide, high, self.paper.colour(ground, Some(ground))); } }
         else { for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { self.rule([left + x0, top + y0, left + x1, top + y1], line, ends); } }
@@ -129,7 +134,7 @@ impl Easel<'_, '_> {
             for sign in &piece.signs { self.sign(left, y + line, sign); }
         }
         match &piece.what {
-            What::Space | What::Edge(_) | What::Page => {}
+            What::Space | What::Edge(_) | What::Page | What::Column => {}
             What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
             What::Line { text, nth, x } => {
                 if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.takes()) { self.float(text, picture, left + x + picture.x, y + picture.y); } }
@@ -144,7 +149,7 @@ impl Easel<'_, '_> {
                 if let (true, Some(behind)) = (under, cell.behind) { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(behind, ground)); }
                 let around = self.ground;
                 self.ground = ground.or(around.filter(|_| cell.behind.is_none()));
-                self.rounds(left, y + down, cell.placed(), under);
+                self.rounds(left, y + down, cell.placed().map(|(y, piece)| ([0, y], piece)), under);
                 for (own, piece) in cell.placed() { self.piece(left, y + down + own, piece, under); }
                 self.ground = around;
                 if under || band.lines.is_some() { continue; }

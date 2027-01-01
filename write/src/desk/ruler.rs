@@ -213,7 +213,7 @@ impl Desk {
             let stand = leaf.spots[spot].line.as_ref().map(|(text, _)| Stand { x: left + text.stand.x, ..text.stand });
             let cell = editor.cell(cursor.paragraph);
             let columns = cell.and_then(|(depth, _)| { let first = editor.table(cursor.paragraph, depth).start; leaf.borders.iter().map(|border| &border.columns).find(|columns| (columns.first, columns.depth) == (first, depth)).cloned() });
-            let zero = stand.filter(|_| cell.is_some() || boxed).map_or(sheet.left, |stand| stand.x);
+            let zero = stand.filter(|_| cell.is_some() || boxed).map_or(left, |stand| stand.x);
             let table = cell.and_then(|(_, cell)| set.document.spread(cell.spread)).map_or(Align::Own, |spread| spread.align);
             let tabs = stand.filter(|_| stops::takes(own)).map(|stand| Tabs { x: stand.x, wide: stand.wide, stops: stops::of(own).to_vec(), step: set.document.styles.step });
             Some(Marks { sheet, part, left, zero, stand: stand.filter(|_| aside(own)), first: leads(set.document, own), tabs, columns, table })

@@ -209,6 +209,9 @@ pub fn unshown(document: &Document) -> Left {
         for run in &paragraph.rich.runs {
             let what = match document.get(run.look.object) {
                 Some(Thing::Tag(tag)) if does(tag).is_none() && !tag.starts_with("<!--") => "tags of HTML",
+                // Pages and columns end where these are.
+                Some(Thing::Kept(kept)) if matches!(&*kept.what, "page break" | "column break") && !paragraph.within.iter().any(Frame::cages) => continue,
+                Some(Thing::Kept(kept)) if kept.what == "section" && document.source.format == Format::Docx && docx::parts::shown(&kept.file) => continue,
                 Some(Thing::Kept(kept)) => match unseen(kept, document.source.format) { Some(what) => what, None => continue },
                 _ => continue,
             };

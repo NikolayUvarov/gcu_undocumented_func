@@ -2,6 +2,7 @@
 //! them; and lines put on pages with their notes at the foot. Lengths are in parts of a point, whatever they are shown on, so
 //! that a page is the same on a screen and on paper. No system calls: tested on the host by tests/write_pdf_host.rs.
 pub mod around;
+pub mod columns;
 pub mod figures;
 pub mod flow;
 pub mod margins;
@@ -26,6 +27,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::ops::Range;
 use mind::faces::{Face, Fonts, Way, PIXEL};
+use columns::{bands, Band};
 use margins::{Rooms, Shows};
 use mind::hyphen::Hyphens;
 
@@ -136,7 +138,7 @@ pub type Boxes = BTreeMap<Id, Called>;
 
 /// What of a document is known before it is set. It is made once for each change of the document.
 #[derive(Clone)]
-pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, /** The page each of those headings begins on, from 1 on, as far as that is known; else 0. */ pub leads: Rc<[usize]>, /** Its sheets, whose rooms the one who sets the document finds out with its fonts. */ pub parts: Rc<[Part]>, pub inner: Rc<[Within]> }
+pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, /** The page each of those headings begins on, from 1 on, as far as that is known; else 0. */ pub leads: Rc<[usize]>, /** Its sheets, whose rooms the one who sets the document finds out with its fonts. */ pub parts: Rc<[Part]>, /** What of its text stands in which columns. */ pub bands: Rc<[Band]>, pub inner: Rc<[Within]> }
 
 /// A document that words in figures are of, and what of it is known; `thing` and `nth`: the first of these words, by its figure and its place
 /// among what stands in that.
@@ -167,7 +169,7 @@ fn parts(document: &Document) -> Rc<[Part]> { sheets::papers(document).into_iter
 /// A document that is set, and what of it is known before: of all its parts, or of the one that `sheet` and `rooms` are of; `shows`: the
 /// numbers of the page that is set.
 #[derive(Clone)]
-pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, pub leads: Rc<[usize]>, pub parts: Rc<[Part]>, pub rooms: Rooms, pub shows: Shows, /** The one whose file has its pictures. */ pub file: &'a Document, /** The documents that words in figures are of. */ pub inner: Rc<[Setting<'a>]> }
+pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub boxes: Rc<Boxes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, pub leads: Rc<[usize]>, pub parts: Rc<[Part]>, pub bands: Rc<[Band]>, pub rooms: Rooms, pub shows: Shows, /** The one whose file has its pictures. */ pub file: &'a Document, /** The documents that words in figures are of. */ pub inner: Rc<[Setting<'a>]> }
 
 /// A number among the words that only the pages tell: one that is counted of them, the page of a heading, by its place among those
 /// of `Contents`, or that of what a reference leads to.
@@ -176,12 +178,12 @@ pub enum Told { Count(Count), Head(usize), Refer(Id) }
 
 impl Known {
     pub fn new(document: &Document) -> Self { Self::with(document, Rc::new(Hyphens::new())) }
-    fn with(document: &Document, hyphens: Rc<Hyphens>) -> Self { Self { inner: within(document, &[], &hyphens), numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens, hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), contents: Rc::new(Contents::new(document)), leads: Rc::new([]), parts: parts(document) } }
+    fn with(document: &Document, hyphens: Rc<Hyphens>) -> Self { Self { inner: within(document, &[], &hyphens), numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens, hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), contents: Rc::new(Contents::new(document)), leads: Rc::new([]), parts: parts(document), bands: bands(document) } }
     /// The same of the document as it is now.
     pub fn again(&self, document: &Document) -> Self {
         let contents = Contents::new(document);
         let leads = contents.follow(&self.contents, &self.leads);
-        Self { inner: within(document, &self.inner, &self.hyphens), numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())), ends: Rc::new(Ends::new(document)), contents: Rc::new(contents), leads, parts: parts(document) }
+        Self { inner: within(document, &self.inner, &self.hyphens), numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), boxes: Rc::new(boxes::shown(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())), ends: Rc::new(Ends::new(document)), contents: Rc::new(contents), leads, parts: parts(document), bands: bands(document) }
     }
 }
 
@@ -221,13 +223,13 @@ impl<'a> Setting<'a> {
     pub fn new(document: &'a Document, size: Size<'a>) -> Self { Self::of(document, size, Known::new(document)) }
     pub fn of(document: &'a Document, size: Size<'a>, known: Known) -> Self { Self::within(document, document, size, known) }
     fn within(document: &'a Document, file: &'a Document, size: Size<'a>, known: Known) -> Self {
-        let Known { numbers, notes, boxes, hyphens, hands, ends, contents, leads, parts, inner } = known;
+        let Known { numbers, notes, boxes, hyphens, hands, ends, contents, leads, parts, bands, inner } = known;
         let Part { sheet, rooms, .. } = parts[0];
         let inner = inner.iter().filter_map(|one| {
             let Some(Thing::Kept(Kept { drawn: Some(figure), .. })) = document.things.get(one.thing) else { return None };
             match &figure.inner.get(one.nth)?.what { Inside::Words(words) if Rc::ptr_eq(&words.of, &one.of) => Some(Self::within(&words.of, file, size, one.known.clone())), _ => None }
         }).collect();
-        Self { document, sheet, size, numbers, notes, boxes, hyphens, hands, ends, contents, leads, parts, rooms, shows: Shows::default(), file, inner }
+        Self { document, sheet, size, numbers, notes, boxes, hyphens, hands, ends, contents, leads, parts, bands, rooms, shows: Shows::default(), file, inner }
     }
     /// The same for a document that words in its figures are of.
     pub fn inner(&self, of: &Rc<Document>) -> Option<&Self> { self.inner.iter().find(|one| core::ptr::eq(one.document, &**of)) }
@@ -253,5 +255,7 @@ impl<'a> Setting<'a> {
     /// Whether a paragraph is a part of a note.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }
     /// Whether it stands elsewhere than among the text: in a note, a box, a head or a foot.
+    /// What a section that begins with a paragraph begins with.
+    fn turn(&self, nth: usize) -> Option<text::Turn> { self.bands.get(columns::band_of(&self.bands, nth))?.turns.iter().find(|turn| turn.0 == nth).map(|turn| turn.1) }
     pub fn is_apart(&self, nth: usize) -> bool { let own = &self.document.paragraphs[nth]; self.is_note(nth) || boxes::of(own).is_some() || ends::of(own).is_some() }
 }
