@@ -1,6 +1,6 @@
-# 000-KRN-0494 — A new file's entry waits for its chain
+# 000-KRN-0494 — A new file's entry waits for its chain — done
 
-**Type:** `vfs_server` · **Owner:** `KRN` (written by DRV) · **Priority:** P1 · **Status:** in progress (2027-01-01) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-9.3, MC-12.3
+**Type:** `vfs_server` · **Owner:** `KRN` (written by DRV) · **Priority:** P1 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-9.3, MC-12.3
 
 **Found by:** DRV, by the `powerloss` suite on the stack of branches for round 265 (2027-01-01)
 
@@ -9,7 +9,7 @@
 - **When a new file gets its first cluster**, `Volume::write` marks it in the FAT and then writes the entry that names it, with no flush in between.
 - **A drive may take the sectors since its last flush in any order.** After a power loss the entry may be there and the mark not: a chain into a free cluster.
 - **The mount check then holds the volume** read-only until another system repairs it. On the boot volume no update can be finished any more, and `data/` and the log take nothing.
-- [000-KRN-0456](../issues-done/000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done) keeps the order of such steps, but counted this one as kept by the cache, which writes in LBA order, the FAT first.
+- [000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done) keeps the order of such steps, but counted this one as kept by the cache, which writes in LBA order, the FAT first.
 
 The `powerloss` suite boots one cut with such a loss, "a third of the release staged, some writes since the last flush lost". On the stack for round 265 (6673e7a500) it failed in three of four runs: the old slot booted, the volume was held, and the update was not finished in 900 s. Which write that cut falls on depends on the sizes of the release's files.
 
@@ -38,7 +38,7 @@ The `powerloss` suite boots one cut with such a loss, "a third of the release st
 - [x] Each flush taken out alone fails it, those of 0456 and 0457 included, but for one (see Progress).
 - [x] The `powerloss` suite passes on x86-64 and aarch64 on the tree where it failed, and no cut of its write logs holds the volume.
 - [x] The cost is measured.
-- [ ] The groups on both architectures: power lost during an update, files and block writes, the updater.
+- [x] The groups on both architectures: power lost during an update, files and block writes, the updater.
 
 ## Progress
 
@@ -68,4 +68,19 @@ The `powerloss` suite boots one cut with such a loss, "a third of the release st
 
 ## Related
 
-[000-KRN-0456](../issues-done/000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done), [000-KRN-0215](../issues-done/000-KRN-0215-a-dirty-volume-is-checked-before-it-is-written.done), [351-ASR-0005](../issues-done/351-ASR-0005-power-loss-during-update.done), [knowledge/63](../knowledge/63-a-fat-volume-and-a-power-cut.md)
+[000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done), [000-KRN-0215](000-KRN-0215-a-dirty-volume-is-checked-before-it-is-written.done), [351-ASR-0005](351-ASR-0005-power-loss-during-update.done), [knowledge/63](../knowledge/63-a-fat-volume-and-a-power-cut.md)
+
+## Resolution
+
+**2027-01-01.** Two flushes more in `vfs_server/src/fat.rs`: before an entry names a file's first cluster, and after a directory's new end mark that lies in the next sector.
+
+**Evidence** (MC-12.1), both architectures, QEMU 8.2.2 under TCG on LEG9, 6673e7a500 with this `vfs_server`:
+
+- `tests/fat_host.rs`: all 31 tests pass; `main`'s `fat.rs` fails two of them.
+- "power lost during an update", "files and the block store", "an update through the link" and "the updater and an update through the link" pass.
+- "x86: files and block writes" passes without the suite `edit`, which was not run: it never passes whole on that machine (000-KRN-0487). It was run in two parts, as the first command had left out the test programs of the last four suites.
+- "aarch64: the updater and the modes" stopped once in the small store's check, which took the updater's log a line too soon. That check is mended in 000-KRN-0493. With such a wait the suites from there on passed.
+
+**Not shown:** a real drive whose power was cut; what an SD card pays for the flushes. Each cut is thrown one to three times, not through every order.
+
+**The block store** was looked at for the same mistake: its records are sealed and flushed one by one, and nothing acknowledged was lost in 1140 such cuts. They can leave sectors of no record, which its tests had ruled out: told to STO (`STO/2027-01-01T0837Z-DRV-a-power-cut-alone-leaves-sectors-of-no-record.md`).
