@@ -483,6 +483,10 @@ impl<S: Sectors> Volume<S> {
     // order, the FAT first, so a power loss could otherwise leave an entry or a link that names free clusters.
     fn barrier(&mut self) -> Result<()> { self.flush_open() }
 
+    // Before an entry names a file's first cluster: its chain reaches the medium first. A drive may take what it was given
+    // since its last flush in any order, and the entry alone would name free clusters (000-KRN-0494).
+    fn named(&mut self, before: &Node, node: &Node) -> Result<()> { if before.cluster < 2 && node.cluster >= 2 { self.barrier() } else { Ok(()) } }
+
     /// Free clusters (counted once, then kept up to date).
     pub fn free_clusters(&mut self) -> Result<u32> {
         if let Some(free) = self.free { return Ok(free); }
@@ -807,6 +811,7 @@ impl<S: Sectors> Volume<S> {
             node.size = node.size.max(end);
             node.modified = stamp;
             node.attributes |= ATTR_ARCHIVE;
+            self.named(&before, node)?;
             self.store(node)
         })();
         if let Err(error) = result {
@@ -834,7 +839,7 @@ impl<S: Sectors> Volume<S> {
             // Growing: a failure leaves the file as it was (175-KRN-0047).
             let (before, length) = (*node, self.grows(node, size)?);
             let old = node.size;
-            let grown = (|| { self.zeros(node, old, size)?; node.size = size; node.modified = stamp; node.attributes |= ATTR_ARCHIVE; self.store(node) })();
+            let grown = (|| { self.zeros(node, old, size)?; node.size = size; node.modified = stamp; node.attributes |= ATTR_ARCHIVE; self.named(&before, node)?; self.store(node) })();
             if grown.is_err() { match length { Some(length) => self.cut_back(node, before, length), None => *node = before } }
             return grown;
         }
@@ -889,7 +894,12 @@ impl<S: Sectors> Volume<S> {
     fn end_after(&mut self, sectors: &[u32], index: usize, i: usize) -> Result<()> {
         let (lba, entry) = if i + 1 < SECTOR / 32 { (sectors[index], i + 1) } else if index + 1 < sectors.len() { (sectors[index + 1], 0) } else { return Ok(()) };
         let mut data = self.read_sector(lba)?;
-        if data[entry * 32] != 0 { data[entry * 32] = 0; self.write_sector(lba, &data)?; }
+        if data[entry * 32] != 0 {
+            data[entry * 32] = 0;
+            self.write_sector(lba, &data)?;
+            // In the next sector: before the names reach theirs, or what lay behind the old end is read as entries (000-KRN-0494).
+            if lba != sectors[index] { self.barrier()?; }
+        }
         Ok(())
     }
 

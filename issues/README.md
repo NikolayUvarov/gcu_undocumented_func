@@ -654,6 +654,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [000-KRN-0494](../issues-done/000-KRN-0494-a-new-files-entry-waits-for-its-chain.done) | A power cut while a new file got its first bytes could leave its entry on free clusters, since a drive takes the writes since its last flush in any order; the boot volume was then held read-only (found by DRV) | `vfs_server` flushes before an entry names a file's first cluster, and after a new end mark in the next sector; the host tests cut every change with each sector since the last flush there or not |
 | [000-ASR-0008](../issues-done/000-ASR-0008-test-only-openssh-path.done) | Select an isolated OpenSSH server for host tests | `MIND_SSHD` names the OpenSSH server of the SSH host tests, so a machine without an installed one can run them; a wrong path fails clearly |
 | [000-ASR-0010](../issues-done/000-ASR-0010-owned-tcp-refusal-fixture.done) | Own the closed TCP endpoint used by the network test | The network and TLS suites ask for a port the test holds without listening, so `Refused` is checked on every host |
 | [000-ASR-0011](../issues-done/000-ASR-0011-monotonic-tsc-reference.done) | Compare guest TSC elapsed time with the host monotonic clock | The check of the TSC measured again takes its reference from the host's monotonic clock, not from its wall clock |
