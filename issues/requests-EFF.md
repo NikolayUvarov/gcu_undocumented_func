@@ -365,3 +365,22 @@ after the [offline inspection](../docs/boards/poco-c40-cmd25.md).
 Check the live file size after an error, the second quiet interval,
 unchanged history and ACKs, the fresh flush through the existing empty
 file, and the one-attempt limit. This adds no general WriteNew retry.
+
+## Keep a removable profile recognizable on another PC (LNK, 2027-01-01)
+
+For [352-KRN-0495](352-KRN-0495-one-stick-live-start.md) the maintainer
+wants to recognize a USB stick by its configured name when booting
+different machines. With 750-EFF-0017, `machine` in `effector/src/main.rs`
+can replace both the ID and the configured hostname after a CPU/RAM
+change. Please support a stable, opt-in removable media label in the
+agent inventory, separate from the host identity. Keep the per-machine
+ID, journal isolation, policy, and the owner's ability to rename a PC.
+Check two launches on the same VM, another VM with a different machine
+print and an independently booted installed system. The latter should
+inherit no label, credentials, ID or outstanding work from the stick.
+
+Observed with the 50f23658d896 slot, the cf3e6caee8 outer loader and a
+local test server with synthetic state. A second USB boot on the same
+QEMU/KVM VM (4 CPUs, 1536 MiB) kept the configured label and ID. A third
+boot with 2048 MiB reported a different ID and hostname. The new label
+should be a display-only attribute, never an authorization selector.
