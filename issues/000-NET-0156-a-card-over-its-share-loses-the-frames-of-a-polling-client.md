@@ -1,6 +1,6 @@
 # 000-NET-0156 — A card over its share is not read while a client polls, and a download stands for seconds
 
-**Type:** improvement (`netstack`) · **Owner:** `NET` · **Priority:** P2 · **Status:** open · **Blocked by:** 205-NET-0155 (the same rule's first part) · **Roadmap:** A / 000, 205 · **Constitution:** MC-5.2, MC-6.4, MC-12.1
+**Type:** improvement (`netstack`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress, paused (2027-01-01) · **Blocked by:** 205-NET-0155 (the same rule's first part) · **Roadmap:** A / 000, 205 · **Constitution:** MC-5.2, MC-6.4, MC-12.1
 
 ## Problem
 
@@ -38,6 +38,16 @@ The card that fell silent keeps its hard limit, and with several cards none may 
 - [ ] QEMU x86-64 with KVM: two runs of `netbench` right after the start, ten starts: no download longer than twice the median of runs begun 9 s after it, and no visit passed over that loses a frame.
 - [ ] The wait of another client beside such a download, before and after.
 - [ ] `netbench`'s suite says when the card was passed over, so that the next such loss is seen.
+
+## Progress (2027-01-01, then paused with every task by the maintainer's word)
+
+Made on `claude/000-NET-0156-a-busy-card-beside-a-polling-client` at 03f5cd0f84, on top of 205-NET-0155 (0b37ce2a94). It is the second way of the plan: the spare visit comes beside a client that asks too, once the clients have had as long as the last one took, so they keep half of the time at least. A wake by the driver counts as a frame that waits. `netbench` prints how long its calls waited, and the suite prints the card's lines of the minute.
+
+- **Host:** 43 tests of `tests/network_budget_host.rs` pass, among them a busy card beside a client that never pauses, a card whose work never ends, and two busy cards beside a client.
+- **acc-2** (x86-64, KVM, 4 CPUs; a trial tree of round 265 with this change, 4c422d10fd): ten starts, two runs of `netbench` each. The second download took 585 to 695 ms, the first 762 to 853 ms. The last start's minute: 1875 visits passed over, 1537 spare ones, 1507 of them beside a client, and no line of segments sent again.
+- **The same without this change** (666478815e, four starts): the second download took 5026, 571, 5028 and 5063 ms. The longest wait of a call in the eight downloads was 1.5 to 6.8 ms, once 31 ms.
+
+**Left:** the same waits with the change (1f28910a33, t335 on acc-2, with "x86: network"); "aarch64: network", TLS on both and the crates' host tests (t336 on x32-128); a run on the A733 (DRV). Both runs were going on when the pause came, and their logs stay on the machines. Runs begun 9 s after the start were not measured again.
 
 ## Related
 
