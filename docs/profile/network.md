@@ -51,6 +51,9 @@ of a visit until its bucket is fully five seconds old (retention is 5–5.5 s
 from completion). Work spanning a bucket boundary is charged entirely to its
 completion bucket. There is no fixed-window reset or idle credit. The next
 IPC gets at most the remainder of both this quota and the global turn.
+No call is begun with less than 20 ms left of either (205-NET-0151): one that
+a driver cannot answer in time is a frame lost. So a card at its limit stops
+up to 20 ms early.
 Backwards/wrapped monotonic time fails closed instead of renewing allowance.
 
 The per-card minute report splits the visit total into elapsed milliseconds
@@ -59,6 +62,8 @@ around driver calls (including timeout handling) and the rest of the visit
 number measures driver CPU time (205-NET-0120).
 Each call contributes only whole milliseconds, so `MS CARD IPC` is a
 lower bound and the remaining `MS INTERFACE` is an upper bound.
+A minute in which one call took 10 ms or longer has a line of its own with that
+call's time.
 
 **Segments sent again (000-NET-0140).** The stack counts each TCP segment that begins before the highest
 sequence number already handed to the card for its connection. When there were any:
