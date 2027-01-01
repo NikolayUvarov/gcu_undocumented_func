@@ -62,7 +62,7 @@ Image RI29: one boot of 28 slots, one after another. The driver changed its way 
 - **With the rule the download is as quick as polled and the answers come in about half to two thirds of the time.** So point 6 does what it is for.
 - Without the rule the upload is less than half. Why is not known; no one looked further, since the rule takes it away.
 - The line never rang for nothing.
-- One evening, one board, one link of 100 Mbit/s. The server ran in WSL on a computer on Wi-Fi; the rare low downloads may be its own ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)).
+- One evening, one board, one link of 100 Mbit/s. The server ran in WSL on a computer on Wi-Fi; the rare low downloads may be its own ([knowledge/73](../knowledge/75-measuring-a-network-whose-server-is-on-wifi.md)).
 
 
 ## The driver killed under a download, 2026-12-31

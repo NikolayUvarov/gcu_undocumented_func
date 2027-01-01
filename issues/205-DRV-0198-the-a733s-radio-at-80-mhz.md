@@ -38,7 +38,7 @@ Two bench images one after the other in the night to 2027-01-01, the same access
 - 291 frames had waited by then for one before them. None was given up, none came late or twice. Without the window these gaps would have reached TCP as frames out of place.
 - 76 frames waited for the station service at most, and none was dropped.
 - The join at 2447 MHz ended with status 0 and width 0, as before.
-- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)).
+- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/75-measuring-a-network-whose-server-is-on-wifi.md)).
 - The speed is far below what the air allows, and an upload gained nothing. The limit is not in this driver's order or width: `netstack` was at its time limit for the card in the minutes of `netbench` (205-NET-0149).
 
 ## Related

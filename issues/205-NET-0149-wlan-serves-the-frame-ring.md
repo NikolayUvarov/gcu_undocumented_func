@@ -51,7 +51,7 @@ The logs are `RI22-36.txt` (SHA-256 1dbc9a1291eed993…) and `RI23-40.txt` (8968
 
 **At 2.4 GHz** (channel 8 at 20 MHz, the same evening; KiB/s): with the calls (RI22) 283–517 down, median 376 (9 runs), 89 and 107 up from 8 KiB, 98 to 245 from the larger buffers. With the ring 190–918 down, median 618 (9), 289 and 313 up from 8 KiB, 350 to 605 from the larger ones. The second is RI26, which has a kernel with cheaper calls as well (000-KRN-0490 and 0491), so the gain is not the ring's alone. With that kernel the ring carried 3323–4329 down at 5 GHz, median 4161 (15).
 
-**What this does not show.** One evening, one place, one board. **The server was a computer that is on Wi-Fi itself,** so what is measured is the whole path, its second way through the air included. Its server ran in WSL, and WSL lost its network for some seconds 25 times within an hour that evening ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)); RI22's first download of 499 may be one of these.
+**What this does not show.** One evening, one place, one board. **The server was a computer that is on Wi-Fi itself,** so what is measured is the whole path, its second way through the air included. Its server ran in WSL, and WSL lost its network for some seconds 25 times within an hour that evening ([knowledge/73](../knowledge/75-measuring-a-network-whose-server-is-on-wifi.md)); RI22's first download of 499 may be one of these.
 
 ## Acceptance criteria
 

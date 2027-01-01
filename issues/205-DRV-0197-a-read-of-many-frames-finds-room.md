@@ -41,7 +41,7 @@ Two bench images one after the other in the night to 2027-01-01, the same access
 - 36 frames waited at most where the old queue held 8, so the old one did lose frames under this load. How many, the old image did not count.
 - No aggregate came and no frame without protection. The parts of this change that deal with them have only the host tests behind them.
 - The evening's radio was not the same for both images, so the gain is no measure of this change alone.
-- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)).
+- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/75-measuring-a-network-whose-server-is-on-wifi.md)).
 
 ## Not covered
 
