@@ -59,4 +59,5 @@ impl<const N: usize> Events<N> {
     }
     pub fn clear(&mut self) { self.head = 0; self.len = 0; }
     pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn room(&self) -> usize { N - self.len }
 }
