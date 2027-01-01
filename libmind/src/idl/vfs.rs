@@ -310,7 +310,7 @@ pub fn fill(endpoint: Endpoint, file: u32, offset: u64, target: usize) -> Result
 }
 
 /// Makes the scope whose badge is `scope` task `task`'s alone, as if that task had used it first: it then lasts as
-/// long as that task, whether or not the task opens it within a minute. Only the task that made the scope may ask;
+/// long as that task, whether or not the task opens it soon. Only the task that made the scope may ask;
 /// one another task already uses is refused (denied). For the loader, which learns the program's PID only once it
 /// has started it with the scope (2.5, 000-KRN-0170).
 pub fn adopt(endpoint: Endpoint, scope: u16, task: u64) -> Result<core::result::Result<(), Error>> {
