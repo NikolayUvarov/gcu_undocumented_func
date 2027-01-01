@@ -61,6 +61,8 @@ from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
 # What is not the guest's text: terminal sequences, and the line QEMU's own audio prints into it after a stall of the host.
 ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\)\r?\n")
+# The emulator's own word on a stick whose driver died in the middle of a command: it lands anywhere in the guest's output, the prompt included.
+QEMU_SAYS = re.compile(r"qemu-system-\w+: usb-msd: Bad signature [0-9a-f]+\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
@@ -380,7 +382,7 @@ class VM:
         clean = ""
         while time.monotonic() < deadline:
             self.collect()
-            clean = to_ordinal(ANSI.sub("", self.output).replace("\r", ""))
+            clean = to_ordinal(ANSI.sub("", QEMU_SAYS.sub("", self.output)).replace("\r", ""))
             if "KERNEL EXCEPTION" in clean or "KERNEL PANIC" in clean:
                 raise AssertionError(clean)
             if found := sorted((clean.index(text), text) for text in texts if text in clean):
@@ -397,7 +399,7 @@ class VM:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.collect()
-            clean = to_ordinal(ANSI.sub("", self.output).replace("\r", ""))
+            clean = to_ordinal(ANSI.sub("", QEMU_SAYS.sub("", self.output)).replace("\r", ""))
             if "KERNEL EXCEPTION" in clean or "KERNEL PANIC" in clean:
                 raise AssertionError(clean)
             if text in (clean if after is None else clean.partition(after)[2]):
@@ -5219,7 +5221,7 @@ def mappings_check(vm):
     assert "GUARD SURVIVED" not in out, out
     task_rows_reaped(vm)
     assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
-    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
     print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
 
 
@@ -19609,6 +19611,25 @@ def updater_suite(args, updater_elf):
     restart_while_writing(args, updater_elf, policy)
 
 
+def written_files(image, start, name, out):
+    """The files tests/writes_stub left in data/<name> of the volume, read on the host: every one must be whole but the one
+    being written when the machine stopped. Returns the whole ones by slot, the newest one's number and those cut short."""
+    out.mkdir()
+    subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{name}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+    whole, cut = {}, []
+    for slot in range(16):
+        data = (out / f"{slot}.bin").read_bytes()
+        n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
+        if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
+            whole[slot] = n
+        else:
+            cut.append((slot, n, length, len(data)))
+    newest = max(whole.values())
+    assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (name, cut, whole)
+    assert min(whole.values()) >= newest - 15, (name, whole)
+    return whole, newest, cut
+
+
 def restart_while_writing(args, updater_elf, policy):
     """100005-KRN-0459: a program writes and closes files without a pause while the machine restarts, by the shell's
     `reboot`, then by init for the updater's stand-in. Before vfs_server stops, init has it write its volumes and take no
@@ -19637,20 +19658,7 @@ def restart_while_writing(args, updater_elf, policy):
                 vm.close()
                 (Path(tempfile.gettempdir()) / f"mind-core-updater-writes-{way}-{args.cpus}cpu.log").write_text(vm.log)
             fsck_volume(image, start, fs_sectors)
-            out = Path(temp) / way
-            out.mkdir()
-            subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{way}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
-            whole, cut = {}, []
-            for slot in range(16):
-                data = (out / f"{slot}.bin").read_bytes()
-                n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
-                if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
-                    whole[slot] = n
-                else:
-                    cut.append((slot, n, length, len(data)))
-            newest = max(whole.values())
-            assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (way, cut, whole)
-            assert min(whole.values()) >= newest - 15, (way, whole)
+            whole, newest, cut = written_files(image, start, way, Path(temp) / way)
             told.append(f"by {'the shell' if way == 'shell' else 'init'}: {len(whole)} of 16 files whole up to number {newest}{', the one being written cut short' if cut else ''}")
     print(f"PASS: updater: a restart while a program writes without a pause (100005-KRN-0459), the volume clean after each: {'; '.join(told)}; "
           "a program is refused the closing of the volumes", flush=True)
@@ -42582,6 +42590,266 @@ def nvme_order(trace, since=0):
     return events
 
 
+# The boot disk behind each driver: VM's arguments for it, by architecture. The ARM firmware does not start from an AHCI
+# disk. `usb_host` takes usb_storage with it, whose budget of three restarts a minute is not renewed by hand.
+KILLED_DISKS = {"x86_64": {"ata": {}, "ahci": {"ahci": True}, "nvme": {"disk": "nvme"}, "usb_storage": {"usb": True}, "usb_host": {"usb": True, "stops": 3}},
+                "aarch64": {"virtio_blk": {}, "nvme": {"disk": "nvme"}, "usb_storage": {"usb": True}, "usb_host": {"usb": True, "stops": 3}}}
+
+
+def longest_return(log):
+    """The longest time in vfs_server's log from a driver's first answer as a fresh instance to its medium found the same, in
+    seconds of the guest's clock; infinite for a drive said not to answer."""
+    since, longest = None, 0.
+    for at, what in re.findall(r"^\[ *(\d+\.\d+)\].*(ANSWERED NOT FOUND|ANSWERS AGAIN|DOES NOT ANSWER)", log, re.M):
+        if what == "DOES NOT ANSWER":
+            return float("inf")
+        if what == "ANSWERED NOT FOUND":
+            since = since or float(at)
+        elif since:
+            since, longest = None, max(longest, float(at) - since)
+    return longest
+
+
+def killed_driver_check(args):
+    """500-ASR-0004 (MC-6.3, MC-6.6): the driver of the boot disk is stopped at random moments in the middle of its work,
+    by `kill` and by `svc restart`, while a program writes files without a pause and reads each back eight files later.
+    The disk is slowed down, so that a request is in the drive at nearly every stop. After each stop the program goes on:
+    vfs_server finds the same medium behind the next driver and asks again what was not answered. The program must meet no
+    error, but where the driver came back later than a request waits for it (2 s, 000-KRN-0253), and then the same call must work
+    again; no byte that is not its own; a stopped driver's memory comes back, the volume is clean on the host and every
+    file whole. MIND_FUZZ_SEED changes the moments; what the disk is doing at them is not repeated by the seed."""
+    if not raw_tools():
+        print("SKIP: drvkill needs mkfs.fat and mtools", flush=True)
+        return
+    if not args.writes_elf:
+        print("SKIP: drvkill: no tests/writes_stub build", flush=True)
+        return
+    import copy
+    import random
+    seed, told = int(os.environ.get("MIND_FUZZ_SEED", "5004")), []
+    for driver, how in KILLED_DISKS[args.arch].items():
+        chance, one = random.Random(f"{seed} {driver}"), copy.copy(args)
+        one.disk = how.get("disk", "default")
+        with tempfile.TemporaryDirectory(prefix="smoke-kill-", dir=ROOT / IMAGE) as temp:
+            image, start, fs_sectors = raw_fat_image(Path(temp), {"writes.elf": args.writes_elf})
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, drive=",throttling.bps-total=6000000",
+                    **{k: v for k, v in how.items() if k not in ("disk", "stops")})
+            vm.wait = 4 * WRITE_WAIT  # the shell's own file calls stand in line behind the program's, and a driver may be late
+
+            def pid():
+                row = re.search(rf"^(\d+) {driver} ", vm.command("ps", raw=True), re.M)
+                return int(row[1]) if row else None
+
+            def free():
+                return int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free", raw=True))[1])
+
+            try:
+                require(vm.command("mkdir data/kill"), "OK")
+                started = vm.command("run writes data/kill/check.bin &")
+                require(started, "NAME=writes")
+                program = re.search(r"PID=(\d+)", started)[1]
+                deadline = time.monotonic() + 600  # four emulators on one host CPU took over 120 s
+                while "17 FILES" not in vm.command("ls data/kill"):
+                    assert time.monotonic() < deadline, (vm.command(f"logs {program}"), vm.log[-3000:])
+                stops, before = how.get("stops", 12), pid()
+                for turn in range(stops):
+                    # Within init's budget of three restarts a minute: every third stop is `svc restart`, which starts it anew.
+                    by_hand = turn % 3 == 2
+                    time.sleep(chance.uniform(.2, 1.5))
+                    if by_hand:
+                        require(vm.command(f"svc restart {driver}", timeout=60), f"{driver} restarted: PID")
+                    else:
+                        vm.command(f"kill {before}", raw=True)
+                    deadline = time.monotonic() + 60
+                    while (now := pid()) in (None, before):
+                        assert time.monotonic() < deadline, vm.command("dmesg -s init", raw=True)[-2000:]
+                        time.sleep(.1)
+                    before = now
+                    if turn == 0:
+                        memory = free()
+                    if turn % 2:
+                        vm.command("ls data/kill")  # the directory's sectors, and by read-ahead the files' after them
+                    assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, turn, vm.command(f"logs {program}")[-800:], vm.command("dmesg -s vfs_server", raw=True)[-3000:])
+                time.sleep(3)
+                # `dmesg` is read from the same disk: a driver that came back late leaves it silent for up to 10 s.
+                deadline = time.monotonic() + 120
+                while "[VFS]" not in (log := vm.command("dmesg -s vfs_server", raw=True)) or (wrote := vm.command(f"logs {program}", raw=True)).count(": Io") > wrote.count("WORKS AGAIN"):
+                    assert time.monotonic() < deadline, (driver, log[-2000:], vm.command(f"logs {program}")[-800:])
+                    time.sleep(1)
+                assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, wrote[-800:])
+                assert "ANOTHER MEDIUM" not in log, log[-3000:]
+                # A request waits RETURN_WAIT_MS for a driver started again and then fails (000-KRN-0253): an error is right after a
+                # longer return, as a loaded machine has it, and wrong without one.
+                errors, longest = wrote.count("WORKS AGAIN"), longest_return(log)
+                assert not errors or longest >= 2.0, (driver, errors, longest, wrote[-800:], log[-3000:])
+                lost = memory - free()
+                assert lost < 256 << 10, (driver, lost)  # after up to eleven more: a driver's memory is a few hundred KiB
+                same = log.count("ANSWERS AGAIN WITH THE SAME MEDIUM")
+                vm.send("reboot\n")
+                vm.process.wait(timeout=90)
+                vm.collect()
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-drvkill-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+            fsck_volume(image, start, fs_sectors)
+            whole, newest, cut = written_files(image, start, "kill", Path(temp) / "kill")
+            told.append(f"{driver}: {stops} stops, the medium found again {same} times, the longest return {longest:.1f} s, {errors} errors after a return past 2 s, {newest + 1} files written")
+    print(f"PASS: drvkill: the boot disk's driver stopped in the middle of its work while a program writes and reads back (500-ASR-0004, seed {seed}): "
+          f"{'; '.join(told)}; no other error, no foreign byte, the drivers' memory back, the volume clean and every file whole on the host", flush=True)
+
+
+STREAM_PIECE = 1 << 20  # a connection of tests/streams_stub: PIECE there
+
+
+class _Streams(socketserver.StreamRequestHandler):
+    """The host of `streams net` (500-ASR-0020): `D` and a number, and it sends that connection's bytes; `U` and a number,
+    and it reads them, looks at each and answers OK. A connection that broke is the guest's to count."""
+    def handle(self):
+        try:
+            head = self.rfile.read(5)
+            if len(head) < 5:
+                return
+            number = struct.unpack("<I", head[1:])[0]
+            turn = bytes((i * 31 + number * 7) % 251 for i in range(251))
+            own = (turn * (STREAM_PIECE // 251 + 1))[:STREAM_PIECE]
+            if head[:1] == b"D":
+                self.wfile.write(own)
+                self.server.sent += 1
+                return
+            at = 0
+            while at < STREAM_PIECE:
+                data = self.request.recv(min(65536, STREAM_PIECE - at)) if not self.rfile.peek(1) else self.rfile.read1(STREAM_PIECE - at)
+                if not data:
+                    return
+                if data != own[at:at + len(data)]:
+                    self.server.wrong.append((number, at))
+                    return
+                at += len(data)
+            self.wfile.write(b"OK")
+            self.server.heard += 1
+        except OSError:
+            pass
+
+
+# What `svckill` stops, by the client that feels it: each service or driver, and how often. On aarch64 `init` starts
+# `audio_gw` for the boards' codecs alone, and QEMU has none.
+KILLED_SERVICES = {"net": {"virtio_net": 9, "netstack": 6}, "sound": {"audio_gw": 9}, "camera": {"video_gw": 9}}
+
+
+def killed_service_check(args):
+    """500-ASR-0020 (MC-6.3, MC-6.6): the services of the network, of sound and of the cameras, and the network card's
+    driver, are stopped at random moments by `kill` and by `svc restart`, while tests/streams_stub asks each of them
+    without a pause. A client must get an answer to every call within half a minute, find its service again within two,
+    and meet no byte and no picture that is not its own. The card's driver breaks no connection: the stack sends again
+    what the driver took with it. The stopped services' memory comes back. MIND_FUZZ_SEED changes the order and the moments."""
+    if not raw_tools():
+        print("SKIP: svckill needs mkfs.fat and mtools", flush=True)
+        return
+    if not args.streams_elf:
+        print("SKIP: svckill: no tests/streams_stub build", flush=True)
+        return
+    import random
+    seed = int(os.environ.get("MIND_FUZZ_SEED", "5020"))
+    chance = random.Random(seed)
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Streams, bind_and_activate=False)
+    server.sent, server.heard, server.wrong, server.daemon_threads = 0, 0, [], True
+    server.server_bind(); server.server_activate()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    with tempfile.TemporaryDirectory(prefix="smoke-svckill-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), extra={"streams.elf": Path(args.streams_elf).read_bytes(), "video/synthetic": b"a test pattern stands in for a camera\n",
+                                                       "netpolicy.txt": f"streams 10.0.2.2 tcp {port} 3600 100000000000\n".encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False,
+                extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+                       "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"])
+
+        def pid(name):
+            row = re.search(rf"^(\d+) {name} ", vm.command("ps", raw=True), re.M)
+            return int(row[1]) if row else None
+
+        def free():
+            return int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free", raw=True))[1])
+
+        def told(client):
+            """The client's last count: units whole, times it started over, the longest until it went on."""
+            text = vm.command(f"logs {programs[client]}")  # the number as the harness shows it, from the shell's on
+            assert len(re.findall(r"^\d+ streams ", vm.command("ps", raw=True), re.M)) == len(programs), (client, text[-1500:])
+            counts = re.findall(r"STREAMS \w+: (\d+) WHOLE, STARTED OVER (\d+) TIMES, AT MOST (\d+) MS", text)
+            return tuple(int(n) for n in counts[-1]) if counts else (0, 0, 0)
+
+        def gone_on(client, before, seconds=135):
+            deadline = time.monotonic() + seconds
+            while (now := told(client))[0] <= before:
+                assert time.monotonic() < deadline, (client, before, now, vm.command(f"logs {programs[client]}")[-1500:], vm.command("dmesg -s init", raw=True)[-2000:])
+                time.sleep(1)
+            return now
+
+        try:
+            require(vm.service_logs("netstack", "10.0.2.15/24"), "DHCP 10.0.2.15/24")
+            programs = {}
+            for client, words in (("net", f"net 10.0.2.2:{port}"), ("sound", "sound"), ("camera", "camera")):
+                if client == "sound" and args.arch == "aarch64":
+                    continue
+                started = vm.command(f"run streams {words} &")
+                require(started, "NAME=streams")
+                programs[client] = re.search(r"STARTED PID=(\d+) NAME=streams", started)[1]
+            for client in programs:
+                gone_on(client, 0)
+            queue_ = [name for client in programs for name, times in KILLED_SERVICES[client].items() for _ in range(times)]
+            chance.shuffle(queue_)
+            stops, memory = {name: 0 for name in queue_}, None
+            for name in queue_:
+                time.sleep(chance.uniform(.2, 2.5))
+                # Within init's budget of three restarts a minute: every third stop of a service is `svc restart`, which starts it anew.
+                before = pid(name)
+                if stops[name] % 3 == 2:
+                    require(vm.command(f"svc restart {name}", timeout=60), f"{name} restarted: PID")
+                else:
+                    vm.command(f"kill {before}", raw=True)
+                stops[name] += 1
+                deadline = time.monotonic() + 60
+                while pid(name) in (None, before):
+                    assert time.monotonic() < deadline, (name, vm.command("dmesg -s init", raw=True)[-2000:])
+                    time.sleep(.1)
+                if memory is None and all(stops.values()):
+                    time.sleep(2)
+                    memory = free()
+            counts = {}
+            for client in programs:
+                counts[client] = gone_on(client, told(client)[0] + 1)
+            assert not server.wrong, server.wrong
+            assert counts["net"][1] <= stops["netstack"], (counts, stops)  # the card's driver breaks no connection
+            time.sleep(2)
+            lost = memory - free()
+            assert lost < 1 << 20, lost
+            # 500-NET-0145: a grant revoked while the stack is down does not come back with it.
+            require(vm.command("svc stop netstack", timeout=60), "netstack stopped")
+            require(vm.command("netrevoke streams"), f"REVOKED {len(programs)} GRANTS OF streams")
+            require(vm.command("svc start netstack", timeout=60), "netstack started")
+            require(vm.service_logs("netstack", "DHCP"), "DHCP")  # the network is there: what keeps the client out is its grant
+            # The client says its count every two seconds: from the first line after the stop, which broke its connection.
+            deadline = time.monotonic() + 30
+            while (stopped := told("net"))[1] <= counts["net"][1]:
+                assert time.monotonic() < deadline, (stopped, counts)
+                time.sleep(.5)
+            time.sleep(5)
+            later = told("net")
+            assert later[0] == stopped[0], (stopped, later)
+            after = vm.service_logs("netpolicy", "REVOKED").rpartition("REVOKED")[2]
+            assert "TOLD AGAIN" not in after, after
+            vm.collect()
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            server.shutdown(); server.server_close()
+            (Path(tempfile.gettempdir()) / f"mind-core-svckill-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: svckill: services stopped under their clients (500-ASR-0020, seed {seed}): {', '.join(f'{name} {n} times' for name, n in stops.items())}; "
+          f"{counts['net'][0]} connections of 1 MiB whole, {server.sent} sent and {server.heard} heard by the host, broken {counts['net'][1]} times, at most {counts['net'][2]} ms until the next; "
+          + (f"{counts['sound'][0]} s of sound captured, started over {counts['sound'][1]} times, at most {counts['sound'][2]} ms; " if "sound" in counts else "no sound card; ") +
+          f"{counts['camera'][0]} pictures, started over {counts['camera'][1]} times, at most {counts['camera'][2]} ms; memory back within {max(lost, 0) >> 10} KiB", flush=True)
+
+
 def nvme_restart_check(args):
     """205-KRN-0449: `nvme` started again with the boot volume on its disk: restarted by `svc` twice, then killed, which
     init answers by itself. After each the disk is read and written again with no restart of the machine. QEMU's trace of
@@ -43842,6 +44110,7 @@ def main():
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
     parser.add_argument("--writes-elf", help="test-only ELF built from tests/writes_stub (files written without a pause while the machine restarts, in the updater suite, 100005-KRN-0459); found by itself where the fixture scripts build it")
+    parser.add_argument("--streams-elf", help="test-only ELF built from tests/streams_stub (a client of the network, sound and a camera that never stops asking, the svckill suite, 500-ASR-0020); found where the fixture scripts put it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
@@ -43900,7 +44169,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes", "charge"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes", "charge", "streams"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -44306,6 +44575,12 @@ def main():
                 continue
             if suite == "agent":  # `agent` TUI, wm window, headless and session loop against tests/llm_stub.py (260-AGT-0003)
                 agent_check(args, disk)
+                continue
+            if suite == "drvkill":  # the boot disk's driver stopped in the middle of its work, for each kind of disk (500-ASR-0004)
+                killed_driver_check(args)
+                continue
+            if suite == "svckill":  # the network's, sound's and the cameras' services stopped under their clients (500-ASR-0020)
+                killed_service_check(args)
                 continue
             if suite == "nvmeagain":  # the driver of the boot disk started again (205-KRN-0449)
                 nvme_restart_check(args)

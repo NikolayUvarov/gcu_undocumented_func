@@ -8,7 +8,8 @@
 //! with `sink-read`, instead of to the machine's own output, which gets them again once the sink is given back or not
 //! read for 2 s. The calls of 1.2 are unchanged; a 1.2 gateway rejects the new ones. 1.4 (205-DRV-0165): the microphone
 //! is only for a client with the capture badge (`BADGE_CAPTURE`); playback stays open to every client. The badges are
-//! bits, so one client may carry several: the shell's carries the levels' and the capture's.
+//! bits, so one client may carry several: the shell's carries the levels' and the capture's. 1.5 (000-DRV-0191): a read
+//! of a capture that was not started is refused, so that a client learns that the gateway was started anew.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -18,7 +19,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:audio";
-pub const VERSION: (u8, u8, u8) = (1, 4, 0);
+pub const VERSION: (u8, u8, u8) = (1, 5, 0);
 const MAJOR: usize = 1;
 
 /// A level's settings, as HD Audio describes an amplifier: `steps` settings, each `step-qdb` quarter dB above the
@@ -104,7 +105,8 @@ pub fn record_stop(endpoint: Endpoint) -> Result<()> {
 }
 
 /// Copies captured samples into the lent buffer (at most `capacity` bytes); returns the bytes copied. Rights without
-/// the capture badge (1.4), busy for a caller that does not own the capture (1.1).
+/// the capture badge (1.4), busy for a caller that does not own the capture (1.1), invalid when none was started: a
+/// gateway started anew knows of no capture (1.5).
 pub fn record_read(endpoint: Endpoint, capacity: u32, buffer: usize) -> Result<u32> {
     let words = [8 | MAJOR << 8 | ((capacity) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((buffer, false)))?;
