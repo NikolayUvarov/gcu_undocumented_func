@@ -385,6 +385,10 @@ impl Station {
         (self.held.head, self.held.count) = (0, 0);
     }
 
+    /// A station just begun meets the radio, which its `info` says is joined on `channel` (0: none): that link was made for
+    /// a station that ended, and no leave asked of this one would end it, since it knows of none. Whether it was ended now.
+    pub fn meets(&mut self, channel: u8, radio: &mut dyn Radio) -> Option<Result<(), Fault>> { (channel != 0).then(|| radio.leave()) }
+
     /// The radio's driver ended, or it answered nothing for long (100005-NET-0131): no event of its will say the link
     /// went down, so the station withdraws the link, a join or a scan itself and drops the frames held for it. The state
     /// it withdrew, if any; the radio is not called.
