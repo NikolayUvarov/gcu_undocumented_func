@@ -28,7 +28,15 @@ Kept in the card and not changed in smoltcp, so the crate stays as it is publish
 - [x] Host, smoltcp's own interface with an empty table (`tests/network_budget/first_ping.rs`, eleven tests): smoltcp alone loses the request; with this it is answered once its hop is known, also with 1472 bytes, from beyond the gateway, also a minute after the gateway was heard last, and after the same address was set again; a hop that answers after a second leaves nothing behind; another's ARP message does not use the request up; an address given up is not answered for; a datagram is never given twice; any bytes are taken.
 - [x] QEMU (8.2.2, x86-64, TCG, 2 CPUs, this session's container, 2027-01-01): a peer of raw Ethernet frames that the machine does not know pings it, 5 bytes from its own network and 1280 from behind the gateway. Each first request is answered after one ARP request, each second without one. In `static_setup_check` of the `net` suite, no boot more than before.
 - [x] The network groups: "x86: network", "aarch64: network" and "host tests, crates" passed on x32-128 (54acd8670f, a trial tree of the next round, 2027-01-01). After it only the place of the ping in the check and of two lines in `tests/network_budget/Cargo.toml` changed; both were run again in this session's container.
-- [ ] On a board: the first ping of a series after the machine's start, from a computer that pinged it before (MOB or DRV).
+- [x] On a board, an Orange Pi 4 Pro (DRV, 2027-01-01; this `netstack` at 5e91c1f3c96d on DRV's stack 6673e7a500, and the same image without it; rings RI60-8, SHA-256 4f7f4b2310096fbf…, and RI59-8, aac6da09eb483d48…; `NET/2027-01-01T0738Z-DRV-the-first-ping-on-the-a733-board.md`). A PC that had the board's addresses in its table pinged it 25 s (wire) and 33 s (Wi-Fi, 5 GHz) after `netstack` had been killed. The first ping of a series was answered:
+
+  | | Without this change | With it |
+  |---|---|---|
+  | By wire | 0 of 5 | 8 of 8 |
+  | Over Wi-Fi | 0 of 5 | 8 of 8 |
+
+  The second and third pings were answered in all of them. About 60 s after the machine's start the first was answered by wire in both starts, and over Wi-Fi in the one where the PC still had the address.
+  **One first ping was lost with the change too:** by wire, 1.2 s after the card's link had come up with its lease. Its cause was not looked for. It fits what this change leaves open: for a second after any ARP request smoltcp sends no other, so for an unknown sender in that second nothing goes out at all, and nothing tells the card to keep the request.
 
 **Not shown:** that this was the cause on the Ryzen. There is no trace of the air from that day. Single requests inside a series also got no reply there (boot 153, three of 102), and this does not change those.
 
