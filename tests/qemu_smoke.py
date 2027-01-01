@@ -14593,6 +14593,106 @@ def write_figures_check(args):
     print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned", flush=True)
 
 
+def write_charts_check(args):
+    """000-APP-0413: a chart of a `.docx` file is on the pages of `write`: its bars as high as their numbers, each series in its colour,
+    its title and the numbers at its axis, and what was drawn over it. A press takes it; the file keeps its parts as they were, and a PDF
+    file draws it."""
+    if not raw_tools():
+        print("SKIP: write's check of charts needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/drawingml/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    names = f'xmlns:a="{office}/main" xmlns:c="{office}/chart" xmlns:r="{kinds}"'
+    fill = lambda ink: f'<c:spPr><a:solidFill><a:srgbClr val="{ink}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+    bare = '<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>'
+    points = lambda all: f'<c:ptCount val="{len(all)}"/>' + "".join(f'<c:pt idx="{nth}"><c:v>{one}</c:v></c:pt>' for nth, one in enumerate(all))
+    series = lambda nth, name, ink, values: (f'<c:ser><c:idx val="{nth}"/><c:order val="{nth}"/><c:tx><c:strRef><c:f>A</c:f><c:strCache>{points([name])}</c:strCache></c:strRef></c:tx>{fill(ink)}'
+        f'<c:cat><c:strRef><c:f>B</c:f><c:strCache>{points(["North", "South"])}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>C</c:f><c:numCache>{points(values)}</c:numCache></c:numRef></c:val></c:ser>')
+    axis = lambda kind, own, other, side, scale: (f'<c:{kind}><c:axId val="{own}"/><c:scaling>{scale}</c:scaling><c:delete val="0"/><c:axPos val="{side}"/><c:majorTickMark val="none"/>{bare}<c:crossAx val="{other}"/></c:{kind}>')
+    # Of 240 by 120 points; its plot from 48 to 192 and from 30 to 90.
+    chart = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace {names}><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400" b="1"/></a:pPr><a:r><a:t>Sold</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+        '<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.2"/><c:y val="0.25"/><c:w val="0.6"/><c:h val="0.5"/></c:manualLayout></c:layout>'
+        f'<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{series(0, "One", "E01010", [1, 3])}{series(1, "Two", "10B010", [2, 4])}<c:gapWidth val="100"/><c:axId val="1"/><c:axId val="2"/></c:barChart>'
+        + axis("catAx", 1, 2, "b", "") + axis("valAx", 2, 1, "l", '<c:max val="4"/><c:min val="0"/>') + f'</c:plotArea></c:chart>{bare}<c:userShapes r:id="rId1"/></c:chartSpace>')
+    over = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:userShapes {names} xmlns:cdr="{office}/chartDrawing"><cdr:relSizeAnchor><cdr:from><cdr:x>0.9</cdr:x><cdr:y>0.1</cdr:y></cdr:from><cdr:to><cdr:x>1</cdr:x><cdr:y>0.2</cdr:y></cdr:to>'
+        f'<cdr:sp macro="" textlink=""><cdr:nvSpPr><cdr:cNvPr id="2" name="Mark"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="E0D010"/></a:solidFill><a:ln><a:noFill/></a:ln></cdr:spPr></cdr:sp></cdr:relSizeAnchor></c:userShapes>')
+    drawing = (f'<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{240 * 12700}" cy="{120 * 12700}"/><wp:docPr id="1" name="Chart"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="{office}/chart"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing>')
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="{office}/wordprocessingDrawing" {names}><w:body><w:p><w:r>{drawing}</w:r></w:p>'
+        '<w:p><w:r><w:t>The end.</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    leads = lambda *all: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="{own}" Type="{kinds}/{kind}" Target="{to}"/>' for own, kind, to in all) + "</Relationships>"
+    types = "".join(f'<Override PartName="/{name}" ContentType="application/vnd.openxmlformats-officedocument.{kind}+xml"/>' for name, kind in (("word/document.xml", "wordprocessingml.document.main"), ("word/charts/chart1.xml", "drawingml.chart"), ("word/drawings/drawing1.xml", "drawingml.chartshapes")))
+    parts = {"word/charts/chart1.xml": chart, "word/charts/_rels/chart1.xml.rels": leads(("rId1", "chartUserShapes", "../drawings/drawing1.xml")), "word/drawings/drawing1.xml": over}
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{types}</Types>')
+        out.writestr("_rels/.rels", leads(("rId1", "officeDocument", "word/document.xml")))
+        out.writestr("word/_rels/document.xml.rels", leads(("rIdChart", "chart", "charts/chart1.xml")))
+        out.writestr("word/document.xml", document)
+        for name, part in parts.items(): out.writestr(name, part)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-charts-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown():
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(250, 60, 780, 400)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        of = lambda found, colour: next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, colour))), None)
+        dark = lambda x, y, wide, high: sum(max(row[a * 3:a * 3 + 3]) < 0x50 for row in seen.rows(250 + x, 60 + y, wide, high) for a in range(wide))
+        red, green, yellow = (0xE0, 0x10, 0x10), (0x10, 0xB0, 0x10), (0xE0, 0xD0, 0x10)
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/2 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=2/2 ")
+            first = shown()
+            vm.keep("write-charts", vm.screenshot())
+            # At 96 dots an inch the plot is 192 dots wide and 80 high, a bar 32 wide, and 1 is 20 high.
+            bars = of(first, red)
+            assert near(bars, (bars or (0,))[0:1] + (bars or (0, 0))[1:2] + (128, 60)) and near(bars[4:], (32 * 20 + 32 * 60,), 200), f"the red bars: {first}"
+            x, y = bars[0] - 80, bars[1] - 60
+            others, mark = of(first, green), of(first, yellow)
+            assert near(others, (x + 112, y + 40, 128, 80)) and near(others[4:], (32 * 40 + 32 * 80,), 200), f"the green bars: {others}; the red ones are at {bars}"
+            assert near(mark, (x + 288, y + 16, 32, 16)), f"what is over it: {mark}; the red bars are at {bars}"
+            # The title in the middle above, the names under it, the numbers on the left, and nothing between.
+            title, under, left, none = dark(x + 130, y + 2, 60, 26), dark(x + 70, y + 122, 180, 22), dark(x + 30, y + 30, 32, 100), dark(x + 66, y + 42, 40, 50)
+            assert title > 60 and under > 60 and left > 10 and none == 0, f"its words: {title}, {under}, {left}, {none}"
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(x + 90, y + 110, "SELECTED=1:0-1:3 ")
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=2/2 AT=14/14 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-charts.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx")))
+        text = saved.read("word/document.xml").decode()
+        assert drawing in text and "The end. More." in text, text
+        for name, part in parts.items(): assert saved.read(name).decode() == part, name
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".878 .816 .063 rg"):
+            assert wanted in pages, (wanted, pages[:3000])
+        assert re.search(rb"/F\d+ 14 Tf", pages), pages[:3000]
+    print("PASS: a chart of a .docx file is on write's pages with its bars, its title, the words at its axes and a shape drawn over it; a press takes it, the file keeps its parts as they were and a PDF draws it", flush=True)
+
+
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
     saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
@@ -41549,6 +41649,7 @@ def main():
             write_site_check(args)
             write_pose_check(args)
             write_figures_check(args)
+            write_charts_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)

@@ -2,13 +2,15 @@
 //! `wpc:wpc`, `lc:lockedCanvas`; ISO/IEC 29500-1, 20.1) and the older one (`v:shape` and its kin; ISO/IEC 29500-4, 19.1).
 use super::boxes::{ink, named, names, no, tint, yes, Theme};
 use super::boxes::{tenths, ROOM};
+use super::charts;
 use super::inner::{self, Raw, Ways};
 use super::outline::Kind;
-use super::package::PARTS;
+use super::package::{self, PARTS};
 use super::reading::{length, plain, site, stands, told, EMUS};
 use super::Relations;
 use crate::figure::{headed, held, Figure, Head, Inner, Inside, Line, Part, Tint, Words, DASHES, POINT};
 use crate::doc::{Document, Id, Stands, Thing};
+use crate::office::charts::Mark;
 use crate::office::forms::{self, Form};
 use crate::office::xml::{children, find, first, inside};
 use crate::paper::Paper;
@@ -21,7 +23,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::outline::Matrix;
-use mind::package::{owned, said};
+use mind::package::{owned, said, Files};
 use mind::voice::math::{cos, sin, sqrt};
 use mind::xml::Tag;
 
@@ -77,14 +79,14 @@ fn placed(to: &Matrix, [left, top, right, bottom]: [f64; 4]) -> ((f64, f64), [f6
 
 /// What is drawn of something that a file has, and the words in it, each with which of what stands in it they are; none: nothing of it
 /// can be drawn. `leads`: where the addresses in its part lead.
-fn figure(raw: &str, paper: &Paper, theme: &Theme, kinds: &Kinds, leads: &Relations) -> Option<(Figure, Vec<(usize, Raw)>)> {
+fn figure(raw: &str, paper: &Paper, files: &Files, theme: &Theme, kinds: &Kinds, leads: &Relations) -> Option<(Figure, Vec<(usize, Raw)>)> {
     // What is said for programs that know less stands beside it: it does where the newer way has a shape that is not known here.
     let raw = if names(raw) == "mc:AlternateContent" {
         let inner = &raw[find(raw, "mc:Choice")?.inside];
-        if let Some(figure) = figure(inner, paper, theme, kinds, leads) { return Some(figure); }
+        if let Some(figure) = figure(inner, paper, files, theme, kinds, leads) { return Some(figure); }
         &raw[find(raw, "mc:Fallback")?.inside]
     } else { raw };
-    let mut all = Easel { theme, kinds, leads, parts: Vec::new(), inner: Vec::new(), words: Vec::new(), part: 1.0, whole: true };
+    let mut all = Easel { files, theme, kinds, leads, parts: Vec::new(), inner: Vec::new(), words: Vec::new(), part: 1.0, whole: true };
     let mut own = match find(raw, "a:graphicData") { Some(found) => all.newer(raw, &raw[found.inside], paper)?, None => all.older(raw, paper)? };
     if all.parts.is_empty() && all.inner.is_empty() && !all.whole { return None; }
     (own.parts, own.inner, own.whole) = (all.parts, all.inner, all.whole);
@@ -97,16 +99,16 @@ pub fn whole(raw: &str) -> bool {
     match number(&tag, "hrpct").filter(|part| *part > 0.0) { Some(part) => part >= 1000.0, None => told(&style, "width").is_none_or(|wide| length(wide) <= 0.0) }
 }
 
-struct Easel<'a> { theme: &'a Theme, kinds: &'a Kinds<'a>, leads: &'a Relations, parts: Vec<Part>, inner: Vec<Inner>, words: Vec<(usize, Raw)>, /** How large words are that the drawing language says itself. */ part: f64, whole: bool }
+struct Easel<'a> { files: &'a Files<'a>, theme: &'a Theme, kinds: &'a Kinds<'a>, leads: &'a Relations, parts: Vec<Part>, inner: Vec<Inner>, words: Vec<(usize, Raw)>, /** How large words are that the drawing language says itself. */ part: f64, whole: bool }
 
 /// The colours of a shape: its ground and its line, with what that begins and ends with.
 #[derive(Clone, Copy, Default)]
 struct Dress { ground: Option<Tint>, line: Option<Line>, ends: [Option<(Head, u8, u8)>; 2] }
 
 /// A name without what it is of.
-fn bare(name: &str) -> &str { name.rsplit(':').next().unwrap_or(name) }
-fn number(tag: &Tag, name: &str) -> Option<f64> { said(tag, name)?.trim().parse().ok().filter(|n: &f64| n.is_finite()) }
-fn there(part: f32) -> u8 { (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }
+pub(super) fn bare(name: &str) -> &str { name.rsplit(':').next().unwrap_or(name) }
+pub(super) fn number(tag: &Tag, name: &str) -> Option<f64> { said(tag, name)?.trim().parse().ok().filter(|n: &f64| n.is_finite()) }
+pub(super) fn there(part: f32) -> u8 { (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }
 /// The mean of colours, none where there are none.
 fn mean(all: &[Tint]) -> Option<Tint> {
     let part = |of: &dyn Fn(&Tint) -> u8| (all.iter().map(|one| usize::from(of(one))).sum::<usize>() / all.len()) as u8;
@@ -160,7 +162,7 @@ impl Easel<'_> {
     // --- The newer way ---
 
     fn newer(&mut self, raw: &str, data: &str, paper: &Paper) -> Option<Figure> {
-        let (name, whole) = children(data).into_iter().find(|(name, _)| matches!(bare(name), "wsp" | "wgp" | "wpc" | "lockedCanvas"))?;
+        let (name, whole) = children(data).into_iter().find(|(name, _)| matches!(bare(name), "wsp" | "wgp" | "wpc" | "lockedCanvas" | "chart"))?;
         let extent = find(raw, "wp:extent").and_then(|found| { let tag = first(&raw[found.tag])?; Some((number(&tag, "cx")?, number(&tag, "cy")?)) });
         let own = moved(whole);
         let (wide, high) = extent.unwrap_or((own.wide, own.high));
@@ -211,6 +213,11 @@ impl Easel<'_> {
                     }
                 }
             }
+            "graphicFrame" => match find(raw, "a:graphicData") {
+                Some(found) => { let place = framed(raw); for (name, whole) in children(&raw[found.inside]) { self.one(name, whole, Some(place), to, group, deep + 1); } }
+                None => self.whole = false,
+            },
+            "chart" => self.chart(raw, &place, to),
             "AlternateContent" => match find(raw, "mc:Choice") { Some(found) => for (name, whole) in children(&raw[found.inside]) { self.one(name, whole, None, to, group, deep + 1); }, None => self.whole = false },
             "pic" => {
                 let own = children(inside(raw)).into_iter().find(|(name, _)| bare(name) == "spPr").map_or("", |(_, whole)| whole);
@@ -264,38 +271,66 @@ impl Easel<'_> {
             }
         };
         if let Some(found) = find(part("txbx"), "w:txbxContent") { self.worded(part("txbx")[found.inside].into(), within, &to, &body(part("bodyPr")), ink); }
-        if let Some(found) = find(part("txSp"), "a:txBody") { let raw = &part("txSp")[found.whole]; let own = body(find(raw, "a:bodyPr").map_or("", |found| &raw[found.whole])); self.worded(inner::told(raw, self.theme, self.part as f32), within, &to, &Body { room: own.room.map(|room| room * self.part), ..own }, ink); }
+        // In a canvas of another program's it is in one more element than over a chart.
+        let told = match part("txBody") { "" => find(part("txSp"), "a:txBody").map(|found| &part("txSp")[found.whole]), raw => Some(raw) };
+        if let Some(raw) = told { let own = body(find(raw, "a:bodyPr").map_or("", |found| &raw[found.whole])); self.worded(inner::told(raw, self.theme, self.part as f32), within, &to, &Body { room: own.room.map(|room| room * self.part), ..own }, ink); }
         if !part("linkedTxbx").is_empty() { self.whole = false; }
     }
-    // Outer none: it says nothing of a ground; inner: there is none.
-    fn fill(&mut self, name: &str, whole: &str, own: Option<[u8; 3]>, group: Option<Tint>) -> Option<Option<Tint>> {
-        let one = |whole: &str| tint(whole, self.theme, own).map(|(ink, part)| Tint { ink, there: there(part) });
-        Some(match name {
-            "a:solidFill" => one(inside(whole)),
-            "a:gradFill" => mean(&find(whole, "a:gsLst").map_or(Vec::new(), |found| children(&whole[found.inside]).into_iter().filter_map(|(_, stop)| one(inside(stop))).collect::<Vec<_>>())),
-            "a:pattFill" => mean(&children(inside(whole)).into_iter().filter_map(|(_, part)| one(inside(part))).collect::<Vec<_>>()),
-            "a:grpFill" => group,
-            "a:noFill" => None,
-            "a:blipFill" => None,
-            _ => return None,
-        })
+    fn fill(&self, name: &str, whole: &str, own: Option<[u8; 3]>, group: Option<Tint>) -> Option<Option<Tint>> { fill(self.theme, name, whole, own, group) }
+    fn line(&self, raw: &str, under: &str, own: Option<[u8; 3]>) -> (Option<Line>, [Option<(Head, u8, u8)>; 2]) { line(self.theme, raw, under, own) }
+    // A chart by the name of its relation: its outlines, its words in the lines they are in, and what was drawn over it.
+    fn chart(&mut self, raw: &str, place: &Place, to: &Matrix) {
+        let read = |path: &str| self.files.read(path).ok()?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let Some(lead) = first(raw).and_then(|tag| self.leads.get(said(&tag, "id")?)).filter(|lead| !lead.outside) else { self.whole = false; return };
+        let Some((chart, whole, shapes)) = read(&lead.to).and_then(|text| charts::read(&text, self.theme)) else { self.whole = false; return };
+        let leads = |path: &str| read(&package::related(path)).map_or_else(Relations::new, |text| package::relations(&text, path));
+        let shapes = shapes.map(|id| leads(&lead.to).remove(&id).and_then(|lead| Some((read(&lead.to)?, leads(&lead.to)))));
+        self.whole &= whole;
+        self.marks(&chart, place, to);
+        match shapes { None => {} Some(None) => self.whole = false, Some(Some((text, leads))) => self.over(&text, &leads, place, to) }
     }
-    /// `under`: what the theme has for it, `own`: in this colour.
-    fn line(&mut self, raw: &str, under: &str, own: Option<[u8; 3]>) -> (Option<Line>, [Option<(Head, u8, u8)>; 2]) {
-        let ways = [(raw, None), (under, own)].map(|(whole, own)| (first(whole), children(inside(whole)), own));
-        let tint = ways.iter().find_map(|(_, parts, own)| parts.iter().find_map(|(name, whole)| self.fill(name, whole, *own, None))).unwrap_or(own.map(Tint::whole));
-        let Some(tint) = tint else { return (None, [None; 2]) };
-        let says = |name: &str| ways.iter().find_map(|(tag, ..)| said(tag.as_ref()?, name));
-        let part = |name: &str| ways.iter().find_map(|(_, parts, _)| parts.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| first(whole)));
-        let wide = says("w").and_then(|wide| wide.parse::<f64>().ok()).unwrap_or(9525.0);
-        let dash = part("a:prstDash").and_then(|tag| said(&tag, "val").and_then(|kind| DASHES.iter().position(|(name, _)| *name == kind))).or_else(|| part("a:custDash").map(|_| 2)).unwrap_or(0) as u8;
-        let line = Line { tint, thick: thick(wide), dash, round: says("cap") == Some("rnd"), sharp: part("a:miter").is_some() };
-        (Some(line), ["a:headEnd", "a:tailEnd"].map(|name| {
-            let tag = part(name)?;
-            let head = match said(&tag, "type")? { "triangle" => Head::Triangle, "stealth" => Head::Stealth, "diamond" => Head::Diamond, "oval" => Head::Oval, "arrow" => Head::Open, _ => return None };
-            let size = |name: &str| match said(&tag, name) { Some("sm") => 2, Some("lg") => 5, _ => 3 };
-            Some((head, size("w"), size("len")))
-        }))
+    // What was drawn over a chart; where each thing is, is said in parts of that.
+    fn over(&mut self, text: &str, leads: &Relations, place: &Place, to: &Matrix) {
+        let mut own = Easel { leads, parts: Vec::new(), inner: Vec::new(), words: Vec::new(), ..*self };
+        for (name, anchor) in children(find(text, "c:userShapes").map_or("", |found| &text[found.inside])) {
+            let two = |tag: &str, names: [&str; 2]| children(inside(anchor)).into_iter().find(|(name, _)| bare(name) == tag).and_then(|(_, whole)| { let all = children(inside(whole)); let [x, y] = names.map(|name| all.iter().find(|(other, _)| bare(other) == name).and_then(|(_, whole)| inside(whole).trim().parse::<f64>().ok())); Some((x?, y?)) });
+            let Some((x, y)) = two("from", ["x", "y"]).map(|(x, y)| (x * place.wide, y * place.high)) else { continue };
+            let end = if bare(name) == "absSizeAnchor" {
+                children(inside(anchor)).into_iter().find(|(name, _)| bare(name) == "ext").and_then(|(_, whole)| first(whole)).and_then(|tag| Some((x + number(&tag, "cx")?, y + number(&tag, "cy")?)))
+            } else { two("to", ["x", "y"]).map(|(x, y)| (x * place.wide, y * place.high)) };
+            let Some((right, bottom)) = end else { own.whole = false; continue };
+            for (name, whole) in children(inside(anchor)) {
+                if matches!(bare(name), "from" | "to" | "ext") { continue; }
+                let (own_place, mut wide, mut high) = (moved(whole), (right - x).max(0.0), (bottom - y).max(0.0));
+                let middle = (x + wide / 2.0, y + high / 2.0);
+                // Of one that lies on its side it is said where it is once it does.
+                if mind::outline::floor(own_place.turn / 90.0 + 0.5) as i64 % 2 != 0 { core::mem::swap(&mut wide, &mut high); }
+                own.one(name, whole, Some(Place { x: middle.0 - wide / 2.0, y: middle.1 - high / 2.0, wide, high, ..own_place }), &place.matrix().then(to), None, 1);
+            }
+        }
+        let (parts, inner) = (self.parts.len(), self.inner.len());
+        let Easel { parts: drawn, inner: within, words, whole, .. } = own;
+        self.parts.extend(drawn);
+        self.inner.extend(within.into_iter().map(|one| Inner { after: one.after + parts, ..one }));
+        self.words.extend(words.into_iter().map(|(at, raw)| (at + inner, raw)));
+        self.whole = whole;
+    }
+    fn marks(&mut self, chart: &crate::office::charts::Chart, place: &Place, to: &Matrix) {
+        let to = Matrix::scaled(POINTS, POINTS).then(&place.matrix()).then(to);
+        for mark in crate::office::charts::drawn(chart, place.wide / POINTS, place.high / POINTS) {
+            if self.parts.len().max(self.inner.len()) >= MOST { self.whole = false; return; }
+            match mark {
+                Mark::Shape { path, look } => {
+                    self.parts.push(Part::of(&path, &to, look.ground.filter(|tint| tint.there > 4), look.line.filter(|line| line.tint.there > 4)));
+                }
+                Mark::Words { words, middle: (x, y), room: (wide, high), turn, side } => {
+                    let (sin, cos) = if turn == 0.0 { (0.0, 1.0) } else { let turn = turn * core::f64::consts::PI / 180.0; (sin(turn), cos(turn)) };
+                    let to = Matrix([cos, sin, -sin, cos, x, y]).then(&to);
+                    let body = Body { room: [0.0; 4], stand: Stand::Middle, long: true, ..Body::default() };
+                    self.worded(inner::lines(&words, side), [-wide / 2.0, -high / 2.0, wide / 2.0, high / 2.0], &to, &body, None);
+                }
+            }
+        }
     }
 
     // --- The older way ---
@@ -481,8 +516,45 @@ fn moved(raw: &str) -> Place {
     let on = |name: &str| yes(tag.as_ref().and_then(|tag| said(tag, name)));
     Place { x, y, wide, high, mirrored: [on("flipH"), on("flipV")], turn: tag.as_ref().and_then(|tag| number(tag, "rot")).unwrap_or(0.0) / 60_000.0 }
 }
+// Outer none: it says nothing of a ground; inner: there is none.
+pub(super) fn fill(theme: &Theme, name: &str, whole: &str, own: Option<[u8; 3]>, group: Option<Tint>) -> Option<Option<Tint>> {
+    let one = |whole: &str| tint(whole, theme, own).map(|(ink, part)| Tint { ink, there: there(part) });
+    Some(match name {
+        "a:solidFill" => one(inside(whole)),
+        "a:gradFill" => mean(&find(whole, "a:gsLst").map_or(Vec::new(), |found| children(&whole[found.inside]).into_iter().filter_map(|(_, stop)| one(inside(stop))).collect::<Vec<_>>())),
+        "a:pattFill" => mean(&children(inside(whole)).into_iter().filter_map(|(_, part)| one(inside(part))).collect::<Vec<_>>()),
+        "a:grpFill" => group,
+        "a:noFill" => None,
+        "a:blipFill" => None,
+        _ => return None,
+    })
+}
+/// `under`: what the theme has for it, `own`: in this colour.
+pub(super) fn line(theme: &Theme, raw: &str, under: &str, own: Option<[u8; 3]>) -> (Option<Line>, [Option<(Head, u8, u8)>; 2]) {
+    let ways = [(raw, None), (under, own)].map(|(whole, own)| (first(whole), children(inside(whole)), own));
+    let tint = ways.iter().find_map(|(_, parts, own)| parts.iter().find_map(|(name, whole)| fill(theme, name, whole, *own, None))).unwrap_or(own.map(Tint::whole));
+    let Some(tint) = tint else { return (None, [None; 2]) };
+    let says = |name: &str| ways.iter().find_map(|(tag, ..)| said(tag.as_ref()?, name));
+    let part = |name: &str| ways.iter().find_map(|(_, parts, _)| parts.iter().find(|(other, _)| *other == name).and_then(|(_, whole)| first(whole)));
+    let wide = says("w").and_then(|wide| wide.parse::<f64>().ok()).unwrap_or(9525.0);
+    let dash = part("a:prstDash").and_then(|tag| said(&tag, "val").and_then(|kind| DASHES.iter().position(|(name, _)| *name == kind))).or_else(|| part("a:custDash").map(|_| 2)).unwrap_or(0) as u8;
+    let line = Line { tint, thick: thick(wide), dash, round: says("cap") == Some("rnd"), sharp: part("a:miter").is_some() };
+    (Some(line), ["a:headEnd", "a:tailEnd"].map(|name| {
+        let tag = part(name)?;
+        let head = match said(&tag, "type")? { "triangle" => Head::Triangle, "stealth" => Head::Stealth, "diamond" => Head::Diamond, "oval" => Head::Oval, "arrow" => Head::Open, _ => return None };
+        let size = |name: &str| match said(&tag, name) { Some("sm") => 2, Some("lg") => 5, _ => 3 };
+        Some((head, size("w"), size("len")))
+    }))
+}
+/// Where a chart in a group stands: it says so in a way of its own.
+fn framed(raw: &str) -> Place {
+    let own = children(inside(raw)).into_iter().find(|(name, _)| bare(name) == "xfrm").map_or("", |(_, whole)| whole);
+    let two = |tag: &str, names: [&str; 2]| find(own, tag).and_then(|found| { let tag = first(&own[found.tag])?; Some((number(&tag, names[0])?, number(&tag, names[1])?)) }).unwrap_or_default();
+    let ((x, y), (wide, high)) = (two("a:off", ["x", "y"]), two("a:ext", ["cx", "cy"]));
+    Place { x, y, wide, high, ..Place::default() }
+}
 /// How thick a line of so many units of drawings is on a page; one of none is as thin as can be seen.
-fn thick(units: f64) -> i32 { held(units.clamp(3175.0, 1_600.0 * POINTS) * f64::from(POINT) / POINTS) }
+pub(super) fn thick(units: f64) -> i32 { held(units.clamp(3175.0, 1_600.0 * POINTS) * f64::from(POINT) / POINTS) }
 
 // --- What the older way says ---
 
@@ -536,7 +608,7 @@ pub fn drawn(document: &mut Document, ways: &mut Ways, deep: usize) {
         if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
         let id = (index + 1) as Id;
         let part = document.originals.get(&id).and_then(|part| part.parse().ok()).filter(|part| *part < PARTS).unwrap_or(0);
-        let Some((figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
+        let Some((figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.files, ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
         // The words of a part are one document for all of its shapes.
         all.entry(part).or_default().push((id, figure, words));
     }

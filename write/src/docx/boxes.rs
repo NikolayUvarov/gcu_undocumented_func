@@ -35,9 +35,14 @@ impl Theme {
         let inks = inks.into_iter().filter_map(|(name, whole)| Some((String::from(name.strip_prefix("a:")?), said_ink(&first(inside(whole))?)?))).collect();
         Theme { inks, fills: list("a:fillStyleLst"), lines: list("a:lnStyleLst") }
     }
-    fn ink(&self, name: &str) -> Option<Ink> {
+    pub(super) fn ink(&self, name: &str) -> Option<Ink> {
         let name = match name { "bg1" => "lt1", "tx1" => "dk1", "bg2" => "lt2", "tx2" => "dk2", name => name };
-        self.inks.get(name).copied().or(match name { "lt1" => Some([0xFF; 3]), "dk1" => Some([0; 3]), _ => None })
+        self.inks.get(name).copied().or(match name {
+            "lt1" => Some([0xFF; 3]), "dk1" => Some([0; 3]),
+            // A file without a theme has the colours that new ones have.
+            "accent1" => Some([0x44, 0x72, 0xC4]), "accent2" => Some([0xED, 0x7D, 0x31]), "accent3" => Some([0xA5; 3]), "accent4" => Some([0xFF, 0xC0, 0]), "accent5" => Some([0x5B, 0x9B, 0xD5]), "accent6" => Some([0x70, 0xAD, 0x47]),
+            _ => None,
+        })
     }
 }
 fn said_ink(tag: &Tag) -> Option<Ink> {
@@ -86,7 +91,8 @@ pub(super) fn tint(raw: &str, theme: &Theme, own: Option<Ink>) -> Option<(Ink, f
     let of = if tag.name == b"a:schemeClr" { match said(&tag, "val")? { "phClr" => own?, name => theme.ink(name)? } } else { said_ink(&tag)? };
     let (mut now, mut there) = (of.map(|part| f32::from(part) / 255.0), 1.0);
     for (name, change) in children(inside(whole)) {
-        let Some(by) = first(change).and_then(|tag| said(&tag, "val")?.trim_end_matches('%').parse::<f32>().ok()).map(|by| by / 100_000.0) else { continue };
+        // In thousandths of a hundredth, or in hundredths with their sign.
+        let Some(by) = first(change).and_then(|tag| { let by = said(&tag, "val")?; match by.strip_suffix('%') { Some(by) => by.parse::<f32>().ok().map(|by| by / 100.0), None => by.parse::<f32>().ok().map(|by| by / 100_000.0) } }) else { continue };
         match name {
             "a:shade" => now = now.map(|part| seen(light(part) * by)),
             "a:tint" => now = now.map(|part| seen(1.0 - (1.0 - light(part)) * by)),

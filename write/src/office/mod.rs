@@ -1,6 +1,7 @@
 //! What the documents of office programs have in common, `.odt` and `.docx` (258-APP-0341, 258-APP-0342): how lists, cells and
 //! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
 pub mod captions;
+pub mod charts;
 pub mod contents;
 mod fitting;
 pub mod forms;

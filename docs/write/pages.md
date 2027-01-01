@@ -126,6 +126,7 @@ A long document has thousands of pages, and a key may change where each of them 
     - A shape in such words is drawn as well, up to four within one another.
     - They are shown, not edited: no cursor goes there, and neither "Find", the count of words nor the spelling looks at them. They have the looks that the styles had when the file was opened.
   - **Pictures in groups** stand between the shapes in the order of the file, cut, mirrored and turned as it says.
+  - **Charts** of a `.docx` file (000-APP-0413) are drawn and treated as shapes are ([docx.md](docx.md), section 2).
   - What of one is not drawn, such as WordArt or a picture of a kind that `write` does not know, the line below names when the file is opened as it does for all that is not shown; before a PDF is made, too.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
 - **Its caption** (258-APP-0372) is put below it, or above a table, by "Caption with a number" in the menu "Insert": the word, its number, and what is typed.
