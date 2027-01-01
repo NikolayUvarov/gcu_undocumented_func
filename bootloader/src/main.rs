@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 use core::fmt::Write;
+#[cfg(feature = "usb-installer")]
+mod portable;
 use core::panic::PanicInfo;
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
@@ -586,7 +588,7 @@ fn counter() -> u64 {
 // The seed for the kernel's generator (100000-KRN-0279): the firmware's random protocol, the device tree's rng-seed
 // (wiped in place once read) and the seed file, renewed before its part is used. Every source found goes into it.
 #[cfg_attr(not(target_arch = "aarch64"), allow(unused_variables))]
-fn random_seed(services: &BootServices, image: Handle, device_tree: u64) -> (u32, [u8; 32]) {
+fn random_seed(services: &BootServices, image: Handle, device_tree: u64, use_file: bool) -> (u32, [u8; 32]) {
     use sha2::{Digest, Sha256};
     let hash = |parts: &[&[u8]]| -> [u8; 32] {
         let mut h = Sha256::new();
@@ -610,7 +612,7 @@ fn random_seed(services: &BootServices, image: Handle, device_tree: u64) -> (u32
     let at = counter();
     let mut fresh = [0u8; 32 + 64 + 8];
     fresh[..32].copy_from_slice(&rng); fresh[32..32 + tree_len].copy_from_slice(&tree[..tree_len]); fresh[96..].copy_from_slice(&at.to_le_bytes());
-    let mut root = own_file_system(services, image).and_then(|mut sfs| sfs.open_volume().ok());
+    let mut root = if use_file { own_file_system(services, image).and_then(|mut sfs| sfs.open_volume().ok()) } else { None };
     let mut old = [0u8; seed::LEN + 1];
     let held = root.as_mut().and_then(|r| read_file(r, "", seed::FILE, &mut old).ok()).map(|b| b.len());
     let (file_part, outcome) = match root.as_mut() {
@@ -658,8 +660,12 @@ fn mark(services: &BootServices, image: Handle, stage: mark::Stage) {
 // The key file of `dir` ("" or a slot's directory) checked under the root keys built in, its version not below `held`,
 // the one the boot records name (351-UPD-0029): its boot role, which signs the manifest there.
 fn volume_keys(root: &mut uefi::proto::media::file::Directory, dir: &str, held: u64) -> Result<release::Role, (&'static str, &'static str)> {
+    checked_keys(dir, held, |name, buffer| read_file(root, dir, name, buffer).map(|data| data.len()))
+}
+
+fn checked_keys(dir: &str, held: u64, read: impl FnMut(&str, &mut [u8]) -> Result<usize, &'static str>) -> Result<release::Role, (&'static str, &'static str)> {
     let built_in = keychain::built_in(&verify::ROOT_KEYS, verify::ROOT_THRESHOLD);
-    match keychain::check(built_in, held, |name, buffer| read_file(root, dir, name, buffer).map(|data| data.len()), |file| release::parse_keys(file).ok(), verify::ed25519) {
+    match keychain::check(built_in, held, read, |file| release::parse_keys(file).ok(), verify::ed25519) {
         Ok(checked) => {
             let _ = writeln!(Serial, "\r\nBOOT: {}KEYS: VERSION {}, CHECKED UNDER THE ROOT KEYS BUILT IN{}{}\r", dir,
                              checked.keys.version, if verify::ROOT_TEST_KEYS { " (THE TEST ROOT KEYS)" } else { "" },
@@ -789,17 +795,23 @@ fn chain(services: &BootServices, image: Handle, root: &mut uefi::proto::media::
 // signed by a key of `boot`, and loads them; on an error nothing stays allocated but a kernel that failed to relocate.
 fn load_set(services: &BootServices, root: &mut uefi::proto::media::file::Directory, dir: &str, boot: &release::Role, file_buf: &mut [u8], manifest_buf: &mut [u8])
     -> Result<(u64, [ProgramImage; abi::BOOT_IMAGES], [u8; 32], LaunchRecord), (&'static str, &'static str)> {
+    checked_set(services, |name, buf| read_file(root, dir, name, buf), boot, file_buf, manifest_buf)
+}
+
+fn checked_set(services: &BootServices, mut read: impl for<'b> FnMut(&str, &'b mut [u8]) -> Result<&'b [u8], &'static str>,
+               boot: &release::Role, file_buf: &mut [u8], manifest_buf: &mut [u8])
+    -> Result<(u64, [ProgramImage; abi::BOOT_IMAGES], [u8; 32], LaunchRecord), (&'static str, &'static str)> {
     // Nothing is loaded before the manifest's signature checks; each image is checked against it (350-UPD-0003).
     let mut signature = [0u8; 128];
-    let signature = read_file(root, dir, "MANIFEST.SIG", &mut signature).map_err(|e| ("MANIFEST.SIG", e))?;
-    let text = read_file(root, dir, "MANIFEST", manifest_buf).map_err(|e| ("MANIFEST", e))?;
+    let signature = read("MANIFEST.SIG", &mut signature).map_err(|e| ("MANIFEST.SIG", e))?;
+    let text = read("MANIFEST", manifest_buf).map_err(|e| ("MANIFEST", e))?;
     let manifest = verify::Manifest::verified(text, signature, boot).map_err(|e| ("MANIFEST", e))?;
     // Only system services are loaded into memory; loader reads applications from disk later.
     let mut programs = [ProgramImage { data: core::ptr::null(), len: 0 }; abi::BOOT_IMAGES];
     let mut checked = 0;
     let loaded = (|| {
         for (image, name) in programs.iter_mut().zip(abi::BOOT_FILES) {
-            match read_file(root, dir, name, file_buf) {
+            match read(name, file_buf) {
                 Ok(data) => {
                     manifest.check(name, data).map_err(|e| (name, e))?;
                     *image = keep_program(services, data);
@@ -812,7 +824,7 @@ fn load_set(services: &BootServices, root: &mut uefi::proto::media::file::Direct
             }
         }
         // The kernel last: its pages are the only ones not given back on an error.
-        let kernel = read_file(root, dir, "kernel.elf", file_buf).map_err(|e| ("kernel.elf", e))?;
+        let kernel = read("kernel.elf", file_buf).map_err(|e| ("kernel.elf", e))?;
         manifest.check("kernel.elf", kernel).map_err(|e| ("kernel.elf", e))?;
         checked += 1;
         load_elf(services, kernel).map_err(|e| ("kernel.elf", e))
@@ -929,7 +941,14 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     // Started by the loader at EFI/BOOT/ for its slot (351-UPD-0010): that one chose the slot and asked for the pause
     // and the safe start's key.
     let chained = chained(system_table.boot_services(), image);
+    #[cfg(feature = "usb-installer")]
+    let live = if chained.is_none() && portable::offered(system_table.boot_services(), image) { portable::start(&mut system_table, image) } else { None };
+    #[cfg(feature = "usb-installer")]
+    let installing = live.is_some();
+    #[cfg(not(feature = "usb-installer"))]
+    let installing = false;
     match chained {
+        None if installing => {}
         None => {
             say(&system_table, format_args!("STARTED; READING THE KERNEL AND THE SERVICES FROM ITS OWN VOLUME"));
             mark(system_table.boot_services(), image, mark::Stage::Started);
@@ -941,13 +960,13 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     }
     // When asked, time to read what the firmware printed above this line before the loader's own lines push it out of
     // the small text console (the MacBook Pro, 2026-10-09).
-    let pause_s = photo_pause_s(system_table.boot_services(), image);
-    let (link_present, link_words) = link_conf(system_table.boot_services(), image);
+    let pause_s = if installing { 0 } else { photo_pause_s(system_table.boot_services(), image) };
+    let (link_present, link_words) = if installing { (0, [0; abi::LINK_WORDS_MAX]) } else { link_conf(system_table.boot_services(), image) };
     if pause_s > 0 && chained.is_none() {
         say(&system_table, format_args!("A PAUSE OF {} S: THE LINES ABOVE ARE THE FIRMWARE'S", pause_s));
         system_table.boot_services().stall(pause_s as usize * 1_000_000);
     }
-    let safe = match chained { Some(c) => c.safe, None => safe_start(&mut system_table) };
+    let safe = !installing && match chained { Some(c) => c.safe, None => safe_start(&mut system_table) };
     let loaded = {
         let boot_services = system_table.boot_services();
         (|| -> Result<_, (&'static str, &'static str)> {
@@ -959,6 +978,12 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
             let file_buf = unsafe { core::slice::from_raw_parts_mut(file_buf_addr as *mut u8, FILE_BUFFER_PAGES * 4096) };
             let manifest_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MANIFEST_PAGES).map_err(|_| ("MANIFEST", "out of memory"))?;
             let manifest_buf = unsafe { core::slice::from_raw_parts_mut(manifest_addr as *mut u8, MANIFEST_PAGES * 4096) };
+            #[cfg(feature = "usb-installer")]
+            if let Some(ref live) = live {
+                let boot = checked_keys("INSTALL", 0, |name, buf| live.read(name, buf).map(|b| b.len()))?;
+                return checked_set(boot_services, |name, buf| live.read(name, buf), &boot, file_buf, manifest_buf)
+                    .map(|(entry, programs, digest, launch)| (entry, programs, Some((b'A', false)), digest, launch));
+            }
             // A volume with boot records boots a slot; one without, as before them, its root (351-UPD-0006). A slot's
             // own loader loads its slot, and gives its buffers back when it cannot: the loader that started it goes on.
             let set = match chained {
@@ -982,15 +1007,21 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         (Err((file, reason)), Some(c)) => return back(&system_table, c, file, reason),
         (Err((file, reason)), None) => fail(&mut system_table, file, reason),
     };
-    mark(system_table.boot_services(), image, mark::Stage::Read);
+    if !installing { mark(system_table.boot_services(), image, mark::Stage::Read); }
     // Where the system came from and which copy runs, for the kernel and vfs_server (211-KRN-0012, 351-KRN-0014).
     let boot_volume = boot_volume(system_table.boot_services(), image);
+    #[cfg(feature = "usb-installer")]
+    let boot_volume = live.as_ref().map_or(boot_volume, |l| l.volume);
     let boot_slot = BootSlot { slot: match slot { Some((b'A', _)) => BOOT_SLOT_A, Some(_) => BOOT_SLOT_B, None => BOOT_SLOT_ROOT },
                                trial: slot.is_some_and(|(_, trial)| trial) as u32, deadline_s: TRIAL_DEADLINE_S, manifest: digest };
     let _ = writeln!(Serial, "BOOT: VOLUME {} PARTITION {} AT LBA {}\r", match boot_volume.kind { VOLUME_MBR => "MBR", VOLUME_GPT => "GPT", VOLUME_ELTORITO => "EL TORITO", _ => "UNKNOWN" }, boot_volume.partition, boot_volume.start);
     // A live boot (352-KRN-0268): from an El Torito entry, the volume is read into memory for the running system.
     let (live_volume, live_volume_len) = if boot_volume.kind != VOLUME_ELTORITO { (0, 0) } else {
-        match live_volume(system_table.boot_services(), image) {
+        #[cfg(feature = "usb-installer")]
+        let loaded_volume = live.as_ref().map(|l| (l.address, l.bytes));
+        #[cfg(not(feature = "usb-installer"))]
+        let loaded_volume = None;
+        match loaded_volume.map(Ok).unwrap_or_else(|| live_volume(system_table.boot_services(), image)) {
             Ok((address, bytes)) => { let _ = writeln!(Serial, "BOOT: THE VOLUME READ INTO MEMORY: {} KB\r", bytes / 1024); (address, bytes) }
             Err(why) => { let _ = writeln!(Serial, "BOOT: THE VOLUME NOT READ INTO MEMORY: {}\r", why); (0, 0) }
         }
@@ -1033,7 +1064,7 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let size = unsafe { u32::from_be(core::ptr::read_unaligned((device_tree + 4) as *const u32)) };
         let _ = writeln!(Serial, "BOOT: DEVICE TREE AT {:#x}, {} BYTES\r", device_tree, size);
     }
-    let (random_source, random_seed) = random_seed(system_table.boot_services(), image, device_tree);
+    let (random_source, random_seed) = random_seed(system_table.boot_services(), image, device_tree, !installing);
     let (boot_info, kernel_stack, cpu_count) = {
         let boot_services = system_table.boot_services();
         let heap_len = 64 * 1024 * 1024; let heap_ptr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, heap_len / 4096).unwrap() as *mut u8; let (ap_trampoline, apic_ids, cpu_count) = processors(boot_services);
@@ -1060,7 +1091,7 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         say(&system_table, format_args!("{} CPUS; A PAUSE OF {} S FOR A PHOTO OF THESE LINES", cpu_count, pause_s));
         system_table.boot_services().stall(pause_s as usize * 1_000_000);
     }
-    mark(system_table.boot_services(), image, mark::Stage::Handover);
+    if !installing { mark(system_table.boot_services(), image, mark::Stage::Handover); }
     // After the last read of the disk: an NVMe controller the firmware left running is stopped (205-PRT-0023).
     #[cfg(target_arch = "aarch64")] stop_nvme(&system_table, image);
     say(&system_table, format_args!("{} CPUS; EXITING BOOT SERVICES", cpu_count));

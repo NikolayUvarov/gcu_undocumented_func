@@ -11,3 +11,6 @@ libmind = { path = "../libmind", features = ["alloc"] }
 [profile.release]
 panic = "abort"
 opt-level = 3
+
+[features]
+usb-installer = []
