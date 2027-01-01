@@ -214,6 +214,8 @@ mod pictured;
 mod led_elsewhere;
 #[path = "write_papers.rs"]
 mod papers;
+#[path = "write_columns.rs"]
+mod columned;
 #[path = "write_looks.rs"]
 mod looks;
 #[path = "write_letters.rs"]

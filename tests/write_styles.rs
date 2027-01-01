@@ -199,7 +199,7 @@ pub fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     let none = |_: &str| None;
     let set = Setting::new(document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
-    while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces); }
+    while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces.into_iter().map(|put| (put.y, put.piece)).collect()); }
     all
 }
 

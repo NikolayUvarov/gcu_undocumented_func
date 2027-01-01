@@ -55,9 +55,9 @@ fn downs(document: &Document, set: &Setting, fonts: &mut Fonts) -> (BTreeMap<Id,
     let mut pager = Pager::new(set);
     while first || downs.len() < wanted {
         let Some(page) = pager.next(set, fonts) else { break };
-        if first { for (y, piece) in &page.pieces { piece.floats(0, page.top + y, &mut |_, picture, _, y| if !picture.takes() && document.figure(picture.thing).is_some() { above = above.max(page.top - y); }); } }
+        if first { for put in &page.pieces { put.piece.floats(0, page.top + put.y, &mut |_, picture, _, y| if !picture.takes() && document.figure(picture.thing).is_some() { above = above.max(page.top - y); }); } }
         first = false;
-        for (y, piece) in page.all() { below(piece, y, &mut downs); }
+        for ([_, y], piece) in page.all() { below(piece, y, &mut downs); }
     }
     (downs, above)
 }

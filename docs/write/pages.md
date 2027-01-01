@@ -44,6 +44,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **A table is as wide as its columns say** (258-APP-0359): "Widths, where it stands" in the menu Table, or Alt+T. It stands at the left, in the middle or
   at the right of the text, or so far in or out. In a `.docx` or `.odt` file that is what the file says. It may stand out of the text into the
   margins, to 5 mm from the paper's edge; one that would be wider has all its columns made less wide. A table that says no widths has columns as wide as their words need.
+- **Text in columns** (000-APP-0418, `write/src/pages/columns.rs`) is shown as a `.docx` file has it, with the line between the columns, and so is a column or a page that ends within a paragraph: [docx.md](docx.md), section 2. In Markdown and in `.odt` files text has one column, and no command makes others.
 - **The cells of a table** have the lines, the ground, the room and the height that are said of them (000-APP-0378): "Lines and grounds" in the menu Table. How they are drawn:
   - A line lies with its middle on the edge between two cells. Where lines meet, the heavier goes over the lighter one. Of a table or a row that is parted between two pages each part has its lines above and below.
   - The first words of all cells of a row stand equally low, below the largest room that one of them asks for, as in Word and LibreOffice.
@@ -103,7 +104,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - A press is told by the letter that is nearest on the line, a line by its height. A place between two letters that are drawn
   as one sign (`ffi`) is a part of that sign.
 - **Up and Down** go to the next line of the page and keep to the place across it. In a table they stay in the column of cells, and
-  go from the last row out of it. Notes come after the text of their page.
+  go from the last row out of it. In columns of text they go from the foot of one to the top of the next, and from text above or below to the nearest one. Notes come after the text of their page.
 - **A press in a head or a foot** puts the cursor there. Left and Right, and selecting all, stay within it. Down leads from a head to the text of its page, Up from a foot; Ctrl+Home and
   Ctrl+End lead to the text's beginning and end. It is one text for all pages that have it: what is typed on one of them is on the others at once.
 - What is not seen has places in the text all the same. The cursor passes them one by one, and stands where the next letter does.
@@ -188,7 +189,7 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
-- **Parts with heads and feet of their own,** in columns, or with page numbers that begin anew: a `.docx` or `.odt` file keeps what it has of them, and is shown with one kind of heads and in one column.
+- **Parts with heads and feet of their own,** or with page numbers that begin anew: a `.docx` or `.odt` file keeps what it has of them, and is shown with one kind of heads. An `.odt` file's columns are kept and shown as one.
 - **Text boxes in the line of words,** in groups or turned, and those in heads and feet: a `.docx` or `.odt` file keeps them, and the pages do not show their words.
 - **What else a file does to a picture:** a line around it, round corners, a shadow, other colours. The file keeps it, and the pages do not show it.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
@@ -207,6 +208,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - pictures are stretched, cut, mirrored and turned as they say, dot by dot on the screen (`the_screen_shows_it_so`), with room for them on the page (`a_page_has_room_for_it`), and in a PDF file (`pictures_are_drawn_as_they_are_posed`);
   - a page with one of each thing there is, `tests/data/write/page.md`, is its picture `page.png` dot by dot (`a_page_is_as_its_picture`; where a change is meant, `page_drawn_anew` makes the picture again, and it is looked at);
   - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
+  - text in columns stands in them once and whole, whatever the sections say and whatever is changed (`tests/write_columns.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
   a press, a picture made larger, a long document counted, and the page of `page.md` as its picture, dot by dot. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,

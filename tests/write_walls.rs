@@ -312,7 +312,7 @@ fn a_dialog_says_it_of_paragraphs() {
 }
 
 /// The frames on each page: the grounds, and the lines.
-fn rounds(document: &Document) -> Vec<Rounds> { paged(document).iter().map(|page| Rounds::of(page.iter().map(|(y, piece)| (*y, piece)))).collect() }
+fn rounds(document: &Document) -> Vec<Rounds> { paged(document).iter().map(|page| Rounds::of(page.iter().map(|(y, piece)| ([0, *y], piece)))).collect() }
 /// Where words stand on a page.
 fn lines(document: &Document, page: usize) -> Vec<(i32, i32)> { paged(document)[page].iter().filter(|(_, piece)| matches!(piece.what, What::Line { .. })).map(|(y, piece)| (*y, y + piece.high)).collect() }
 
@@ -365,7 +365,7 @@ fn frames_go_over_pages_and_stand_in_cells() {
     let s = open(&own("::: table\n::: row\n::: cell\n{lines=1pt,#000000}\na\n::: cell\nb\n:::\n"));
     let band = &bands(&s.editor.document)[0][0];
     let cell = &band.cells[0];
-    let all = Rounds::of(cell.placed());
+    let all = Rounds::of(cell.placed().map(|(y, piece)| ([0, y], piece)));
     let plain = bands(&open(&own("::: table\n::: row\n::: cell\na\n::: cell\nb\n:::\n")).editor.document)[0][0].high();
     assert_eq!(all.lines.len(), 4);
     assert!(near(band.high() - plain, 2 * (long(4) + POINT)), "{} {plain}", band.high());

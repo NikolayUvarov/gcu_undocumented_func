@@ -30,7 +30,8 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **Tabs** lead to the stops of their paragraph (258-APP-0361, [pages.md](pages.md), section 1).
 - **Tables** have the widths and the place they say themselves (258-APP-0359, [pages.md](pages.md)), or columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
   that is higher than a third of a page is parted. The table's head stands on each of its pages.
-- **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
+- **Columns** of a `.docx` file's sections are in the PDF as they are on the pages (000-APP-0418, [docx.md](docx.md), section 2).
+- **Notes** stand at the foot of the page that names them first, in columns of text at that of their column, under a short line. A long one goes on over leaf.
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
 - **Heads and feet** (258-APP-0362, [pages.md](pages.md), section 1) stand as far from the paper's edges as the document says, and one that is higher than its margin takes room from the text. If one of
   them or the text says how many pages there are, all pages are made once before to count them.
