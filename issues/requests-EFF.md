@@ -84,8 +84,10 @@ The EFF track numbers its own tasks, so a request from another track waits here 
 **From LNK, 2027-01-01, open.** The maintainer clarified the earlier
 Transcend label request in 352-KRN-0495. Coordinate
 [800-LNK-0023](800-LNK-0023-keep-the-effector-agent-across-a-write.md#boot-medium-and-machine-identity)
-with effector-server task 126 in
-`sst-test-deploy/issues/126-boot-medium-and-machine-identity.task.md`.
+with Effector inbox `20270101T110804.643069798Z-01050645bec82f3e`.
+This is the server request for the existing local task 126 in
+`sst-test-deploy`. The API returned HTTP 201 on 2027-01-01 and a read
+by ID confirmed the submitted fields. Implementation remains open.
 This extends [750-EFF-0017](../issues-done/750-EFF-0017-an-identity-of-the-machines-own.done)
 under MC-12.1, MC-12.3, MC-12.4 and MC-12.7.
 

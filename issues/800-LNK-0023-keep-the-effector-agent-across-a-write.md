@@ -44,9 +44,10 @@ the server. The operator should see both the label of the medium
   the host and reporting both parts. A portable profile must allow
   Effector to choose the new computer's ID and name. A saved identity
   from another computer must never override that choice.
-- Coordinate the format and tests with effector-server task 126,
-  `issues/126-boot-medium-and-machine-identity.task.md` in
-  `sst-test-deploy`. Keep the media ID distinct from the display label.
+- Coordinate the format and tests through Effector inbox
+  `20270101T110804.643069798Z-01050645bec82f3e`
+  (submitted and read back on 2027-01-01, local task 126 in
+  `sst-test-deploy`). Keep the media ID distinct from the display label.
   Report the disk and agent versions for each test (MC-12.1, MC-12.3).
 
 ## Acceptance criteria
