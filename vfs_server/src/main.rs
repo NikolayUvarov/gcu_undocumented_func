@@ -669,9 +669,10 @@ fn main(info: &'static BootInfo) {
     }
     // Another volume would give programs and data/ of another system: none is mounted in its place.
     if volumes.is_empty() { mind::println!("[VFS] THE BOOT VOLUME ({}) IS ON NO BLOCK DEVICE: NONE MOUNTED", describe(&info.boot_volume)); }
+    let isolated = cfg!(feature = "usb-installer") && info.boot_volume.kind == VOLUME_ELTORITO;
     // A volume labelled MIND MODELS on another drive is the model disk (251): `models`, read-only for every client. A
     // whole disk's first FAT volume, or any window of a partitioned one.
-    for found in disks.iter().enumerate().filter(|&(index, _)| Some(index) != boot_disk).map(|(_, found)| found) {
+    for found in disks.iter().enumerate().filter(|&(index, _)| !isolated && Some(index) != boot_disk).map(|(_, found)| found) {
         let mounted = if found.whole { Volume::mount(found.disk.clone()).ok() } else { found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label() == MODELS_LABEL) };
         let Some(volume) = mounted.filter(|volume| volume.label() == MODELS_LABEL) else { continue };
         volume.disk.mounted();
@@ -681,7 +682,7 @@ fn main(info: &'static BootInfo) {
     }
     // A volume labelled MIND APPS on another drive holds large signed application packages off the boot volume (264-UPD-0058).
     if !volumes.iter().any(|m| m.name == "apps") {
-        for found in disks.iter().enumerate().filter(|&(index, _)| Some(index) != boot_disk).map(|(_, found)| found) {
+        for found in disks.iter().enumerate().filter(|&(index, _)| !isolated && Some(index) != boot_disk).map(|(_, found)| found) {
             let mounted = if found.whole {
                 Volume::mount(found.disk.clone()).ok().filter(|v| v.label().eq_ignore_ascii_case(APPS_LABEL))
                     .or_else(|| found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label().eq_ignore_ascii_case(APPS_LABEL)))

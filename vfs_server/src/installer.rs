@@ -15,7 +15,33 @@ const ISO_DESCRIPTOR: u32 = 64; // ISO 9660's first volume descriptor, block 16 
 // A disk the installer may write: its MBR signature, whether sector 0 is blank, the entries its MBR lists, and whether it
 // is the live medium (an ISO 9660 image whose volume at 1 MiB is the one the loader read into memory), and the drive's model
 // as its driver gives it (block.wit 2.1, 352-KRN-0294), asked once.
-pub struct Target { disk: Shared, signature: [u8; 4], blank: bool, partitions: u8, live: bool, model: Text<40> }
+pub struct Target {
+    #[cfg(feature = "usb-installer")]
+    mbr: [u8; 32],
+    disk: Shared, signature: [u8; 4], blank: bool, partitions: u8, live: bool, model: Text<40> }
+
+// An enclosing FAT partition can hold the verified El Torito volume as a file (352-KRN-0495).
+#[cfg(feature = "usb-installer")]
+fn carries_live(disk: &mut Shared, source: &mut Shared, mbr: &[u8; SECTOR]) -> Option<bool> {
+    use crate::fat::{self, Error::NotFound};
+    if mbr[510..] != [0x55, 0xaa] { return Some(false); }
+    let mut boot = [0; SECTOR];
+    let starts = fat::fat_starts(disk);
+    if starts[0].is_none() && (0..4).any(|i| matches!(mbr[450 + 16 * i], 0x01 | 0x04 | 0x06 | 0x0B | 0x0C | 0x0E | 0xEF)) { return None; }
+    for start in starts.into_iter().flatten() {
+        let mut volume = Volume::mount_at(disk.clone(), start).ok()?;
+        let root = volume.root();
+        let iso = match volume.lookup(&root, "INSTALL/MIND-X64.ISO") {
+            Err(NotFound) => continue,
+            other => other.ok()?,
+        };
+        let mut embedded = [0; SECTOR];
+        let n = volume.read(&iso, install::ALIGN * SECTOR as u32, &mut embedded).ok()?;
+        if n != SECTOR || !source.read(0, &mut boot) || embedded != boot { return None; }
+        return Some(true);
+    }
+    Some(false)
+}
 
 // The disks, and the boot volume's disk the system is copied from (ramdisk#2's).
 pub struct Live { targets: Vec<Target>, source: Shared }
@@ -25,7 +51,7 @@ impl Live {
         let mut live = Live { targets: Vec::new(), source };
         for disk in disks {
             let model = disk.model();
-            let mut target = Target { disk, signature: [0; 4], blank: false, partitions: 0, live: false, model };
+            let mut target = Target { #[cfg(feature = "usb-installer")] mbr: [0; 32], disk, signature: [0; 4], blank: false, partitions: 0, live: false, model };
             if live.look(&mut target) { live.targets.push(target); }
         }
         live
@@ -34,12 +60,19 @@ impl Live {
     fn look(&mut self, target: &mut Target) -> bool {
         let mut first = [0u8; SECTOR];
         if !target.disk.read(0, &mut first) { return false; }
+        #[cfg(feature = "usb-installer")]
+        { target.mbr = mind::sha256::digest(&first); }
         target.signature = [first[440], first[441], first[442], first[443]];
         target.blank = first.iter().all(|&b| b == 0);
         target.partitions = if first[510..] == [0x55, 0xAA] { (0..4).filter(|i| first[446 + i * 16 + 4] != 0).count() as u8 } else { 0 };
         let (mut descriptor, mut theirs, mut ours) = ([0u8; SECTOR], [0u8; SECTOR], [0u8; SECTOR]);
         target.live = target.disk.read(ISO_DESCRIPTOR, &mut descriptor) && &descriptor[1..6] == b"CD001"
             && target.disk.read(install::ALIGN, &mut theirs) && self.source.read(0, &mut ours) && theirs == ours;
+        #[cfg(feature = "usb-installer")]
+        if !target.live {
+            // An unreadable or ambiguous candidate is withheld, including a clone of the boot stick.
+            target.live = carries_live(&mut target.disk, &mut self.source, &first).unwrap_or(true);
+        }
         true
     }
 
@@ -47,8 +80,7 @@ impl Live {
 
     // Whether a volume vfs_server mounted is on one of the disks.
     fn refusal(&self, target: &Target, mounted: &dyn Fn(&Shared) -> bool) -> Refusal {
-        // An ISO file on a working stick has no CD001 at the physical LBA. Reserve the whole USB bus in this installer.
-        if target.live || (cfg!(feature = "usb-installer") && target.disk.kind() == BLOCK_KIND_USB) { return Refusal::Live; }
+        if target.live { return Refusal::Live; }
         if mounted(&target.disk) { return Refusal::Mounted; }
         if !target.disk.writable() { return Refusal::ReadOnly; }
         match install::volume_sectors(&mut self.source.clone()).map(|volume| install::layout(target.disk.sectors(), volume)) {
@@ -73,6 +105,14 @@ impl Live {
                    check: &dyn Fn(&mut Volume<Shared>, [u8; 4]) -> bool) -> Result<Layout, Error> {
         let index = (number as usize).checked_sub(1).filter(|&i| i < self.targets.len()).ok_or(Error::NoDisk)?;
         let target = &self.targets[index];
+        #[cfg(feature = "usb-installer")]
+        if !target.live && !mounted(&target.disk) {
+            let mut disk = target.disk.clone();
+            disk.discard();
+            let mut first = [0; SECTOR];
+            if !disk.read(0, &mut first) || mind::sha256::digest(&first) != target.mbr
+                || carries_live(&mut disk, &mut self.source, &first) != Some(false) { return Err(Error::Refused); }
+        }
         let said = words(target);
         let refusal = self.refusal(target, mounted);
         if refusal != Refusal::None { mind::println!("[VFS] INSTALL: DISK {} ({}) REFUSED: {:?}", number, said, refusal); return Err(Error::Refused); }
@@ -89,7 +129,7 @@ impl Live {
         });
         // The same drive: its model stays.
         let model = self.targets[index].model;
-        let mut target = Target { disk, signature: [0; 4], blank: false, partitions: 0, live: false, model };
+        let mut target = Target { #[cfg(feature = "usb-installer")] mbr: [0; 32], disk, signature: [0; 4], blank: false, partitions: 0, live: false, model };
         self.look(&mut target);
         self.targets[index] = target;
         match result {

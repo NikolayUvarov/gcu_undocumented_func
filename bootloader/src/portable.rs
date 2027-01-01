@@ -52,12 +52,12 @@ fn usb(services: &BootServices, image: Handle) -> Option<()> {
 }
 
 pub fn offered(services: &BootServices, image: Handle) -> bool {
-    if usb(services, image).is_none() { return false; }
+    if usb(services, image).is_none() || boot_volume(services, image).kind != VOLUME_MBR { return false; }
     let Some(mut root) = own_file_system(services, image).and_then(|mut fs| fs.open_volume().ok()) else { return false };
     root.open(uefi::cstr16!("INSTALL\\MIND-X64.ISO"), FileMode::Read, FileAttribute::empty()).is_ok()
 }
 
-pub fn start(table: &mut SystemTable<Boot>, image: Handle) -> Option<Live> {
+pub fn start(table: &mut SystemTable<Boot>, image: Handle) -> Option<(Live, release::Role)> {
     if !choose(table) { return None; }
     say(table, format_args!("READING THE CLEAN LIVE SYSTEM. NO DISK IS SELECTED."));
     let _ = writeln!(Serial, "BOOT: READING USB INSTALLER\r");
@@ -75,8 +75,23 @@ pub fn start(table: &mut SystemTable<Boot>, image: Handle) -> Option<Live> {
     }
 }
 
-fn read_iso(services: &BootServices, image: Handle) -> Result<Live, &'static str> {
+// Reading the records here only chooses floors. Never execute a trial write on the Live path.
+fn floors(root: &mut uefi::proto::media::file::Directory) -> Result<(u64, u64), &'static str> {
+    let mut records = [None; 2];
+    for (entry, name) in records.iter_mut().zip(RECORD_FILES) {
+        let mut buf = [0; slots::RECORD + 1];
+        let data = read_file(root, "", name, &mut buf)?;
+        if slots::Record::other_format(data).is_some() { return Err("OLD BOOT RECORD FORMAT"); }
+        *entry = slots::Record::parse(data);
+    }
+    let plan = slots::plan(records);
+    if plan.chosen.is_none() { return Err("NO VALID BOOT RECORD"); }
+    Ok((plan.floor, plan.keys))
+}
+
+fn read_iso(services: &BootServices, image: Handle) -> Result<(Live, release::Role), &'static str> {
     let mut root = own_file_system(services, image).and_then(|mut fs| fs.open_volume().ok()).ok_or("NO USB VOLUME")?;
+    let (floor, keys) = floors(&mut root)?;
     let mut path = [0; 64];
     let f = root.open(path16("", FILE, &mut path)?, FileMode::Read, FileAttribute::empty()).map_err(|_| "NO ISO")?;
     let FileType::Regular(mut f) = f.into_type().map_err(|_| "ISO NOT A FILE")? else { return Err("ISO NOT A FILE") };
@@ -99,7 +114,19 @@ fn read_iso(services: &BootServices, image: Handle) -> Result<Live, &'static str
         }) { return Err("ISO DOES NOT MATCH THIS LOADER"); }
         let bytes = (len - OFFSET) as u64;
         let volume = BootVolume { kind: VOLUME_ELTORITO, partition: 0, start: (OFFSET / 2048) as u64, sectors: bytes / 2048, signature: [0; 16] };
-        Ok(Live { volume, address: base + OFFSET as u64, bytes })
+        let live = Live { volume, address: base + OFFSET as u64, bytes };
+        let boot = checked_keys("INSTALL/", keys, |name, buf| live.read(name, buf).map(|b| b.len())).map_err(|(_, why)| why)?;
+        let at = services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MANIFEST_PAGES).map_err(|_| "NO MANIFEST BUFFER")?;
+        let buf = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, MANIFEST_PAGES * 4096) };
+        let mut sig = [0; 128];
+        let verified = (|| {
+            let manifest = verify::Manifest::verified(live.read("MANIFEST", buf)?, live.read("MANIFEST.SIG", &mut sig)?, &boot)?;
+            if manifest.version() < floor { return Err("INSTALLER BELOW VERSION FLOOR"); }
+            Ok(())
+        })();
+        let _ = unsafe { services.free_pages(at, MANIFEST_PAGES) };
+        verified?;
+        Ok((live, boot))
     })();
     if result.is_err() { let _ = unsafe { services.free_pages(base, pages) }; }
     result

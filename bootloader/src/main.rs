@@ -988,9 +988,8 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
             let manifest_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MANIFEST_PAGES).map_err(|_| ("MANIFEST", "out of memory"))?;
             let manifest_buf = unsafe { core::slice::from_raw_parts_mut(manifest_addr as *mut u8, MANIFEST_PAGES * 4096) };
             #[cfg(feature = "usb-installer")]
-            if let Some(ref live) = live {
-                let boot = checked_keys("INSTALL", 0, |name, buf| live.read(name, buf).map(|b| b.len()))?;
-                return checked_set(boot_services, |name, buf| live.read(name, buf), &boot, file_buf, manifest_buf)
+            if let Some((live, boot)) = &live {
+                return checked_set(boot_services, |name, buf| live.read(name, buf), boot, file_buf, manifest_buf)
                     .map(|(entry, programs, digest, launch)| (entry, programs, Some((b'A', false)), digest, launch));
             }
             // A volume with boot records boots a slot; one without, as before them, its root (351-UPD-0006). A slot's
@@ -1020,14 +1019,14 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     // Where the system came from and which copy runs, for the kernel and vfs_server (211-KRN-0012, 351-KRN-0014).
     let boot_volume = boot_volume(system_table.boot_services(), image);
     #[cfg(feature = "usb-installer")]
-    let boot_volume = live.as_ref().map_or(boot_volume, |l| l.volume);
+    let boot_volume = live.as_ref().map_or(boot_volume, |(l, _)| l.volume);
     let boot_slot = BootSlot { slot: match slot { Some((b'A', _)) => BOOT_SLOT_A, Some(_) => BOOT_SLOT_B, None => BOOT_SLOT_ROOT },
                                trial: slot.is_some_and(|(_, trial)| trial) as u32, deadline_s: TRIAL_DEADLINE_S, manifest: digest };
     let _ = writeln!(Serial, "BOOT: VOLUME {} PARTITION {} AT LBA {}\r", match boot_volume.kind { VOLUME_MBR => "MBR", VOLUME_GPT => "GPT", VOLUME_ELTORITO => "EL TORITO", _ => "UNKNOWN" }, boot_volume.partition, boot_volume.start);
     // A live boot (352-KRN-0268): from an El Torito entry, the volume is read into memory for the running system.
     let (live_volume, live_volume_len) = if boot_volume.kind != VOLUME_ELTORITO { (0, 0) } else {
         #[cfg(feature = "usb-installer")]
-        let loaded_volume = live.as_ref().map(|l| (l.address, l.bytes));
+        let loaded_volume = live.as_ref().map(|(l, _)| (l.address, l.bytes));
         #[cfg(not(feature = "usb-installer"))]
         let loaded_volume = None;
         match loaded_volume.map(Ok).unwrap_or_else(|| live_volume(system_table.boot_services(), image)) {
