@@ -39,7 +39,7 @@ The cost is one flush more for a remove, a shortening and a new directory, each 
 
 - **A move** whose two entries lie in different sectors: [000-KRN-0457](000-KRN-0457-a-move-cut-short-keeps-the-file-under-one-name.done).
 - **Repair** of a volume already held.
-- **A drive that breaks its own order:** the model writes a flush in LBA order. Between two flushes the order holds on any drive that honours a flush.
+- **A drive that breaks its own order:** the model writes a flush in LBA order. **Put right on 2027-01-01:** between two flushes nothing holds the order, whatever the drive, so the table's "a new file" is 0 in LBA order only: [000-KRN-0494](000-KRN-0494-a-new-files-entry-waits-for-its-chain.done).
 
 ## Acceptance criteria
 
