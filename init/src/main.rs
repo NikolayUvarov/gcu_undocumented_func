@@ -1190,13 +1190,16 @@ impl Init {
     }
 
     // SDC1, the radio's enable and Bluetooth's wake as Linux leaves them (205-DRV-0141, 205-BLT-0017): each masked write read
-    // back, PM3 low, PM1 low then high.
-    fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
+    // back, PM3 low, PM1 low then high. The card clock's source is PLL-PERI0 where it runs, else the oscillator (205-DRV-0193);
+    // the card clock at divider 0, for the driver.
+    fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<u64> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
                       node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?,
                       node_update(b.ccu, a733_sdio::MSI_LITE1, 0, 0)?];
         mind::println!("[INIT] A733 SDC1 FOUND: CLOCK {:#X}, GATE {:#X}, MSI-LITE1 {:#X}, PG {:#X}, PM {:#X}, PM DATA {:#X}", before[0], before[1], before[5], before[2], before[3], before[4]);
-        for w in a733_sdio::SETUP {
+        let pll = node_update(b.ccu, a733_sdio::PLL_PERI0, 0, 0)?;
+        let clock = a733_sdio::clock(pll);
+        for w in a733_sdio::setup(clock) {
             let node = match w.block { a733_sdio::Block::Ccu => b.ccu, a733_sdio::Block::Pins => b.pins, a733_sdio::Block::RPins => b.r_pio };
             let actual = node_update(node, w.offset, w.mask, w.value)?;
             if actual & w.mask != w.value & w.mask {
@@ -1205,8 +1208,9 @@ impl Init {
             }
             if w.settle_ms > 0 { let _ = mind::time::sleep(w.settle_ms); }
         }
-        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED, PM3 LOW");
-        Ok(())
+        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, {}, PG0..PG5 SDC1, PM1 PULSED, PM3 LOW", if clock == a733_sdio::PERIPHERALS { "PLL-PERI0'S 400 MHZ OVER 4" } else { "24 MHZ OSCILLATOR" });
+        if clock == a733_sdio::OSCILLATOR { mind::println!("[INIT] A733 SDC1: PLL-PERI0 {:#X} IS NOT AT 1200 MHZ, LOCKED: THE RADIO'S BUS STAYS AT 12 MHZ OR LESS", pll); }
+        Ok(clock.card_hz)
     }
 
     // The A733's NPU where it runs jobs: with link.conf's `npu-job` alone (178-KRN-0341, 178-KRN-0470).
@@ -2085,7 +2089,7 @@ impl Init {
                 // Nothing drives the pins into a chip whose supplies MIND has not read on (205-KRN-0389).
                 let (bldo5, cldo1) = self.radio_rails()?;
                 // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
-                if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                let hz = match self.sdio_open(&b) { Ok(hz) => hz, Err(e) => { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); } };
                 // A wlanfm 1.1 server for wlan, as bcm_fmac's (205-KRN-0400); without it the driver keeps its bench scans.
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "aic8800")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
@@ -2101,7 +2105,7 @@ impl Init {
                 // From the loan on, the kernel refuses init's writes there: R_TWI2's pins are set first (205-KRN-0360).
                 let page = self.r_pio.lend(self.nodes.a733_twi.as_ref(), node_update, || minted.mint(PLATFORM_MMIO, b.r_pio, 0))?;
                 grants.add(a733_sdio::R_PIO_SLOT, page, 0);
-                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ, bldo5, cldo1));
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, hz, bldo5, cldo1));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
