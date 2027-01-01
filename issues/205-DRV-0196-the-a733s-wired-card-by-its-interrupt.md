@@ -20,9 +20,9 @@ The MAC has a line: SPI 172, `macirq`, the first of the node's four. `init` alre
 ## Acceptance criteria
 
 - [x] Host tests: the interrupts enabled, the counters masked before them, all off after a reset; a line left only when nothing explains it eight times in a row; when the driver looks by itself; a stream told from pings and from 1 Gbit/s (`tests/a733_gmac_host.rs`, 20 tests).
-- [ ] The board, before and after in one evening: the wakes and the CPU time of an idle machine; the gateway's answers; no ping lost that polling did not lose; no `RANG … FOR NOTHING`.
-- [ ] Sustained traffic both ways, as 205-DRV-0140 had it.
-- [ ] The driver restarted under traffic, and its line working afterwards.
+- [x] The board, before and after in one evening: the wakes and the CPU time of an idle machine; the gateway's answers; no ping lost that polling did not lose; no `RANG … FOR NOTHING` (below).
+- [x] Sustained traffic both ways with the Effector server's requests answered, as 205-DRV-0140 had it (below: RI30).
+- [x] The driver restarted under traffic, and its line working afterwards (below: RI22, RI30).
 - [x] KRN's word on `init`: accepted on 2026-12-31 (`DRV/2026-12-31T2131Z-KRN-0196-the-macs-line-yes.md` on `internal-dev-messages`).
 
 ## The board, 2026-12-31
@@ -76,6 +76,16 @@ Image RI22, with the rule of point 6 and the frame ring. A download ran from a s
 
 - The stack kept its address and its connections through the first three. After the fourth it held them for its 30 s and then dropped them, as it is written to do.
 - After the last start: 18750 small pings in 12 s, none lost, and 50 more one after another: 485, 531, 1390 us. So the line works after a kill in the middle of a stream, and after a minute without a driver.
+
+## The joined tree, 2027-01-01
+
+Image RI30: this change with everything that waits to land beside it (`b5e921b0bc`), one boot. The log is `RI30-22.txt` (SHA-256 `946db31e3166e3d5…`).
+
+- **An idle minute:** the driver ran 2027 times and made 15475 system calls. Polled, 40 s had been 11779 runs and 61102 calls.
+- **50 pings one after another:** 460, 490, 851 us. 20200 small ones in 12 s, none lost.
+- **Long transfers:** 64 MiB down at 8665 KiB/s, then 64 MiB up at 4752. Then 32 MiB each way at the same time: 4452 down, 3761 up. None broke. (`netbench` does not compare what arrives. The upload is quicker than in the tables above because the stack's send buffer is larger there, 205-NET-0150.)
+- **The driver killed three times under a download:** the first ping was answered after 1109, 1103 and 1104 ms (the script asks once a second), and each download ended by itself. Afterwards 19700 small pings, none lost, and 459, 656, 1469 us one after another.
+- **The Effector agent** answered the server's request for the log every 31 s or so all the while, the long transfers and the kills included.
 
 ## Not covered
 
