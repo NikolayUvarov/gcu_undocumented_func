@@ -74,7 +74,16 @@ the separate staged-pair tests exercise the optional installer.
 
 The KVM `rollback` suite also passed. After 608 seconds without the
 fixture the trial was refused. Slot A returned under the same agent ID,
-reported the fallback and answered the operation. The outstanding item
-is KRN/UPD review before the integrator's round. The tested changes are
-on the task branch. The hardware record above identifies the earlier
-build on the removable medium.
+reported the fallback and answered the operation. KRN and UPD reviewed
+the branch at `7be5e61192` and accepted the design. Two changes remain
+before landing (review `63dd8905e4` on `internal-dev-messages`).
+Add a timed x86 installer group to the local and CI gates. Distinguish
+a disk withheld for an unreadable FAT from the boot medium in the
+diagnostics and guide, retaining the refusal. The hardware record
+above identifies the earlier build on the removable medium.
+
+The separate [portable identity request](800-LNK-0023-keep-the-effector-agent-across-a-write.md#boot-medium-and-machine-identity)
+covers the writer, [EFF](requests-EFF.md#boot-medium-and-machine-identity)
+and effector-server 126. Preserve the medium ID across PCs and let
+Effector identify each computer. A fresh installation must receive
+its own marker. This follow-up is independent of installer acceptance.
