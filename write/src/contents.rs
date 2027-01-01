@@ -2,6 +2,7 @@
 //! to a level. The lines are made from the headings wherever they are shown, and nothing of them is kept, so they are never old. No
 //! system calls: tested on the host by tests/write_contents.rs.
 use crate::doc::*;
+use crate::ends::Folio;
 use crate::refers;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -78,17 +79,17 @@ impl Contents {
 
     /// The pages of the headings after some change, as far as they are the same ones: those before it and after it, and those within
     /// it if there are as many as before.
-    pub fn follow(&self, old: &Contents, pages: &[usize]) -> Rc<[usize]> {
+    pub fn follow<T: Copy + Default>(&self, old: &Contents, pages: &[T]) -> Rc<[T]> {
         let (new, old) = (&self.heads, &old.heads);
         let first = new.iter().zip(old).take_while(|(a, b)| a.like(b)).count();
         let last = new[first..].iter().rev().zip(old[first..].iter().rev()).take_while(|(a, b)| a.like(b)).count();
-        let page = |nth: usize| pages.get(nth).copied().unwrap_or(0);
-        (0..new.len()).map(|nth| if nth < first || new.len() == old.len() { page(nth) } else if nth >= new.len() - last { page(nth + old.len() - new.len()) } else { 0 }).collect()
+        let page = |nth: usize| pages.get(nth).copied().unwrap_or_default();
+        (0..new.len()).map(|nth| if nth < first || new.len() == old.len() { page(nth) } else if nth >= new.len() - last { page(nth + old.len() - new.len()) } else { T::default() }).collect()
     }
 }
 
-/// Finds the page that each heading of a document begins on, from 1; nothing if that is not known.
-pub type Paged<'a> = &'a dyn Fn(&Document) -> Vec<usize>;
+/// Finds the number of the page that each heading of a document begins on; nothing if that is not known.
+pub type Paged<'a> = &'a dyn Fn(&Document) -> Vec<Option<Folio>>;
 
 /// The headings down to each level as one number: a list of a file is old once that is another one.
 pub type Sums = [u64; 6];

@@ -348,7 +348,7 @@ fn its_lines_in_files_have_the_pages_that_are_shown() {
     let text = format!("{FRONT}{{.contents levels=2}}\nContents\n\n# One\n\n{}## Two\n\n{{page-break}}\n# Three\n\nend\n", "Some words of the text.\n\n".repeat(60));
     let document = files::read(text.as_bytes()).unwrap().0;
     let load = |_: &str, _: usize| None;
-    let pages = pdf::pages(&document, &load);
+    let pages: Vec<u32> = pdf::pages(&document, &load).into_iter().map(|page| page.unwrap().number).collect();
     assert!(pages.len() == 3 && pages[0] == 1 && pages[1] >= 2 && pages[2] == pages[1] + 1, "{pages:?}");
     for format in [Format::Docx, Format::Odt] {
         let written = files::written(&document, format, None, &load, &|document| pdf::pages(document, &load)).unwrap();

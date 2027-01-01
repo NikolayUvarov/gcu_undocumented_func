@@ -77,6 +77,13 @@ impl Piece {
     pub fn space(high: i32, sides: Vec<Side>, holds: bool) -> Self { Self { high, what: What::Space, sides, signs: Vec::new(), holds, notes: Vec::new(), round: None } }
     /// The line of a frame above what stands in it, or below.
     pub fn edge(opens: bool, round: &Rc<Round>, sides: Vec<Side>, holds: bool) -> Self { Self { high: if opens { round.above() } else { round.below() }, what: What::Edge(opens), round: Some(round.clone()), ..Self::space(0, sides, holds) } }
+    /// Which paragraph a page is of that begins with it: where nothing but the end of a section is left of one, the next.
+    pub fn front(&self) -> Option<usize> {
+        let over = matches!(&self.what, What::Line { text, nth, .. } if *nth > 0 && nth + 1 == text.lines.len() && text.lines[*nth].wide == 0);
+        self.paragraph().map(|nth| nth + usize::from(over))
+    }
+    /// Which paragraph it is of; the room between them is of none.
+    pub fn paragraph(&self) -> Option<usize> { match &self.what { What::Line { text, .. } => Some(text.paragraph), What::Rule { nth, .. } => Some(*nth), What::Rows(band) => band.cells.iter().flat_map(|cell| &cell.pieces).find_map(Piece::paragraph), _ => None } }
     fn turn(turn: Turn) -> Self { Self { what: match turn { Turn::Page => What::Page, Turn::Column => What::Column }, ..Self::space(0, Vec::new(), false) } }
     /// Room, and nothing that is seen on its own.
     pub fn bare(&self) -> bool { matches!(self.what, What::Space | What::Edge(_)) }
@@ -218,6 +225,13 @@ impl Flow {
 
     /// Whether boxes stand beside what is made and was not given yet.
     pub fn boxes(&self) -> bool { self.ready.iter().any(Piece::boxes) || self.table.as_ref().is_some_and(Table::boxes) }
+    /// The paragraph that comes next, or goes on, up to this one; those that are not seen are none.
+    pub fn front(&self, set: &Setting, end: usize) -> Option<usize> {
+        if let Some(nth) = self.ready.iter().find_map(Piece::front) { return Some(nth); }
+        let table = self.table.as_ref().filter(|table| !table.over());
+        if let Some(nth) = table.map(|table| table.end() - 1).or(self.list.map(|list| list.0)) { return Some(nth); }
+        (self.used()..end).find(|&nth| !unseen(&set.document.paragraphs[nth]) && !set.is_apart(nth))
+    }
     /// What it has taken of the document: the paragraphs before this one.
     pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
 

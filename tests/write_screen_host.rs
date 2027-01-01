@@ -216,6 +216,8 @@ mod led_elsewhere;
 mod papers;
 #[path = "write_columns.rs"]
 mod columned;
+#[path = "write_sections.rs"]
+mod sectioned;
 #[path = "write_looks.rs"]
 mod looks;
 #[path = "write_letters.rs"]
@@ -282,7 +284,7 @@ use screen::{File, Outcome, Screen};
 use tui::{Cell as Shown, Grid, CLASSIC};
 
 /// No pages are known.
-const NOWHERE: &dyn Fn(&Document) -> Vec<usize> = &|_| Vec::new();
+const NOWHERE: &dyn Fn(&Document) -> Vec<Option<ends::Folio>> = &|_| Vec::new();
 
 fn open(text: &str) -> Screen {
     let mut screen = Screen::new(Document::default());

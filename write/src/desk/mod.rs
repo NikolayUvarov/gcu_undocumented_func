@@ -14,7 +14,7 @@ use crate::boxes;
 use crate::comments::{self, Extent};
 use crate::doc::*;
 use crate::editing::{Editor, Place};
-use crate::ends;
+use crate::ends::{self, End};
 use crate::pages::flow::unseen;
 use crate::pages::{long, Known, Setting, Sheet, POINT};
 use crate::pose::Pose;
@@ -206,6 +206,14 @@ impl Desk {
             first = [old, new].into_iter().flatten().map(|band| band.first).fold(first, usize::min);
             break;
         }
+        // So is the text from the first section on whose pages have other heads and feet, or other numbers.
+        let (old, new) = (&self.known.ends, &known.ends);
+        if old.even != new.even || old.sections.is_empty() != new.sections.is_empty() { first = 0; }
+        for (old, new) in (0..).map(|nth| (old.sections.get(nth), new.sections.get(nth))).take_while(|(old, new)| [old, new].into_iter().flatten().any(|section| section.first < first)) {
+            if old == new { continue; }
+            first = [old, new].into_iter().flatten().map(|section| section.first).fold(first, usize::min);
+            break;
+        }
         // So is the text from the first heading on that has another number.
         if let Some(head) = self.known.numbers.apart(&known.numbers) { first = first.min(head); }
         // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
@@ -229,7 +237,7 @@ impl Desk {
         self.styles = document.styles;
         self.known.parts = self.with(document, |desk, set| set.clone().roomed(&mut desk.fonts).parts);
         // The sheets that come with what was changed are for the pages from there on.
-        let before = |known: &Known| known.parts.iter().filter(|part| part.first == 0 || part.first < first).copied().collect::<Vec<_>>();
+        let before = |known: &Known| known.parts.iter().filter(|part| part.first == 0 || part.first < first).cloned().collect::<Vec<_>>();
         if turned || before(&self.known) != before(&old) {
             // Where on the sheet what is seen is stays as it was.
             if turned { (self.aside, self.sizing, self.moving) = (None, None, None); }
@@ -314,9 +322,22 @@ impl Desk {
                 continue;
             }
             // Which numbers the pages have that are begun near is not known.
-            self.near.take()?;
+            if self.near.take().is_none() { break; }
             (self.top, self.ended) = ((0, -GAP), (0, Place::default()));
         }
+        // Only the pages of some sections have it: of these the first ones are made.
+        let end = ends::of(&set.document.paragraphs[place.paragraph])?;
+        for first in set.ends.homes(end) {
+            let first = Self::seen_place(set.document, Place { paragraph: first, at: 0 });
+            let Some((from, _)) = self.main.find(first, set, &mut self.fonts) else { continue };
+            for page in from..from + 3 { if let Some(spot) = self.leaf(page, set).and_then(|leaf| leaf.spot_of(place)) { return Some((page, spot)); } }
+        }
+        None
+    }
+    /// Which head or foot the page has that the cursor is on, if it has one.
+    pub fn end(&mut self, editor: &Editor, foot: bool) -> Option<End> {
+        let place = Self::seen_place(&editor.document, editor.cursor());
+        self.on(editor, |desk, set| { let page = desk.reach(set, place)?.0; let leaf = desk.leaf(page, set)?; set.ends.on(&leaf.page.stands, foot) })
     }
     // Where pages are begun to come to a paragraph soon: not within a table.
     fn begins(set: &Setting, paragraph: usize) -> usize {

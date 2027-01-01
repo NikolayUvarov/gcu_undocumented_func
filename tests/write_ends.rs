@@ -2,7 +2,7 @@
 //! in them, for tests/write_screen_host.rs.
 use super::*;
 use crate::desk::spots::Part;
-use crate::ends::{End, Ends, On};
+use crate::ends::{End, Ends, On, Stands};
 use crate::pages::{long, POINT};
 use crate::ruled::pages;
 
@@ -80,7 +80,7 @@ fn a_page_has_that_of_its_number() {
     let (document, _) = files::read(b"---\nwrite: 2\n---\n\na\n\n[^page-head]: all\n\n[^first-page-head]: first\n\n[^even-page-foot]: even\n").unwrap();
     let ends = Ends::new(&document);
     let end = |foot, on| Some(End { foot, on });
-    assert_eq!([None, Some(1), Some(2), Some(3)].map(|page| (ends.on(page, false), ends.on(page, true))), [
+    assert_eq!([None, Some(1), Some(2), Some(3)].map(|number| Stands { section: 0, first: number == Some(1), number }).map(|page| (ends.on(&page, false), ends.on(&page, true))), [
         (end(false, On::All), None), (end(false, On::First), None), (end(false, On::All), end(true, On::Even)), (end(false, On::All), None)]);
     assert!(ends.has(On::First) && ends.has(On::Even));
 }
@@ -147,7 +147,7 @@ fn any_have_their_room() {
         while let Some(page) = pager.next(&set, &mut fonts) {
             nth += 1;
             let page = page.dressed(&set, Some(7), &mut fonts);
-            assert_eq!(page.known(), Some(nth));
+            assert_eq!(page.known(), Some(ends::Folio::of(nth)));
             assert!(page.top >= page.sheet.top && page.top + page.high <= page.sheet.height - page.sheet.bottom, "seed {seed}");
             assert!(page.high >= set.part(page.part).high().min(POINT * 36), "seed {seed}");
             for (y, piece) in &page.ends { assert!(*y >= 0 && (y + piece.high <= page.top || *y >= page.top + page.high) && y + piece.high <= page.sheet.height, "seed {seed}, page {nth}: {y}+{} in {}..{}", piece.high, page.top, page.top + page.high); }

@@ -196,7 +196,7 @@ fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::
 /// No picture is there to be measured.
 const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
 /// No pages are known.
-const NOWHERE: &dyn Fn(&Document) -> Vec<usize> = &|_| Vec::new();
+const NOWHERE: &dyn Fn(&Document) -> Vec<Option<ends::Folio>> = &|_| Vec::new();
 fn made(document: &Document) -> office::Written { docx::write(document, None, NONE, NOWHERE).unwrap() }
 
 /// A file with some of its parts said otherwise.

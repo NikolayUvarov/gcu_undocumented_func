@@ -88,7 +88,7 @@ fn body(bytes: &[u8]) -> String { let text = part(bytes, "word/document.xml"); t
 fn renamed(document: &mut Document, from: &str, to: &str) { let p = document.paragraphs.iter_mut().find(|p| p.text() == from || p.text().trim_matches(OBJECT) == from).unwrap(); let mut rich = Rich::default(); rich.push(to, Look::default()); (p.rich, p.origin) = (rich, None); }
 /// Written with the headings on the second page and those after it.
 fn paged(document: &Document) -> Vec<u8> {
-    let written = docx::write(document, None, NONE, &|document| (0..crate::contents::heads(document).len()).map(|nth| nth + 2).collect()).unwrap();
+    let written = docx::write(document, None, NONE, &|document| (0..crate::contents::heads(document).len()).map(|nth| Some(crate::ends::Folio::of(nth + 2))).collect()).unwrap();
     assert_eq!(written.lost, None);
     written.bytes
 }

@@ -60,16 +60,17 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Heads and feet of the pages** (258-APP-0362) stand in the margins above and below the text of each page, and are written in there. In the menu Insert:
   - "Head of the pages" and "Foot of the pages" lead to the one that the cursor's page has, and make it if there is none. A new foot has the page's number in it, as long as no
     head has it: without a foot each page shows its number anyway. In a `.docx` or `.odt` file it does not: such a file shows what is in it and no more (258-APP-0363, [docx.md](docx.md), section 2; 258-APP-0364, [odt.md](odt.md), section 2).
+  - The sections of a `.docx` file have their own, and numbers of their own (000-APP-0419). The cursor is then in "the head of some pages", and what is written there is on all pages that have it.
   - "The page's number" and "How many pages there are" put these where the cursor is in a head or a foot. From the text they go to the end of the foot. In the text itself such a
     number may stand as well, if its file or a copy brings it.
   - "Heads and feet: which pages, where" gives the first page and the even ones their own, or takes them away, and says how far they stand from the paper's edges. The first page's are
     empty to begin with, those of even pages a copy of what all have.
-  - One that is higher than its margin takes room from the text: of its own page only, if that is the first one or an even one. It is at the most two fifths of the paper
+  - One that is higher than its margin takes room from the text: of the pages that have it only, if these are not all. It is at the most two fifths of the paper
     high, and the text keeps an inch. What goes beyond is not seen.
 - **A list of contents** (258-APP-0366, 0367 for those of `.docx` and `.odt` files) has a line below its title for each heading of the text down to a level: its words, dots, and the number of its page at the right edge of the text.
   "List of contents" in the menu Insert puts one before the paragraph of the cursor, or changes how far down the one at the cursor goes.
   - The lines of the next level stand 3.9 mm farther in. Words that come within 10 mm of the edge go on in a line below; the number stands in the last one.
-  - The numbers are those of the pages as they are now, whether a page shows its number or not. While pages are still being made (section 2) the lines they are not known for have dots: `…`.
+  - The numbers are those of the pages as they are now, whether a page shows its number or not, such as `ii` in a `.docx` file that has them so. While pages are still being made (section 2) the lines they are not known for have dots: `…`.
   - It parts over pages between two of its lines. The title stays with the first of them.
   - A press on a line puts the cursor behind the title, for the lines are no text. With Ctrl it leads to the heading.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter

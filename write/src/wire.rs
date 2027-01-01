@@ -3,6 +3,7 @@
 //! is a document. No system calls: tested on the host by tests/write_odt_host.rs.
 use crate::containers::sound;
 use crate::doc::*;
+use crate::ends::{Headed, Shown, OTHERS};
 use crate::editing::{weight, Place, ROOM};
 use crate::packed::{number, pack, papered, styled, text, unpack, Reader};
 use crate::pictures::{self, Taken};
@@ -42,6 +43,18 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     for (what, count) in &source.beside { text(&mut out, what); number(&mut out, *count as u64); }
     number(&mut out, source.ahead.len() as u64);
     for one in &source.ahead { range(&mut out, one); }
+    let headed = &source.headed;
+    number(&mut out, headed.leads.len() as u64);
+    for (id, name) in &headed.leads { text(&mut out, id); text(&mut out, name); }
+    for one in &headed.shown { match one { Shown::Same => out.push(0), Shown::Blank => out.push(1), Shown::Part(name) => { out.push(2); text(&mut out, name); } } }
+    number(&mut out, headed.others.len() as u64);
+    for (name, foot) in &headed.others { text(&mut out, name); out.push(u8::from(*foot)); }
+    number(&mut out, headed.papers.len() as u64);
+    for paper in &headed.papers { papered(&mut out, paper); }
+    number(&mut out, headed.sections.len() as u64);
+    for one in &headed.sections { range(&mut out, one); }
+    number(&mut out, headed.main as u64);
+    out.push(u8::from(headed.even));
     number(&mut out, source.fragile.len() as u64);
     for (block, what) in &source.fragile { number(&mut out, *block as u64); text(&mut out, what); }
     number(&mut out, source.blocks.len() as u64);
@@ -101,6 +114,16 @@ fn document(from: &mut Reader) -> Option<Read> {
     };
     let beside = (0..from.count(2)?).map(|_| Some((from.text()?, from.small()?))).collect::<Option<Left>>()?;
     let ahead = (0..from.count(2)?).map(|_| range(from)).collect::<Option<Vec<_>>>()?;
+    let yes = |from: &mut Reader| match from.byte()? { 0 => Some(false), 1 => Some(true), _ => None };
+    let leads = (0..from.count(2)?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<BTreeMap<String, String>>>()?;
+    let mut shown: [Shown; 6] = Default::default();
+    for one in &mut shown { *one = match from.byte()? { 0 => Shown::Same, 1 => Shown::Blank, 2 => Shown::Part(from.text()?), _ => return None }; }
+    let others = (0..from.count(2)?).map(|_| Some((from.text()?, yes(from)?))).collect::<Option<Vec<(String, bool)>>>()?;
+    let sheets = (0..from.count(8)?).map(|_| from.paper()).collect::<Option<Vec<_>>>()?;
+    let said = (0..from.count(2)?).map(|_| range(from)).collect::<Option<Vec<_>>>()?;
+    let headed = Headed { leads, shown, others, papers: sheets, sections: said, main: from.small()?, even: yes(from)? };
+    // Each of them is on a paper, and one of the sections stands for the text.
+    if headed.others.len() > usize::from(OTHERS) || headed.papers.len() != headed.others.len() || headed.main > 0 && headed.main >= headed.sections.len() { return None; }
     let fragile = (0..from.count(2)?).map(|_| Some((from.small()?, from.text()?))).collect::<Option<Vec<(usize, String)>>>()?;
     // One block after another. The notes of a `.docx` file are read in the order of their signs, and may stand in another one in the file.
     let noted = |of: &Range<usize>| format == Format::Docx && ahead.iter().skip(2).take(2).any(|part| part.contains(&of.start) && of.end <= part.end);
@@ -157,6 +180,6 @@ fn document(from: &mut Reader) -> Option<Read> {
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
     if marks.iter().any(|mark| !there.get(&(mark.origin.block(), mark.origin.nth())).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
-    document.source = Source { format, page, dressed, own, recording, paper, sections, papers, parts, apart, styles, named, heads, places, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
+    document.source = Source { format, page, dressed, own, recording, paper, sections, headed, papers, parts, apart, styles, named, heads, places, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))
 }

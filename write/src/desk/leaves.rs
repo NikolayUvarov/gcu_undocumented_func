@@ -4,6 +4,7 @@
 use super::spots::{Leaf, Part, Spot};
 use crate::doc::*;
 use crate::editing::Place;
+use crate::ends::Folio;
 use crate::pages::paging::{self, Pager};
 use crate::pages::{Setting, Sheet};
 use alloc::collections::BTreeMap;
@@ -20,10 +21,10 @@ const LONG: usize = 400;
 
 /// A page that was made: how things stood when it was begun, the notes that what came to it then names, the first place of
 /// the text on it or on one that a row goes on to, and the last paragraph that is on a page up to it.
-struct Begun { sheet: Sheet, state: Option<Pager>, used: usize, told: usize, named: Vec<Id>, first: Place, last: usize, /** The paragraphs that begin on it. */ begins: Vec<paging::Begins> }
+struct Begun { sheet: Sheet, state: Option<Pager>, used: usize, told: usize, named: Vec<Id>, first: Place, last: usize, /** The paragraphs that begin on it, and the number it says. */ begins: Vec<paging::Begins>, folio: Option<Folio> }
 
 /// Pages in a row from a paragraph on.
-pub struct Run { pub origin: usize, begun: Vec<Begun>, /** How things stand after the last of them. */ ahead: Pager, /** There are no more. */ pub complete: bool, /** How many there are, or were before the last change. */ pub total: Option<usize>, step: usize, leaves: BTreeMap<usize, Rc<Leaf>>, asked: usize, /** The pages of the headings, told once when all pages are made. */ pub leads: Option<Rc<[usize]>> }
+pub struct Run { pub origin: usize, begun: Vec<Begun>, /** How things stand after the last of them. */ ahead: Pager, /** There are no more. */ pub complete: bool, /** How many there are, or were before the last change. */ pub total: Option<usize>, step: usize, leaves: BTreeMap<usize, Rc<Leaf>>, asked: usize, /** The pages of the headings, told once when all pages are made. */ pub leads: Option<Rc<[Option<Folio>]>> }
 
 impl Run {
     pub fn new(set: &Setting, origin: usize) -> Self { Self { origin, begun: Vec::new(), ahead: Pager::from(set, origin), complete: false, total: None, step: 1, leaves: BTreeMap::new(), asked: 0, leads: None } }
@@ -52,13 +53,13 @@ impl Run {
         let (used, told, named) = (self.ahead.used(), self.ahead.told().len(), self.ahead.names());
         let state = self.holds(nth).then(|| self.ahead.clone());
         let Some(page) = self.ahead.next(set, fonts) else { self.completed(set); return false };
-        let (begins, sheet) = (page.begins(set), page.sheet);
+        let (begins, folio, sheet) = (page.begins(set), page.known(), page.sheet);
         let leaf = Leaf::new(set, page.dressed(set, self.total, fonts));
         let before = self.begun.last().map_or((Place { paragraph: self.origin, at: 0 }, self.origin), |begun| (begun.first, begun.last));
         let texts = || leaf.spots.iter().filter(|spot| spot.part == Part::Text);
         let first = texts().map(Spot::first).min().unwrap_or(before.0);
         if goes_on { for begun in self.begun.iter_mut().rev().take_while(|begun| begun.first > first) { begun.first = first; } }
-        self.begun.push(Begun { sheet, state, used, told, named, first, last: texts().map(|spot| spot.paragraph).max().unwrap_or(0).max(before.1), begins });
+        self.begun.push(Begun { sheet, state, used, told, named, first, last: texts().map(|spot| spot.paragraph).max().unwrap_or(0).max(before.1), begins, folio });
         self.keep(nth, Rc::new(leaf));
         if self.begun.len() / self.step > STATES {
             self.step *= 2;
@@ -71,7 +72,7 @@ impl Run {
     fn completed(&mut self, set: &Setting) {
         let total = Some(self.begun.len());
         if core::mem::replace(&mut self.total, total) != total && set.ends.counts { self.leaves.clear(); }
-        if set.contents.paged() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| &begun.begins))); }
+        if set.contents.paged() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| (&begun.begins, begun.folio)))); }
         self.complete = true;
     }
     /// The heads and feet are others now, as high as they were, or the numbers among the words.

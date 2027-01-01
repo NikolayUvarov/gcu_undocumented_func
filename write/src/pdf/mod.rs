@@ -11,6 +11,7 @@ mod tree;
 
 use crate::contents::Contents;
 use crate::doc::*;
+use crate::ends::Folio;
 use crate::figure::{Figure, Inside};
 use crate::files::When;
 use crate::office::xml;
@@ -36,14 +37,14 @@ fn within<'a>(document: &'a Document, all: &mut Vec<&'a Document>) {
 }
 
 // How many pages there are, and on which of them each heading is.
-fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
+fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[Option<Folio>]>) {
     let (mut pager, mut begins) = (Pager::new(set), Vec::new());
-    while let Some(page) = pager.next(set, fonts) { begins.push(page.begins(set)); }
-    (begins.len(), leads(set, begins.iter()))
+    while let Some(page) = pager.next(set, fonts) { begins.push((page.begins(set), page.known())); }
+    (begins.len(), leads(set, begins.iter().map(|(begins, page)| (begins, *page))))
 }
 
 /// On which page each heading of a document with a list of contents is, and what references say the page of, as it is shown and in a file made here: its changes accepted.
-pub fn pages(document: &Document, load: Load) -> Vec<usize> {
+pub fn pages(document: &Document, load: Load) -> Vec<Option<Folio>> {
     let clean = crate::changes::clean(document);
     Contents::new(document).follow(&Contents::new(&clean), &Paper::new(&clean, load).pages()).to_vec()
 }
@@ -83,7 +84,7 @@ impl<'a> Paper<'a> {
     pub fn size(&self, from: &str) -> Option<(u32, u32)> { self.known.get(from).map(Picture::size) }
 
     /// On which page each of `Contents` is, from 1, in their order; nothing for a document that says no page.
-    pub fn pages(&self) -> Vec<usize> {
+    pub fn pages(&self) -> Vec<Option<Folio>> {
         let size = |from: &str| self.size(from);
         let mut fonts = Fonts::new();
         let set = Setting::new(self.document, &size).roomed(&mut fonts);

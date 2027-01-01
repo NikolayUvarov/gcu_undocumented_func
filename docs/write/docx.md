@@ -301,16 +301,22 @@ is one of the body here, with the room and the letters of `Address` as its own.
 
 **Heads and feet of pages** (258-APP-0363) stand in parts of their own (`w:hdr`, `w:ftr`), which each section names with `w:headerReference` and `w:footerReference`:
 
-- **Those of one section are shown on all pages:** of the sections on the first part's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
-  Those of even pages count with `w:evenAndOddHeaders` in the settings.
-- **The first page has those of the first section:** its own for the first page with `w:titlePg`, else those it has for all. A first or an even page whose part nobody names has an empty head, and not that of all pages.
-- **What other sections have beside** is told in the line below the page when the file is opened, and stays in the file.
+- **Each page has those of its section** (000-APP-0419), the one that its first words are in. One that a section does not name it has from the section before it; the first section's are empty then.
+  Those of even pages count with `w:evenAndOddHeaders` in the settings, and with `w:titlePg` the first page of a section has its own. A first or an even page whose part nobody names has an empty head, and not that of all pages.
+- **"The head of the pages" is that of one section:** of the sections on the first part's paper the one whose heads and feet most of the text has. "The head of the first page" is that of the document's first page.
+  What other sections have is "the head of some pages", each once, on all pages that have it. In the view without pages all of them stand after the text, as the others do.
+- **If the end of a section is taken out,** its words are in the next one and have the heads of that. Only those of the section that "the head of the pages" belongs to go on with its words.
+- **Heads of even pages made by the menu** are those of that section. In the others the pages of even numbers stay as they were.
+- **A file of another kind** has one head for all pages. Before a document with others is saved as Markdown or `.odt`, the list names them.
 - **How far they stand from the paper's edges** is `w:header` and `w:footer` of `w:pgMar`.
-- **The page's number and how many there are** are the fields `PAGE` and `NUMPAGES`, in the text too. Numbers that begin elsewhere than at 1, or are written in other digits (`w:pgNumType`), stay so in the
-  file; `write` shows the page's place in plain digits, and says so when it opens the file.
+- **The page's number and how many there are** are the fields `PAGE` and `NUMPAGES`, in the text too. The same numbers are in lists of contents and in references to a page.
+- **The pages are numbered as the sections say** (`w:pgNumType`, 000-APP-0419): on from the section before, or from `w:start` on, in the digits of `w:fmt` that lists have here as well, such as `lowerRoman` or `upperLetter`.
+  The first page of a section of the type `evenPage` or `oddPage` has the next number that is even or odd. Word prints an empty page for a number left out; here there is none.
+  - A section that goes on in the page (`continuous`) and begins anew counts that page as its first, so the next one is its second. These are the words of the standard (ECMA-376-1, 17.6.12); what Word does there was not seen ([knowledge/80](../../knowledge/80-heads-and-page-numbers-in-word-files.md)).
+  - Other digits, and the numbers of chapters before those of pages (`w:chapStyle`), stay in the file; the pages have plain digits then, and `write` says so when it opens the file.
 - **A file has the numbers that are in it.** Where a document of `write`'s own shows the page's number below a page without a foot, a `.docx` file shows none, as in Word. So the pages of a new document lose
   these numbers when it is saved as `.docx`. "The page's number" in the menu Insert puts one into the foot, and that is in the file.
-- **What is changed goes into its part,** whose other blocks keep their bytes. A new head or foot gets a part, its relation, its entry in `[Content_Types].xml` and a reference in the section that is shown,
+- **What is changed goes into its part,** whose other blocks keep their bytes. A new head or foot gets a part, its relation, its entry in `[Content_Types].xml` and a reference in the section that "the head of the pages" belongs to,
   one of the first page in the first section. Of one that was taken off the part stays with an empty paragraph in it, so its words are gone from the file.
 - **A part that several sections have** is changed for all of them, since it is one.
 - **Comments** have no place there (ECMA-376-1, 11.3.9, does not let a head lead to them), and neither have notes. The list before a save names comments that would be lost.

@@ -239,7 +239,7 @@ pub fn placed(document: &mut Document, before: &[(Id, Extent)]) {
 /// to its sign, or out of a head or a foot for good; how many did the one and the other.
 pub fn storied(document: &mut Document, out: impl Fn(Id) -> bool) -> [usize; 2] {
     // No note has a number as high as those that stand for heads and feet here.
-    const ENDS: Id = Id::MAX - 6;
+    const ENDS: Id = Id::MAX - 1024;
     let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| match frame { Frame::Note(id) | Frame::Box(id) => Some(*id), Frame::End(end) => Some(ENDS + end.nth() as Id), _ => None });
     if document.comments.is_empty() || !document.paragraphs.iter().any(|p| note(p).is_some()) { return [0; 2]; }
     // Where each comment begins, and where the sign of each note stands.

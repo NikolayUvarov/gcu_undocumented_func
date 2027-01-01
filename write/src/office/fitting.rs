@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** So the boxes, which come before the notes, and how each stands and looks. */ pub boxes: BTreeMap<Id, core::ops::Range<usize>>, pub looks: BTreeMap<Id, Boxed>, /** What a `.docx` file says of its sections. */ pub sections: crate::docx::parts::Settled, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, Shows> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** So the boxes, which come before the notes, and how each stands and looks. */ pub boxes: BTreeMap<Id, core::ops::Range<usize>>, pub looks: BTreeMap<Id, Boxed>, /** What a `.docx` file says of its sections. */ pub sections: crate::docx::parts::Settled, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: Vec<core::ops::Range<usize>>, /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, Shows> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -95,8 +95,9 @@ pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(documen
 pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>, more: &dyn Fn(&mut Document), lists: (&dyn Fn(&str) -> Option<u8>, Paged)) -> Fitted {
     let ours = document.source.format == to;
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, source: Source { headed: crate::ends::Headed { papers: document.source.headed.papers.clone(), ..Default::default() }, ..Source::default() }, ..Document::default() };
     more(&mut other);
+    if !(to == Format::Docx && crate::docx::parts::there_is(&document.source)) { crate::ends::common(&mut other.paragraphs); }
     crate::contents::without(&mut other.paragraphs, &mut told.left);
     for _ in 0..match to { Format::Odt => super::captions::fit(&mut other, &crate::odt::captions::names, &crate::odt::captions::field), _ => super::captions::fit(&mut other, &crate::docx::captions::names, &crate::docx::captions::field) } { leave(&mut told.left, "captions whose numbers another program is to update"); }
     if !ours {
@@ -105,7 +106,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         places(&mut other, to);
     }
     // The pages are found once.
-    let found: core::cell::OnceCell<Vec<usize>> = core::cell::OnceCell::new();
+    let found: core::cell::OnceCell<Vec<Option<crate::ends::Folio>>> = core::cell::OnceCell::new();
     let paged = |document: &Document| found.get_or_init(|| lists.1(document)).clone();
     let lists = listed(document, &mut other, to, &mut told.left, lists.0, &paged);
     // A picture's width and where it stands are told beside it: what is read of a file's text alone has none.
@@ -139,10 +140,10 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Odt { sections(&mut other, &mut told); }
     // The boxes and the notes stand by themselves, after all else, and the heads and feet after them.
     let (mut body, mut notes): (Vec<Paragraph>, BTreeMap<Id, Vec<Paragraph>>) = (Vec::new(), BTreeMap::new());
-    let mut ends: [Vec<Paragraph>; 6] = Default::default();
+    let mut ends: Vec<Vec<Paragraph>> = alloc::vec![Vec::new(); crate::ends::ENDS.len()];
     for mut paragraph in core::mem::take(&mut other.paragraphs) {
         if let Some(end) = crate::ends::of(&paragraph) {
-            if kept(&paragraph) || { unnoted(&other, &mut paragraph, &mut told); worded(&mut other, &mut paragraph, &mut told) } { ends[end.nth()].push(paragraph); }
+            if kept(&paragraph) || { unnoted(&other, &mut paragraph, &mut told); worded(&mut other, &mut paragraph, &mut told) } { if end.nth() >= ends.len() { ends.resize(end.nth() + 1, Vec::new()); } ends[end.nth()].push(paragraph); }
             continue;
         }
         match noted(&paragraph) { Some((at, id)) => { paragraph.within.drain(..at); notes.entry(id).or_default().push(paragraph); } None => body.push(paragraph) }
@@ -182,12 +183,12 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         }
         stretches
     });
-    let ends = ends.map(|of| {
+    let ends: Vec<core::ops::Range<usize>> = ends.into_iter().map(|of| {
         let mut of = level(of, to, &mut told, &kept);
         let from = paragraphs.len();
         paragraphs.append(&mut of);
         from..paragraphs.len()
-    });
+    }).collect();
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
