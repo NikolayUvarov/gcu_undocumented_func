@@ -238,7 +238,8 @@ impl<'a> Reader<'a> {
             (self.page, self.code, self.coded, self.sign) = (None, false, false, None);
             self.lists.clear();
             self.waiting.clear();
-            let (first, mut at) = (self.document.paragraphs.len(), self.text.len());
+            // One that no part is named for stands where its part would: the blocks follow one another.
+            let (first, mut at) = (self.document.paragraphs.len(), range.start.max(parts[0].end));
             if !range.is_empty() {
                 self.fields = fields::find(self.text, range.clone());
                 self.jump(range.start);
