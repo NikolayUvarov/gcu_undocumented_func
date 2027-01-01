@@ -18,7 +18,7 @@ Two groups failed on acc-2 on 2027-01-01, on a trial tree of the next round (030
 ## Acceptance criteria
 
 - [x] Host: a state held back is told with the next minute's line, once; many changes in a minute give the last one and the number of the others; a state that came back to what the log says is not told (`tests/compositor_second_host.rs`).
-- [ ] QEMU: "aarch64: TLS and Effector", "x86: TLS and Effector" and "aarch64: boot and fault containment" pass.
+- [x] QEMU: "aarch64: TLS and Effector" and "aarch64: boot and fault containment" passed on acc-2, where both had failed (aa171671aa, 2027-01-01); "x86: TLS and Effector", "x86: boot, display, shell, memory, clock" and "x86: the window manager" passed on acc-1 (50786aadef). Trial trees of the next round.
 
 ## Related
 
