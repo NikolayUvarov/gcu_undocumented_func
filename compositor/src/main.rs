@@ -28,7 +28,7 @@ mod desk;
 mod flip;
 mod second;
 use desk::{Desk, Laid, Name, Offered, SCREENS};
-use second::{Budget, Shape};
+use second::{Budget, Shape, Told};
 
 const RECEIVED_CAP: usize = 10;
 const FRAME_MS: u32 = 15;
@@ -63,12 +63,19 @@ struct Minute { at: usize, frames: u32, held: u32, forced: u32, busy: u32, copy_
 fn say(lines: &mut u32, line: core::fmt::Arguments) { if *lines < LOG_LINES { *lines += 1; mind::println!("{}", line); } }
 
 // A line of the second screen or the remote marks while the budget has one (213-KRN-0278), with those it held back before.
-fn tell(budget: &mut Budget, line: core::fmt::Arguments) {
-    match budget.take(mind::time::uptime_ms()) {
+fn tell(budget: &mut Budget, line: core::fmt::Arguments) { said(budget.take(mind::time::uptime_ms()), line) }
+fn said(unsaid: Option<u32>, line: core::fmt::Arguments) {
+    match unsaid {
         Some(0) => mind::println!("{}", line),
         Some(unsaid) => mind::println!("{} ({} LINES BEFORE IT UNSAID: {} AT ONCE, THEN ONE A MINUTE)", line, unsaid, Budget::LINES),
         None => {}
     }
+}
+
+// A remote mark's state (None: off), at a change or looked at again.
+fn tell_remote(told: &mut Told<Option<RemoteState>>, budget: &mut Budget, which: Remote, state: Option<RemoteState>, changed: bool) {
+    let unsaid = told.now(state, changed, budget, mind::time::uptime_ms());
+    match state { Some(state) => said(unsaid, format_args!("[COMPOSITOR] REMOTE MARK {:?}: {:?}", which, state)), None => said(unsaid, format_args!("[COMPOSITOR] REMOTE MARK {:?}: OFF", which)) }
 }
 
 // Pixels of the visible screen that are not black, in the shadow copy.
@@ -611,6 +618,7 @@ fn main(info: &'static BootInfo) {
     let mut filmed = None::<usize>; // when the video gateway last said a stream is open, while the mark is shown
     let mut recorded = None::<usize>; // when the audio gateway last said a capture is open, likewise (205-KRN-0429)
     let mut remotes = [None::<(usize, RemoteState)>; 2]; // the link's and the Effector's: the last call and its state
+    let mut remotes_told = [const { Told::new(None::<RemoteState>) }; 2];
     let mut remote_lines = Budget::new(); // the remote marks' changes and refusals logged (213-KRN-0278)
     let mut microphone_lines = Budget::new(); // the microphone mark's likewise, apart, so that captures cost no other line
     let mut busy = None::<usize>; // since when the screen changed while its task ran
@@ -733,8 +741,9 @@ fn main(info: &'static BootInfo) {
                 let shown = mind::time::uptime_ms() - at < REMOTE_MS;
                 if flip.is_none() { mark(info, gop, shadow, valid, shown, remote(which, state, info.width, info.height)); }
                 mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, shown, |w, h| remote(which, state, w, h));
-                if !shown { remotes[slot] = None; tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: OFF", which)); }
+                if !shown { remotes[slot] = None; tell_remote(&mut remotes_told[slot], &mut remote_lines, which, None, true); }
             }
+            tell_remote(&mut remotes_told[slot], &mut remote_lines, which, remotes[slot].map(|(_, state)| state), false);
         }
         // Flipping (1.6): the marks' corner put back in each buffer when a mark comes, changes or goes, not every pass
         // while one shows (100004-KRN-0380: 56 flips a second for 2 frames on the H5); `present` draws the lit marks over
@@ -795,7 +804,7 @@ fn main(info: &'static BootInfo) {
                     }
                     Some(Lit::Remote(mark, state)) => {
                         let slot = mark as usize;
-                        if remotes[slot].map(|(_, was)| was) != Some(state) { tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: {:?}", mark, state)); }
+                        if remotes[slot].map(|(_, was)| was) != Some(state) { tell_remote(&mut remotes_told[slot], &mut remote_lines, mark, Some(state), true); }
                         remotes[slot] = Some((mind::time::uptime_ms(), state));
                     }
                     None => {}
