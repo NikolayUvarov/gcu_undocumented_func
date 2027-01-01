@@ -41,7 +41,7 @@ pub unsafe fn console_interrupts(rx: bool, _tx: bool) {
 }
 
 // No second console channel (100004-KRN-0378).
-pub unsafe fn second_open() -> bool { false }
+pub unsafe fn second_open(_: &mut dyn FnMut(core::fmt::Arguments)) -> bool { false }
 pub unsafe fn second_rate(_rate: u32) -> bool { false }
 pub unsafe fn second_take(_out: &mut [u8]) -> (usize, u64) { (0, 0) }
 pub unsafe fn second_room() -> bool { false }

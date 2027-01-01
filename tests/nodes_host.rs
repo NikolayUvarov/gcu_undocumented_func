@@ -381,18 +381,44 @@ fn the_second_uarts_divisor_within_two_percent() {
 #[test]
 fn the_h5s_uart1_opening_and_what_the_kernel_keeps() {
     use fdt::{H5_CCU, H5_PIO};
-    let writes = nodes::h5_uart1_open(H5_CCU, H5_PIO);
+    let open = nodes::second_open(H5_CCU, H5_PIO);
+    let writes = open.writes;
     // The bus gate and the reset, bit 17 of each; port G at PIO + 0xD8: PG6 and PG7 in CFG0's top byte, PG8 and PG9 in
     // CFG1's bottom byte, function 2; PULL0's pairs of PG7 and PG9 pulled up.
     assert_eq!(writes, [(0x01C2_006C, 1 << 17, 1 << 17), (0x01C2_02D8, 1 << 17, 1 << 17), (0x01C2_08D8, 0xFF00_0000, 0x2200_0000),
         (0x01C2_08DC, 0xFF, 0x22), (0x01C2_08F4, 0x000C_C000, 0x0004_4000)]);
     for (at, mask, value) in writes { assert_eq!(value & !mask, 0, "{at:#x}: no bit outside its mask"); assert!(at & 3 == 0 && at >> 12 == H5_CCU >> 12, "{at:#x}: in the CCU's and PIO's page"); }
     // What it keeps: those bits and APB2's source and dividers, nothing else of those registers or their neighbours.
-    for (at, mask, _) in writes { assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, at), mask); }
-    assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, H5_CCU + 0x058), 0x0303_001F);
-    for at in [H5_CCU + 0x068, H5_CCU + 0x2D4, H5_PIO + 0xD8 + 0x10, H5_PIO + 0xD8 + 0x20, H5_PIO] { assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, at), 0, "{at:#x}"); }
+    for (at, mask, _) in writes { assert_eq!(open.bits(at), mask); }
+    assert_eq!(open.bits(H5_CCU + 0x058), 0x0303_001F);
+    for at in [H5_CCU + 0x068, H5_CCU + 0x2D4, H5_PIO + 0xD8 + 0x10, H5_PIO + 0xD8 + 0x20, H5_PIO] { assert_eq!(open.bits(at), 0, "{at:#x}"); }
     // APB2 from the 24 MHz oscillator undivided only.
-    assert!(nodes::h5_apb2_undivided(0x0100_0000));
-    assert!(nodes::h5_apb2_undivided(0x0100_0000 | 1 << 31 | 0xFF << 5), "bits outside source, N and M do not count");
-    for config in [0, 0x0200_0000, 0x0101_0000, 0x0100_0001, 0x0300_0000] { assert!(!nodes::h5_apb2_undivided(config), "{config:#x}"); }
+    assert!(open.undivided(0x0100_0000));
+    assert!(open.undivided(0x0100_0000 | 1 << 31 | 0xFF << 5), "bits outside source, N and M do not count");
+    for config in [0, 0x0200_0000, 0x0101_0000, 0x0100_0001, 0x0300_0000] { assert!(!open.undivided(config), "{config:#x}"); }
+}
+
+#[test]
+fn the_a733s_uart1_opening_and_what_the_kernel_keeps() {
+    use fdt::{A733_CCU, A733_PIO};
+    assert_eq!(nodes::A733_CCU, A733_CCU);
+    let open = nodes::second_open(A733_CCU, A733_PIO);
+    // Reset (bit 16) then gate (bit 0) of CCU + 0xE04; PG6 to PG9 at function 2 in PIO + 0x380 and 0x384; no pull on them.
+    assert_eq!(open.writes, [(0x0200_2E04, 1 << 16, 1 << 16), (0x0200_2E04, 1, 1), (0x0200_0380, 0xFF00_0000, 0x2200_0000), (0x0200_0384, 0xFF, 0x22),
+        (0x0200_03B0, 0x000F_F000, 0)]);
+    for (at, mask, value) in open.writes { assert_eq!(value & !mask, 0, "{at:#x}: no bit outside its mask"); assert_eq!(at & 3, 0); }
+    // SDC1's bits of the same registers, PG0 to PG5 (205-KRN-0388), are not the UART's: init's writes for the radio pass.
+    assert_eq!(open.bits(0x0200_0380) & 0x00FF_FFFF, 0);
+    assert_eq!(open.bits(0x0200_03B0) & 0xFFF, 0);
+    // Both bits of the one register are kept, and `apb-uart`'s source and divider; the neighbours are not.
+    assert_eq!(open.bits(0x0200_2E04), 0x0001_0001);
+    assert_eq!(open.bits(0x0200_2538), 0x0700_001F);
+    for at in [0x0200_2E00, 0x0200_2E08, 0x0200_2534, 0x0200_253C, 0x0200_0390, 0x0200_0394, 0x0200_0398, 0x0200_03B4] { assert_eq!(open.bits(at), 0, "{at:#x}"); }
+    // What the board's registers read under Linux (2026-12-31) is what these writes leave: applied to them, nothing changes.
+    for (at, read) in [(0x0200_2E04, 0x0001_0001), (0x0200_0380, 0x2222_2222), (0x0200_0384, 0x0FFF_F022), (0x0200_03B0, 0x555u32)] {
+        for (_, mask, value) in open.writes.iter().filter(|w| w.0 == at) { assert_eq!(read & !mask | value, read, "{at:#x}"); }
+    }
+    // `apb-uart` from the 24 MHz oscillator undivided only.
+    assert!(open.undivided(0) && open.undivided(1 << 31), "bits outside source and M do not count");
+    for config in [1, 0x1F, 1 << 24, 2 << 24, 4 << 24] { assert!(!open.undivided(config), "{config:#x}"); }
 }

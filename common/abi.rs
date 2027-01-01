@@ -92,7 +92,7 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 45 adds BOOT_LAST_END_HARDWARE: the chipset recorded a fault's or a watchdog's end of the last run (213-KRN-0329).
 // ABI 46: WORKER_START lets a program have two live workers on one online CPU, as on two, so that one can wait while the
 // other works (801-KRN-0333: the Effector agent's stop notice and its heartbeat).
-// ABI 47: PLATFORM_CONSOLE takes an index, 1 the H5's UART1 as a second console channel the kernel opens and drives, and
+// ABI 47: PLATFORM_CONSOLE takes an index, 1 UART1 (the H5's; the A733's, 205-KRN-0390) as a second console channel the kernel opens and drives, and
 // CONSOLE_RATE sets its rate and reads its counts; CAP_INFO's arg2 is a console channel's index (100004-KRN-0378: the
 // AP6212A's Bluetooth); and KEY_MENU, a device's menu key (100005-KRN-0382).
 // ABI 48: a task that ends has its own memory revoked as CAP_REVOKE would: every capability to it goes from every task,
