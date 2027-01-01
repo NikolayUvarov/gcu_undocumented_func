@@ -20,7 +20,11 @@ The words say that the driver had been stopped in the middle of a read (CMD53): 
 ## Acceptance criteria
 
 - [x] Host test (`tests/aic8800_host.rs`, `a_driver_stopped_in_the_middle_of_a_transfer_is_followed_by_one_that_starts`): a stop in a read, before a write's command and with a command not taken; the card is found again after each. The five words that the board left are taken, and the same words with DMA on are refused. The cases refused before are refused still while the FIFO is not the CPU's.
-- [x] The A733 (Orange Pi 4 Pro, 2027-01-01, RI34, at 5 GHz): the driver killed 20 times under a download. Six of the kills came in the middle of a transfer, by the new driver's own line. Card 2 was back on its network after each, 5.9 to 6.8 s after the kill (median 6.2), and after a kill in a transfer no later than after another. `netbench` then had the speed of before: 5079 to 5215 KiB/s down, 2550 to 2619 up. Three of the 20 downloads did not go on within 20 s and were ended by the script; why is not known. Ring RI34-25, sha256 634ef395664a83d8…
+- [x] The A733 (Orange Pi 4 Pro, 2027-01-01, RI34, at 5 GHz): the driver killed 20 times under a download. Six of the kills came in the middle of a transfer, by the new driver's own line. Card 2 was back on its network after each, 5.9 to 6.8 s after the kill (median 6.2), and after a kill in a transfer no later than after another. `netbench` then had the speed of before: 5079 to 5215 KiB/s down, 2550 to 2619 up. Ring RI34-25, sha256 634ef395664a83d8…
+
+## What a download does meanwhile
+
+The 20 downloads of 16 MiB, each cut by a kill 0.6 to 1.3 s after its start, took 10.4 to 11.5 s (5 of them), 17.3 to 18.2 s (12) and 25.2 s (one), all whole; the script ended the other two after 27 and 29 s, one of them on its way again. Without a kill they take 3.3 s. The steps are those of the server's own timer: a sender that hears nothing repeats after a time that it doubles, so the bytes come again at about 6, 13 or 26 s, whichever is the first after the link is back. Nothing on the board makes the server ask sooner; that is a question for [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md).
 
 ## Related
 
