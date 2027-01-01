@@ -61,8 +61,8 @@ RI26 had the first form of the change, which refilled the budgets at the same pl
 ## Acceptance criteria
 
 - [x] Host test: `Pick` against the pass over every slot, `next_by`, for 2000 random tables, cursors and ready sets (`tests/runtime.rs`). Which tasks are ready, their budgets and payers with it, is given to both alike.
-- [ ] QEMU x86-64: `busy` (the budget's share of a CPU), `smp` with the new check of a budget that is spent and slept over, `isolation`, `heap`, `services`, `syscalls`, on 4 CPUs and on 1.
-- [ ] QEMU aarch64: the gate's groups.
+- [x] QEMU x86-64: `busy` (the budget's share of a CPU), `smp` with the new check of a budget that is spent and slept over, `isolation`, `heap`, `services`, `syscalls`, on 4 CPUs and on 1. 2027-01-01, on the round of that night with this task and its neighbour (744b7ba377, without KVM): all passed. The new check saw the program throttled in 21 and 23 of 34 looks while it worked on one CPU, and in none once it had slept past its period.
+- [x] QEMU aarch64: the gate's groups. 2027-01-01, each group on the same tree or on it with the cameras' branches (deed3704c2) and 205-NET-0155 (1daef45ef9) as well: all passed. "An update from the previous release" was not run.
 - [x] The A733 with eight CPUs, before and after: the median and the 95th percentile, and what an idle machine spends (above).
 
 ## Related

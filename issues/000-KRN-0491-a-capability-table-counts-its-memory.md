@@ -25,8 +25,8 @@ The tables of [000-KRN-0490](000-KRN-0490-select-looks-at-ready-tasks-in-one-pas
 ## Acceptance criteria
 
 - [x] Host test: after each of 20000 random steps (an entry set, moved over, cleared, the table grown) what `naming_memory` gives equals a walk over the whole table (`tests/runtime.rs`).
-- [ ] QEMU x86-64: `isolation`, `heap`, `smp`, `services`, `syscalls`, on 4 CPUs and on 1.
-- [ ] QEMU aarch64: the gate's groups.
+- [x] QEMU x86-64: `isolation`, `heap`, `smp`, `services`, `syscalls`, on 4 CPUs and on 1. 2027-01-01, on the round of that night with this task and its neighbour (744b7ba377, without KVM): all passed.
+- [x] QEMU aarch64: the gate's groups. 2027-01-01, each group on the same tree or on it with the cameras' branches (deed3704c2) and 205-NET-0155 (1daef45ef9) as well: all passed. "An update from the previous release" was not run.
 - [x] The A733, with 000-KRN-0490 (its tables): a call with a frame 110 µs instead of 204.
 
 **The kernel's size:** 23 lines more with 000-KRN-0490 (3 and 20), all common. The budget rises by them in a commit of its own.
