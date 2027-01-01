@@ -129,11 +129,12 @@ fn socket_and_tls_bounds_keep_an_unstealable_reserve_for_boot_services() {
     // 264-NET-0118 (MC-5.2): raised bounds for sockets (64 total, 16 reserved, 24/app, 32/boot) and TLS sessions
     // (48 total, 12 reserved, 20/app, 24/boot), with explicit BoundRefusal variants.
     use network::{
-        boot_badge, BoundRefusal, BADGE_APP_LAST, BADGE_BOOT_FIRST, BADGE_GRANT_LAST, BADGE_OPERATOR, BADGE_POLICY,
+        boot_badge, BoundRefusal, BADGE_APP_LAST, BADGE_BOOT_FIRST, BADGE_GRANT_LAST, BADGE_LOOP, BADGE_OPERATOR, BADGE_POLICY,
         SOCKET_BOUNDS, TLS_BOUNDS,
     };
     assert!(!boot_badge(0) && !boot_badge(1) && !boot_badge(BADGE_APP_LAST) && !boot_badge(BADGE_POLICY));
     assert!(boot_badge(BADGE_BOOT_FIRST) && boot_badge(BADGE_GRANT_LAST) && boot_badge(BADGE_OPERATOR));
+    assert!(!boot_badge(BADGE_LOOP) && BADGE_LOOP > BADGE_GRANT_LAST, "the stack's calls to itself are no grant");
 
     // Socket bounds: an application stops at 24 per client and 48 across all applications; boot services take the reserve.
     assert_eq!(SOCKET_BOUNDS.app_pool_max(), 48);

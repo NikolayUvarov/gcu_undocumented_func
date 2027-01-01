@@ -37764,6 +37764,8 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        # The frames came by the driver's `wait`, which a thread of the stack holds, not only at the stack's own looks (205-NET-0146).
+        require(vm.command("dmesg -s netstack"), "[NETSTACK] CARD 0: WOKEN BY ITS DRIVER WHEN A FRAME COMES")
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
         # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
