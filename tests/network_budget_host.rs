@@ -566,7 +566,7 @@ mod tests {
                 turn.finish(time::MS.get());
             };
             while let Some(v) = turn.next(time::MS.get()) { visit(&mut turn, v); }
-            if spare { if let Some(v) = turn.spare(time::MS.get(), asks) { visit(&mut turn, v); } }
+            if spare && !asks { if let Some(v) = turn.spare(time::MS.get()) { visit(&mut turn, v); } }
             longest = longest.max(time::MS.get() - start);
             time::MS.set(time::MS.get() + if asks || turn.owes(time::MS.get()) { 1 } else { 10 });
         }
@@ -585,36 +585,10 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_card_goes_on_beside_a_client_that_asks_without_a_pause() {
-        // 000-NET-0156: 1 ms of work every 2 ms, a download's frames: half of the time, where the share is 40 %. It loses nothing.
-        let (share, _, turn) = busy_card(1, 2, 60_000, true, false);
-        assert!(turn.passed[0] > 0 && share <= 26_000, "its share is {} ms a minute", share);
-        let (done, longest, turn) = busy_card(1, 2, 60_000, true, true);
-        assert!(done >= 29_900 && turn.beside[0] > 0 && turn.beside[0] == turn.spares[0], "{} ms of the 30 000 that came", done);
-        assert!(longest <= 4, "a client's request waited {} ms", longest);
-    }
-
-    #[test]
-    fn a_client_keeps_half_of_the_time_beside_a_card_that_never_ends() {
-        // Work without an end: past the share each visit is as long as it may be, and the client then has as long for itself.
-        time::MS.set(0);
-        let mut turn = turn::Turn::<2>::new();
-        let (mut card, mut client, mut longest) = (0, 0, 0);
-        while time::MS.get() < 60_000 {
-            turn.begin(time::MS.get());
-            let start = time::MS.get();
-            while let Some(v) = turn.next(time::MS.get()) {
-                if v.index == 0 { time::MS.set(time::MS.get() + v.remaining_ms as u64); turn.moved(0, time::MS.get()); }
-                turn.finish(time::MS.get());
-            }
-            if let Some(v) = turn.spare(time::MS.get(), true) { time::MS.set(time::MS.get() + v.remaining_ms as u64); turn.moved(0, time::MS.get()); turn.finish(time::MS.get()); }
-            card += time::MS.get() - start;
-            longest = longest.max(time::MS.get() - start);
-            time::MS.set(time::MS.get() + 1);
-            client += 1;
-        }
-        assert!(longest <= (turn::TURN_MS + turn::SPARE_MS) as u64 && turn.spares[0] > 0);
-        assert!(client >= 27_000, "the client had {} ms of 60 000, the card {}", client, card);
+    fn a_client_that_asks_without_a_pause_leaves_a_busy_card_at_its_share() {
+        let (done, longest, turn) = busy_card(30, 50, 60_000, true, true);
+        assert!(turn.spares[0] == 0 && longest <= turn::TURN_MS as u64);
+        assert!(done <= 12 * turn::CARD_MS as u64 + turn::CARD_MS as u64, "{} ms in a minute", done);
     }
 
     // Uses card `index` up: its share is spent in its own visits.
@@ -635,23 +609,23 @@ mod tests {
         spend(&mut turn, 0);
         let now = time::MS.get();
         turn.begin(now);
-        assert_eq!(turn.spare(now, false), None, "the others were not visited yet");
+        assert_eq!(turn.spare(now), None, "the others were not visited yet");
         let first = turn.next(now).unwrap();
-        assert_eq!((first.index, turn.spare(now, false)), (1, None), "one visit at a time");
+        assert_eq!((first.index, turn.spare(now)), (1, None), "one visit at a time");
         turn.finish(now);
-        assert_eq!(turn.spare(now, false), None, "card 2 waits still");
+        assert_eq!(turn.spare(now), None, "card 2 waits still");
         assert_eq!(turn.next(now).unwrap().index, 2);
         turn.finish(now);
         assert_eq!(turn.next(now), None);
-        assert_eq!(turn.spare(now, false), Some(turn::Visit { index: 0, started_ms: now, remaining_ms: turn::SPARE_MS }));
+        assert_eq!(turn.spare(now), Some(turn::Visit { index: 0, started_ms: now, remaining_ms: turn::SPARE_MS }));
         turn.finish(now + 50);
-        assert_eq!(turn.spare(now + 50, false), None, "one a turn");
+        assert_eq!(turn.spare(now + 50), None, "one a turn");
         // A turn that ended by its time, a card still to visit, has none.
         turn.begin(now + 50);
         let slow = turn.next(now + 50).unwrap();
         assert_ne!(slow.index, 0);
         turn.finish(now + 300);
-        assert_eq!((turn.next(now + 300), turn.spare(now + 300, false)), (None, None));
+        assert_eq!((turn.next(now + 300), turn.spare(now + 300)), (None, None));
     }
 
     #[test]
@@ -661,7 +635,7 @@ mod tests {
         let mut visits = Vec::new();
         for _ in 0..8 { run_turn(&mut turn, [10_000, 0, 0], &mut visits); }
         run_turn(&mut turn, [10_000, 0, 0], &mut visits);
-        assert_eq!((turn.spare(time::MS.get(), false), turn.owes(time::MS.get())), (None, false), "it never moved a frame");
+        assert_eq!((turn.spare(time::MS.get()), turn.owes(time::MS.get())), (None, false), "it never moved a frame");
         // One that fell silent has them for MOVING_MS after its last frame, each ended by its own deadline.
         let mut turn = turn::Turn::<3>::new();
         time::MS.set(0);
@@ -670,7 +644,7 @@ mod tests {
         while time::MS.get() < fell + 2000 {
             turn.begin(time::MS.get());
             while let Some(visit) = turn.next(time::MS.get()) { assert_ne!(visit.index, 0); turn.finish(time::MS.get()); }
-            if let Some(visit) = turn.spare(time::MS.get(), false) {
+            if let Some(visit) = turn.spare(time::MS.get()) {
                 spent += visit.remaining_ms as u64;
                 time::MS.set(time::MS.get() + visit.remaining_ms as u64);
                 turn.finish(time::MS.get());
@@ -698,7 +672,7 @@ mod tests {
             let now = time::MS.get();
             turn.begin(now);
             assert_eq!(turn.next(now), None);
-            let visit = turn.spare(now, false).unwrap();
+            let visit = turn.spare(now).unwrap();
             had.push(visit.index);
             turn.moved(0, now + 20);
             turn.moved(1, now + 20);
@@ -706,34 +680,6 @@ mod tests {
             time::MS.set(now + 21);
         }
         assert!(had == [0, 1, 0, 1] || had == [1, 0, 1, 0], "{:?}", had);
-    }
-
-    #[test]
-    fn two_busy_cards_share_the_spare_visits_beside_a_client_that_asks() {
-        // 000-NET-0156: each card has 3 ms of work in every visit, and the client asks in every turn.
-        time::MS.set(0);
-        let mut turn = turn::Turn::<2>::new();
-        let (mut done, mut client, mut longest) = ([0u64; 2], 0, 0);
-        while time::MS.get() < 60_000 {
-            let start = time::MS.get();
-            turn.begin(start);
-            let mut visit = |turn: &mut turn::Turn<2>, v: turn::Visit| {
-                time::MS.set(time::MS.get() + 3);
-                done[v.index] += 3;
-                turn.moved(v.index, time::MS.get());
-                turn.finish(time::MS.get());
-            };
-            while let Some(v) = turn.next(time::MS.get()) { visit(&mut turn, v); }
-            if let Some(v) = turn.spare(time::MS.get(), true) { visit(&mut turn, v); }
-            longest = longest.max(time::MS.get() - start);
-            time::MS.set(time::MS.get() + 1);
-            client += 1;
-        }
-        let [a, b] = turn.beside;
-        assert!(a > 0 && a.abs_diff(b) <= a / 10, "{} and {} visits", a, b);
-        assert!(done[0].abs_diff(done[1]) <= done[0] / 10, "{:?} ms", done);
-        // The shares alone leave it 12 000 ms of the minute.
-        assert!(longest <= 9 && client >= 9_600, "the client had {} ms, and waited {} at most", client, longest);
     }
 
     #[test]

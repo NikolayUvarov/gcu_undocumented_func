@@ -415,7 +415,7 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 struct Stack {
     links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>, visited: u8,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
-    minute: u64, counted: [(Tally, [u64; 7]); CARDS],
+    minute: u64, counted: [(Tally, [u64; 6]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
     sequence: u16, next_port: u16,
     // The card the default route goes out through, as last logged.
@@ -528,7 +528,7 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), visited: 0, minute: 0, counted: [(Tally::default(), [0; 7]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), visited: 0, minute: 0, counted: [(Tally::default(), [0; 6]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: first_port(), default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
@@ -731,8 +731,8 @@ impl Stack {
         self.turn.begin(now_ms());
         self.visited = 0;
         while let Some(visit) = self.turn.next(now_ms()) { self.visit(visit); }
-        // A busy card whose share is spent goes on, beside clients that ask without a pause for half of the time at most (205-NET-0155, 000-NET-0156).
-        if let Some(visit) = self.turn.spare(now_ms(), asked) { self.visit(visit); }
+        // Nobody waits: a busy card whose share is spent goes on (205-NET-0155).
+        if !asked { if let Some(visit) = self.turn.spare(now_ms()) { self.visit(visit); } }
         self.lo.poll();
         let default = self.route(0);
         if default != self.default {
@@ -1056,8 +1056,8 @@ impl Stack {
         self.minute = now / 60_000;
         for card in 0..CARDS {
             if self.links[card].is_none() { continue; }
-            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed), self.turn.spares[card], self.turn.beside[card]]);
-            let (minute, [passed, charged, ipc, again, waited, spares, beside]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4, 5, 6].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
+            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed), self.turn.spares[card]]);
+            let (minute, [passed, charged, ipc, again, waited, spares]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4, 5].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
             self.counted[card] = (sends, counts);
             if minute.any() || passed > 0 {
                 mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {}, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
@@ -1066,7 +1066,7 @@ impl Stack {
             // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
             let longest = LONGEST_MS[card].swap(0, Ordering::Relaxed);
             if longest >= turn::CALL_MS as u64 / 2 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: A CALL TO ITS DRIVER TOOK {} MS (NONE IS BEGUN WITH LESS THAN {} MS LEFT)", card, longest, turn::CALL_MS); }
-            if spares > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} SPARE VISITS PAST ITS SHARE, {} MS EACH AT MOST, {} OF THEM BESIDE A CLIENT THAT ASKED", card, spares, turn::SPARE_MS, beside); }
+            if spares > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} SPARE VISITS WHILE NOBODY WAITED, {} MS EACH AT MOST", card, spares, turn::SPARE_MS); }
             if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
@@ -1402,7 +1402,7 @@ fn main(_info: &'static BootInfo) {
         // A short batch never waits the idle poll interval when its sender stops, nor does a busy card passed over.
         let wait = if stack.turn.owes(now) || stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait, read_ns)) else { waits.quiet(); continue };
-        if waits.take(&request) { stack.turn.moved(request.data[0].min(CARDS - 1), now_ms()); continue; }
+        if waits.take(&request) { continue; }
         asked = true;
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
