@@ -127,3 +127,9 @@ the USB source in the service, including when called by number, and keep
 both console confirmations for whole-disk writes. Test both paths with a
 disposable disk, including independent boot of the installed system and
 refusal of a damaged image. Actual hardware evidence stays separate.
+
+[352-KRN-0495](352-KRN-0495-one-stick-live-start.md) records the
+delegation, USB startup path and x86 QEMU checks including host verification
+of both installed FATs and a mid-copy interruption. See the [operator
+guide](../docs/portable-installer.md). The real PC, ARM, subsequent update
+of the installed disk and all interruption points remain separate checks.

@@ -414,6 +414,10 @@ the previous output image intact. Use `--force` to explicitly replace it.
 Step by step, with the firmware settings for a PC and what to check after boot:
 [docs/write-disk.md](docs/write-disk.md) ([Russian](docs/write-disk_RU.md)).
 
+A development build can also [start a separate Live installer from an
+x86-64 USB stick with A/B](docs/portable-installer.md). The default still
+boots the working system. Installation erases the selected disk.
+
 Two writers use `dist/mind-core-usb.img` by default. They require an explicit
 **whole disk**, display its identity, size and partitions, and ask before
 writing. **All existing data on the selected disk will be lost.** The Linux
