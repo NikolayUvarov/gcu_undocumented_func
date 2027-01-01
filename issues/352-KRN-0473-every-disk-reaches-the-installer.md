@@ -29,7 +29,7 @@ No ABI change and no change of an interface: the arguments are between `init` an
 - [x] In QEMU, on a live boot from the ISO with blank disks on IDE, AHCI, NVMe, USB and VirtIO at once, `install` lists all five (on aarch64's `virt` two VirtIO disks, AHCI, NVMe and USB).
 - [x] The first row of the table: `install` lists the NVMe disk.
 - [x] A disk without a partition table outside a live boot is still seen, and the suites with partitioned disks pass. The landing gate of round 264.
-- [ ] DRV's `drive_models_check` takes its four disks at once.
+- [x] DRV's `drive_models_check` takes its four disks at once (2027-01-01, 352-DRV-0118).
 
 ## Progress — 2026-12-31
 

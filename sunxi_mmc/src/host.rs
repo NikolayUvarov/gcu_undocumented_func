@@ -34,6 +34,11 @@ pub const IDIE: usize = 0x8C;
 pub const THLDC: usize = 0x100; // the card read threshold (U-Boot sets it on the H616)
 pub const SAMP_DL: usize = 0x144; // the sample delay (A64 and later)
 pub const DRV_DL: usize = 0x140;
+/// DRV_DL on v5p3x: the command and the data driven half a clock after the edge, not a quarter; NTSR's two-bit sampling phases.
+pub const COMMAND_LATE: u32 = 1 << 16;
+pub const DATA_LATE: u32 = 1 << 17;
+pub const COMMAND_SAMPLE: u32 = 4;
+pub const DATA_SAMPLE: u32 = 8;
 pub const VERSION: usize = 0x300;
 pub const V5P3X_VERSION: u32 = 0x02050530;
 pub const FIFO: usize = 0x200; // on the A31 generation and later; 0x100 on the A10's
@@ -49,6 +54,10 @@ pub const INT_ENABLE: u32 = 1 << 4;
 pub const DMA_ENABLE: u32 = 1 << 5;
 pub const DDR: u32 = 1 << 10;
 pub const BY_CPU: u32 = 1 << 31;
+
+// IMASK and RINT: the card's own interrupt (SDIO: DAT1 held low between transfers), a level while the card has a reason.
+#[allow(dead_code)] // aic8800's
+pub const CARD_INTERRUPT: u32 = 1 << 16;
 
 // CLKCR: the card clock is the module clock divided by twice the divider (0: undivided).
 pub const DIVIDER: u32 = 0xFF;
@@ -237,13 +246,13 @@ impl Kept {
 
 /// The controller: its registers, the clock its waits use, what U-Boot left, and the card clock and bus width as last set.
 /// `stop_word`: RESP1 after the last write of several blocks (card.rs, `Slot::stop_word`); `moved`: the transfer's blocks.
-pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32>, moved: Moved, #[allow(dead_code)] pub stop_word: Option<u32> }
+pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32>, fast: Option<bool>, moved: Moved, #[allow(dead_code)] pub stop_word: Option<u32> }
 
 impl<B: Bus, C: Clock> Host<B, C> {
     /// `mask_data0`: DAT0 is masked while the card clock changes, as the SD controllers of the A64 and the H616 need.
     pub fn new(mut bus: B, clock: C, mask_data0: bool) -> Self {
         let kept = Kept { clkcr: bus.read(CLKCR), width: bus.read(WIDTH), ntsr: bus.read(NTSR), thldc: bus.read(THLDC), samp_dl: bus.read(SAMP_DL) };
-        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None, moved: Moved::default(), stop_word: None }
+        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None, fast: None, moved: Moved::default(), stop_word: None }
     }
 
     /// The qualified v5p3x profile retains 24 MHz, SDR/2 and its firmware delay words.
@@ -281,12 +290,24 @@ impl<B: Bus, C: Clock> Host<B, C> {
         self.bus.write(THLDC, kept.thldc);
         self.bus.write(SAMP_DL, kept.samp_dl);
         if let Some(delay) = self.drive_delay { self.bus.write(DRV_DL, delay); }
+        self.set_phases();
         self.bus.write(WIDTH, self.width);
         self.bus.write(TMOUT, 0xFFFF_FFFF);
         self.bus.write(IMASK, 0);
         self.bus.write(DMAC, 0);
         self.bus.write(IDIE, 0);
         self.bus.write(RINT, !0);
+    }
+
+    /// The phases of a v5p3x controller from the next change of the card clock on, kept through a reset: those of a card clock over
+    /// 26 MHz (`fast`), or those under it (205-DRV-0193). A controller never told keeps what its firmware left.
+    #[allow(dead_code)] // aic8800's, which shares this file
+    pub fn phases(&mut self, fast: bool) { self.fast = Some(fast); }
+    fn set_phases(&mut self) {
+        let Some(fast) = self.fast else { return };
+        let (drive, sample) = if fast { (COMMAND_LATE | DATA_LATE, 1 << COMMAND_SAMPLE | 1 << DATA_SAMPLE) } else { (COMMAND_LATE, 0) };
+        self.bus.write(DRV_DL, drive);
+        self.bus.write(NTSR, self.kept.ntsr & !(3 << COMMAND_SAMPLE | 3 << DATA_SAMPLE) | sample);
     }
 
     // The three resets, ended within RESET_NS; then the FIFO is the CPU's again.
@@ -306,6 +327,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
         self.bus.write(CLKCR, rest | mask);
         self.update()?;
         self.bus.write(CLKCR, rest | mask | divider as u32);
+        self.set_phases();
         self.bus.write(CLKCR, rest | mask | divider as u32 | CARD_CLOCK);
         self.update()?;
         self.clkcr = rest | divider as u32 | CARD_CLOCK;
@@ -320,6 +342,18 @@ impl<B: Bus, C: Clock> Host<B, C> {
         let rint = self.bus.read(RINT);
         self.bus.write(RINT, rint);
         Ok(())
+    }
+
+    /// The card's own interrupt on the controller's line (true), or kept back (205-DRV-0192). What RINT remembers of an
+    /// earlier one is cleared first; a card that still asks sets it again. Nothing else is let through: commands are polled,
+    /// and a reset after a failed one keeps this back too, until it is asked for again.
+    #[allow(dead_code)] // aic8800's
+    pub fn card_interrupt(&mut self, on: bool) {
+        if !on { return self.bus.write(IMASK, 0); }
+        self.bus.write(RINT, CARD_INTERRUPT);
+        self.bus.write(IMASK, CARD_INTERRUPT);
+        let gctrl = self.bus.read(GCTRL);
+        if gctrl & INT_ENABLE == 0 { self.bus.write(GCTRL, gctrl | INT_ENABLE); }
     }
 
     /// Four data lines, or one.

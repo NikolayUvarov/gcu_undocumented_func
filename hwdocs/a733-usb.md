@@ -91,6 +91,18 @@ The one broken frame is the stream's first, 4 KB longer than a frame; the stick 
 (image Z). V gave 330 / 5: the five are pieces before its first whole frame, as on image Z, this being its first stream
 after Ubuntu's.
 
+### The wide stream needs more than a time slice of TDs (000-DRV-0190)
+
+26E0:6203 at 1280x720 in Motion JPEG on the DWC3's xHCI, one TD a microframe, four cameras at once and this one alone
+(images AY and BA, 2026-12-31, one run each, logs `2714a6f6dd4a…` and `67f5955b1cab…`):
+
+- **With 32 TDs, 4 ms,** the ring ran dry 3271 times in 130 s of streaming, for 7.2 s together and 12.1 ms at most: `usb_host` was
+  woken in time and waited behind another service's slice of 10 ms. 1498 pictures were good and 865 broken; a picture needs
+  every packet, so 1 % of the packets lost cost a third of the pictures.
+- **With 128 TDs, 16 ms,** it never ran dry: 4214 good, 0 broken.
+- **The controller takes 128 TDs an interval ahead** without an error, with an event for each TD (event ring of 1024).
+- The camera gives about 25 pictures a second here where 30 are asked, as under Ubuntu.
+
 ## Open (205-DRV-0138's leftovers)
 
 - A key report from the maintainer's Logitech receiver behind the hub (needs his hands).

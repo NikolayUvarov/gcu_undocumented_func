@@ -1,4 +1,4 @@
-// A733 GMAC210: bounded, polled channel 0; init owns CCU, syscfg, pins and DMA reclamation.
+// A733 GMAC210: bounded channel 0; init owns CCU, syscfg, pins and DMA reclamation.
 use crate::rings::{self, Rings, BUFFER, RX_SLOTS, TX_SLOTS};
 
 // Allow four outstanding AXI reads and writes and fixed bursts of 4 through 64 beats.
@@ -165,6 +165,14 @@ impl<B: Bus> Controller<B> {
             self.speed = speed;
         }
         Ok(speed)
+    }
+    /// Channel 0's interrupts let through to the MAC's one line, or all of them kept back. The MAC's own sources stay masked, and so
+    /// do its frame counters, which after a reset ring once half full.
+    pub fn listen(&mut self, on: bool) {
+        self.bus.write(0x1134, 0);
+        if !on { return; }
+        for mask in [0x70c, 0x710, 0x800] { self.bus.write(mask, !0); }
+        self.bus.write(0x1134, crate::line::ENABLED);
     }
     pub fn tx(&mut self, rings: &Rings) { rings::release(); self.bus.write(0x1120, rings.tx_tail()); }
     pub fn rx(&mut self, rings: &Rings) { rings::release(); self.bus.write(0x1128, rings.rx_tail()); }

@@ -39,7 +39,9 @@ interface net {
     send: func(frame: bytes<1514>) -> result<_, error>;
     /// The oldest received frame. Error empty: none is waiting.
     receive: func() -> result<bytes<1514>, error>;
-    /// Answers once a received frame is waiting (the reply comes from the interrupt); returns how many are waiting.
+    /// Answers once a received frame is waiting, in the driver or in the ring lent to it (205-NET-0146; the reply comes from the
+    /// interrupt); returns how many are waiting, a ring that holds some counting as one. 0: the card does not run, or the call
+    /// could not be held.
     wait: func() -> u32;
     counters: func() -> counters;
     /// What the device can do for the sender (1.1): bit 0, completing TCP and UDP checksums (`send-partial`).

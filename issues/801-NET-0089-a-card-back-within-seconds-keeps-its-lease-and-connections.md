@@ -47,6 +47,8 @@ In main since round 166 (6b84acb734, `LANDING/2026-11-21T1745Z-KRN-landed-e09e26
 
 **Left:** a card's link going down and coming back on a real machine (the Ryzen's Wi-Fi restart, DRV).
 
+**2027-01-01, a remark of DRV's** (the Orange Pi 4 Pro, 5 GHz, the radio's driver killed under a download): the card has its address again after 6.6 to 6.8 s, but the download stands still for 12 to 13 s. The other side waits for its own timer, which doubled meanwhile. Three acknowledgements of what was received, sent when the link returns, would have it send at once: to a sender they are three duplicates, the sign of a loss (RFC 5681, 3.2). Not tried. To be looked at with this task's next step, for the connections held through the gap alone.
+
 ## Related
 
 [550-NET-0023](../issues-done/550-NET-0023-a-cards-link-down-and-up.done) (the link down and up), [550-NET-0062](../issues-done/550-NET-0062-the-card-chosen-in-software.done) (a card out of use), [801-NET-0088](../issues-done/801-NET-0088-a-long-download-over-the-dexps-wi-fi-is-cut-by-a-stall.done), 801-EFF-0037 (EFF's resumed download), 213-DRV-0032.

@@ -386,7 +386,9 @@ pub struct MeConfig {
     pub vht_capa_info: u32,
     pub vht_rx_mcs_map: u16,
     pub vht_tx_mcs_map: u16,
-    pub he: bool,
+    /// The highest rate of a VHT stream, Mbit/s, both ways.
+    pub vht_highest: u16,
+    pub he: Option<He>,
     /// Frames' lifetime in the firmware, ms.
     pub tx_lifetime: u16,
     /// 0: 20 MHz, 1: 40, 2: 80.
@@ -395,17 +397,36 @@ pub struct MeConfig {
     pub antenna_diversity: bool,
     pub dynamic_power_save: bool,
 }
+/// The HE part: MAC and PHY capabilities, the MCS map up to 80 MHz (both ways), the PPE thresholds' first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct He { pub mac: [u8; 6], pub phy: [u8; 11], pub mcs_map: u16, pub ppe: [u8; 4] }
 pub const ME_CONFIG_PARAM: usize = 112;
 /// HT capability bits.
 pub const HT_LDPC: u16 = 1 << 0;
+pub const HT_40: u16 = 1 << 1;
+pub const HT_SGI_40: u16 = 1 << 6;
+pub const HT_RX_STBC: u16 = 1 << 8;
+/// VHT capability bits: LDPC, the short guard interval at 80 MHz, STBC of one stream, beamformee (four streams sounded), MU beamformee,
+/// A-MPDUs up to 1 MiB; an MPDU of at most 3895 bytes, since a longer one would not be held for its turn (reorder.rs).
+pub const VHT_ONE_STREAM: u32 = 1 << 4 | 1 << 5 | 1 << 8 | 1 << 12 | 3 << 13 | 1 << 20 | 7 << 23;
 pub const HT_SGI_20: u16 = 1 << 5;
 impl MeConfig {
     /// One stream, HT at 20 MHz (MCS 0 to 7, short guard interval), no VHT or HE, power save off: a first, plain set.
     pub const PLAIN: MeConfig = MeConfig {
         ht: true, ht_capa_info: HT_LDPC | HT_SGI_20, a_mpdu_param: 0x03,
         mcs: [0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        vht: false, vht_capa_info: 0, vht_rx_mcs_map: 0xFFFF, vht_tx_mcs_map: 0xFFFF, he: false,
+        vht: false, vht_capa_info: 0, vht_rx_mcs_map: 0xFFFF, vht_tx_mcs_map: 0xFFFF, vht_highest: 0, he: None,
         tx_lifetime: 1000, bw_max: 0, power_save: false, antenna_diversity: true, dynamic_power_save: false,
+    };
+    /// One stream of HT, VHT and HE, up to 80 MHz: what the vendor's driver announces for the D80, but for A-MSDUs over 3839 bytes and
+    /// a beamformer for several stations, which it says and this station is not. The firmware picks the width of each association.
+    pub const WIDE: MeConfig = MeConfig {
+        ht: true, ht_capa_info: HT_LDPC | HT_40 | HT_SGI_20 | HT_SGI_40 | HT_RX_STBC, a_mpdu_param: 0x1F,
+        // MCS 0 to 7 and 32, at most 150 Mbit/s, the transmit set the same.
+        mcs: [0xFF, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 150, 0, 0x01, 0, 0, 0],
+        vht: true, vht_capa_info: VHT_ONE_STREAM, vht_rx_mcs_map: 0xFFFE, vht_tx_mcs_map: 0xFFFE, vht_highest: 390,
+        he: Some(He { mac: [0, 0, 2, 0, 0, 0], phy: [0x06, 0xE0, 0x2B, 0x58, 0x0D, 0xC0, 0xCF, 0x04, 0x02, 0x30, 0x00], mcs_map: 0xFFFE, ppe: [0x38, 0x1C, 0xC7, 0x07] }),
+        tx_lifetime: 1000, bw_max: 2, power_save: false, antenna_diversity: true, dynamic_power_save: false,
     };
     pub fn encode(&self) -> [u8; ME_CONFIG_PARAM] {
         let mut out = [0u8; ME_CONFIG_PARAM];
@@ -415,13 +436,24 @@ impl MeConfig {
         if self.vht {
             put32(&mut out, 32, self.vht_capa_info);
             put16(&mut out, 36, self.vht_rx_mcs_map);
+            put16(&mut out, 38, self.vht_highest);
             put16(&mut out, 40, self.vht_tx_mcs_map);
+            put16(&mut out, 42, self.vht_highest);
+        }
+        if let Some(he) = &self.he {
+            out[44..50].copy_from_slice(&he.mac);
+            out[50..61].copy_from_slice(&he.phy);
+            put16(&mut out, 62, he.mcs_map);
+            put16(&mut out, 64, he.mcs_map);
+            // 160 and 80+80 MHz: no stream.
+            out[66..74].fill(0xFF);
+            out[74..78].copy_from_slice(&he.ppe);
         }
         put16(&mut out, 100, self.tx_lifetime);
         out[102] = self.bw_max;
         out[103] = self.ht as u8;
         out[104] = self.vht as u8;
-        out[105] = self.he as u8;
+        out[105] = self.he.is_some() as u8;
         out[107] = self.power_save as u8;
         out[108] = self.antenna_diversity as u8;
         out[109] = self.dynamic_power_save as u8;
@@ -488,10 +520,10 @@ pub fn connect_ind(param: &[u8]) -> Result<Connected, Bad> {
 pub fn disconnect_ind(param: &[u8]) -> Result<(u16, u8), Bad> { need(param, 3)?; Ok((u16_at(param, 0), param[2])) }
 
 /// The firmware's message channel over the bus: one request at a time, its confirm awaited, the rest handed on.
-pub struct Control<S: Sdio> { pub sdio: S, tx: [u8; TX_MAX], rx: [u8; RX_MAX], pub counts: Counts }
+pub struct Control<'b, S: Sdio> { pub sdio: S, tx: [u8; TX_MAX], rx: &'b mut [u8], pub counts: Counts }
 
-/// The receive buffer: 32 blocks; a longer read is drained and refused.
-pub const RX_MAX: usize = 32 * bus::BLOCK;
+/// The receive buffer: the longest read the chip's status can name.
+pub const RX_MAX: usize = bus::RX_BLOCKS_MAX * bus::BLOCK;
 /// A confirm awaited this long (Linux's 6 s); the receive status polled at once this many times, then with a pause.
 pub const CONFIRM_NS: u64 = 6_000_000_000;
 pub const BUSY_POLLS: u32 = 64;
@@ -501,8 +533,9 @@ pub const POLL_NS: u64 = 100_000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts { pub sent: u32, pub reads: u32, pub records: u32, pub stray: u32, pub bad: u32 }
 
-impl<S: Sdio> Control<S> {
-    pub fn new(sdio: S) -> Self { Control { sdio, tx: [0; TX_MAX], rx: [0; RX_MAX], counts: Counts::default() } }
+impl<'b, S: Sdio> Control<'b, S> {
+    /// `rx`: RX_MAX bytes; a read longer than a shorter one is drained and refused.
+    pub fn new(sdio: S, rx: &'b mut [u8]) -> Self { Control { sdio, tx: [0; TX_MAX], rx, counts: Counts::default() } }
 
     /// Request `id` sent with `param`, without waiting.
     pub fn post(&mut self, id: u16, param: &[u8]) -> Result<(), Error<S::Fault>> {
@@ -541,7 +574,7 @@ impl<S: Sdio> Control<S> {
     /// One receive, its records to `each` in order; whether anything was read. A record that runs past the read is
     /// refused after those before it went.
     pub fn poll(&mut self, each: &mut dyn FnMut(Record<'_>)) -> Result<bool, Error<S::Fault>> {
-        let length = bus::receive(&mut self.sdio, &mut self.rx)?;
+        let length = bus::receive(&mut self.sdio, self.rx)?;
         if length == 0 { return Ok(false); }
         self.counts.reads += 1;
         for record in bus::records(&self.rx[..length]) {

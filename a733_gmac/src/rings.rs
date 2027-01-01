@@ -14,6 +14,8 @@ const _: () = assert!(RX_DESC + RX_SLOTS * STRIDE <= TX_DATA);
 const _: () = assert!(BUFFER >= MAX_FRAME + 4 && BUFFER % 64 == 0);
 const _: () = assert!(RX_DATA + RX_SLOTS * BUFFER <= DMA_BYTES);
 pub const OWN: u32 = 1 << 31;
+/// A receive descriptor whose completion is told by an interrupt, where the channel's are enabled.
+pub const TELL: u32 = 1 << 30;
 pub const FIRST: u32 = 1 << 29;
 pub const LAST: u32 = 1 << 28;
 pub const ERROR: u32 = 1 << 15;
@@ -60,7 +62,7 @@ impl Rings {
         let at = RX_DESC + i * STRIDE;
         self.write(at, self.physical + (RX_DATA + i * BUFFER) as u32);
         self.write(at + 4, 0); self.write(at + 8, 0);
-        release(); self.write(at + 12, OWN | (1 << 24));
+        release(); self.write(at + 12, OWN | TELL | (1 << 24));
     }
     pub fn tx_base(&self) -> u32 { self.physical }
     pub fn rx_base(&self) -> u32 { self.physical + RX_DESC as u32 }

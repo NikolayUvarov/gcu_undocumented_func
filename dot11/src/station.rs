@@ -107,6 +107,8 @@ pub struct Station {
     sent_at: usize,
     window: u16,
     frames: u16,
+    // The access point's fragments and aggregates refused since the station started (550-NET-0148).
+    pieces: u32,
 }
 
 // One rate's tries and acknowledgements this window, and the success of one try averaged over windows (in 1/256).
@@ -142,7 +144,7 @@ impl Station {
         list[..count].copy_from_slice(&channels[..count]);
         Station { own, channels: list, allowed: list.map(unrestricted), channel_count: count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None,
                   join: None, supplicant: None, keys: None, heard: 0, rejoin: None, this_link_only: false, wipe: |bytes| bytes.fill(0), beacon_wait: None, sequence: 0, ofdm, rates: [0; 12], rate_count: 0, rate: 0,
-                  stats: [RateStat::default(); 12], sent_at: 0, window: 0, frames: 0 }
+                  stats: [RateStat::default(); 12], sent_at: 0, window: 0, frames: 0, pieces: 0 }
     }
 
     /// Puts the station under a country's rules (550-NET-0035): `channels` are the only ones it uses from now on, each
@@ -482,6 +484,9 @@ impl Station {
         (self.stats, self.sent_at, self.window, self.frames) = ([RateStat::default(); 12], self.rate, 0, 0);
     }
 
+    /// The access point's fragments and aggregates (A-MSDU) refused since the station started, for the log.
+    pub fn pieces(&self) -> u32 { self.pieces }
+
     /// The rate for data frames now, in 500 kb/s units.
     pub fn data_rate(&self) -> u8 { if self.rate_count == 0 { 2 } else { self.rates[self.rate] } }
 
@@ -534,6 +539,8 @@ impl Station {
         // Only frames from the distribution system, with a body (not null frames), and not the station's own group frames
         // that the access point sends back.
         if h.flags & (TO_DS | FROM_DS) != FROM_DS || h.subtype & 4 != 0 || h.a3 == self.own { return Ok(()); }
+        // The station puts no fragments together and takes no aggregate apart: neither is a packet to pass on.
+        if !h.whole { self.pieces = self.pieces.saturating_add(1); return Err(Error::Unexpected); }
         let protected = h.flags & PROTECTED != 0;
         let mut plain = [0u8; FRAME_MAX];
         let (len, ethertype) = if protected {

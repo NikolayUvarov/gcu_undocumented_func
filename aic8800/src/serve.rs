@@ -1,17 +1,19 @@
 // idl/wlanfm.wit 1.1 served on SLOT_SERVICE by the AIC8800's radio (205-DRV-0141), for the station service `wlan`
-// alone: the chip pumped every POLL_MS, `wait` answered once an event or a frame waits, the PMK's copy a join left in
-// the scratch buffer wiped after it. The SSID and the PMK are never said; a join says its BSSID and channel.
+// alone: the chip read when its interrupt comes (line.rs, 205-DRV-0192), or by the period without one, `wait` answered
+// once an event or a frame waits, the PMK's copy a join left in the scratch buffer wiped after it. The SSID and the PMK
+// are never said; a join says its BSSID and channel.
 use crate::bus::Sdio;
 use crate::data;
+use crate::line::{Line, Woken};
 use crate::radio::{self, Radio};
 use crate::say;
+use mind::dev::Irq;
 use mind::idl::codec::List;
 use mind::idl::{wire, wlanfm};
 use mind::ipc::Endpoint;
 
 const RECEIVED_CAP: usize = 9;
-/// The receive timeout, which is also the polling period; the waits deferred at most.
-const POLL_MS: u32 = 10;
+/// The waits deferred at most.
 const WAITERS: usize = 4;
 /// Reads of the chip at most between two requests, so a busy radio still answers.
 const PUMPS: usize = 8;
@@ -57,17 +59,28 @@ fn wipe(bytes: &mut [u8]) {
     bytes.zeroize();
 }
 
-pub fn run<S: Sdio>(mut radio: Radio<S>) -> ! {
+/// `irq`: the controller's line, bound to SLOT_SERVICE, so that a request and the chip's interrupt end the same wait.
+pub fn run<S: Sdio>(mut radio: Radio<S>, irq: Option<Irq>) -> ! {
     say(format_args!("SERVING idl/wlanfm.wit {}.{}.{} ON SLOT_SERVICE, THE WPA2 EXCHANGE ON THE HOST", wlanfm::VERSION.0, wlanfm::VERSION.1, wlanfm::VERSION.2));
     let mut scratch = [0u8; wlanfm::REQUEST_MAX];
     let mut frame = [0u8; data::FRAME_MAX];
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut failures = 0u32;
+    let mut line = Line::new(irq.is_some());
+    let mut said = 0u64;
     loop {
-        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
+        // With no room for another read the chip keeps what it has, and its line would ring for nothing.
+        let listening = line.listening() && radio.room();
+        if listening { radio.listen(true); }
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if listening { line.wait_ms() } else { crate::line::POLL_MS }.min(radio.due_ms().unwrap_or(u32::MAX)));
+        // Kept back before the line is acknowledged: the chip holds it until what it has is read.
+        if listening { radio.listen(false); }
+        let rang = received.as_ref().is_ok_and(|r| r.irq.is_some());
+        if rang { if let Some(irq) = &irq { let _ = irq.ack(); } }
+        let mut read = 0;
         for _ in 0..PUMPS {
             match radio.pump() {
-                Ok(true) => {}
+                Ok(true) => read += 1,
                 Ok(false) => break,
                 Err(refusal) => {
                     failures += 1;
@@ -76,9 +89,20 @@ pub fn run<S: Sdio>(mut radio: Radio<S>) -> ! {
                 }
             }
         }
+        line.after(if rang { Woken::Rang } else if received.is_ok() { Woken::Asked } else { Woken::Period }, read);
+        let minute = mind::time::monotonic_ns() / 60_000_000_000;
+        if irq.is_some() && minute > said && minute.is_power_of_two() {
+            said = minute;
+            say(format_args!("THE CHIP'S LINE BY MINUTE {}: {} INTERRUPTS, {} WITH NOTHING TO READ, {} TIMES THE PERIOD FOUND SOMETHING WITHOUT ONE, {} TIMES NOT LISTENED TO", minute, line.rang, line.empty, line.missed, line.deaf));
+            let (most, dropped, bare, aggregates) = radio.received();
+            say(format_args!("RECEIVED BY MINUTE {}: AT MOST {} FRAMES WAITED FOR THE STATION, {} DROPPED, {} AGGREGATES TAKEN APART, {} FRAMES WITHOUT PROTECTION NOT TAKEN", minute, most, dropped, aggregates, bare));
+            let (order, rate) = radio.order();
+            say(format_args!("ORDER BY MINUTE {}: {} FRAMES WAITED FOR ONE BEFORE THEM, {} GIVEN UP, {} CAME LATE, {} TWICE; THE LAST ONE CAME AS {:?}", minute, order.waited, order.missing, order.late, order.twice, rate));
+        }
         let (events, frames) = radio.waiting();
         if events + frames > 0 { for call in waiters.iter_mut().filter_map(Option::take) { let _ = wlanfm::reply_wait(call, frames as u32); } }
         let Ok(request) = received else { continue };
+        if rang { continue; }
         let (request, call) = match wlanfm::decode(&request, RECEIVED_CAP, &mut scratch) {
             Ok(decoded) => decoded,
             Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; }
