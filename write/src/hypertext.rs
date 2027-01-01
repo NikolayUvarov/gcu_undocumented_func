@@ -1,6 +1,7 @@
 //! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
 use crate::attributes::{self, Attributes};
 use crate::changes::clean;
+use crate::containers::Numbers;
 use crate::contents::{self, Contents};
 use crate::boxes::Boxed;
 use crate::doc::*;
@@ -9,6 +10,7 @@ use crate::headings::Gap;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{millimetres as tenths, numbers, Paper};
 use crate::pose::Pose;
+use crate::signs::Signs;
 use crate::{refers, stops};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -20,6 +22,7 @@ use crate::usual;
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Told, Walls, USUAL};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use mind::numbers::Form;
 
 /// What writes the files, as they say it.
 pub const GENERATOR: &str = "MIND Core write";
@@ -54,10 +57,10 @@ fn tag(mark: Marks) -> &'static str { match mark { STRONG => "strong", EMPHASIS 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, /** And how many dots it has. */ sizes: Option<Sizes<'a>>, /** What is shown of things kept. */ paints: Option<Paints<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The boxes that were written. */ boxed: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, /** And how many dots it has. */ sizes: Option<Sizes<'a>>, /** What is shown of things kept. */ paints: Option<Paints<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The boxes that were written. */ boxed: Vec<Id>, /** The numbers of the headings. */ numbers: Numbers, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** The paragraphs that have names, if there are references. */ places: BTreeMap<&'a str, usize>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, sizes: None, paints: None, out: String::new(), notes: Vec::new(), boxed: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, sizes: None, paints: None, out: String::new(), notes: Vec::new(), boxed: Vec::new(), numbers: Numbers::new(document), heads: BTreeMap::new(), places: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -191,8 +194,22 @@ impl<'a> Html<'a> {
             match frame {
                 Frame::Quote(_) => self.out.push_str("<blockquote>\n"),
                 Frame::Item(item) => {
-                    if before.is_none() { self.out.push_str(&match item.from { None => String::from("<ul>\n"), Some(1) => String::from("<ol>\n"), Some(from) => format!("<ol start=\"{from}\">\n") }); }
-                    self.out.push_str("<li>");
+                    let signs = self.document.signs(item.signs);
+                    let plain = signs.and_then(kind);
+                    let sign = |said: &str| format!(" style=\"list-style-type:'{} '\"", escaped(&said.replace('\\', "\\\\").replace('\'', "\\'")));
+                    if before.is_none() {
+                        let mut more = plain.map_or(String::new(), |kind| format!(" type=\"{kind}\""));
+                        if let Some(from) = item.from.filter(|&from| from != 1) { more += &format!(" start=\"{from}\""); }
+                        if let Some(signs) = signs {
+                            more += &format!(" {STANDS}=\"{}\"", escaped(&signs.words()));
+                            // The room before the words is two ems and a half, if nothing is said.
+                            if let Some([_, wide]) = self.numbers.wide(item.list).filter(|wide| item.from.is_some() && wide[1] > 200) { more += &format!(" style=\"padding-left:{}em\"", fine((wide + 60) as f32 / 100.0)); }
+                            if item.from.is_none() { more += &sign(signs.text.text()); }
+                        }
+                        self.out.push_str(&format!("<{}{more}>\n", if item.from.is_some() { "ol" } else { "ul" }));
+                    }
+                    let own = self.numbers.said(item).filter(|_| signs.is_some() && plain.is_none() && item.from.is_some() && item.ticked.is_none()).map_or(String::new(), |said| sign(said.as_ref()));
+                    self.out.push_str(&format!("<li{own}>"));
                     if let Some(ticked) = item.ticked { self.out.push_str(if ticked { "<input type=\"checkbox\" checked disabled /> " } else { "<input type=\"checkbox\" disabled /> " }); }
                 }
                 Frame::Cell(cell) => {
@@ -267,7 +284,7 @@ impl<'a> Html<'a> {
         if let Some(place) = self.heads.get(&nth) { style.insert_str(0, &format!(" id=\"{}\"", escaped(place))); }
         self.out.push_str(&format!("<{name}{style}>"));
         if paragraph.text().is_empty() && !matches!(paragraph.kind, Kind::Heading(_)) { self.out.push_str("&nbsp;"); }
-        if let Some(number) = self.numbers.get(&nth) { self.out.push_str(&format!("<span {HEAD}=\"\">{}{}</span>", escaped(number), if crate::headings::gap(self.document, paragraph) == Gap::Tab { "\u{2003}" } else { crate::headings::gap(self.document, paragraph).sign() })); }
+        if let Some(number) = self.numbers.head(nth) { self.out.push_str(&format!("<span {HEAD}=\"\">{}{}</span>", escaped(number), if crate::headings::gap(self.document, paragraph) == Gap::Tab { "\u{2003}" } else { crate::headings::gap(self.document, paragraph).sign() })); }
         self.words(&paragraph.rich);
         if bare { self.out.push_str("<br />"); }
         self.out.push_str(&format!("</{}>\n", if name.starts_with('p') { "p" } else { name }));
@@ -554,6 +571,12 @@ pub fn page(document: &Document, name: &str, leads: Leads, sizes: Sizes, paints:
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}{above}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
+}
+
+// A list's signs by the one letter there is for them.
+fn kind(signs: &Signs) -> Option<char> {
+    if signs.text.text() != "%n." { return None; }
+    match signs.form { Form::Letter => Some('A'), Form::LowerLetter => Some('a'), Form::Roman => Some('I'), Form::LowerRoman => Some('i'), _ => None }
 }
 
 // Where something lies in its paragraph that the words leave no room for, however wide it is; `down`: how far below its line that is, if

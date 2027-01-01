@@ -46,6 +46,7 @@ pub mod screen;
 pub mod series;
 pub mod settings;
 pub mod settled;
+pub mod signs;
 pub mod sheets;
 pub mod pose;
 pub mod site;

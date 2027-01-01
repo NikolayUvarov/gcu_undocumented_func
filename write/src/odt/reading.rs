@@ -1,6 +1,7 @@
 //! An OpenDocument text read (258-APP-0341). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::blank::SPACES;
+use super::ranks;
 use super::styles::{Counts, bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
 use super::{boxes, captions, contents, refers};
@@ -26,6 +27,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
+use mind::numbers::Form;
 use mind::package::{owned, said, Files};
 use mind::xml::{local, unescape, Event, Reader as Xml, Tag};
 
@@ -118,7 +120,7 @@ fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, ma
     let mut reader = Reader {
         papers, xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
         met: BTreeMap::new(), dresses: BTreeMap::new(), walls: Default::default(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, boxed: false, fragile: Vec::new(), odd: 0,
-        regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
+        regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(), at: Vec::new(),
     };
     reader.whole()?;
     // The words of the boxes stand before those of the notes.
@@ -218,6 +220,8 @@ struct Reader<'a> {
     near: BTreeSet<Id>,
     /// The styles of all lists, if something was taken out.
     signs: BTreeMap<Id, String>,
+    /// The items with numbers around what is being read: the level of each, its number, and how that is written.
+    at: Vec<(usize, Id, u32, Form)>,
 }
 
 fn number<T: core::str::FromStr>(tag: &Tag, name: &str) -> Option<T> { said(tag, name)?.trim().parse().ok() }
@@ -653,7 +657,7 @@ impl<'a> Reader<'a> {
             within.iter().map(|frame| match frame {
                 Frame::Item(item) => {
                     let mut new = *item;
-                    if let Some(Frame::Item(other)) = names.get(&item.list) { (new.list, new.from, new.loose) = (other.list, other.from, other.loose); }
+                    if let Some(Frame::Item(other)) = names.get(&item.list) { (new.list, new.from, new.loose, new.signs) = (other.list, other.from, other.loose, other.signs); }
                     if let Some(Frame::Item(other)) = names.get(&item.item) { new.item = other.item; }
                     Frame::Item(new)
                 }
@@ -755,6 +759,15 @@ impl<'a> Reader<'a> {
 
     // --- Lists ---
 
+    // What a list of a style begins its items with at a level, where the next one is to stand.
+    fn sign(&mut self, style: &str, level: usize, numbered: bool) -> Id {
+        let Some(signs) = self.styles.signs.get(style) else { return 0 };
+        let cell = self.within.iter().rposition(Frame::cages).map_or(0, |at| at + 1);
+        let all: Vec<Id> = self.within[cell..].iter().filter_map(|frame| if let Frame::Item(item) = frame { Some(item.item) } else { None }).collect();
+        let around = |level: usize| self.at.iter().rev().find(|one| one.0 == level).and_then(|(_, item, number, form)| Some((all.iter().position(|other| other == item)?, *number, *form)));
+        let signs = ranks::begins(signs, level, numbered, &around);
+        self.document.signed(signs, numbered, all.len())
+    }
     // `along`: it goes on with the numbers of its level, as it is there for the level alone or stands in such a one.
     fn list(&mut self, tag: Tag<'a>, around: &str, level: usize, deep: usize, along: bool) -> Done {
         if deep > DEEP { return Err("the file is nested too deep"); }
@@ -781,6 +794,7 @@ impl<'a> Reader<'a> {
         // Whether an item of its level has a number already, in it or in the one it goes on from; and its last one.
         let mut counted = goes && before.is_some();
         let mut item_before: Option<Item> = None;
+        let mut last = None;
         let name = owned(&tag, "id");
         let mut first = self.to().len();
         let (depth, mut begun) = (self.within.len(), false);
@@ -796,10 +810,10 @@ impl<'a> Reader<'a> {
                     if !self.away && !self.torn && key.is_none() && (before.is_none() || said(&tag, "continue-numbering").is_some()) && !item.empty && self.document.containers.get(&list).map_or(0, String::len) < self.spare && self.holds_a_list() {
                         // An item for the level alone: what is in it is of the item before, or stands in none.
                         let own = item_before.filter(|own| self.to_last(depth).is_some_and(|last| last.joins(&Frame::Item(*own))));
-                        if let Some(own) = own { self.within.push(Frame::Item(own)); } else { self.bare = raw(&attributes(&tag)).split('\0').map(String::from).collect(); }
+                        if let Some(own) = own { self.within.push(Frame::Item(own)); self.at.extend(last); } else { self.bare = raw(&attributes(&tag)).split('\0').map(String::from).collect(); }
                         self.items(item.name, &style, level, deep + 1, Some(goes || counted))?;
                         self.bare.clear();
-                        if own.is_some() { self.within.pop(); }
+                        if own.is_some() { self.within.pop(); if last.is_some() { self.at.pop(); } }
                         // It takes the first number, if nothing has that yet.
                         if !core::mem::replace(&mut counted, true) { next = next.map(|next| next.saturating_add(1)); }
                         if item_before.is_none() { (from, first) = (next, self.to().len()); }
@@ -840,7 +854,10 @@ impl<'a> Reader<'a> {
                     }
                     if !self.regions.is_empty() { self.signs.insert(list, now.clone()); }
                     let id = self.document.number();
-                    self.within.push(Frame::Item(Item { list, item: id, from, loose: false, ticked: None }));
+                    let signs = self.sign(&now, level, next.is_some());
+                    self.within.push(Frame::Item(Item { list, item: id, from, loose: false, ticked: None, signs }));
+                    last = next.map(|number| (level, id, number, self.document.signs(signs).map_or(Form::Decimal, |signs| signs.form)));
+                    self.at.extend(last);
                     let begins = self.to().len();
                     if !item.empty {
                         let torn = self.torn;
@@ -848,6 +865,7 @@ impl<'a> Reader<'a> {
                         self.items(item.name, &style, level, deep + 1, None)?;
                         self.torn = torn;
                     }
+                    if last.is_some() { self.at.pop(); }
                     if self.to().len() == begins { let within = self.within.clone(); let end = self.came; self.add(Paragraph { within, end, ..Paragraph::default() }); }
                     // Something else that was taken out of it makes the rest another list.
                     if let Some(Frame::Item(item)) = self.within.pop() { if item.list != list { (list, from) = (item.list, item.from); lists.push(list); } item_before = Some(item); }

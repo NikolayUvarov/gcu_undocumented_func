@@ -1,10 +1,12 @@
 //! The dialog that says how the paragraphs of a kind look (258-APP-0355): what it asks, and what an answer makes of the
 //! styles. What was not touched stays as it is, as the body has it or not. And the one of single paragraphs (258-APP-0358):
 //! the room around them, their lines, and how far they are set in. And the one of a table (258-APP-0359): the widths of its
-//! columns, and where it stands. And the one of the numbers of headings (000-APP-0376).
-use crate::doc::{Align, Kind, Paragraph, Spread, COLUMN, PART};
+//! columns, and where it stands. And the one of the numbers of headings (000-APP-0376), and of what a list's items begin with
+//! (000-APP-0424).
+use crate::doc::{Align, Item, Kind, Paragraph, Spread, COLUMN, PART};
 use crate::headings::{self, Rule, Short, FIGURES, GAPS, LEVELS, WAYS};
 use crate::paper::{millimetres as tenths, number, numbers};
+use crate::signs::{self, Signs, Wish};
 use crate::screen::{colours, COLOURS};
 use crate::stops::{self, Stops};
 use crate::styles::{allowed, between, from_between, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Manner, Says, Styles, APART, BODY, FONTS, HEADING, SORTS};
@@ -127,6 +129,42 @@ pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, 
     }
     if let Some(level) = headings::astray(&styles.numbers) { return Err(format!("level {0} can have the numbers up to %{0} only", level + 1)); }
     Ok((styles, Stand { number: (form.ticked(6) != bare.ticked(6)).then(|| form.ticked(6).then_some(false)), ..Stand::default() }))
+}
+
+// The text before the items of a list as it is now, and how its numbers are written.
+fn begun(own: Option<&Signs>, item: &Item, depth: usize) -> (String, usize) {
+    let text = match own { Some(own) => own.text.text().into(), None if item.from.is_some() => "%n.".into(), None if item.ticked.is_some() => String::new(), None => String::from(signs::BULLETS[depth % signs::BULLETS.len()]) };
+    (text, own.and_then(|own| figured().position(|(form, _)| form == own.form)).unwrap_or(0))
+}
+// All ways a number is written but none at all.
+fn figured() -> impl Iterator<Item = (mind::numbers::Form, &'static str)> { FIGURES.iter().map(|(form, name, _)| (*form, *name)).filter(|(form, _)| *form != mind::numbers::Form::Nothing) }
+/// What is asked of a list's items, that so many items are around; `now`: what the one at the cursor begins with.
+pub fn listing(own: Option<&Signs>, item: &Item, depth: usize, now: &str) -> Form {
+    let (text, figures) = begun(own, item, depth);
+    let form = Form::new("What the items of this list begin with").note(format!("The one at the cursor: {now}"))
+        .pick("All items", ["As they are"].into_iter().chain(signs::WAYS.iter().map(|way| way.0)).map(String::from).collect(), 0)
+        .text("Or (%n), %1.%n: %n its number, %1 the outermost one's", &text)
+        .pick("Its figures", figured().map(|(_, name)| String::from(name)).collect(), figures)
+        .text("Its first number:", &item.from.map_or(String::new(), |from| format!("{from}")));
+    if depth > 0 { form.tick("Also lists as deep in the same one that are alike", true) } else { form }
+}
+/// What was answered of it; none: nothing else than there is.
+pub fn listed(form: &Form, own: Option<&Signs>, item: &Item, depth: usize) -> Result<Option<Wish>, String> {
+    let bare = listing(own, item, depth, "");
+    let (typed, figures, first) = (Some(form.typed(1)).filter(|text| *text != bare.typed(1)), Some(form.picked(2)).filter(|&to| to != bare.picked(2)), form.typed(3).trim());
+    if form.picked(0) == 0 && (typed, figures, first) == (None, None, bare.typed(3)) { return Ok(None); }
+    let (mut text, mut form_of) = match form.picked(0) { 0 => (String::from(bare.typed(1)), figured().nth(bare.picked(2)).map_or(mind::numbers::Form::Decimal, |(form, _)| form)), way => signs::way(way - 1, depth) };
+    if let Some(typed) = typed { text = typed.trim().into(); }
+    if let Some(at) = figures { form_of = figured().nth(at).map_or(form_of, |(form, _)| form); }
+    if text.is_empty() { return Err("an item begins with something: %n. for its number, or a sign".into()); }
+    let Some(mut signs) = Signs::new(&text, form_of) else { return Err(format!("no more than {} letters, and none that is not seen", Short::MOST)) };
+    // Whoever asks for figures asks for numbers.
+    if figures.is_some() && !signs.counts() && typed.is_none() { signs = Signs::new("%n.", form_of).unwrap_or(signs); }
+    if signs.astray(depth) { return Err(if depth == 0 { "there are no items around these: %n is their own number".into() } else { format!("there are only the numbers up to %{depth} around these, and %n") }); }
+    let numbered = signs.counts() || (signs.nests() && item.from.is_some());
+    let from = match first { "" => None, first => Some(first.parse().ok().filter(|from| *from <= 999_999_999 && first.bytes().all(|b| b.is_ascii_digit())).ok_or("the first number is one from 0 to 999999999")?) };
+    if !numbered && from.is_some() && from != item.from { return Err("a list without numbers has no first one: %n stands for the number".into()); }
+    Ok(Some(Wish { signs: signs::unusual(Some(signs), numbered, depth), numbered, from, alike: depth > 0 && form.ticked(4) }))
 }
 
 // The paragraph that is asked of: the first one that can say all of it, or else most.

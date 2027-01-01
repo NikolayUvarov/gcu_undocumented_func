@@ -175,8 +175,8 @@ impl Desk {
     fn widest(&self, of: impl Fn(&Sheet) -> i32) -> i32 { self.known.parts.iter().map(|part| of(&part.sheet)).max().unwrap_or(0) }
     // The hundredths at which a length takes so many dots.
     fn fitting(&self, dots: i32, of: i32) -> u16 { (dots as i64 * Scale::DOT / of.max(1) as i64).clamp(LEAST as i64, MOST as i64) as u16 }
-    /// The number of an item.
-    pub fn item(&self, item: Id) -> Option<u32> { self.known.numbers.of(item) }
+    /// The numbers of the items.
+    pub fn numbers(&self) -> &crate::containers::Numbers { &self.known.numbers }
     pub fn percent(&self) -> u16 { self.scale.0 }
     /// The next size up or down.
     pub fn zoomed(&mut self, larger: bool) {

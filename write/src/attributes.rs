@@ -8,12 +8,14 @@ use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
 use crate::styles::{between, from_between, from_points, millimetres, points, Font, Says, APART, FONTS, SIZES};
 use crate::walls::{Told, Walls};
+use crate::signs::Signs;
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub apart: Option<i16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
+pub struct Attributes { /** What the items of a list begin with. */ pub signs: Option<Box<Signs>>, /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub apart: Option<i16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }

@@ -212,6 +212,7 @@ impl<'a> Writer<'a> {
                 let Some(Frame::Item(list)) = of.paragraphs[range.start].within.get(depth).copied() else { return 0 };
                 let signs: &[u8] = if list.from.is_some() { b".)" } else { b"-*+" };
                 let sign = signs.iter().copied().find(|sign| *sign != before && *sign != after).or(signs.iter().copied().find(|sign| *sign != before)).unwrap_or(signs[0]);
+                if let Some(signs) = of.signs(list.signs) { self.line(&format!("{{{}}}", signs.words())); }
                 for (nth, item) in parts(&of.paragraphs, range, depth).into_iter().enumerate() {
                     if nth > 0 && list.loose { self.line(""); }
                     let marker = match list.from { Some(from) => format!("{}{} ", (u64::from(from) + nth as u64).min(999_999_999), sign as char), None => format!("{} ", sign as char) };

@@ -6,10 +6,12 @@ use super::file::{words, File};
 use crate::containers::List;
 use crate::doc::*;
 use crate::pages::flow::Of;
+use crate::signs::Signs;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::numbers::Form;
 
 /// What an element is made of.
 #[derive(Clone, Copy)]
@@ -38,6 +40,16 @@ fn written(file: &mut File, number: u32, says: &str, parent: u32, kids: &[Kid]) 
     }
     let page = page.map_or(String::new(), |page| format!("/Pg {page} 0 R"));
     file.object(number, &format!("<</S/{says}/P {parent} 0 R{page}/K[{all}]>>"))
+}
+
+// How a list begins its items, by the names there are for it (ISO 32000-1, 14.8).
+fn listed(signs: Option<&Signs>, numbered: bool) -> &'static str {
+    match (signs, numbered) {
+        (None, true) => "Decimal",
+        (None, false) => "Disc",
+        (Some(signs), true) => match signs.form { Form::Decimal | Form::Zero => "Decimal", Form::Roman => "UpperRoman", Form::LowerRoman => "LowerRoman", Form::Letter => "UpperAlpha", Form::LowerLetter => "LowerAlpha", _ => "None" },
+        (Some(signs), false) => match signs.text.text() { "•" | "●" => "Disc", "○" => "Circle", "▪" | "■" => "Square", _ => "None" },
+    }
 }
 
 impl Tree {
@@ -154,7 +166,7 @@ impl Tree {
                     Frame::End(_) => {}
                     Frame::Note(id) => { self.open(&mut all, String::from("Note"), file); self.labelled(&mut all, Of::Note(id), file)?; }
                     Frame::Item(item) => {
-                        if open == 0 { self.open(&mut all, format!("L/A<</O/List/ListNumbering/{}>>", if List::of(&item) == List::Numbers { "Decimal" } else { "Disc" }), file); }
+                        if open == 0 { self.open(&mut all, format!("L/A<</O/List/ListNumbering/{}>>", listed(document.signs(item.signs).filter(|_| item.ticked.is_none()), List::of(&item) == List::Numbers)), file); }
                         self.open(&mut all, String::from("LI"), file);
                         self.labelled(&mut all, Of::Item(item.item), file)?;
                         self.open(&mut all, String::from("LBody"), file);

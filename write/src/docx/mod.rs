@@ -11,7 +11,7 @@ mod charts;
 mod figures;
 mod inner;
 mod looks;
-mod numbering;
+pub mod numbering;
 mod outline;
 mod package;
 pub mod parts;

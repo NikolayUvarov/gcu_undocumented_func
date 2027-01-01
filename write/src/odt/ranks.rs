@@ -1,10 +1,12 @@
 //! The numbers of headings in an OpenDocument text (000-APP-0376): the outline says for each level how they are written and where
 //! its lines begin (OpenDocument 1.3, part 3, 16.36 and 19.863), and a heading may say that it has none or begins anew. How they
 //! come out is as LibreOffice has it.
+use crate::docx::numbering::pictured;
 use super::styles::{bare, Counts, Styles, LISTED, NUMBERS};
 use crate::doc::*;
 use crate::headings::{plain, ranked, replaced, stands, Gap, Rule, Rules, Short, LEVELS};
 use crate::office::ranks::{settle, without, Counted};
+use crate::signs::{self, Part};
 use crate::office::xml::{added, attributes, children, escaped, find, first, past, put, text as written, value, Attributes};
 use crate::styles::HEADING;
 use alloc::collections::BTreeSet;
@@ -18,7 +20,7 @@ use mind::xml::{local, Event, Reader, Tag};
 
 pub const OUTLINE: &str = "text:outline-style";
 /// The space of names of what LibreOffice says more.
-pub const MORE: (&str, &str) = ("loext", "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0");
+const MORE: (&str, &str) = ("loext", "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0");
 /// The ways to write a number; those after the fifth have the names that LibreOffice gives them.
 const FORMS: [(Form, &str); 10] = [
     (Form::Decimal, "1"), (Form::Roman, "I"), (Form::LowerRoman, "i"), (Form::Letter, "A"), (Form::LowerLetter, "a"),
@@ -27,7 +29,7 @@ const FORMS: [(Form, &str); 10] = [
 
 /// How the numbers of a level are written, and where the lines of it begin.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sign { /** None: no number is shown. */ form: Option<Form>, /** Its form is one that is known here. */ known: bool, /** After the last letter each is there twice, and not two of them. */ twice: bool, /** All its numbers are in common figures, whatever their levels say. */ legal: bool, /** With a `%1` for the number of the first level, and so on. */ text: String, pub start: u32, gap: Gap, pub begins: [i16; 2], /** That is said in the newer way, which stands before what the style behind a heading's says. */ pub aligned: bool }
+pub struct Sign { /** None: no number is shown. */ form: Option<Form>, /** Its form is one that is known here. */ known: bool, /** After the last letter each is there twice, and not two of them. */ twice: bool, /** All its numbers are in common figures, whatever their levels say. */ legal: bool, /** With a `%1` for the number of the first level, and so on. */ text: String, pub start: u32, gap: Gap, pub begins: [i16; 2], /** That is said in the newer way, which stands before what the style behind a heading's says. */ pub aligned: bool, /** The small picture it has instead of a number. */ bullet: Option<char> }
 /// Those of the lists' styles, by their names; without one those of the headings.
 pub type Signs = BTreeMap<String, Vec<Sign>>;
 
@@ -69,7 +71,12 @@ pub fn signs(xml: &str, all: &mut Signs) {
                 let format = said(&tag, "num-format").unwrap_or("");
                 let form = FORMS.iter().find(|(_, name)| *name == format).map(|(form, _)| *form);
                 let mut sign = Sign { form: form.or((!format.is_empty()).then_some(Form::Decimal)), known: form.is_some() || format.is_empty(), twice: said(&tag, "num-letter-sync") == Some("true"), legal: said(&tag, "is-legal") == Some("true"), start: number("start-value").unwrap_or(1), gap: Gap::Nothing, ..Sign::default() };
-                if !matches!(name, b"list-level-style-bullet" | b"list-level-style-image") { sign.text = told(&tag, nth); }
+                match name {
+                    b"list-level-style-bullet" => sign.bullet = owned(&tag, "bullet-char").chars().next().filter(|c| !c.is_whitespace()),
+                    // A picture stands before its items.
+                    b"list-level-style-image" => sign.bullet = Some('•'),
+                    _ => sign.text = told(&tag, nth),
+                }
                 levels[nth - 1] = sign;
             }
             b"list-level-properties" => if let Some(sign) = now.as_mut().and_then(|(_, levels)| levels.last_mut()) { (sign.gap, sign.begins) = placed(&tag); },
@@ -78,10 +85,56 @@ pub fn signs(xml: &str, all: &mut Signs) {
                 sign.begins = ["margin-left", "text-indent"].map(|name| said(&tag, name).map_or(0, super::looks::tenths));
                 sign.aligned = true;
             },
+            // The letters of its bullet may be small pictures.
+            b"text-properties" => if let Some(sign) = now.as_mut().and_then(|(_, levels)| levels.last_mut()) {
+                let font = said(&tag, "font-name").or(said(&tag, "font-family")).unwrap_or("").trim_matches(|c| matches!(c, '\'' | '"'));
+                sign.bullet = sign.bullet.map(|c| pictured(font, c as u32));
+            },
             b"body" | b"master-styles" => return,
             _ => {}
         }
     }
+}
+/// A part of a file with the name space of LibreOffice's own words in it, if it has such.
+pub fn declared(xml: String) -> String { if xml.contains(" loext:num-list-format=") { crate::office::xml::spaced(xml, &[MORE]) } else { xml } }
+
+/// An item around another: how many are around it, its number, and how its list writes that.
+pub type Outer = (usize, u32, Form);
+/// What a list of a style begins its items with at a level, whether these have numbers or not. `around`: the item that stands at a level.
+pub fn begins(levels: &[Sign], level: usize, numbered: bool, around: &dyn Fn(usize) -> Option<Outer>) -> Option<signs::Signs> {
+    let level = level.min(levels.len().checked_sub(1)?);
+    let own = &levels[level];
+    if let Some(c) = own.bullet { return signs::Signs::new(pictured("", c as u32).encode_utf8(&mut [0; 4]), Form::Decimal).filter(|_| !numbered); }
+    let written = |level: usize| levels.get(level).map_or(String::new(), |sign| { let now = around(level).map_or(sign.start, |(_, number, _)| number); sign.common(own.legal).map_or_else(|| sign.write(now), |form| form.write(now)) });
+    let outer = |level: usize| around(level).filter(|(_, number, form)| form.write(*number) == written(level)).map(|(nth, ..)| nth);
+    signs::taken(own.text.trim(), level, own.common(own.legal).or(own.form).unwrap_or(Form::Decimal), written, outer)
+}
+/// The levels of a new style of lists whose items begin with these signs: the list's own one, and how those of the items around have
+/// their numbers; `around`: the level of each of these and its own signs, if it has numbers.
+pub fn listing(own: &signs::Signs, numbered: bool, level: usize, around: &[Option<(usize, Form)>], from: u32) -> Vec<(usize, String)> {
+    let mut all: Vec<(usize, String)> = around.iter().flatten().filter(|_| own.nests()).map(|&(at, form)| (at, leveling(at, &format!("%{}.", at + 1), form, &[], 360))).collect();
+    let text = signs::replaced(own.text.text(), |part| Some(match part { Part::Own => format!("%{}", level + 1), Part::Outer(nth) => around.get(nth).copied().flatten().map_or(String::new(), |(at, _)| format!("%{}", at + 1)) }));
+    let room = own.room(from);
+    let named: Vec<usize> = around.iter().flatten().map(|one| one.0).collect();
+    // A level between them that has no number is to show none there.
+    if own.nests() { all.extend((0..level).filter(|at| !named.contains(at)).map(|at| (at, bulleted(at, signs::BULLETS[at % signs::BULLETS.len()], 360)))); }
+    let mut one = text.chars();
+    all.push((level, match (numbered, one.next(), one.next()) { (false, Some(c), None) => bulleted(level, c, room), _ => leveling(level, &text, if numbered { own.form } else { Form::Nothing }, &named, room) }));
+    all
+}
+/// A level of a list with a bullet; `room`: how far its words stand from that, in twentieths of a point.
+pub fn bulleted(level: usize, c: char, room: i32) -> String { format!("<text:list-level-style-bullet text:level=\"{}\" text:bullet-char=\"{}\">{}</text:list-level-style-bullet>", level + 1, escaped(&String::from(c)), stood(level, room)) }
+/// One with numbers; `text`: `%1` is the number of the first level; `named`: the levels that have numbers beside its own.
+pub fn leveling(level: usize, text: &str, form: Form, named: &[usize], room: i32) -> String {
+    let mut own = Attributes::new();
+    put(&mut own, "text:level", &format!("{}", level + 1));
+    worded(&mut own, text, level, form, &|other| named.contains(&other));
+    format!("<text:list-level-style-number{}>{}</text:list-level-style-number>", written(&own), stood(level, room))
+}
+fn stood(level: usize, room: i32) -> String {
+    let (left, room) = (0.25 * (level + 2) as f32, room as f32 / 1440.0);
+    let room = format!("{:.4}", room.min(left));
+    format!("<{PLACES} {MODE}=\"label-alignment\"><{BESIDE} text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{left}in\" fo:text-indent=\"-{}in\" fo:margin-left=\"{left}in\"/></{PLACES}>", room.trim_end_matches('0').trim_end_matches('.'))
 }
 // Where the lines of a level begin and what stands behind its number, as it was said before there was a word for either.
 fn placed(tag: &Tag) -> (Gap, [i16; 2]) {
@@ -246,11 +299,33 @@ pub fn outlined(xml: &str, rules: &Rules) -> String {
     }
     out += &format!("</{OUTLINE}>");
     let out = match old { Some(old) => [&xml[..old.whole.start], &out, &xml[old.whole.end..]].concat(), None => added(xml, "office:styles", "office:automatic-styles", &out) };
-    if out.contains(" loext:num-list-format=") { crate::office::xml::spaced(out, &[MORE]) } else { out }
+    declared(out)
 }
 const PLACES: &str = "style:list-level-properties";
 const BESIDE: &str = "style:list-level-label-alignment";
 const MODE: &str = "text:list-level-position-and-space-mode";
+// What a level says of its numbers: `text` has `%1` for that of the first level; `there`: which of the others have numbers.
+fn worded(own: &mut Attributes, text: &str, level: usize, form: Form, there: &dyn Fn(usize) -> bool) {
+    let name = if form == Form::Nothing { "" } else { FORMS.iter().find(|(one, _)| *one == form).map_or("1", |(_, name)| *name) };
+    // What is before the first number, which levels are named, and what is after the last one.
+    let (mut named, mut plain) = (Vec::new(), format!("%{}", level + 1));
+    let format = replaced(text, |other| { named.push(other); Some(format!("%{}%", other + 1)) });
+    if let (Some(from), Some(to)) = (named.first(), named.last()) {
+        let (from, to) = (text.find(&format!("%{}", from + 1)).unwrap_or(0), text.rfind(&format!("%{}", to + 1)).unwrap_or(0) + 2);
+        let (before, after) = (&text[..from], &text[to..]);
+        put(own, "style:num-prefix", &escaped(before));
+        put(own, "style:num-suffix", &escaped(after));
+        let shown = (level + 1).saturating_sub(named[0]).max(1);
+        if shown > 1 { put(own, "text:display-levels", &format!("{shown}")); }
+        let all = (named[0]..=level).filter(|&other| other == level || there(other)).map(|other| format!("%{}", other + 1)).collect::<Vec<_>>().join(".");
+        plain = [before, &all, after].concat();
+    } else if name.is_empty() { put(own, "style:num-prefix", &escaped(text)); plain = text.into(); }
+    own.retain(|(name, value)| !value.is_empty() || !name.starts_with("style:num-"));
+    put(own, "style:num-format", name);
+    // Only LibreOffice's own word says any other.
+    if plain != text { put(own, "loext:num-list-format", &escaped(&format)); }
+    if matches!(form, Form::Letter | Form::LowerLetter) { put(own, "style:num-letter-sync", "true"); }
+}
 // One of its levels, made of the one the file has.
 fn leveled(level: usize, rules: &Rules, old: Option<&str>) -> String {
     let rule = rules[level].unwrap_or(Rule { form: Form::Nothing, gap: Gap::Nothing, ..Rule::default() });
@@ -258,25 +333,7 @@ fn leveled(level: usize, rules: &Rules, old: Option<&str>) -> String {
     let mut own = old.and_then(first).map(|tag| attributes(&tag)).unwrap_or_default();
     own.retain(|(name, _)| !matches!(name.as_str(), "loext:num-list-format" | "loext:is-legal" | "style:num-prefix" | "style:num-suffix" | "style:num-format" | "style:num-letter-sync" | "text:display-levels" | "text:start-value"));
     put(&mut own, "text:level", &format!("{}", level + 1));
-    let form = if rule.form == Form::Nothing { "" } else { FORMS.iter().find(|(form, _)| *form == rule.form).map_or("1", |(_, name)| *name) };
-    // What is before the first number, which levels are named, and what is after the last one.
-    let (mut named, mut plain) = (Vec::new(), format!("%{}", level + 1));
-    let format = replaced(text, |other| { named.push(other); Some(format!("%{}%", other + 1)) });
-    if let (Some(from), Some(to)) = (named.first(), named.last()) {
-        let (from, to) = (text.find(&format!("%{}", from + 1)).unwrap_or(0), text.rfind(&format!("%{}", to + 1)).unwrap_or(0) + 2);
-        let (before, after) = (&text[..from], &text[to..]);
-        put(&mut own, "style:num-prefix", &escaped(before));
-        put(&mut own, "style:num-suffix", &escaped(after));
-        let shown = (level + 1).saturating_sub(named[0]).max(1);
-        if shown > 1 { put(&mut own, "text:display-levels", &format!("{shown}")); }
-        let all = (named[0]..=level).filter(|&other| other == level || rules[other].is_some_and(|rule| rule.form != Form::Nothing)).map(|other| format!("%{}", other + 1)).collect::<Vec<_>>().join(".");
-        plain = [before, &all, after].concat();
-    } else if form.is_empty() { put(&mut own, "style:num-prefix", &escaped(text)); plain = text.into(); }
-    own.retain(|(name, value)| !value.is_empty() || !name.starts_with("style:num-"));
-    put(&mut own, "style:num-format", form);
-    // Only LibreOffice's own word says any other.
-    if plain != text { put(&mut own, "loext:num-list-format", &escaped(&format)); }
-    if matches!(rule.form, Form::Letter | Form::LowerLetter) { put(&mut own, "style:num-letter-sync", "true"); }
+    worded(&mut own, text, level, rule.form, &|other| rules[other].is_some_and(|rule| rule.form != Form::Nothing));
     if rule.start != 1 { put(&mut own, "text:start-value", &format!("{}", rule.start)); }
     let inner = old.map_or("", crate::office::xml::inside);
     let (mut places, mut rest) = (None, String::new());

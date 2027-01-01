@@ -70,6 +70,7 @@ pub enum Thing {
     /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
     /** How a table is spread out. */ Spread(Spread),
     /** How a cell looks that is not as `write` shows it otherwise. */ Walls(crate::walls::Walls),
+    /** What a list's items begin with that is not as usual. */ Signs(crate::signs::Signs),
     /** The page's number, or how many pages there are. */ Count(Count),
     /** The number that the next one of a series of captions has, by the word they have (`series`). */ Nth { of: String, is: u32 },
     /** What is said of the paragraph with a name; `is`: what that is now, nothing for a page (`refers`). */ Refer { to: String, by: By, is: String },
@@ -154,7 +155,7 @@ pub enum Align { #[default] Own, Left, Centre, Right, Both }
 
 /// An item of a list, with what is said of the whole list in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Item { pub list: Id, pub item: Id, /** The number of the list's first item; none: a list with bullets. */ pub from: Option<u32>, /** Its items stand apart. */ pub loose: bool, /** A box, ticked or not. */ pub ticked: Option<bool> }
+pub struct Item { pub list: Id, pub item: Id, /** The number of the list's first item; none: a list with bullets. */ pub from: Option<u32>, /** Its items stand apart. */ pub loose: bool, /** A box, ticked or not. */ pub ticked: Option<bool>, /** What they begin with, the same in all items: a `Thing::Signs`, or as usual. */ pub signs: Id }
 
 /// A cell of a table; `down` and `across`: how many rows and columns it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,7 +497,7 @@ impl Document {
             (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
             (Frame::Note(a), Frame::Note(b)) | (Frame::Box(a), Frame::Box(b)) => self.get(a) == other.get(b),
             (Frame::End(a), Frame::End(b)) => a == b,
-            (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
+            (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked) && (a.signs == 0 && b.signs == 0 || self.signs(a.signs) == other.signs(b.signs)),
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..b } && (a.walls == 0 && b.walls == 0 || self.walls(a.walls) == other.walls(b.walls)) && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
         });

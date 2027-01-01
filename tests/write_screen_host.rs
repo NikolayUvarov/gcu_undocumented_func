@@ -158,6 +158,8 @@ mod web;
 mod find;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/signs.rs"]
+mod signs;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -254,6 +256,8 @@ mod listed;
 mod captioned;
 #[path = "write_headings.rs"]
 mod numbered;
+#[path = "write_signs.rs"]
+mod signed;
 #[path = "write_refers.rs"]
 mod referred;
 #[path = "write_random.rs"]

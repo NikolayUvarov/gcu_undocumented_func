@@ -15,6 +15,7 @@ use crate::headings;
 use crate::rows::{self, INKS, NOWHERE};
 use crate::series::{self, Of};
 use crate::settled;
+use crate::signs::BULLETS;
 use crate::sheets::{self, For};
 use crate::site::WIDEST;
 use crate::tables::Cells;
@@ -65,7 +66,7 @@ const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
 const INSERT: [&str; 18] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption", "Text box: a new one, or this one", "Picture: cut it, turn it, its height"];
 const WORDS: [&str; 14] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Capitals", "Small capitals", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
-const PARAGRAPH: [&str; 22] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground"];
+const PARAGRAPH: [&str; 23] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground", "What a list's items begin with"];
 const TABLE: [&str; 17] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T", "Lines and grounds"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
@@ -127,7 +128,7 @@ pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey",
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, /** How it is cut and turned (000-APP-0386). */ Pose, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, /** How it is cut and turned (000-APP-0386). */ Pose, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** What a list's items begin with (000-APP-0424). */ Signs, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -292,7 +293,7 @@ impl Screen {
             match frame {
                 Frame::Quote(_) => words += ", in a quote",
                 Frame::End(end) => words += &format!(", in {}", end.told()),
-                Frame::Item(item) => match List::of(item) { List::Bullets => words += ", in a list", List::Numbers => words += &self.view_number(item.item), List::Boxes => words += if item.ticked == Some(true) { ", in a list, ticked" } else { ", in a list, not ticked" } },
+                Frame::Item(item) => match List::of(item) { List::Bullets => words += ", in a list", List::Numbers => words += &self.item_in_words(item), List::Boxes => words += if item.ticked == Some(true) { ", in a list, ticked" } else { ", in a list, not ticked" } },
                 Frame::Note(id) => if let Some(Thing::Note(name)) = self.editor.document.get(*id) { words += &format!(", in note {}", single(name)); },
                 Frame::Box(id) => if let Some(Thing::Box(one)) = self.editor.document.get(*id) { words += &format!(", in box {}", single(&one.name)); },
                 Frame::Cell(cell) => {
@@ -308,7 +309,14 @@ impl Screen {
         }
         words
     }
-    fn view_number(&self, item: Id) -> String { self.desk.as_ref().filter(|_| self.pages()).map_or_else(|| self.view.number(item), |desk| desk.item(item)).map_or(String::from(", in a numbered list"), |number| format!(", item {number}")) }
+    fn item_in_words(&self, item: &Item) -> String {
+        let numbers = self.desk.as_ref().filter(|_| self.pages()).map_or_else(|| self.view.numbers(), |desk| desk.numbers());
+        match numbers.of(item.item) { Some(number) if item.signs == 0 => format!(", item {number}"), Some(_) => format!(", item {}", numbers.said(item).unwrap_or_default()), None => String::from(", in a numbered list") }
+    }
+    // What an item begins with, as it is now.
+    fn begins_with(&self, item: &Item, depth: usize) -> String {
+        match item.ticked { Some(_) => "a box".into(), None => crate::containers::Numbers::new(&self.editor.document).said(item).map_or_else(|| String::from(BULLETS[depth % BULLETS.len()]), |said| said.into_owned()) }
+    }
     // The looks of what is selected or typed here.
     fn look_in_words(&self, log: bool) -> String {
         let mut all: Vec<String> = MARKS.iter().filter(|(_, mark)| self.editor.marked(*mark)).map(|(name, _)| name.to_lowercase()).collect();
@@ -553,6 +561,7 @@ impl Screen {
             (4, 18) => return self.ask(Asked::Info),
             (4, 19) => return self.ask(Asked::Numbers),
             (4, 21) => return self.ask(Asked::Around),
+            (4, 22) => return self.ask(Asked::Signs),
             (4, _) => { let selected = sort(editor.here()); self.dialog = Some(Dialog::Styles(ListState { selected, top: 0 })); return Outcome::Redraw; }
             (5, 1..=10) => editor.change_table([Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head][item - 1]),
             (5, 15) => return self.ask(Asked::Spread),
@@ -698,6 +707,10 @@ impl Screen {
             }
             Asked::Style(sort) => restyling::form(&editor.document.styles, sort),
             Asked::Numbers => restyling::numbering(&editor.document.styles, editor.here()),
+            Asked::Signs => match editor.innermost() {
+                Some((item, depth)) => restyling::listing(editor.document.signs(item.signs), &item, depth, &self.begins_with(&item, depth)),
+                None => { self.say(false, "The cursor is in no list"); return Outcome::Redraw; }
+            },
             Asked::Stand => match restyling::stand(&editor.document.styles, &editor.document.paragraphs[editor.lines()]) { Ok(form) => form, Err(why) => { self.say(false, why); return Outcome::Redraw; } },
             Asked::Stops => match restyling::stops(&editor.document.styles, &editor.document.paragraphs[editor.lines()]) { Ok(form) => form, Err(why) => { self.say(false, why); return Outcome::Redraw; } },
             Asked::Spread => match editor.spread(editor.cursor().paragraph) { Some((own, columns)) => restyling::spread(&own, columns), None => { self.say(false, "The cursor is in no table"); return Outcome::Redraw; } },
@@ -773,6 +786,18 @@ impl Screen {
                 let done = self.editor.restyled(styles).and_then(|()| if stand == Stand::default() { Ok(()) } else { self.editor.stand(stand) });
                 if styles != was { let all: Vec<String> = (0..headings::LEVELS).map(|level| headings::told(&styles.numbers, level)).filter(|told| !told.is_empty()).collect(); self.say(true, if all.is_empty() { "The headings have no numbers".into() } else { format!("Headings: {}", all.join("; ")) }); }
                 done
+            }
+            Asked::Signs => {
+                let Some((item, depth)) = self.editor.innermost() else { return Outcome::Redraw };
+                match restyling::listed(&form, self.editor.document.signs(item.signs), &item, depth) {
+                    Err(why) => wrong!(why),
+                    Ok(None) => Ok(()),
+                    Ok(Some(wish)) => {
+                        let done = self.editor.sign(wish);
+                        if let Some((item, depth)) = self.editor.innermost().filter(|_| done.is_ok()) { let now = self.begins_with(&item, depth); self.say(true, format!("The item here begins with {now}")); }
+                        done
+                    }
+                }
             }
             Asked::Stand => match restyling::stood(&form, &self.editor.document.styles, &self.editor.document.paragraphs[self.editor.lines()]) {
                 Err(why) => wrong!(why),

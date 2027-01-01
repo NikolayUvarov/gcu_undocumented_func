@@ -1,6 +1,7 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::cells::{given, One};
+use super::numbering::{self, pictured};
 use super::{boxes, captions, contents, figures, refers};
 use super::fields::{stretch, Fields, Place};
 use super::package::{part_of, Stretches};
@@ -10,6 +11,7 @@ use crate::attributes::{self, Attributes};
 use crate::boxes::Boxed;
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
+use crate::containers::levels;
 use crate::doc::*;
 use crate::ends::{End, On, ENDS};
 use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
@@ -20,6 +22,7 @@ use crate::paper::Paper;
 use crate::pictures::Wide;
 use crate::pictures::Said;
 use crate::pose::{thousandths, turned, Pose};
+use crate::signs;
 use crate::site::{falls, inches, lies, Across, At, Down, From, Site, Wrap};
 use crate::walls::Known;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -27,7 +30,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
-use mind::numbers::Numbers;
+use mind::numbers::{Form, Numbers};
 use mind::package::{owned, said};
 use mind::xml::{unescape, Event, Reader as Xml, Tag};
 
@@ -100,7 +103,7 @@ fn counting(content: String, parts: &Stretches, around: &Around, series: &Series
 struct Pen { wraps: String, link: Id, change: Id }
 
 /// An item that paragraphs may still belong to.
-struct Open { list: Id, item: Id, number: u32, level: usize, left: i32, next: Option<u32> }
+struct Open { list: Id, item: Id, number: u32, level: usize, left: i32, next: Option<u32>, signs: Id }
 
 struct Reader<'a> {
     xml: Xml<'a>,
@@ -563,18 +566,24 @@ impl<'a> Reader<'a> {
                 self.lists.pop();
             }
             let item = self.document.number();
-            match self.lists.last_mut().filter(|top| (top.number, top.level, top.next) == (number, level, now)) {
+            let goes = self.lists.last().is_some_and(|top| (top.number, top.level, top.next) == (number, level, now));
+            let around = self.lists.len() - usize::from(goes);
+            let signs = self.signs(number, level, dress.numbered, around, within);
+            // Items that name another one around them, which is none of these here, are of another list.
+            if goes && self.document.signs(self.lists[around].signs) != self.document.signs(signs) { self.lists.truncate(around); }
+            match self.lists.get_mut(around) {
                 Some(top) => (top.item, top.left, top.next) = (item, dress.left, now.map(|now| now.saturating_add(1))),
                 None => {
                     let list = self.document.number();
-                    self.document.containers.insert(list, format!("{number} {level}"));
-                    self.lists.push(Open { list, item, number, level, left: dress.left, next: now.map(|now| now.saturating_add(1)) });
+                    let words = self.document.signs(signs).map_or(String::new(), |signs| signs.words());
+                    self.document.containers.insert(list, format!("{number} {level} {words}"));
+                    self.lists.push(Open { list, item, number, level, left: dress.left, next: now.map(|now| now.saturating_add(1)), signs });
                 }
             }
         } else {
             while self.lists.last().is_some_and(|top| kind == Kind::Kept || dress.counted || dress.left <= 0 || (top.left - dress.left).abs() > NEAR) { self.lists.pop(); }
         }
-        within.extend(self.lists.iter().map(|open| Frame::Item(Item { list: open.list, item: open.item, from: None, loose: false, ticked: None })));
+        within.extend(self.lists.iter().map(|open| Frame::Item(Item { list: open.list, item: open.item, from: None, loose: false, ticked: None, signs: open.signs })));
         // The number of its first item is said of the whole list.
         let depth = within.len() - self.lists.len();
         for (nth, open) in self.lists.iter().enumerate() {
@@ -582,6 +591,22 @@ impl<'a> Reader<'a> {
             let from = before.unwrap_or(open.next.map(|next| next.saturating_sub(1)));
             if let Frame::Item(item) = &mut within[depth + nth] { item.from = from; }
         }
+    }
+
+    // What the items of a level of a list begin with, which so many lists are around; `within`: what is around those.
+    fn signs(&mut self, number: u32, level: usize, numbered: bool, around: usize, within: &[Frame]) -> Id {
+        let Some(own) = self.numbers.level(number, level) else { return 0 };
+        let depth = levels(within) + around;
+        // One without a number of its own may still name those around it.
+        if !numbered && !(own.form == Form::Nothing && own.text.contains('%')) { let sign = numbering::bullet(own); return self.document.signed(sign, false, depth); }
+        let common = |form: Form| if own.legal && form != Form::Nothing { Form::Decimal } else { form };
+        let written = |level: usize| self.numbers.level(number, level).map_or(Form::Decimal, |level| common(level.form)).write(self.numbers.now(number, level).unwrap_or(0));
+        let outer = |level: usize| self.lists[..around].iter().position(|open| open.level == level && open.next.is_some_and(|next| {
+            let form = self.document.signs(open.signs).map_or(Form::Decimal, |signs| signs.form);
+            form.write(next.saturating_sub(1)) == written(level)
+        })).map(|nth| levels(within) + nth);
+        let signs = signs::taken(&own.text, level, common(own.form), written, outer);
+        self.document.signed(signs, numbered, depth)
     }
 
     // --- Tables ---
@@ -994,7 +1019,7 @@ impl<'a> Reader<'a> {
                     self.reference(part, name, bytes, look);
                 }
                 b"w:sym" => {
-                    let words = sign(said(&tag, "font").unwrap_or(""), said(&tag, "char").and_then(|code| u32::from_str_radix(code, 16).ok()).unwrap_or(0));
+                    let words = pictured(said(&tag, "font").unwrap_or(""), said(&tag, "char").and_then(|code| u32::from_str_radix(code, 16).ok()).unwrap_or(0));
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
                     self.kept("sign", String::from(words), raw, Stands::Words, look);
@@ -1312,14 +1337,6 @@ fn shape(raw: &str) -> &'static str {
     if has("o:hr=\"t\"") && !has("<w:t") { "line" } else if has("<c:chart") { "chart" } else if has("Equation.") { "formula" } else if has("<w:object") || has("<o:OLEObject") { "object" } else if has("<wpg:wgp") || has("lockedCanvas>") || has("<wpc:wpc") || has("<dgm:relIds") || has("<v:group") { "shapes" } else if has("<w:txbxContent") { "frame" } else { "shape" }
 }
 
-/// What a character of a font of small pictures says.
-fn sign(font: &str, code: u32) -> char {
-    match code {
-        0xF000..=0xF0FF | 0..=0x20 => match (font, code & 0xFF) { ("Wingdings", 0xFC) | ("Wingdings 2", 0x50) => '✓', ("Wingdings", 0xFB) | ("Wingdings 2", 0x4F) => '✗', ("Wingdings", 0xFD | 0xFE | 0x78) | ("Wingdings 2", 0x51..=0x54) => '☒', ("Wingdings", 0x6F..=0x72 | 0xA8) | ("Wingdings 2", 0xA3) => '☐', ("Wingdings", 0xDF | 0xE7) => '←', ("Wingdings", 0xE0 | 0xE8 | 0xF0) => '→', _ => '•' },
-        code => char::from_u32(code).filter(|c| !c.is_control()).unwrap_or('•'),
-    }
-}
-
 /// The words in something of the file, up to so many: of what is there in two ways only the first, and nothing of fields but
 /// what they give.
 pub fn plain(raw: &str, most: usize) -> String {
@@ -1334,7 +1351,7 @@ pub fn plain(raw: &str, most: usize) -> String {
                 b"w:tab" | b"w:br" | b"w:cr" => if !gap { out.push(' '); gap = true; },
                 b"w:p" | b"w:tc" => if !gap { out.push(' '); gap = true; },
                 b"w:noBreakHyphen" => { out.push('\u{2011}'); gap = false; }
-                b"w:sym" => { out.push(sign(said(&tag, "font").unwrap_or(""), said(&tag, "char").and_then(|code| u32::from_str_radix(code, 16).ok()).unwrap_or(0))); gap = false; }
+                b"w:sym" => { out.push(pictured(said(&tag, "font").unwrap_or(""), said(&tag, "char").and_then(|code| u32::from_str_radix(code, 16).ok()).unwrap_or(0))); gap = false; }
                 b"w:fldChar" => match said(&tag, "fldCharType") { Some("begin") => fields.push(true), Some("separate") => if let Some(last) = fields.last_mut() { *last = false; }, Some("end") => { fields.pop(); } _ => {} },
                 _ => {}
             },

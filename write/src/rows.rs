@@ -247,10 +247,11 @@ impl Sheet<'_> {
             let begins = begins(&self.document.paragraphs, nth, depth);
             let (sign, ink) = match self.document.paragraphs[nth].within[depth] {
                 Frame::Quote(_) => (String::from("│ "), self.inks.signs),
-                Frame::Item(item) => (match List::of(&item) {
-                    List::Bullets => String::from(["• ", "○ ", "■ "][self.document.paragraphs[nth].within[..depth].iter().filter(|frame| matches!(frame, Frame::Item(_))).count() % 3]),
-                    List::Boxes => String::from(if item.ticked == Some(true) { "[x] " } else { "[ ] " }),
-                    List::Numbers => { let wide = self.numbers.widest(item.list); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
+                Frame::Item(item) => (match (List::of(&item), self.numbers.wide(item.list)) {
+                    (List::Boxes, _) => String::from(if item.ticked == Some(true) { "[x] " } else { "[ ] " }),
+                    (_, Some([wide, _])) => format!("{:<wide$} ", self.numbers.said(&item).unwrap_or_default()),
+                    (List::Bullets, None) => String::from(["• ", "○ ", "■ "][self.document.paragraphs[nth].within[..depth].iter().filter(|frame| matches!(frame, Frame::Item(_))).count() % 3]),
+                    (List::Numbers, None) => { let wide = self.numbers.widest(item.list); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
                 }, self.inks.head),
                 Frame::Note(id) | Frame::Box(id) => (match self.document.get(id) { Some(Thing::Note(name) | Thing::Box(crate::boxes::Boxed { name, .. })) => format!("[{name}] "), _ => String::from("[] ") }, self.inks.link),
                 Frame::End(end) => (String::from(end.sign()), self.inks.link),

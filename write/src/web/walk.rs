@@ -7,6 +7,8 @@ use super::lists::{self, Lead};
 use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::site::{Site, WIDEST};
+use crate::signs::Signs;
+use crate::containers::levels;
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, walls, Attributes};
 use crate::pose::Pose;
@@ -90,7 +92,7 @@ impl Open {
     fn holds(&self) -> bool { matches!(self.role, Role::Table | Role::Cell(_) | Role::Caption) || matches!(self.name.as_str(), "object" | "applet" | "marquee" | "template") }
 }
 
-struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /** The last term has its meaning. */ meant: bool }
+struct List { id: Id, numbers: bool, signs: Id, next: u32, from: u32, last: Option<Item>, /** The last term has its meaning. */ meant: bool }
 
 struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
@@ -461,12 +463,13 @@ impl<'a> Walk<'a> {
         match role {
             Role::List(numbers) => {
                 let from = if numbers { tag.get("start").as_deref().and_then(digits).unwrap_or(1) } else { 1 };
-                self.list(numbers, from);
+                let signs = if self.exact { tag.get(STANDS).and_then(|words| crate::signs::read(&alloc::format!("{{{words}}}"))).map(|(signs, _)| signs) } else { lists::signs(tag, numbers) };
+                self.list(numbers, from, signs);
                 if let (Some(lead), Some(list)) = (lists::list(tag), self.lists.last()) { self.leads.insert(list.id, lead); }
                 if noted(tag) || self.open.iter().any(|open| open.noted) { self.noted.extend(self.lists.last().map(|list| list.id)); }
             }
             Role::Paragraph => self.lead = lists::paragraph(tag),
-            Role::Terms => self.list(false, 1),
+            Role::Terms => self.list(false, 1, None),
             Role::Item => self.item(tag),
             Role::Term | Role::Meaning => self.term(role == Role::Term),
             Role::Quote => { let id = self.document.number(); self.enter(Frame::Quote(id)); }
@@ -494,9 +497,9 @@ impl<'a> Walk<'a> {
         self.open[at].noted = matches!(role, Role::Block) && noted(tag);
     }
 
-    fn list(&mut self, numbers: bool, from: u32) {
-        let id = self.document.number();
-        self.lists.push(List { id, numbers, next: from, from, last: None, meant: false });
+    fn list(&mut self, numbers: bool, from: u32, signs: Option<Signs>) {
+        let (id, signs) = (self.document.number(), self.document.signed(signs, numbers, levels(&self.within)));
+        self.lists.push(List { id, numbers, signs, next: from, from, last: None, meant: false });
         if let Some(open) = self.open.last_mut() { open.whole = true; }
     }
     // An item of the list around it, or of one of its own.
@@ -507,14 +510,16 @@ impl<'a> Walk<'a> {
         let item = if listed {
             let value = tag.get("value").as_deref().and_then(digits);
             let fresh = self.document.last + 1;
+            // Google Docs says it of each item.
+            if let Some(list) = self.lists.last_mut().filter(|list| !self.exact && list.last.is_none()) { if let Some(signs) = lists::signs(tag, list.numbers) { list.signs = self.document.signed(Some(signs), list.numbers, levels(&self.within)); } }
             let Some(list) = self.lists.last_mut() else { return };
             // One with another number than the next begins a list.
             if let Some(value) = value.filter(|&value| list.numbers && value != list.next) { if list.last.is_some() { (list.id, self.document.last) = (fresh, fresh); } (list.from, list.next) = (value, value); }
             list.next = list.next.saturating_add(1);
-            let item = Item { list: list.id, item: id, from: list.numbers.then_some(list.from), loose: false, ticked: None };
+            let item = Item { list: list.id, item: id, from: list.numbers.then_some(list.from), loose: false, ticked: None, signs: list.signs };
             list.last = Some(item);
             item
-        } else { let list = self.document.number(); Item { list, item: id, from: None, loose: false, ticked: None } };
+        } else { let list = self.document.number(); Item { list, item: id, from: None, loose: false, ticked: None, signs: 0 } };
         self.open[at].whole = self.within.len() < CONTAINERS;
         self.enter(Frame::Item(item));
     }
@@ -524,7 +529,7 @@ impl<'a> Walk<'a> {
         if !self.open[..at].iter().rev().find(|open| matches!(open.role, Role::List(_) | Role::Terms | Role::Cell(_))).is_some_and(|open| open.role == Role::Terms && open.whole) { return; }
         let id = self.document.number();
         let Some(list) = self.lists.last_mut() else { return };
-        if term && (list.last.is_none() || list.meant) { list.last = Some(Item { list: list.id, item: id, from: None, loose: false, ticked: None }); }
+        if term && (list.last.is_none() || list.meant) { list.last = Some(Item { list: list.id, item: id, from: None, loose: false, ticked: None, signs: 0 }); }
         list.meant = !term;
         if let Some(item) = list.last { self.enter(Frame::Item(item)); }
     }

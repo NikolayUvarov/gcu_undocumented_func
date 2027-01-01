@@ -5,11 +5,15 @@ use crate::editing::{fixed, Done, Editor, Place};
 use crate::ends::{self, End, Ends, On, ENDS};
 use crate::paper::Paper;
 use crate::series;
+use crate::signs::{Signs, Wish};
+use crate::styles::BODY;
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
+use mind::numbers::Form;
 
 /// What a list's items begin with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,23 +25,47 @@ impl List {
 
 /// The numbers of the items and of the headings, which take the whole document to be known.
 #[derive(Default)]
-pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32>, /** By their paragraphs. */ heads: BTreeMap<usize, String> }
+pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32>, /** By their paragraphs. */ heads: BTreeMap<usize, String>, /** What the items begin with whose list has signs of its own. */ signs: BTreeMap<Id, String>, /** The widest of these in each list: in characters, and in hundredths of an em. */ wide: BTreeMap<Id, [usize; 2]> }
 
 impl Numbers {
     pub fn new(document: &Document) -> Self {
         let mut numbers = Self { heads: crate::headings::numbers(document), ..Self::default() };
         let mut before: &[Frame] = &[];
         for paragraph in &document.paragraphs {
-            for frame in &paragraph.within[shared(before, &paragraph.within)..] {
-                let Frame::Item(Item { list, item, from: Some(from), .. }) = frame else { continue };
-                let last = numbers.lists.entry(*list).and_modify(|last| *last = last.saturating_add(1)).or_insert(*from);
-                numbers.items.insert(*item, *last);
+            for (depth, frame) in paragraph.within.iter().enumerate().skip(shared(before, &paragraph.within)) {
+                let Frame::Item(item) = frame else { continue };
+                if let Some(from) = item.from {
+                    let last = numbers.lists.entry(item.list).and_modify(|last| *last = last.saturating_add(1)).or_insert(from);
+                    numbers.items.insert(item.item, *last);
+                }
+                let Some(signs) = document.signs(item.signs).filter(|_| item.ticked.is_none()) else { continue };
+                let around = |nth| numbers.around(document, &paragraph.within[..depth], nth);
+                let said = signs.only(|nth| around(nth).is_some()).said(numbers.of(item.item).unwrap_or(0), around);
+                // That of a heading has its letters, which are larger than those the room is for.
+                let (size, body) = (crate::usual::size(&document.styles, paragraph), document.styles.of(BODY).size);
+                let broad = said.chars().map(broad).sum::<usize>() * usize::from(size.max(body)) / usize::from(body.max(1));
+                let wide = numbers.wide.entry(item.list).or_default();
+                *wide = [wide[0].max(said.chars().count()), wide[1].max(broad)];
+                numbers.signs.insert(item.item, said);
             }
             before = &paragraph.within;
         }
         numbers
     }
     pub fn of(&self, item: Id) -> Option<u32> { self.items.get(&item).copied() }
+    // The number of one of the items around, counted from the outermost, as its own list has it written.
+    fn around(&self, document: &Document, within: &[Frame], nth: usize) -> Option<String> {
+        let cell = within.iter().rposition(Frame::cages).map_or(0, |at| at + 1);
+        let item = within[cell..].iter().filter_map(|frame| if let Frame::Item(item) = frame { Some(item) } else { None }).nth(nth)?;
+        Some(document.signs(item.signs).map_or(Form::Decimal, |signs| signs.form).write(self.of(item.item)?))
+    }
+    /// What an item begins with; none: with a bullet as it is usual where it stands, or with a box.
+    pub fn said(&self, item: &Item) -> Option<Cow<'_, str>> {
+        if item.ticked.is_some() { return None; }
+        self.signs.get(&item.item).map(|said| Cow::Borrowed(said.as_str())).or_else(|| item.from.map(|_| Cow::Owned(format!("{}.", self.of(item.item).unwrap_or(0)))))
+    }
+    /// How wide the widest sign of a list is that has signs of its own: in characters, and in hundredths of an em.
+    pub fn wide(&self, list: Id) -> Option<[usize; 2]> { self.wide.get(&list).copied() }
     /// What is written before the words of a heading.
     pub fn head(&self, paragraph: usize) -> Option<&str> { self.heads.get(&paragraph).map(String::as_str) }
     /// The first heading whose number is another one there.
@@ -46,9 +74,17 @@ impl Numbers {
         first.or_else(|| self.heads.keys().nth(other.heads.len()).or_else(|| other.heads.keys().nth(self.heads.len())).copied())
     }
     /// The lists of these numbers that are of other widths there.
-    pub fn otherwise(&self, other: &Self) -> Vec<Id> { self.lists.keys().copied().filter(|&list| self.widest(list) != other.widest(list)).collect() }
+    pub fn otherwise(&self, other: &Self) -> Vec<Id> {
+        let all: BTreeSet<Id> = self.lists.keys().chain(self.wide.keys()).copied().collect();
+        all.into_iter().filter(|&list| (self.widest(list), self.wide(list)) != (other.widest(list), other.wide(list))).collect()
+    }
     /// The figures of a list's largest number.
     pub fn widest(&self, list: Id) -> usize { self.lists.get(&list).map_or(1, |last| last.checked_ilog10().unwrap_or(0) as usize + 1) }
+}
+
+/// About how wide a character of a sign is, in hundredths of an em.
+pub fn broad(c: char) -> usize {
+    match c { '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '·' | 'i' | 'j' | 'l' | 'I' => 30, '(' | ')' | '[' | ']' | '-' | ' ' => 35, 'm' | 'w' | 'M' | 'W' | '\u{1100}'.. => 100, '0'..='9' | 'a'..='z' => 57, _ => 72 }
 }
 
 /// Whether a paragraph is the first one of its container at `depth`.
@@ -119,7 +155,7 @@ pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id, said: &mut BTreeMap<I
                         Item { list, from: if list == item.list { item.from } else { item.from.map(|from| from.saturating_add(*count)) }, ..item }
                     } };
                     *count += 1;
-                    Frame::Item(Item { list: of.list, from: of.from, loose: of.loose, item: number(&mut seen, 1, item.item), ticked: item.ticked })
+                    Frame::Item(Item { list: of.list, from: of.from, loose: of.loose, signs: of.signs, item: number(&mut seen, 1, item.item), ticked: item.ticked })
                 }
                 (_, Frame::Cell(cell)) => Frame::Cell(Cell { table: match before { Some((Frame::Cell(old), Frame::Cell(new))) if old.table == cell.table => new.table, _ => number(&mut seen, 2, cell.table) }, ..cell }),
                 (_, Frame::Quote(id)) => Frame::Quote(number(&mut seen, 3, id)),
@@ -163,8 +199,9 @@ fn stand(all: &[Paragraph], depth: usize, last: Id, seen: &mut BTreeSet<(u8, Id)
 }
 
 // The item at `depth` that a paragraph is in goes one level out, or leaves its list.
-fn outward(paragraphs: &mut [Paragraph], nth: usize, depth: usize) {
+fn outward(paragraphs: &mut [Paragraph], nth: usize, depth: usize, nested: &Nested) {
     let own = span(paragraphs, nth, depth);
+    nested.turn(&mut paragraphs[own.clone()], depth + 1, false);
     let around = depth.checked_sub(1).and_then(|above| match paragraphs[nth].within[above] { Frame::Item(item) => Some((above, item)), _ => None });
     let (Some((above, parent)), Frame::Item(item)) = (around, paragraphs[nth].within[depth]) else {
         for paragraph in &mut paragraphs[own] { paragraph.within.remove(depth); }
@@ -177,13 +214,47 @@ fn outward(paragraphs: &mut [Paragraph], nth: usize, depth: usize) {
     for paragraph in &mut paragraphs[own.end..whole.end] { paragraph.within[above] = item; }
 }
 
+/// The innermost item of these containers, in one cell, and where it is among them.
+fn innermost(within: &[Frame]) -> Option<(usize, Item)> { within.iter().enumerate().rev().take_while(|(_, frame)| !frame.cages()).find_map(|(depth, frame)| if let Frame::Item(item) = frame { Some((depth, *item)) } else { None }) }
+/// How many items are around what stands in these containers, in one cell.
+pub fn levels(within: &[Frame]) -> usize { within.iter().rev().take_while(|frame| !frame.cages()).filter(|frame| matches!(frame, Frame::Item(_))).count() }
+
+/// The signs of lists that name the items around them, by how many those are, where there is one more or one less.
+struct Nested(BTreeMap<(Id, usize, bool), Id>);
+impl Nested {
+    fn new(editor: &mut Editor) -> Self {
+        let range = editor.region(editor.lines());
+        let all: BTreeSet<(Id, usize)> = editor.document.paragraphs[range].iter().flat_map(|p| p.within.iter().enumerate().filter_map(|(depth, frame)| match frame { Frame::Item(item) if item.signs != 0 => Some((item.signs, levels(&p.within[..depth]))), _ => None })).collect();
+        let mut nested = BTreeMap::new();
+        for (id, around) in all {
+            let Some(signs) = editor.document.signs(id).copied().filter(Signs::nests) else { continue };
+            for (deeper, signs, around_then) in [(true, signs.deeper(around), around + 1), (false, signs.flatter(around), around.saturating_sub(1))] { nested.insert((id, around, deeper), editor.document.signed(Some(signs), true, around_then)); }
+        }
+        Self(nested)
+    }
+    fn of(&self, item: &Item, around: usize, deeper: bool) -> Id { self.0.get(&(item.signs, around, deeper)).copied().unwrap_or(item.signs) }
+    // The items from a depth on, in paragraphs that are about to go in or out.
+    fn turn(&self, paragraphs: &mut [Paragraph], from: usize, deeper: bool) {
+        if self.0.is_empty() { return; }
+        for paragraph in paragraphs {
+            for depth in from..paragraph.within.len() { let around = levels(&paragraph.within[..depth]); if let Frame::Item(item) = &mut paragraph.within[depth] { item.signs = self.of(item, around, deeper); } }
+        }
+    }
+}
+
 // It goes under the item before it, if there is one.
-fn inward(paragraphs: &mut [Paragraph], nth: usize, depth: usize, last: &mut Id) -> bool {
+fn inward(paragraphs: &mut [Paragraph], nth: usize, depth: usize, last: &mut Id, nested: &Nested) -> bool {
     let own = span(paragraphs, nth, depth);
     let Some(before) = own.start.checked_sub(1).map(|at| paragraphs[at].within.clone()) else { return false };
     let (Frame::Item(item), Some(Frame::Item(above))) = (paragraphs[nth].within[depth], before.get(depth).copied()) else { return false };
     if shared(&before, &paragraphs[nth].within) < depth || above.list != item.list { return false; }
-    let of = match before.get(depth + 1) { Some(Frame::Item(other)) if List::of(other) == List::of(&item) => *other, _ => { *last += 1; Item { list: *last, from: item.from.map(|_| 1), ..item } } };
+    let of = match before.get(depth + 1) { Some(Frame::Item(other)) if List::of(other) == List::of(&item) => *other, _ => {
+        *last += 1;
+        // A new list begins its items as the one before it does that is as deep in the same one.
+        let alike = paragraphs[..own.start].iter().rev().take_while(|p| p.within.get(depth).is_some()).find_map(|p| match (p.within[depth], p.within.get(depth + 1)) { (Frame::Item(outer), Some(Frame::Item(inner))) if outer.list == item.list && List::of(inner) == List::of(&item) => Some(inner.signs), _ => None });
+        Item { list: *last, from: item.from.map(|_| 1), signs: alike.unwrap_or_else(|| nested.of(&item, levels(&before[..depth]), true)), ..item }
+    } };
+    nested.turn(&mut paragraphs[own.clone()], depth + 1, true);
     for paragraph in &mut paragraphs[own] { paragraph.within.splice(depth..=depth, [Frame::Item(above), Frame::Item(Item { item: item.item, ticked: item.ticked, ..of })]); }
     true
 }
@@ -226,32 +297,70 @@ impl Editor {
         self.selected = selected;
     }
 
+    /// The innermost list the cursor is in, and how many items are around it.
+    pub fn innermost(&self) -> Option<(Item, usize)> { innermost(&self.here().within).map(|(depth, item)| (item, levels(&self.here().within[..depth]))) }
+    /// The lists that what is selected stands in, each time the innermost one, begin their items otherwise.
+    pub fn sign(&mut self, wish: Wish) -> Done {
+        let Some((of, around)) = self.innermost() else { return Err("The cursor is in no list") };
+        self.step(|editor| {
+            let range = editor.region(editor.lines());
+            let items = || editor.document.paragraphs[range.clone()].iter().flat_map(|p| p.within.iter()).filter_map(|frame| match frame { Frame::Item(item) => Some(item), _ => None });
+            let now = editor.document.signs(of.signs).copied();
+            let same: BTreeSet<Id> = items().filter(|item| editor.document.signs(item.signs).copied() == now).map(|item| item.signs).collect();
+            let deepest = editor.document.paragraphs[range.clone()].iter().map(|p| p.within.len()).max().unwrap_or(0);
+            // What is usual for a bullet goes by how deep it is.
+            let signs: Vec<Id> = (0..=deepest).map(|depth| editor.document.signed(wish.signs, wish.numbered, depth)).collect();
+            editor.contained(editor.lines(), |all, range, _| {
+                let chosen: BTreeSet<Id> = all[range].iter().filter_map(|p| innermost(&p.within)).map(|(_, item)| item.list).collect();
+                let outermost = |within: &[Frame], depth: usize| { let cell = within[..depth].iter().rposition(Frame::cages).map_or(0, |at| at + 1); within[cell..=depth].iter().find_map(|frame| if let Frame::Item(item) = frame { Some(item.list) } else { None }) };
+                let homes: BTreeSet<Id> = all.iter().filter_map(|p| innermost(&p.within).filter(|(_, item)| chosen.contains(&item.list)).and_then(|(depth, _)| outermost(&p.within, depth))).collect();
+                for paragraph in all.iter_mut() {
+                    for depth in 0..paragraph.within.len() {
+                        let Frame::Item(item) = paragraph.within[depth] else { continue };
+                        let (deep, own) = (levels(&paragraph.within[..depth]), chosen.contains(&item.list));
+                        let like = || wish.alike && deep == around && List::of(&item) == List::of(&of) && same.contains(&item.signs) && outermost(&paragraph.within, depth).is_some_and(|home| homes.contains(&home));
+                        if !own && !like() { continue; }
+                        let from = wish.numbered.then(|| wish.from.filter(|_| own).or(item.from).unwrap_or(1));
+                        paragraph.within[depth] = Frame::Item(Item { signs: signs[deep], from, ticked: None, ..item });
+                    }
+                }
+                Ok(())
+            })
+        })
+    }
+
     /// The paragraphs selected become items of a list, items of a list another kind of them, and items of that kind already
     /// paragraphs again.
-    pub fn list(&mut self, kind: List) -> Done { self.step(|editor| editor.listed(kind, 1)) }
-    pub(crate) fn listed(&mut self, kind: List, from: u32) -> Done {
+    pub fn list(&mut self, kind: List) -> Done { self.step(|editor| editor.listed(kind, 1, None)) }
+    /// `signs`: those of a new list, which goes on with one beside it only if that has them too.
+    pub(crate) fn listed(&mut self, kind: List, from: u32, signs: Option<Id>) -> Done {
+        let unlike: BTreeSet<Id> = match signs {
+            Some(signs) => { let range = self.region(self.lines()); let range = range.start.saturating_sub(1)..(range.end + 1).min(self.document.paragraphs.len()); self.document.paragraphs[range].iter().flat_map(|p| p.within.iter()).filter_map(|frame| match frame { Frame::Item(item) if self.document.signs(item.signs) != self.document.signs(signs) => Some(item.signs), _ => None }).collect() }
+            None => BTreeSet::new(),
+        };
+        let nested = Nested::new(self);
         self.contained(self.lines(), |all, range, last| {
             let item = |p: &Paragraph| match p.within.last() { Some(Frame::Item(item)) => Some(*item), _ => None };
             if all[range.clone()].iter().any(|p| matches!(p.kind, Kind::Matter | Kind::Kept)) { return Err("What is kept as the file has it stands in no list"); }
             if all[range.clone()].iter().all(|p| item(p).is_some_and(|item| List::of(&item) == kind)) {
                 // From the last one: what goes out takes what follows it along.
-                for nth in range.rev() { if let Some(depth) = all[nth].within.len().checked_sub(1) { if item(&all[nth]).is_some() && (begins(all, nth, depth)) { outward(all, nth, depth); } } }
+                for nth in range.rev() { if let Some(depth) = all[nth].within.len().checked_sub(1) { if item(&all[nth]).is_some() && (begins(all, nth, depth)) { outward(all, nth, depth, &nested); } } }
                 return Ok(());
             }
             let first = if kind == List::Numbers { Some(from) } else { None };
             let ticked = |was: Option<bool>| (kind == List::Boxes).then_some(was.unwrap_or(false));
             let lists: BTreeSet<Id> = all[range.clone()].iter().filter_map(|p| item(p).map(|item| item.list)).collect();
-            for paragraph in all.iter_mut() { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { if lists.contains(&item.list) { (item.from, item.ticked) = (first, ticked(item.ticked)); } } } }
+            for paragraph in all.iter_mut() { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { if lists.contains(&item.list) { if kind == List::Boxes || item.from.is_some() != first.is_some() { item.signs = 0; } (item.from, item.ticked) = (first, ticked(item.ticked)); } } } }
             for nth in range {
                 if item(&all[nth]).is_some() { continue; }
                 let depth = all[nth].within.len();
-                let beside = |at: Option<usize>| at.and_then(|at| all.get(at)).filter(|other| shared(&other.within, &all[nth].within) == depth).and_then(|other| match other.within.get(depth) { Some(Frame::Item(item)) if List::of(item) == kind => Some(*item), _ => None });
+                let beside = |at: Option<usize>| at.and_then(|at| all.get(at)).filter(|other| shared(&other.within, &all[nth].within) == depth).and_then(|other| match other.within.get(depth) { Some(Frame::Item(item)) if List::of(item) == kind && !unlike.contains(&item.signs) => Some(*item), _ => None });
                 let (above, below) = (beside(nth.checked_sub(1)), beside(Some(nth + 1)));
                 *last += 2;
-                let of = above.or(below).unwrap_or(Item { list: *last, item: 0, from: first, loose: false, ticked: None });
+                let of = above.or(below).unwrap_or(Item { list: *last, item: 0, from: first, loose: false, ticked: None, signs: signs.unwrap_or(0) });
                 all[nth].within.push(Frame::Item(Item { item: *last - 1, ticked: ticked(None), ..of }));
                 // The list after it is the same one now.
-                if let (Some(above), Some(below)) = (above, below) { for paragraph in &mut all[nth + 1..] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { if item.list == below.list { (item.list, item.from, item.loose) = (above.list, above.from, above.loose); } } } }
+                if let (Some(above), Some(below)) = (above, below) { for paragraph in &mut all[nth + 1..] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { if item.list == below.list { (item.list, item.from, item.loose, item.signs) = (above.list, above.from, above.loose, above.signs); } } } }
             }
             Ok(())
         })
@@ -261,6 +370,7 @@ impl Editor {
     pub fn indent(&mut self, back: bool) -> Done {
         if back { return self.step(|editor| editor.out()); }
         let mut moved = false;
+        let nested = Nested::new(self);
         self.step(|editor| editor.contained(editor.lines(), |all, range, last| {
             let mut nth = range.start;
             // The outermost of the items selected take theirs along.
@@ -268,7 +378,7 @@ impl Editor {
             while nth < range.end {
                 let Some(depth) = all[nth].within.iter().take(level).rposition(|frame| matches!(frame, Frame::Item(_))) else { return Err("Only items of a list go in and out") };
                 let end = span(all, nth, depth).end;
-                moved |= inward(all, nth, depth, last);
+                moved |= inward(all, nth, depth, last, &nested);
                 nth = end;
             }
             Ok(())
@@ -276,13 +386,14 @@ impl Editor {
         if moved { Ok(()) } else { Err("There is no item before it to stand under") }
     }
     pub(crate) fn out(&mut self) -> Done {
+        let nested = Nested::new(self);
         self.contained(self.lines(), |all, range, _| {
             let level = all[range.clone()].iter().map(|p| p.within.len()).min().unwrap_or(0);
             let mut nth = range.start;
             while nth < range.end {
                 let Some(depth) = all[nth].within.iter().take(level.max(1)).rposition(|frame| matches!(frame, Frame::Item(_))) else { return Err("Only items of a list go in and out") };
                 let end = span(all, nth, depth).end;
-                outward(all, nth, depth);
+                outward(all, nth, depth, &nested);
                 nth = end;
             }
             Ok(())
@@ -295,10 +406,11 @@ impl Editor {
         let (Some(one), Some(next)) = (paragraphs.get(nth), paragraphs.get(nth + 1)) else { return };
         let depth = shared(&one.within, &next.within);
         let (Some(Frame::Item(a)), Some(Frame::Item(b))) = (one.within.get(depth).copied(), next.within.get(depth).copied()) else { return };
-        if a.list == b.list || List::of(&a) != List::of(&b) { return; }
+        let signs = |item: &Item| self.document.signs(item.signs);
+        if a.list == b.list || List::of(&a) != List::of(&b) || signs(&a) != signs(&b) { return; }
         let of = |p: &Paragraph| shared(&p.within, &one.within) >= depth && matches!(p.within.get(depth), Some(Frame::Item(item)) if item.list == b.list);
         let mut by: Vec<Paragraph> = paragraphs[nth + 1..].iter().take_while(|p| of(p)).cloned().collect();
-        for paragraph in &mut by { if let Frame::Item(item) = &mut paragraph.within[depth] { (item.list, item.from, item.loose) = (a.list, a.from, a.loose); } }
+        for paragraph in &mut by { if let Frame::Item(item) = &mut paragraph.within[depth] { (item.list, item.from, item.loose, item.signs) = (a.list, a.from, a.loose, a.signs); } }
         let selected = self.selected;
         self.lay(nth + 1..nth + 1 + by.len(), by);
         self.selected = selected;

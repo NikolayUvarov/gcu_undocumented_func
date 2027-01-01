@@ -8,6 +8,7 @@ use crate::figure::{self, Figure, Inner, Inside, Part, Step, Tint, Words, DASHES
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
 use crate::pose::Pose;
+use crate::signs::Signs;
 use crate::site::{Across, Down, Site, WRAPS};
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, APART, FONTS, SIZES, SORTS};
@@ -18,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 32;
+pub const FORM: u32 = 33;
 /// So deep words may stand in figures of words in figures.
 pub const DEEP: usize = 4;
 
@@ -144,6 +145,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
             Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
             Thing::Walls(walls) => { out.push(16); walled(&mut out, walls); }
+            Thing::Signs(signs) => { out.extend([18, FIGURES.iter().position(|(form, ..)| *form == signs.form).unwrap_or(0) as u8]); text(&mut out, signs.text.text()); }
             Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Refer { to, by, is } => { out.extend([15, *by as u8]); text(&mut out, to); text(&mut out, is); }
@@ -183,7 +185,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
                 Frame::End(end) => { out.push(4); number(&mut out, end.nth() as u64); }
                 Frame::Item(item) => {
                     out.extend([2, u8::from(item.from.is_some()) | u8::from(item.loose) << 1 | match item.ticked { None => 0, Some(false) => 4, Some(true) => 8 }]);
-                    for n in [item.list, item.item].into_iter().chain(item.from) { number(&mut out, u64::from(n)); }
+                    for n in [item.list, item.item, item.signs].into_iter().chain(item.from) { number(&mut out, u64::from(n)); }
                 }
                 Frame::Cell(cell) => {
                     out.extend([3, align(cell.align) | u8::from(cell.head) << 3]);
@@ -343,6 +345,7 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
             14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },
             15 => { let by = crate::refers::WAYS.get(usize::from(from.byte()?))?.0; Thing::Refer { to: from.text().filter(|name| crate::refers::sound(name))?, by, is: from.text()? } }
             16 => Thing::Walls(from.walls()?),
+            18 => { let (form, ..) = FIGURES.get(usize::from(from.byte()?))?; Thing::Signs(Signs::new(&from.text()?, *form)?) }
             17 => { let one = Boxed { name: from.text()?, site: from.site()??, wide: from.small()?, walls: from.walls()? }; Thing::Box(Some(one).filter(|one| one.clone().sound() == *one)?) }
             13 => Thing::Count(match from.byte()? { 0 => Count::Page, 1 => Count::Pages, _ => return None }),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
@@ -360,6 +363,7 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
     let style = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Style(_)))).then_some(id);
     let spread = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Spread(_)))).then_some(id);
     let walls = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Walls(_)))).then_some(id);
+    let signs = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Signs(_)))).then_some(id);
     let change = |id: Id| matches!(thing(id), Some(Thing::Change(_))).then_some(id);
     let count = from.count(5)?;
     let mut paragraphs = Vec::with_capacity(count);
@@ -386,8 +390,8 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
                 4 => Frame::End(End::of(from.small()?)?),
                 2 => {
                     let flags = from.byte()?;
-                    let (list, item) = (from.small()?, from.small()?);
-                    Frame::Item(Item { list, item, from: if flags & 1 != 0 { Some(from.small()?) } else { None }, loose: flags & 2 != 0, ticked: match flags >> 2 { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None } })
+                    let (list, item, signs) = (from.small()?, from.small()?, signs(from.small()?)?);
+                    Frame::Item(Item { list, item, from: if flags & 1 != 0 { Some(from.small()?) } else { None }, loose: flags & 2 != 0, ticked: match flags >> 2 { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None }, signs })
                 }
                 3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, spread: spread(from.small()?)?, walls: walls(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
                 _ => return None,

@@ -119,6 +119,8 @@ mod files;
 mod web;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/signs.rs"]
+mod signs;
 #[path = "../write/src/refers.rs"]
 mod refers;
 #[path = "../write/src/hypertext.rs"]
@@ -221,9 +223,9 @@ fn a_file_of_libreoffice_is_read() {
         "Title Own page false [] \"A sample\"",
         "Body Own page false [] \"The first in two columns.\"",
         "Body Own page false [] \"The second in two columns.\"",
-        "Body Own page false [item 2 of 1 from Some(1) loose true ticked None] \"one\"",
-        "Body Own page false [item 2 of 1 from Some(1) loose true ticked None, item 4 of 3 from None loose true ticked None] \"within one\"",
-        "Body Own page false [item 5 of 1 from Some(1) loose true ticked None] \"two\"",
+        "Body Own page false [item 2 of 1 from Some(1) loose true ticked None .list sign=\"%n)\"] \"one\"",
+        "Body Own page false [item 2 of 1 from Some(1) loose true ticked None .list sign=\"%n)\", item 4 of 3 from None loose true ticked None .list sign=\"–\"] \"within one\"",
+        "Body Own page false [item 5 of 1 from Some(1) loose true ticked None .list sign=\"%n)\"] \"two\"",
         "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"across two\"",
         "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"down two\"",
         "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"a\"",

@@ -5,17 +5,19 @@ use super::own::settled;
 use super::xml::{closing, first};
 use super::{boxed, narrowed, spaced, spoken, stands, unlooked};
 use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
-use crate::containers::mended;
+use crate::containers::{mended, Numbers};
 use crate::contents::Paged;
 use crate::doc::*;
 use crate::boxes::{allowed, Boxed};
 use crate::pictures::Shows;
 use crate::pose::Pose;
+use crate::signs::{replaced, Part, Signs};
 use crate::walls::{High, Stroke, NONE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::numbers::Form;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
@@ -173,6 +175,9 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     }
     for id in apart.words.keys() { leave(&mut told.left, if matches!(other.get(*id), Some(Thing::Box(_))) { "boxes that nothing calls" } else { "notes that nothing points to" }); }
     paragraphs = level(paragraphs, to, &mut told, &kept);
+    for of in core::iter::once(&mut paragraphs).chain(apart.boxes.iter_mut().chain(&mut apart.notes).map(|(_, of)| of)).chain(&mut ends) {
+        if of.iter().any(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if item.signs != 0))) { listings(&mut other, of, to); }
+    }
     let count = paragraphs.len();
     let [boxes, notes] = [apart.boxes, apart.notes].map(|all| {
         let mut stretches = BTreeMap::new();
@@ -637,6 +642,35 @@ fn level(mut paragraphs: Vec<Paragraph>, to: Format, told: &mut Tells, kept: &im
         }
     }
     paragraphs
+}
+
+/// What lists begin their items with, as a file can say it: no item is named that is not there or has no number, an `.odt` file has no
+/// numbers between dashes, and there a list without numbers of its own says those around it as words.
+fn listings(document: &mut Document, paragraphs: &mut [Paragraph], to: Format) {
+    let numbers = (to == Format::Odt).then(|| Numbers::new(&Document { paragraphs: paragraphs.to_vec(), things: document.things.clone(), ..Document::default() }));
+    for paragraph in paragraphs {
+        // Those around in this cell: whether each has a number, and how that is written.
+        let mut around: Vec<Option<(String, bool)>> = Vec::new();
+        for frame in &mut paragraph.within {
+            if frame.cages() { around.clear(); }
+            let Frame::Item(item) = frame else { continue };
+            let own = document.signs(item.signs).copied();
+            let form = own.map_or(Form::Decimal, |own| own.form);
+            if let Some(own) = own {
+                let mut signs = own.only(|nth| around.get(nth).is_some_and(Option::is_some));
+                if to == Format::Odt {
+                    let dashed = |name: String| format!("- {name} -");
+                    let text = replaced(signs.text.text(), |part| match part {
+                        Part::Own => (form == Form::Dashes).then(|| dashed("%n".into())),
+                        Part::Outer(nth) => around.get(nth).cloned().flatten().and_then(|(said, dashes)| if item.from.is_none() { Some(said) } else { dashes.then(|| dashed(format!("%{}", nth + 1))) }),
+                    });
+                    signs = Signs::new(&text, if form == Form::Dashes { Form::Decimal } else { form }).unwrap_or(signs);
+                }
+                if signs != own { item.signs = document.signed(Some(signs), item.from.is_some(), around.len()); }
+            }
+            around.push(item.from.map(|_| (numbers.as_ref().and_then(|numbers| numbers.of(item.item)).map_or(String::new(), |number| form.write(number)), form == Form::Dashes)));
+        }
+    }
 }
 
 /// How many levels of lists a `.docx` file has.

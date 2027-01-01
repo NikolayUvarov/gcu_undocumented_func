@@ -3,7 +3,7 @@
 use crate::boxes::{self, Boxed};
 use crate::changes::{accepted, any};
 use crate::comments::{spot, standing};
-use crate::containers::{adopted, List};
+use crate::containers::{adopted, Numbers};
 use crate::doc::*;
 use crate::styles::Says;
 use crate::editing::{fixed, halved, unlisted, weight, Done, Editor, Place, Selected, ROOM};
@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 /// The words of a document as plain text: a paragraph a line, items with their signs, a table's cells apart by tabs.
 pub fn plain(document: &Document) -> String {
     let mut out = String::new();
-    let mut numbers: BTreeMap<Id, u32> = BTreeMap::new();
+    let numbers = Numbers::new(document);
     let paragraphs = &document.paragraphs;
     for (nth, paragraph) in paragraphs.iter().enumerate() {
         let before = nth.checked_sub(1).map(|at| &paragraphs[at]);
@@ -27,8 +27,7 @@ pub fn plain(document: &Document) -> String {
         for (depth, frame) in paragraph.within.iter().enumerate() {
             let Frame::Item(item) = frame else { continue };
             if depth < known { out.push_str("  "); continue; }
-            let number = numbers.entry(item.list).and_modify(|n| *n += 1).or_insert(item.from.unwrap_or(1));
-            match List::of(item) { List::Bullets => out.push_str("- "), List::Numbers => out += &format!("{number}. "), List::Boxes => out.push_str(if item.ticked == Some(true) { "[x] " } else { "[ ] " }) }
+            out += &match (numbers.said(item), item.ticked) { (Some(said), _) => format!("{said} "), (None, None) => String::from("- "), (None, Some(ticked)) => String::from(if ticked { "[x] " } else { "[ ] " }) };
         }
         out.push_str(&words(document, paragraph));
     }
@@ -153,7 +152,7 @@ impl Editor {
             paragraph.rich = rich;
             let mut style = |id: Id| clip.get(id).map_or(0, |thing| *things.entry(id).or_insert_with(|| self.document.things.iter().rposition(|other| other == thing).map_or_else(|| self.document.thing(thing.clone()), |at| at as Id + 1)));
             (paragraph.face, paragraph.walls) = (style(paragraph.face), style(paragraph.walls));
-            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread, cell.walls) = (style(cell.face), style(cell.spread), style(cell.walls)); } }
+            for frame in &mut paragraph.within { match frame { Frame::Cell(cell) => (cell.face, cell.spread, cell.walls) = (style(cell.face), style(cell.spread), style(cell.walls)), Frame::Item(item) => item.signs = style(item.signs), _ => {} } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are. A box is, with its sign.
             paragraph.within.retain_mut(|frame| match frame { Frame::Box(id) => things.get(id).filter(|_| boxed.contains(id)).map(|new| *id = *new).is_some(), frame => !matches!(frame, Frame::Note(_) | Frame::End(_)) });
@@ -211,7 +210,7 @@ impl Editor {
         if let (Some(Frame::Item(own)), Some(Frame::Item(first))) = (here.within.last().copied(), by[0].within.first().copied()) {
             if by.iter().all(|p| matches!(p.within.first(), Some(Frame::Item(_)))) {
                 around.pop();
-                for paragraph in &mut by { if let Some(Frame::Item(item)) = paragraph.within.first_mut() { if item.list == first.list { (item.list, item.from, item.loose, item.ticked) = (own.list, own.from, own.loose, own.ticked.map(|_| item.ticked.unwrap_or(false))); } } }
+                for paragraph in &mut by { if let Some(Frame::Item(item)) = paragraph.within.first_mut() { if item.list == first.list { (item.list, item.from, item.loose, item.signs, item.ticked) = (own.list, own.from, own.loose, own.signs, own.ticked.map(|_| item.ticked.unwrap_or(false))); } } }
             }
         }
         let (mut head, mut tail) = (here.clone(), here.clone());

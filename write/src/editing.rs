@@ -6,6 +6,7 @@ use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use crate::ends;
 use crate::paper::Paper;
+use crate::signs;
 use crate::stops::{self, Stop, Stops};
 use crate::walls;
 use crate::styles::{allowed, next_size, sort, Says, Styles};
@@ -397,7 +398,7 @@ impl Editor {
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
                     thing(&mut paragraph.walls);
-                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) | Frame::Box(id) => thing(id), Frame::End(_) => {} } }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; thing(&mut item.signs); } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) | Frame::Box(id) => thing(id), Frame::End(_) => {} } }
                 }
             }
             document.own |= own;
@@ -491,13 +492,14 @@ impl Editor {
         Ok(())
     }
 
-    // `# `, `- `, `1. `, `> ` and `[ ] ` at a paragraph's beginning, as Markdown has them; a step of its own.
+    // `# `, `- `, `1. `, `> ` and `[ ] ` at a paragraph's beginning, as Markdown has them, and `1) `, `(a) ` and their like; a step of its own.
     fn signs(&mut self) -> Done {
         let Place { paragraph, at } = self.selected.cursor;
         let here = self.here();
         if here.kind != Kind::Body || !here.rich.look(0).plain() { return Ok(()); }
         let sign = here.text()[..at].trim_end();
-        let number = sign.strip_suffix(['.', ')']).and_then(|digits| digits.parse::<u32>().ok()).filter(|_| sign.len() < 11);
+        let own = signs::typed(sign);
+        let number = own.map(|own| own.1).or_else(|| sign.strip_suffix(['.', ')']).and_then(|digits| digits.parse::<u32>().ok()).filter(|_| sign.len() < 11));
         let item = matches!(here.within.last(), Some(Frame::Item(_)));
         let ticked = match sign { "[]" | "[ ]" => Some(false), "[x]" | "[X]" => Some(true), _ => None };
         let level = (1..=6).contains(&sign.len()) && sign.bytes().all(|byte| byte == b'#');
@@ -512,8 +514,8 @@ impl Editor {
             editor.put(paragraph..paragraph + 1, alloc::vec![other]);
             editor.put_cursor(paragraph, 0);
             if quote { return editor.quoted(); }
-            if ticked.is_some() { editor.listed(List::Boxes, 1)?; if ticked == Some(true) { editor.tick_at(paragraph); } }
-            else if new { editor.listed(if number.is_some() { List::Numbers } else { List::Bullets }, number.unwrap_or(1))?; }
+            if ticked.is_some() { editor.listed(List::Boxes, 1, None)?; if ticked == Some(true) { editor.tick_at(paragraph); } }
+            else if new { let signs = number.map(|_| editor.document.signed(own.map(|own| own.0), true, 0)); editor.listed(if number.is_some() { List::Numbers } else { List::Bullets }, number.unwrap_or(1), signs)?; }
             Ok(())
         })
     }

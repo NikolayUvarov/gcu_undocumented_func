@@ -37,7 +37,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::ops::Range;
-use mind::numbers::Numbers;
+use mind::numbers::{Numbers, LEVELS as DEEPEST};
+use crate::signs;
 use mind::package::{owned, said, Files};
 use mind::xml::{Event, Reader};
 
@@ -212,7 +213,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, mut parts, mut leads, styled, numbered, shifted, counted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, faces: &faces, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, inks: &inks, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
+        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, papers: &papers, things: &things, begins: &begins, styles: &styles, faces: &faces, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, inks: &inks, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), places: BTreeMap::new(), levels: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new(), boxes: BTreeMap::new() };
         // A text nobody changed is the file's own as a whole.
         let same = ours && fitted.sections.tail.is_none() && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -421,8 +422,11 @@ struct Writer<'a> {
     needed: BTreeSet<(Family, String)>,
     /// The schemes of new lists, numbered or not; the last list with signs of each level; the numbers of all new ones.
     schemes: BTreeMap<bool, u32>,
-    bullets: BTreeMap<usize, (u32, Option<u32>)>,
-    nums: BTreeMap<Id, u32>,
+    bullets: BTreeMap<(usize, String), (u32, Option<u32>)>,
+    nums: BTreeMap<Id, (u32, usize)>,
+    /// Where all lists are so far; the levels that new ones have of their own.
+    places: BTreeMap<Id, (u32, usize)>,
+    levels: BTreeMap<u32, String>,
     scheme: String,
     num: String,
     /// Where the words of each item begin.
@@ -701,8 +705,7 @@ impl<'a> Writer<'a> {
         if let Some(next) = of.document.paragraphs.get(at + 1).filter(|_| code) { if next.kind == Kind::Code && !next.page.on() && next.within.len() == here.within.len() && shared(&next.within, &here.within) == here.within.len() { want.room = true; } }
         let face = self.face(here.face);
         if let Some(item) = mine.last() {
-            let level = mine.len() - 1;
-            if begins { want.beside = open.iter().filter(|other| !mine.iter().any(|item| item.list == other.list)).filter_map(|item| self.lefts.get(&item.item).copied()).min(); want.list = Some(self.list(item, level)); } else { want.under = Some(self.lefts.get(&item.item).copied().unwrap_or(0)); }
+            if begins { want.beside = open.iter().filter(|other| !mine.iter().any(|item| item.list == other.list)).filter_map(|item| self.lefts.get(&item.item).copied()).min(); want.list = Some(self.list(&mine)); } else { want.under = Some(self.lefts.get(&item.item).copied().unwrap_or(0)); }
         } else { want.apart = open.iter().filter_map(|item| self.lefts.get(&item.item).copied()).collect(); want.rank = self.ranks.of(here); }
         let framed = self.framed(face, &want, here.face == 0 || self.way == Way::Strict);
         if !want.apart.is_empty() && want.list.is_none() {
@@ -736,34 +739,57 @@ impl<'a> Writer<'a> {
         self.out.push_str("</w:p>");
     }
 
-    /// The list an item is of, and the level: the file's own, or a new one.
-    fn list(&mut self, item: &Item, level: usize) -> (u32, usize) {
-        if !self.fresh.contains(&item.list) {
-            let known = self.of.document.containers.get(&item.list).and_then(|raw| { let (list, level) = raw.split_once(' ')?; Some((list.parse::<u32>().ok()?, level.parse::<usize>().ok()?)) });
-            if let Some((list, level)) = known { if self.numbers.level(list, level).is_some_and(|found| super::styles::signed(found) && super::styles::numbered(found) == item.from.is_some()) { return (list, level); } }
+    /// The list an item is of, and the level: the file's own, or a new one; `mine`: the items around it in its cell, and it.
+    fn list(&mut self, mine: &[Item]) -> (u32, usize) {
+        let (item, deep) = (mine[mine.len() - 1], mine.len() - 1);
+        let (numbered, own) = (item.from.is_some(), self.of.document.signs(item.signs).copied());
+        let known = self.of.document.containers.get(&item.list).filter(|_| !self.fresh.contains(&item.list)).and_then(|raw| { let mut parts = raw.splitn(3, ' '); Some((parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<usize>().ok()?, parts.next().unwrap_or(""))) });
+        let known = known.filter(|&(list, level, words)| words == own.map_or(String::new(), |own| own.words()) && self.numbers.level(list, level).is_some_and(|found| {
+            let same = || numbering::bullet(found).is_none_or(|sign| signs::unusual(Some(sign), false, deep) == own);
+            super::styles::signed(found) && super::styles::numbered(found) == numbered && (numbered || found.text.contains('%') || same())
+        })).map(|(list, level, _)| (list, level));
+        if let Some(place) = known.or_else(|| self.nums.get(&item.list).copied()) { self.places.insert(item.list, place); return place; }
+        // What names the items around it is of the scheme that these are of.
+        let nests = own.is_some_and(|own| own.nests());
+        let above = mine[..deep].iter().enumerate().rev().filter(|(_, other)| nests && other.from.is_some()).find_map(|(nth, other)| { let (num, level) = *self.places.get(&other.list)?; Some((self.numbers.scheme_of(num)?.id, level + deep - nth)) }).filter(|(_, level)| *level < DEEPEST);
+        let (scheme, level) = above.unwrap_or_else(|| (self.scheme(numbered), deep));
+        let mut more = String::new();
+        if let Some(own) = own {
+            let at = |nth: usize| mine[..deep].get(nth).filter(|other| other.from.is_some()).and_then(|other| self.places.get(&other.list)).map(|place| place.1);
+            more = numbering::leveled(&own, item.from, level, at);
+            // The scheme may say just that already.
+            let told = numbering::read(&format!("<w:num w:numId=\"1\"><w:lvlOverride w:ilvl=\"{level}\">{more}</w:lvlOverride></w:num>"));
+            let there = self.numbers.schemes.iter().find(|one| one.id == scheme).and_then(|one| one.levels.get(level));
+            if let (Some(there), Some((_, told))) = (there, told.lists.first().and_then(|list| list.levels.first())) { if (&there.text, there.form, there.legal) == (&told.text, told.form, false) { more.clear(); } }
         }
-        if let Some(&num) = self.nums.get(&item.list) { return (num, level); }
-        let scheme = match self.schemes.get(&item.from.is_some()) { Some(&id) => id, None => {
-            let id = self.numbers.schemes.iter().map(|scheme| scheme.id).max().map_or(1, |id| id.saturating_add(1));
-            let raw = numbering::scheme(id, item.from.is_some());
-            self.numbers.schemes.extend(numbering::read(&raw).schemes);
-            self.scheme.push_str(&raw);
-            self.schemes.insert(item.from.is_some(), id);
-            id
-        } };
         // Two lists of one number would be one if they stand side by side: with signs, two numbers take turns.
-        let turn = self.bullets.get(&level).copied();
-        let num = match (item.from, turn) { (None, Some((last, Some(other)))) => { self.bullets.insert(level, (other, Some(last))); other } _ => {
+        let sign = (level, own.map_or(String::new(), |own| own.text.text().into()));
+        let turn = self.bullets.get(&sign).copied().filter(|_| !numbered && !nests);
+        let num = match turn { Some((last, Some(other))) => { self.bullets.insert(sign, (other, Some(last))); other } _ => {
             let id = self.numbers.lists.iter().map(|list| list.id).max().map_or(1, |id| id.saturating_add(1));
-            let start = item.from.map_or(String::new(), |from| format!("<w:lvlOverride w:ilvl=\"{level}\"><w:startOverride w:val=\"{from}\"/></w:lvlOverride>"));
-            let raw = format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{scheme}\"/>{start}</w:num>");
+            let around: String = mine[..deep].iter().filter(|_| nests).filter_map(|other| self.levels.get(&self.places.get(&other.list)?.0)).map(String::as_str).collect();
+            let begins = item.from.map_or(String::new(), |from| format!("<w:startOverride w:val=\"{from}\"/>"));
+            let over = |inside: String| if inside.is_empty() { inside } else { format!("<w:lvlOverride w:ilvl=\"{level}\">{inside}</w:lvlOverride>") };
+            let raw = format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{scheme}\"/>{around}{}</w:num>", over(begins + &more));
             self.numbers.lists.extend(numbering::read(&raw).lists);
             self.num.push_str(&raw);
-            if item.from.is_none() { self.bullets.insert(level, (id, turn.map(|(last, _)| last))); }
+            if !more.is_empty() { self.levels.insert(id, over(more)); }
+            if !numbered && !nests { self.bullets.insert(sign, (id, turn.map(|(last, _)| last))); }
             id
         } };
-        self.nums.insert(item.list, num);
+        self.nums.insert(item.list, (num, level));
+        self.places.insert(item.list, (num, level));
         (num, level)
+    }
+    // The scheme of new lists, numbered or not.
+    fn scheme(&mut self, numbered: bool) -> u32 {
+        if let Some(&id) = self.schemes.get(&numbered) { return id; }
+        let id = self.numbers.schemes.iter().map(|scheme| scheme.id).max().map_or(1, |id| id.saturating_add(1));
+        let raw = numbering::scheme(id, numbered);
+        self.numbers.schemes.extend(numbering::read(&raw).schemes);
+        self.scheme.push_str(&raw);
+        self.schemes.insert(numbered, id);
+        id
     }
 
     // --- What is said of paragraphs ---
@@ -844,7 +870,7 @@ impl<'a> Writer<'a> {
         if want.kind == Kind::Rule && !(now.kind == Kind::Rule || now.ruled) { put(own, "w:pBdr", &PARAGRAPH, "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>".into()); }
         // Its list.
         match want.list {
-            Some((list, level)) if now.list != Some((list, level)) || self.nums.values().any(|num| *num == list) && own.iter().any(|(name, _)| name == "w:ind") => {
+            Some((list, level)) if now.list != Some((list, level)) || self.nums.values().any(|(num, _)| *num == list) && own.iter().any(|(name, _)| name == "w:ind") => {
                 put(own, "w:numPr", &PARAGRAPH, format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{list}\"/></w:numPr>"));
                 drop(own, &["w:ind"]);
             }

@@ -4,10 +4,13 @@ use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::walls::{self, Known, Told, Walls};
 use crate::inline::{self, blank, folded, Context};
+use crate::containers::levels;
 use crate::ends::End;
 use crate::paper::Paper;
+use crate::signs;
 use crate::stops;
 use crate::styles::{allowed, Says, Styles};
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -131,7 +134,8 @@ impl<'a> Reader<'a> {
         while !self.nodes[self.tip].is.holds(&is) { self.finish(self.tip, self.number - 1); }
         let (parent, at) = (self.tip, self.nodes.len());
         let (mut attributes, mut first) = (Attributes::default(), self.number);
-        if let Some(&dress) = self.nodes[parent].children.last().filter(|&&last| is.leaf() && is != Is::Dress && self.nodes[last].is == Is::Dress && self.nodes[last].last + 1 == self.number) {
+        let listed = matches!(is, Is::List(_));
+        if let Some(&dress) = self.nodes[parent].children.last().filter(|&&last| (listed || is.leaf()) && is != Is::Dress && self.nodes[last].is == Is::Dress && self.nodes[last].last + 1 == self.number && self.nodes[last].attributes.signs.is_some() == listed) {
             (attributes, first) = (core::mem::take(&mut self.nodes[dress].attributes), self.nodes[dress].first);
             self.nodes[parent].children.pop();
         }
@@ -382,8 +386,10 @@ impl<'a> Reader<'a> {
 
     /// What only a file of our own has: a line of attributes, and the tables of blocks.
     fn of_our_own(&mut self, rest: &str, container: usize, deep: bool) -> bool {
-        if rest.starts_with('{') && self.nodes[container].is != Is::Paragraph {
-            let Some((found, _)) = attributes::read(rest).filter(|(found, used)| blank(&rest[*used..]) && found.of_words()) else { return false };
+        // What a list begins with may stand right after a line of text, as the list may.
+        let signs = signs::read(rest).filter(|(_, used)| blank(&rest[*used..])).map(|(signs, _)| Attributes { signs: Some(Box::new(signs)), ..Attributes::default() });
+        if rest.starts_with('{') && (signs.is_some() || self.nodes[container].is != Is::Paragraph) {
+            let Some(found) = signs.or_else(|| attributes::read(rest).filter(|(found, used)| blank(&rest[*used..]) && found.of_words()).map(|(found, _)| found)) else { return false };
             self.close_unmatched();
             let at = self.add(Is::Dress);
             (self.nodes[at].attributes, self.nodes[at].text) = (found, rest.to_string());
@@ -660,12 +666,13 @@ impl<'a, 'b> Flat<'a, 'b> {
             Is::List(marker) => {
                 let gap = |a: usize, b: usize| self.nodes[a].last + 1 != self.nodes[b].first;
                 let loose = children.windows(2).any(|pair| gap(pair[0], pair[1])) || children.iter().any(|&item| self.nodes[item].children.windows(2).any(|pair| gap(pair[0], pair[1])));
-                let list = self.document.number();
+                let (list, around) = (self.document.number(), levels(&self.within));
+                let signs = self.document.signed(node.attributes.signs.as_deref().copied(), marker.from.is_some(), around);
                 for &child in children {
                     let item = self.document.number();
                     let ticked = self.nodes[child].children.first().map(|&first| &self.nodes[first]).filter(|first| first.is == Is::Paragraph).and_then(|first| ticked(&first.text));
                     if ticked.is_some() { self.skip = 4; }
-                    self.inside(Frame::Item(Item { list, item, from: marker.from, loose, ticked }), &self.nodes[child].children);
+                    self.inside(Frame::Item(Item { list, item, from: marker.from, loose, ticked, signs }), &self.nodes[child].children);
                 }
             }
             Is::Table(columns) => {

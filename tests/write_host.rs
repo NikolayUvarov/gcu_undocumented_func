@@ -118,6 +118,8 @@ mod editing;
 mod elsewhere;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/signs.rs"]
+mod signs;
 #[path = "../write/src/refers.rs"]
 mod refers;
 #[path = "../write/src/hypertext.rs"]

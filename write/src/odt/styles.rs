@@ -70,6 +70,8 @@ pub struct Styles {
     stops: Option<Vec<Stop>>,
     /// How the headings are counted, level by level.
     pub outline: Vec<super::ranks::Sign>,
+    /// What the lists of each style begin their items with.
+    pub signs: super::ranks::Signs,
     /// The style that has the numbers of a level without saying so: the first one with a name that is for it.
     first: BTreeMap<usize, String>,
     /// Those that have been given the numbers of headings, and had none in the file.
@@ -103,6 +105,7 @@ impl Styles {
     /// The styles in a document of the package; `auto`: the ones without names of their own.
     pub fn read(&mut self, xml: &str, auto: bool) {
         if !auto { if let Some(at) = xml.find("<text:outline-style") { let mut all = Default::default(); super::ranks::signs(&xml[at..], &mut all); self.outline = all.remove("").unwrap_or_default(); } }
+        if xml.contains("<text:list-style ") { super::ranks::signs(xml, &mut self.signs); }
         let mut reader = Reader::new(xml.as_bytes());
         // The kind of styles that is being read, and the lists' style.
         let (mut region, mut list): (Option<bool>, Option<String>) = (None, None);

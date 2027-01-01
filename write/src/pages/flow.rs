@@ -9,6 +9,7 @@ use crate::containers::{begins, List};
 use crate::contents;
 use crate::docx::parts;
 use crate::ends;
+use crate::signs::BULLETS;
 use crate::site::{Across, Down, Wrap};
 use crate::styles::allowed;
 use crate::usual::{self, Around};
@@ -38,17 +39,19 @@ pub enum Of { Item(Id), Note(Id) }
 
 /// What an item or a note begins with, before its first line: where it is, and which of them it is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signed { pub x: i32, /** The room it has. */ room: i32, pub sign: Sign, pub of: Of, pub way: Way }
+pub struct Signed { pub x: i32, /** The room it has. */ room: i32, /** And before it. */ before: i32, /** Its list has signs of its own. */ own: bool, pub sign: Sign, pub of: Of, pub way: Way }
 impl Signed {
     /// The sign of an item has the letters and the size its first words have of their own. One that needs more room begins earlier,
     /// and is smaller if there is still too little.
     fn like(&mut self, set: &Setting, paragraph: &Paragraph, small: bool, fonts: &mut Fonts) {
-        let Some(look) = paragraph.rich.runs.iter().map(|run| run.look).find(|look| look.object == 0).filter(|look| matches!(self.of, Of::Item(_)) && look.marks & CODE == 0 && (look.font, look.size) != (None, None)) else { return };
+        let look = paragraph.rich.runs.iter().map(|run| run.look).find(|look| look.object == 0).filter(|look| matches!(self.of, Of::Item(_)) && look.marks & CODE == 0 && (look.font, look.size) != (None, None));
+        if look.is_none() && !self.own { return; }
+        let look = look.unwrap_or_default();
         let body = Style::body(set.document);
         if let Some(font) = look.font { self.way.face = body.face_of(font); }
         if let Some(size) = look.size { self.way.size = noted(i32::from(size) * 4 / 5, small) as u16; }
         let chars: Vec<char> = match &self.sign { Sign::Number(text) => text.chars().collect(), _ => return };
-        let (wide, before) = (fonts.set(&chars, &|_| self.way).1 + POINT * 2, self.room / 3);
+        let (wide, before) = (fonts.set(&chars, &|_| self.way).1 + POINT * 2, self.before);
         self.x -= (wide - self.room).clamp(0, before);
         if wide > self.room + before { self.way.size = (i64::from(self.way.size) * i64::from(self.room + before) / i64::from(wide)).max(1) as u16; }
     }
@@ -119,6 +122,8 @@ pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The on
 /// goes down.
 #[derive(Clone, Copy)]
 struct Hung { x: [i32; 2], takes: [i32; 2], from: i32, to: i32 }
+/// The farthest that the words of an item begin behind a long sign, in dots among letters of 11 points.
+const FARTHEST: i32 = 200;
 /// Farther than any page goes.
 const ENDLESS: i32 = i32::MAX / 4;
 
@@ -127,10 +132,10 @@ struct Inner { x: i32, wide: i32, sides: Vec<Side>, signs: Vec<Signed>, /** Whic
 
 /// How far an item's text is from the item's edge.
 fn step(set: &Setting, item: &Item, small: bool) -> i32 {
-    let digits = if List::of(item) == List::Numbers { set.numbers.widest(item.list) } else { 1 };
     // A figure is 0.57 of an em wide, and a point and a space follow; a quarter is before them.
     let size = Style::body(set.document).size.max(11 * 16);
-    let own = (digits as i32 * 9 + 10) * POINT * i32::from(size) / (11 * 16);
+    let needs = match set.numbers.wide(item.list) { Some([_, wide]) => wide as i32 * 15 / 100 + 10, None => if List::of(item) == List::Numbers { set.numbers.widest(item.list) as i32 * 9 + 10 } else { 19 } };
+    let own = needs.min(FARTHEST) * POINT * i32::from(size) / (11 * 16);
     if small { own.max(ITEM) * 3 / 4 } else { own.max(ITEM) }
 }
 
@@ -149,16 +154,19 @@ fn within(set: &Setting, nth: usize, place: &Place, most: usize) -> Inner {
             Frame::Quote(_) => { inner.sides.push(Side { x: inner.x, wide: 3 * POINT / 2, colour: BAR }); QUOTE }
             Frame::Item(item) => {
                 let step = step(set, item, place.small);
-                let sign = match List::of(item) {
-                    List::Bullets => Sign::Bullet(['•', '○', '▪'][lists % 3]),
-                    List::Boxes => Sign::Box(item.ticked == Some(true)),
-                    List::Numbers => Sign::Number(format!("{}.", set.numbers.of(item.item).unwrap_or(0))),
-                };
-                if begins { inner.signs.push(Signed { x: inner.x + step / 4, room: step * 3 / 4, sign, of: Of::Item(item.item), way }); }
+                let own = set.numbers.wide(item.list).is_some();
+                let before = if own { step.min(if place.small { ITEM * 3 / 4 } else { ITEM }) / 4 } else { step / 4 };
+                if begins {
+                    let sign = match set.numbers.said(item) {
+                        Some(said) => { let mut all = said.chars(); match (all.next(), all.next()) { (Some(one), None) => Sign::Bullet(one), _ => Sign::Number(said.into_owned()) } }
+                        None => item.ticked.map_or(Sign::Bullet(BULLETS[lists % BULLETS.len()]), Sign::Box),
+                    };
+                    inner.signs.push(Signed { x: inner.x + before, room: if own { step - before } else { step * 3 / 4 }, before, own, sign, of: Of::Item(item.item), way });
+                }
                 lists += 1;
                 step
             }
-            Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, room: NOTE, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id), way }); } NOTE }
+            Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, room: NOTE, before: NOTE / 3, own: false, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id), way }); } NOTE }
             Frame::Cell(_) => { inner.cell = Some(depth); break; }
             Frame::Box(_) | Frame::End(_) => 0,
         };

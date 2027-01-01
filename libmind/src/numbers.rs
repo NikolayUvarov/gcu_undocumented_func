@@ -54,9 +54,9 @@ fn roman(number: u32) -> String {
 
 /// A level of a list. In `text` a `%1` stands for the number of the first level, and so on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Level { pub start: u32, pub form: Form, pub text: String, /** It begins anew after a level up to this one, from 1; 0: never. */ pub restart: Option<u32>, /** The paragraphs of this style are of it. */ pub style: String, /** Its numbers are all written as decimal ones. */ pub legal: bool, /** Where its words begin, in twentieths of a point, and how much further the first line does. */ pub left: Option<i32>, pub first: Option<i32>, /** What stands between the number and the words. */ pub gap: Option<char> }
+pub struct Level { pub start: u32, pub form: Form, pub text: String, /** It begins anew after a level up to this one, from 1; 0: never. */ pub restart: Option<u32>, /** The paragraphs of this style are of it. */ pub style: String, /** Its numbers are all written as decimal ones. */ pub legal: bool, /** Where its words begin, in twentieths of a point, and how much further the first line does. */ pub left: Option<i32>, pub first: Option<i32>, /** What stands between the number and the words. */ pub gap: Option<char>, /** The letters its sign has, if that says which. */ pub face: String }
 
-impl Default for Level { fn default() -> Self { Self { start: 1, form: Form::Decimal, text: String::new(), restart: None, style: String::new(), legal: false, left: None, first: None, gap: Some('\t') } } }
+impl Default for Level { fn default() -> Self { Self { start: 1, form: Form::Decimal, text: String::new(), restart: None, style: String::new(), legal: false, left: None, first: None, gap: Some('\t'), face: String::new() } } }
 
 /// A way of numbering, which lists share, and its numbers so far.
 #[derive(Clone, Debug, Default)]
@@ -97,6 +97,8 @@ impl Numbers {
         let list = &self.lists[self.list(list)?];
         list.levels.iter().find(|one| one.0 == level).map(|one| &one.1).or(self.schemes[self.scheme(list.scheme)?].levels.get(level))
     }
+    /// The scheme of a list.
+    pub fn scheme_of(&self, list: u32) -> Option<&Scheme> { self.schemes.get(self.scheme(self.lists.get(self.list(list)?)?.scheme)?) }
     /// Whether two lists are counted together.
     pub fn joined(&self, one: u32, other: u32) -> bool { let scheme = |id: u32| self.list(id).and_then(|at| self.scheme(self.lists[at].scheme)); one == other || scheme(one).is_some_and(|at| scheme(other) == Some(at)) }
     /// Where a list begins at a level.

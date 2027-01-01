@@ -96,6 +96,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [78-metafiles-in-word-files.md](78-metafiles-in-word-files.md) | EMF and WMF pictures in Word files: what 519 real ones have in them, how they say their size, what is easily read wrong (pairs of raster operations, gradients by XOR, windows nobody set, an EMF within a WMF), the pictures of inserted objects, and how old `.doc` files keep them packed |
 | [79-columns-in-word-files.md](79-columns-in-word-files.md) | Columns of text in Word files: where Word itself ends them, what a section that begins in the next column does, how to find Word's own pages and columns in a file it saved, and what 62 real files have |
 | [80-heads-and-page-numbers-in-word-files.md](80-heads-and-page-numbers-in-word-files.md) | Heads, feet and numbers of pages of the sections in Word files: what 1986 files say, which section a page belongs to, what is not known of Word, and how near `write` comes to LibreOffice |
+| [81-signs-of-lists-in-word-files.md](81-signs-of-lists-in-word-files.md) | What the items of lists begin with in Word files: the forms, texts and bullets of 1986 files, and signs in fonts of small pictures |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

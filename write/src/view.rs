@@ -59,8 +59,8 @@ impl View {
         laid
     }
 
-    /// The number of an item.
-    pub fn number(&self, item: Id) -> Option<u32> { self.numbers.of(item) }
+    /// The numbers of the items.
+    pub fn numbers(&self) -> &Numbers { &self.numbers }
 
     /// The row a place is on, and the cell there.
     pub fn row_of(&mut self, document: &Document, place: Place) -> (At, usize) {

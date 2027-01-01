@@ -17,6 +17,7 @@ use super::{placed, reading, spread};
 use crate::boxes::Boxed;
 use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
+use crate::containers::Numbers;
 use crate::contents::Paged;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, readdressed, spaced, text as written, usual, value, Attributes};
@@ -29,6 +30,7 @@ use crate::office::own::{close, foretold, led, single, Ground, Grounds, Lacks, P
 use crate::paper::Paper;
 use crate::pose::Pose;
 use crate::site::{self, Across, Down, Site, Wrap};
+use crate::signs::{self, Signs};
 use crate::stops::{self, Lead, Side, Stop, Stops};
 use crate::styles::{allowed, points, sort, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
@@ -41,8 +43,10 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use core::fmt::Write;
 use core::ops::Range;
+use mind::numbers::Form;
 use mind::package::Files;
 use mind::xml::{Event, Reader};
 
@@ -170,7 +174,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
                 writer.needed.append(&mut other.needed);
                 more = unsigned(&other.more);
             }
-            let styled = added(&writer.named(&spaced(named.clone(), &SPACES)), "office:automatic-styles", "office:master-styles", &more);
+            let styled = ranks::declared(added(&writer.named(&spaced(named.clone(), &SPACES)), "office:automatic-styles", "office:master-styles", &more));
             match Plan::new(&text, &styled, texts) { Some(plan) => { made = plan.made; (text, plan.told(&styled)) } None => (text, styled) }
         };
         let (styled, missing) = laid(&stood, styled, &paper, &sheets[0].1);
@@ -352,7 +356,11 @@ struct Writer<'a> {
     gap: bool,
     /// New styles by how they are, with their names; those of the lists: numbered or not.
     made: BTreeMap<(Family, String), String>,
-    lists: BTreeMap<bool, String>,
+    lists: BTreeMap<(bool, Vec<(usize, String)>), String>,
+    /// What those begin their items with; the items around what is being written, with their levels; the numbers of all.
+    signs: ranks::Signs,
+    items: Vec<(usize, Item)>,
+    count: OnceCell<Numbers>,
     more: String,
     /// The styles with names those of paragraphs are made from.
     bases: BTreeMap<String, String>,
@@ -402,7 +410,7 @@ pub fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, table, book): (&'a Names, &'a [String; 3], &'a crate::styles::Styles, &'a Book), has: Has<'a>, sizes: Sizes<'a>, sheets: On<'a>) -> Self {
-        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, called: BTreeSet::new(), known: BTreeSet::new(), calls: 0, of, styles, has, sizes, sheets, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", ranks: Ranks::default(), listing: Vec::new(), faces: Default::default() }
+        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, called: BTreeSet::new(), known: BTreeSet::new(), calls: 0, of, styles, has, sizes, sheets, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), signs: ranks::Signs::new(), items: Vec::new(), count: OnceCell::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", ranks: Ranks::default(), listing: Vec::new(), faces: Default::default() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
     // The paper that a paragraph of the text is on.
@@ -439,7 +447,7 @@ impl<'a> Writer<'a> {
         let mut text = core::mem::take(&mut self.out);
         // Put before what is there: a large text is held once only.
         text.insert_str(0, &self.ahead(content, &text, taken, part, None));
-        text.insert_str(0, &spaced(added(&head, "office:automatic-styles", "office:body", &self.more), &SPACES));
+        text.insert_str(0, &ranks::declared(spaced(added(&head, "office:automatic-styles", "office:body", &self.more), &SPACES)));
         if body.empty { text.push_str("</office:text>"); }
         text.push_str(&content[inside.end..]);
         text
@@ -802,6 +810,21 @@ impl<'a> Writer<'a> {
 
     // `within`: its level, if it stands in another one.
     fn list(&mut self, range: Range<usize>, depth: usize, place: In, around: &str, within: Option<usize>) {
+        if within.is_some() { return self.itemed(range, depth, place, around, within); }
+        // Those around what this stands in are none of it.
+        let out = core::mem::take(&mut self.items);
+        self.itemed(range, depth, place, around, within);
+        self.items = out;
+    }
+    // What a list of a style begins its items with at a level, among the items that are being written.
+    fn signs(&self, style: &str, level: usize, numbered: bool) -> Option<Signs> {
+        let levels = self.styles.signs.get(style).filter(|_| !self.foreign(style)).or_else(|| self.signs.get(style))?;
+        let document = &self.of.document;
+        let count = || self.count.get_or_init(|| Numbers::new(document));
+        let around = |level: usize| self.items.iter().enumerate().rev().find(|(_, one)| one.0 == level).and_then(|(nth, (_, item))| Some((nth, count().of(item.item)?, document.signs(item.signs).map_or(Form::Decimal, |signs| signs.form))));
+        signs::unusual(ranks::begins(levels, level, numbered, &around), numbered, self.items.len())
+    }
+    fn itemed(&mut self, range: Range<usize>, depth: usize, place: In, around: &str, within: Option<usize>) {
         let of = self.of;
         let Some(Frame::Item(first)) = self.paragraph(range.start).within.get(depth).copied() else { return };
         let mut said: Vec<Attributes> = of.document.containers.get(&first.list).map_or(Vec::new(), |raw| raw.split('\0').map(told).collect());
@@ -828,9 +851,10 @@ impl<'a> Writer<'a> {
         if self.away { drop(&mut own, &["xml:id"]); }
         if let Some((_, name)) = &beside { put(&mut own, if self.away && self.told.insert(first.list) { "xml:id" } else { "text:continue-list" }, name); }
         let mut style = String::from(value(&own, "text:style-name").filter(|name| !name.is_empty()).unwrap_or(&around));
-        let known = |writer: &Self, style: &str| match writer.styles.list(style).filter(|_| !writer.foreign(style)) { Some(levels) => levels.get(level).or(levels.last()).copied(), None => writer.lists.iter().find(|(_, name)| *name == style).map(|(&numbered, _)| Level { numbered, start: 1 }) };
+        let known = |writer: &Self, style: &str| match writer.styles.list(style).filter(|_| !writer.foreign(style)) { Some(levels) => levels.get(level).or(levels.last()).copied(), None => writer.lists.iter().find(|(_, name)| *name == style).map(|(&(numbered, _), _)| Level { numbered, start: 1 }) };
         let fits = match known(self, &style) { Some(found) => found.numbered == first.from.is_some(), None => first.from.is_none() && !new };
-        if !fits { style = self.listed(first.from.is_some()); put(&mut own, "text:style-name", &style); }
+        let want = of.document.signs(first.signs).copied();
+        if !fits || self.signs(&style, level, first.from.is_some()) != want { style = self.listed(first.from, want, level); put(&mut own, "text:style-name", &style); }
         let start = known(self, &style).map_or(1, |level| level.start);
         let _ = write!(self.out, "<text:list{}>", written(&own));
         let mut at = range.start;
@@ -839,26 +863,37 @@ impl<'a> Writer<'a> {
             let end = at + (at..range.end).take_while(|&other| self.paragraph(other).within[depth].joins(&frame)).count();
             // LibreOffice goes on with the numbers of a list of another style around it, if nothing is said.
             match first.from.filter(|from| at == range.start && beside.as_ref().is_none_or(|(begins, _)| range.contains(begins)) && (*from != start || level > 0 && (style != around || !said.is_empty()))) { Some(from) => { let _ = write!(self.out, "<text:list-item text:start-value=\"{from}\">"); } None => self.out.push_str("<text:list-item>") }
+            if let Frame::Item(item) = frame { self.items.push((level, item)); }
             self.blocks(at..end, depth + 1, place, Some((&style, level)), None);
+            self.items.pop();
             self.out.push_str("</text:list-item>");
             at = end;
         }
         self.out.push_str("</text:list>");
         for _ in &said { self.out.push_str("</text:list-item></text:list>"); }
     }
-    // The style of new lists.
-    fn listed(&mut self, numbered: bool) -> String {
-        if let Some(name) = self.lists.get(&numbered) { return name.clone(); }
+    // The style of new lists, with these signs at a level if they are not the usual ones.
+    fn listed(&mut self, from: Option<u32>, signs: Option<Signs>, level: usize) -> String {
+        let (numbered, document) = (from.is_some(), &self.of.document);
+        // The bullet that is usual there is another one at this level.
+        let usual = |nth: usize| signs::BULLETS[nth % signs::BULLETS.len()];
+        let signs = signs.or_else(|| Signs::new(usual(self.items.len()).encode_utf8(&mut [0; 4]), Form::Decimal).filter(|_| !numbered && usual(self.items.len()) != usual(level)));
+        let around: Vec<Option<(usize, Form)>> = self.items.iter().map(|(at, item)| item.from.map(|_| (*at, document.signs(item.signs).map_or(Form::Decimal, |signs| signs.form)))).collect();
+        let key = (numbered, signs.map_or(Vec::new(), |signs| ranks::listing(&signs, numbered, level, &around, from.unwrap_or(1))));
+        if let Some(name) = self.lists.get(&key) { return name.clone(); }
         let name = (1..).map(|nth| self.signed(format!("WL{nth}"))).find(|name| self.styles.list(name).is_none() && !self.lists.values().any(|other| other == name)).unwrap_or_default();
-        let _ = write!(self.more, "<text:list-style style:name=\"{name}\">");
-        for level in 1..=10 {
-            let indent = 0.25 * (level + 1) as f32;
-            let kind = if numbered { "number" } else { "bullet" };
-            let sign = if numbered { "style:num-suffix=\".\" style:num-format=\"1\"".to_string() } else { format!("text:bullet-char=\"{}\"", ["•", "◦", "▪"][(level - 1) % 3]) };
-            let _ = write!(self.more, "<text:list-level-style-{kind} text:level=\"{level}\" {sign}><style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{indent}in\" fo:text-indent=\"-0.25in\" fo:margin-left=\"{indent}in\"/></style:list-level-properties></text:list-level-style-{kind}>");
+        let mut all = format!("<text:list-style style:name=\"{name}\">");
+        for level in 0..10.max(level + 1) {
+            match key.1.iter().find(|one| one.0 == level) {
+                Some((_, own)) => all += own,
+                None if numbered => all += &ranks::leveling(level, &format!("%{}.", level + 1), Form::Decimal, &[], 360),
+                None => all += &ranks::bulleted(level, ['•', '◦', '▪'][level % 3], 360),
+            }
         }
-        self.more.push_str("</text:list-style>");
-        self.lists.insert(numbered, name.clone());
+        all += "</text:list-style>";
+        ranks::signs(&all, &mut self.signs);
+        self.more += &all;
+        self.lists.insert(key, name.clone());
         name
     }
 

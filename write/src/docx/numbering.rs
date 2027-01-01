@@ -1,8 +1,10 @@
 //! The lists of a `.docx` file: its `numbering.xml` read, and what it gets for new ones.
 use crate::headings::{Gap, Rule, Rules};
 use crate::office::xml::escaped;
+use crate::signs::{replaced, Part, Signs};
 use alloc::format;
 use alloc::string::String;
+use mind::charset::symbol;
 use mind::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
 use mind::package::{owned, said};
 use mind::xml::{Event, Reader};
@@ -33,6 +35,7 @@ pub fn read(xml: &str) -> Numbers {
                             b"w:lvlText" => level.text = owned(&tag, "val"),
                             // A picture stands before its paragraphs.
                             b"w:lvlPicBulletId" => if level.text.is_empty() { level.text.push('•'); },
+                            b"w:rFonts" => level.face = said(&tag, "ascii").or(said(&tag, "hAnsi")).unwrap_or("").into(),
                             b"w:lvlRestart" => level.restart = of("val"),
                             b"w:pStyle" => level.style = owned(&tag, "val"),
                             b"w:isLgl" => level.legal = !matches!(said(&tag, "val"), Some("0" | "false" | "off")),
@@ -78,6 +81,32 @@ const NAMES: [(Form, &str); 12] = [
     (Form::Russian, "russianUpper"), (Form::LowerRussian, "russianLower"), (Form::Ordinal, "ordinal"), (Form::Dashes, "numberInDash"), (Form::Signs, "chicago"), (Form::Nothing, "none"),
 ];
 
+/// What the items of a level without numbers begin with.
+pub fn bullet(level: &Level) -> Option<Signs> {
+    let mut all = level.text.trim().chars();
+    let (one, more) = (all.next()?, all.next().is_some());
+    if more { return Signs::new(level.text.trim(), Form::Decimal); }
+    Signs::new(pictured(&level.face, one as u32).encode_utf8(&mut [0; 4]), Form::Decimal)
+}
+
+/// What a character of a font of small pictures says: a near one that there are letters for.
+pub fn pictured(font: &str, code: u32) -> char {
+    // Such a font has them at their own places, or a page of Unicode's private ones higher.
+    let low = (code <= 0xFF || matches!(code, 0xF000..=0xF0FF)).then_some(code & 0xFF);
+    match (font, low) {
+        ("Courier New", _) if code == 0x6F => '○',
+        // Its minus is what such lists have for a dash.
+        ("Symbol", Some(0x2D)) => '–',
+        ("Symbol", Some(low @ 0x21..)) => char::from_u32(0xF000 | low).map_or('•', symbol),
+        ("Wingdings", Some(0xFC)) | ("Wingdings 2", Some(0x50)) => '✓', ("Wingdings", Some(0xFB)) | ("Wingdings 2", Some(0x4F)) => '✗',
+        ("Wingdings", Some(0xFD | 0xFE | 0x78)) | ("Wingdings 2", Some(0x51..=0x54)) => '☒', ("Wingdings", Some(0x6F..=0x72 | 0xA8)) | ("Wingdings 2", Some(0xA3)) => '☐',
+        ("Wingdings", Some(0xA7)) => '▪', ("Wingdings", Some(0x6E)) => '■', ("Wingdings", Some(0x6C)) => '●', ("Wingdings", Some(0x6D | 0xA1)) => '○', ("Wingdings", Some(0x73..=0x77)) => '◆', ("Wingdings", Some(0x9E)) => '·', ("Wingdings", Some(0xD8)) => '►',
+        ("Wingdings", Some(0xDF | 0xE7 | 0xEF)) => '←', ("Wingdings", Some(0xDC | 0xE0 | 0xE8 | 0xF0)) => '→',
+        ("Wingdings" | "Wingdings 2" | "Wingdings 3" | "Webdings", Some(_)) => '•',
+        _ => char::from_u32(code).filter(|c| !c.is_control() && *c != ' ' && !matches!(c, '\u{E000}'..='\u{F8FF}')).unwrap_or('•'),
+    }
+}
+
 /// How far the words of each level of a new list stand from those of the one around it.
 pub const STEP: i32 = 720;
 
@@ -86,7 +115,17 @@ pub fn scheme(id: u32, numbered: bool) -> String {
     let mut out = format!("<w:abstractNum w:abstractNumId=\"{id}\"><w:multiLevelType w:val=\"multilevel\"/>");
     for level in 0..LEVELS {
         let (form, sign) = if numbered { ("decimal", format!("%{}.", level + 1)) } else { ("bullet", String::from(["•", "◦", "▪"][level % 3])) };
-        out += &format!("<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{form}\"/><w:lvlText w:val=\"{sign}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>", STEP * (level as i32 + 1));
+        out += &one(level, form, &sign, 360);
     }
     out + "</w:abstractNum>"
+}
+fn one(level: usize, form: &str, sign: &str, hanging: i32) -> String {
+    let left = STEP * (level as i32 + 1);
+    format!("<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{form}\"/><w:lvlText w:val=\"{sign}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{left}\" w:hanging=\"{}\"/></w:pPr></w:lvl>", hanging.min(left))
+}
+/// A level of a list whose items begin with these signs; `from`: its first number, if it has any; `at`: the levels of the items around.
+pub fn leveled(signs: &Signs, from: Option<u32>, level: usize, at: impl Fn(usize) -> Option<usize>) -> String {
+    let text = replaced(signs.text.text(), |part| Some(match part { Part::Own => format!("%{}", level + 1), Part::Outer(nth) => at(nth).map_or(String::new(), |at| format!("%{}", at + 1)) }));
+    let form = if from.is_some() { NAMES.iter().find(|(form, _)| *form == signs.form).map_or("decimal", |(_, name)| *name) } else if signs.nests() { "none" } else { "bullet" };
+    one(level, form, &escaped(&text), signs.room(from.unwrap_or(1)))
 }
