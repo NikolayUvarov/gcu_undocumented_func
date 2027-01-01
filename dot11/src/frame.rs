@@ -22,6 +22,9 @@ pub const TO_DS: u8 = 0x01;
 pub const FROM_DS: u8 = 0x02;
 pub const RETRY: u8 = 0x08;
 pub const PROTECTED: u8 = 0x40;
+/// More fragments of the packet follow; and in the first byte of a QoS control: the body is an A-MSDU.
+pub const MORE_FRAGMENTS: u8 = 0x04;
+pub const AGGREGATE: u8 = 0x80;
 
 /// Element IDs.
 pub const SSID: u8 = 0;
@@ -56,6 +59,8 @@ pub struct Header {
     pub a4: Option<Mac>,
     pub sequence: u16,
     pub tid: Option<u8>,
+    /// The body is one whole packet: no fragment of one, and no aggregate of several (A-MSDU).
+    pub whole: bool,
     pub len: usize,
 }
 
@@ -67,13 +72,16 @@ pub fn header(frame: &[u8]) -> Result<Header, Error> {
     let (kind, subtype, flags) = ((frame[0] >> 2) & 3, frame[0] >> 4, frame[1]);
     if kind != TYPE_MANAGEMENT && kind != TYPE_DATA { return Err(Error::Malformed); }
     let mut h = Header { kind, subtype, flags, a1: mac(&frame[4..]), a2: mac(&frame[10..]), a3: mac(&frame[16..]), a4: None,
-                         sequence: u16::from_le_bytes([frame[22], frame[23]]) >> 4, tid: None, len: 24 };
+                         sequence: u16::from_le_bytes([frame[22], frame[23]]) >> 4, tid: None,
+                         whole: flags & MORE_FRAGMENTS == 0 && frame[22] & 0x0F == 0, len: 24 };
     if kind == TYPE_DATA && flags & (TO_DS | FROM_DS) == TO_DS | FROM_DS {
         h.a4 = Some(mac(frame.get(24..30).ok_or(Error::Malformed)?));
         h.len = 30;
     }
     if kind == TYPE_DATA && subtype & 8 != 0 {
-        h.tid = Some(frame.get(h.len).ok_or(Error::Malformed)? & 0x0F);
+        let control = *frame.get(h.len).ok_or(Error::Malformed)?;
+        h.tid = Some(control & 0x0F);
+        h.whole &= control & AGGREGATE == 0;
         h.len += 2 + if flags & 0x80 != 0 { 4 } else { 0 };
     }
     if frame.len() < h.len { return Err(Error::Malformed); }

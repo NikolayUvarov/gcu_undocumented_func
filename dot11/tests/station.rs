@@ -609,6 +609,55 @@ fn an_open_network_passes_frames_in_the_clear() {
 }
 
 #[test]
+fn a_fragment_or_an_aggregate_is_refused_and_a_whole_frame_is_not() {
+    let source = [0x02, 0x33, 0, 0, 0, 7];
+    // A data frame in the clear with QoS control `qos` if any; its sequence control and frame control flags set by the caller.
+    let plain = |to: &Mac, flags: u8, control: u16, qos: Option<u8>| {
+        let mut f = vec![TYPE_DATA << 2 | if qos.is_some() { 0x80 } else { 0 }, FROM_DS | flags, 0, 0];
+        for a in [to, &BSSID, &source] { f.extend_from_slice(a); }
+        f.extend_from_slice(&control.to_le_bytes());
+        if let Some(qos) = qos { f.extend_from_slice(&[qos, 0]); }
+        f.extend_from_slice(&SNAP);
+        f.extend_from_slice(&[0x08, 0x00]);
+        f.extend_from_slice(b"a packet");
+        f
+    };
+    for protected in [true, false] {
+        let mut air = if protected { joined() } else {
+            let mut air = Air::new(Ap::new(None));
+            air.scan();
+            air.run(|s, now, out, tx| s.join(SSID, None, now, out, tx)).unwrap();
+            air
+        };
+        let mut hear = |to: &Mac, flags: u8, control: u16, qos: Option<u8>| {
+            let f = plain(to, flags, control, qos);
+            if !protected { return air.hear(&f); }
+            let mut out = vec![0u8; f.len() + 16];
+            let (key, id, pn) = if frame::group(to) { air.ap.group_pn += 1; (air.ap.gtk.key, air.ap.gtk.id, air.ap.group_pn) } else { air.ap.pn += 1; (air.ap.tk.unwrap(), 0, air.ap.pn) };
+            let len = ccmp::encrypt(&key, id, pn, &f, &mut out).unwrap();
+            air.hear(&out[..len])
+        };
+        for to in [OWN, BROADCAST] {
+            // The first fragment, a middle one, and the last, which only its number tells; each begins as a packet does.
+            for (flags, control) in [(frame::MORE_FRAGMENTS, 0x0100), (frame::MORE_FRAGMENTS, 0x0101), (0, 0x0102)] {
+                assert_eq!(hear(&to, flags, control, None), Err(Error::Unexpected), "{flags:#x} {control:#x}");
+                assert_eq!(hear(&to, flags, control, Some(0)), Err(Error::Unexpected), "{flags:#x} {control:#x}, QoS");
+            }
+            // An aggregate by its mark, with a body that begins as a packet does.
+            assert_eq!(hear(&to, 0, 0x0110, Some(frame::AGGREGATE)), Err(Error::Unexpected));
+        }
+        // Whole frames with the largest sequence number, which shares its field with the fragment's.
+        for to in [OWN, BROADCAST] { for qos in [None, Some(5)] { assert_eq!(hear(&to, 0, 0xFFF0, qos), Ok(())); } }
+        // A null frame carries no body: it is passed over, and counts for nothing.
+        let mut null = plain(&OWN, frame::MORE_FRAGMENTS, 0, None);
+        null[0] |= 0x40;
+        assert_eq!(air.hear(&null), Ok(()));
+        assert_eq!((air.delivered.len(), air.station.pieces()), (4, 14), "protected: {protected}");
+        assert!(air.delivered.iter().all(|f| f[14..] == *b"a packet"));
+    }
+}
+
+#[test]
 fn a_lost_network_is_joined_again() {
     let mut air = joined();
     // A deauthentication from the access point.
