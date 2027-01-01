@@ -27,7 +27,7 @@ Kept in the card and not changed in smoltcp, so the crate stays as it is publish
 
 - [x] Host, smoltcp's own interface with an empty table (`tests/network_budget/first_ping.rs`, eleven tests): smoltcp alone loses the request; with this it is answered once its hop is known, also with 1472 bytes, from beyond the gateway, also a minute after the gateway was heard last, and after the same address was set again; a hop that answers after a second leaves nothing behind; another's ARP message does not use the request up; an address given up is not answered for; a datagram is never given twice; any bytes are taken.
 - [x] QEMU (8.2.2, x86-64, TCG, 2 CPUs, this session's container, 2027-01-01): a peer of raw Ethernet frames that the machine does not know pings it, 5 bytes from its own network and 1280 from behind the gateway. Each first request is answered after one ARP request, each second without one. In `static_setup_check` of the `net` suite, no boot more than before.
-- [ ] The network groups on x86-64 and aarch64.
+- [x] The network groups: "x86: network", "aarch64: network" and "host tests, crates" passed on x32-128 (54acd8670f, a trial tree of the next round, 2027-01-01). After it only the place of the ping in the check and of two lines in `tests/network_budget/Cargo.toml` changed; both were run again in this session's container.
 - [ ] On a board: the first ping of a series after the machine's start, from a computer that pinged it before (MOB or DRV).
 
 **Not shown:** that this was the cause on the Ryzen. There is no trace of the air from that day. Single requests inside a series also got no reply there (boot 153, three of 102), and this does not change those.

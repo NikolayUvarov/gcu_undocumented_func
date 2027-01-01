@@ -2186,6 +2186,9 @@ def shell_suite(vm):
     storefs_check(vm)
     lent_dir_check(vm)
     vfs_restart_check(vm)
+    # 000-KRN-0482: a service that runs is said to run already, by `svc` and the shell's RUN, on both architectures.
+    require(vm.command("svc start logd"), "svc: start logd: it runs already")
+    require(vm.command("run logd &"), "SERVICE ALREADY RUNNING")
     # poweroff and shutdown (000-APP-0065): reboot --off by the names people look for. -f writes the caches and turns the
     # machine off without stopping the services: QEMU ends. The suite's last step.
     for name in ("poweroff", "shutdown"):
@@ -33023,17 +33026,18 @@ def static_setup_check(args, disk):
             if mac is None:
                 require(vm.service_logs("netstack", "[NETSTACK] STATIC"), "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
                 waited = time.monotonic() - start
-                for source, hop, data in (("10.0.2.77", None, b"first"), ("192.0.2.9", "10.0.2.2", bytes(range(256)) * 5)):
-                    for sequence, asked in ((1, True), (2, False)):
-                        assert peer.ping(source, sequence, data, asked, hop) == data
-                    if hop is None:
-                        time.sleep(1.1)  # smoltcp asks for no second address within a second
             else:
                 # Three times as long as QEMU's MAC needed, and at least 8 s: still no address.
                 time.sleep(max(8, 3 * waited))
                 log = vm.command("dmesg -s netstack", raw=True)
                 assert "[NETSTACK] STATIC" not in log and "10.0.2.15" not in log, log[-2000:]
                 require(vm.command("ip"), "IP: NoNetwork")
+            if mac is None:
+                for source, hop, data in (("10.0.2.77", None, b"first"), ("192.0.2.9", "10.0.2.2", bytes(range(256)) * 5)):
+                    for sequence, asked in ((1, True), (2, False)):
+                        assert peer.ping(source, sequence, data, asked, hop) == data
+                    if hop is None:
+                        time.sleep(1.1)  # smoltcp asks for no second address within a second
         finally:
             vm.close()
             peer.socket.close()
