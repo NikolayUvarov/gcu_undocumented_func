@@ -14,6 +14,10 @@ pub const BUS_CONTROL: u32 = 0x07;
 pub const CAPABILITY: u32 = 0x08;
 pub const CIS_POINTER: u32 = 0x09;
 pub const BUS_SPEED: u32 = 0x13;
+/// BUS_SPEED: the card can run at high speed (50 MHz), and the mode's field, of which this driver sets high speed alone.
+pub const HIGH_SPEED_ABLE: u8 = 1 << 0;
+pub const SPEED_MASK: u8 = 7 << 1;
+pub const SPEED_HIGH: u8 = 1 << 1;
 /// IO_ABORT's RES: the card's I/O part reset, back to before CMD5.
 pub const RESET: u8 = 1 << 3;
 /// BUS_CONTROL's bus width: 0b10 for four lines.
@@ -106,6 +110,8 @@ pub struct Clocks { pub ident: u8, pub data: u8 }
 /// The card clocks asked: to identify, and after (default speed).
 pub const IDENT_HZ: u64 = 400_000;
 pub const DATA_HZ: u64 = 25_000_000;
+/// The most a card takes at high speed.
+pub const HIGH_HZ: u64 = 50_000_000;
 /// CMD0's initialization sequence, in card clocks; CMD0 is timed this many times each way, the shortest kept.
 pub const SEQUENCE_CLOCKS: u64 = 80;
 pub const TIMINGS: usize = 4;

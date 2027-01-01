@@ -314,6 +314,78 @@ fn an_answer_the_chip_did_not_send_ends_the_join_before_any_key() {
 }
 
 #[test]
+fn a_join_not_answered_is_asked_for_once_more_and_goes_up() {
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    let unanswered = || vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(NOT_ANSWERED, [0; 6]))];
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, unanswered());
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let asked = |fw: &Rc<RefCell<Fw>>| fw.borrow().requests.iter().filter(|q| q.0 == msg::SM_CONNECT_REQ).cloned().collect::<Vec<_>>();
+    assert!(until(&mut r, |_| asked(&fw).len() == 2));
+    let both = asked(&fw);
+    assert_eq!(both[0], both[1], "the same request");
+    // No event yet: the station waits as for one join; the access point then answers, and the handshake of the join goes on.
+    assert_eq!(events(&mut r), []);
+    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0)), eapol_to_station(&m[..n])]);
+    assert!(until(&mut r, |_| fw.borrow().data.len() == 1));
+    let m2 = sent(&fw.borrow().data[0]).1.to_vec();
+    ap.message_2(&m2).unwrap();
+    let n = ap.message_3(&GTK, [9, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
+    {
+        let mut f = fw.borrow_mut();
+        f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![0, 5]]));
+        f.queue(vec![eapol_to_station(&m[..n])]);
+    }
+    assert!(until(&mut r, |r| r.linked()));
+    assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None)]);
+}
+
+#[test]
+fn a_join_is_repeated_once_and_only_where_no_access_point_spoke() {
+    let asked = |fw: &Rc<RefCell<Fw>>| ids(&fw.borrow()).iter().filter(|&&id| id == msg::SM_CONNECT_REQ).count();
+    // Not answered twice: refused with the firmware's status, after two requests; the next join has its own repeat.
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    for join in 1..=2 {
+        fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(NOT_ANSWERED, [0; 6]))]);
+        r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+        assert!(until(&mut r, |_| asked(&fw) == 2 * join));
+        assert!(r.waiting().0 == 0);
+        fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(NOT_ANSWERED, [0; 6]))]);
+        assert!(until(&mut r, |r| r.waiting().0 > 0));
+        assert_eq!(r.event().map(|h| (h.cause, h.reason)), Ok((Cause::Refused, NOT_ANSWERED)));
+        assert!(!r.holds_keys());
+        for _ in 0..50 { r.pump().unwrap(); }
+        assert_eq!(asked(&fw), 2 * join);
+    }
+    // An access point named, or another status: its own refusal, taken at once.
+    for (status, bssid) in [(NOT_ANSWERED, AP), (17, [0; 6]), (17, AP)] {
+        let (mut r, fw) = radio();
+        lab(&mut r, &fw);
+        fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(status, bssid))]);
+        r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+        assert!(until(&mut r, |r| r.waiting().0 > 0));
+        assert_eq!((r.event().map(|h| (h.cause, h.reason)), asked(&fw)), (Ok((Cause::Refused, status)), 1));
+    }
+    // Left while the repeat is under way, and one never answered: the join's own deadline, counted from its first request.
+    for left in [true, false] {
+        let (mut r, fw) = radio();
+        lab(&mut r, &fw);
+        fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(NOT_ANSWERED, [0; 6]))]);
+        r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+        r.ctl.sdio.now += JOIN_NS - 1_000_000_000;
+        assert!(until(&mut r, |_| asked(&fw) == 2));
+        assert_eq!(events(&mut r), []);
+        if left { r.leave().unwrap(); } else { r.ctl.sdio.now += 1_000_000_000; r.pump().unwrap(); }
+        assert_eq!(events(&mut r), [(Happened::LinkDown, if left { Cause::Left } else { Cause::Timeout })]);
+        assert!(!r.holds_keys());
+    }
+}
+
+#[test]
 fn a_refusal_a_timeout_and_a_deauthentication_each_end_with_their_cause() {
     // Refused by the access point: its status, and no disassociation to send.
     let (mut r, fw) = radio();
