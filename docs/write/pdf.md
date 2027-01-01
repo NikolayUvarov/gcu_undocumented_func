@@ -69,7 +69,7 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: charts, formulas, WordArt, SmartArt, and pictures of the kinds EMF and WMF.
+- What an `.odt` or `.docx` file has and `write` does not draw: formulas, WordArt, SmartArt, and pictures of the kinds EMF and WMF.
 - Blocks and tags of HTML that have no look here.
 - Pictures that are not found or are of another kind, such as an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.

@@ -83,6 +83,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [72-webp-pictures.md](72-webp-pictures.md) | WebP pictures: what the RFCs leave open (colours, a file cut short, pauses, EXIF), 458 pictures and 25 moving files compared with libwebp, how they go into a PDF and a Word file, and times |
 | [73-avi-files-of-over-a-gigabyte.md](73-avi-files-of-over-a-gigabyte.md) | AVI files of over a gigabyte (OpenDML): their further parts and indexes, and how ffmpeg 6.1.1 lays them out |
 | [74-shapes-in-word-files.md](74-shapes-in-word-files.md) | Shapes in Word files: what 1986 real files have of them, how a turn and a mirror are said in the two ways of drawing, what is easily read wrong (arcs, lines across the text, locked canvases), how words stand in shapes, and where LibreOffice differs from the file |
+| [77-charts-in-word-files.md](77-charts-in-word-files.md) | Charts in Word files: what 117 real files have of them, what is easily read wrong (colours and styles, titles nobody wrote, places, percents, days), and where LibreOffice differs from the file |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

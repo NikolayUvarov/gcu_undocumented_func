@@ -135,6 +135,8 @@ mod walled;
 mod boxed;
 #[path = "write_docx_figures.rs"]
 mod figured;
+#[path = "write_docx_charts.rs"]
+mod charted;
 #[path = "write_docx_sheets.rs"]
 mod sheeted;
 #[path = "write_docx_close.rs"]

@@ -6,6 +6,7 @@ use super::package::Stretches;
 use super::{boxes, figures, ranks, reading, styles, Around};
 use crate::boxes::Boxed;
 use crate::doc::{Document, Id, Thing};
+use crate::office::charts::Words;
 use crate::office::looks::{Book, Names};
 use crate::office::own::single;
 use crate::office::xml::{children, escaped, find, first, inside};
@@ -73,6 +74,24 @@ impl Ways<'_> {
 fn capitals(words: &str) -> String {
     let mut sign = false;
     words.chars().fold(String::new(), |mut out, c| { sign |= c == '&'; if sign { out.push(c); } else { out.extend(c.to_uppercase()); } sign &= c != ';'; out })
+}
+
+/// The lines of words of a chart as paragraphs of a text; `side`: at the left, in the middle or at the right.
+pub fn lines(words: &Words, side: f64) -> String {
+    let align = if side < 0.25 { "left" } else if side > 0.75 { "right" } else { "center" };
+    let mut out = String::new();
+    for line in &words.lines {
+        out.push_str(&format!("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"0\" w:firstLine=\"0\"/><w:jc w:val=\"{align}\"/></w:pPr>"));
+        for (words, how) in line {
+            let font = match how.font.as_str() { "" => "w:asciiTheme=\"minorHAnsi\" w:hAnsiTheme=\"minorHAnsi\"".into(), font if font.starts_with("+mj") => "w:asciiTheme=\"majorHAnsi\" w:hAnsiTheme=\"majorHAnsi\"".into(), font if font.starts_with('+') => "w:asciiTheme=\"minorHAnsi\" w:hAnsiTheme=\"minorHAnsi\"".into(), font => format!("w:ascii=\"{0}\" w:hAnsi=\"{0}\"", escaped(font)) };
+            // Black that is said is black on any ground, which a text's own is not.
+            let [r, g, b] = if how.ink == [0; 3] { [1; 3] } else { how.ink };
+            let (bold, slanted) = (if how.bold { "<w:b/>" } else { "<w:b w:val=\"0\"/>" }, if how.slanted { "<w:i/>" } else { "<w:i w:val=\"0\"/>" });
+            out.push_str(&format!("<w:r><w:rPr><w:rFonts {font}/>{bold}{slanted}<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/><w:sz w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>", ((how.size * 2.0 + 0.5) as i32).max(2), escaped(words)));
+        }
+        out.push_str("</w:p>");
+    }
+    out
 }
 
 /// Words that the drawing language says itself (`a:txBody`; ISO/IEC 29500-1, 21.1.2), as those of a text are said, `part` of as large.
