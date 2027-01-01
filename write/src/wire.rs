@@ -102,15 +102,19 @@ fn document(from: &mut Reader) -> Option<Read> {
     let beside = (0..from.count(2)?).map(|_| Some((from.text()?, from.small()?))).collect::<Option<Left>>()?;
     let ahead = (0..from.count(2)?).map(|_| range(from)).collect::<Option<Vec<_>>>()?;
     let fragile = (0..from.count(2)?).map(|_| Some((from.small()?, from.text()?))).collect::<Option<Vec<(usize, String)>>>()?;
-    // One block after another.
+    // One block after another. The notes of a `.docx` file are read in the order of their signs, and may stand in another one in the file.
+    let noted = |of: &Range<usize>| format == Format::Docx && ahead.iter().skip(2).take(2).any(|part| part.contains(&of.start) && of.end <= part.end);
     let mut last = 0;
     let blocks = (0..from.count(6)?).map(|_| {
         let (bytes, whole) = (range(from)?, range(from)?);
-        if whole.start < last || bytes.start < whole.start || bytes.end > whole.end { return None; }
-        last = whole.end;
+        if bytes.start < whole.start || bytes.end > whole.end { return None; }
+        if !noted(&whole) { if whole.start < last { return None; } last = whole.end; }
         let (paragraphs, bullet, goes) = (from.small()?, from.byte().filter(u8::is_ascii)?, from.byte()?);
         Some(Block { bytes, whole, paragraphs, bullet, along: goes & 1 > 0, joined: goes & 2 > 0 })
     }).collect::<Option<Vec<Block>>>()?;
+    let mut notes: Vec<Range<usize>> = blocks.iter().map(|block| block.whole.clone()).filter(noted).collect();
+    notes.sort_by_key(|of| of.start);
+    if notes.windows(2).any(|two| two[1].start < two[0].end) { return None; }
     let mut last = 0;
     let definitions = (0..from.count(5)?).map(|_| {
         let one = Definition { name: from.text()?, to: from.text()?, title: from.text()?, bytes: range(from)? };

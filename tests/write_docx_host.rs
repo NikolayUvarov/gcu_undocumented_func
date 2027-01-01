@@ -182,7 +182,13 @@ use doc::*;
 use random::*;
 
 /// A file read as `write` opens it: with the file itself.
-fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = docx::read(bytes)?; document.source.package = bytes.to_vec(); Ok(document) }
+// Whatever is read comes through to the screen from the process that read it.
+fn opened(bytes: &[u8]) -> Result<Document, &'static str> {
+    let mut document = docx::read(bytes)?;
+    if let Err(why) = wire::take(&wire::put(&Ok((document.clone(), None)))) { panic!("{why}"); }
+    document.source.package = bytes.to_vec();
+    Ok(document)
+}
 
 /// The parts of a file, by their names.
 fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
@@ -639,6 +645,34 @@ fn a_reader_is_not_trusted() {
         let _ = files::written(&document, Format::Docx, None, NONE, NOWHERE);
     }
     assert!(good > 20, "{good}");
+}
+
+/// The notes of a file may stand in it in another order than their signs in the text.
+#[test]
+fn notes_in_another_order_come_from_the_reader() {
+    let document = blocks::read("One[^a] and two[^b] and three[^c]\n\n[^a]: First\n\n[^b]: Second\n\n[^c]: Third\n").unwrap();
+    let bytes = made(&document).bytes;
+    let text = part(&bytes, "word/document.xml");
+    let ids: Vec<&str> = text.split("<w:footnoteReference w:id=\"").skip(1).map(|rest| &rest[..rest.find('"').unwrap()]).collect();
+    assert_eq!(ids.len(), 3);
+    let sign = |id: &str| format!("<w:footnoteReference w:id=\"{id}\"");
+    let turned = text.replace(&sign(ids[0]), "FIRST").replace(&sign(ids[2]), &sign(ids[0])).replace("FIRST", &sign(ids[2]));
+    let bytes = with(&bytes, &[("word/document.xml", &turned)]);
+    let said = |document: &Document| document.paragraphs.iter().filter(|p| matches!(p.within[..], [Frame::Note(_)])).map(|p| p.text().to_string()).collect::<Vec<_>>();
+    let read = files::read(&bytes);
+    assert_eq!(format!("{:?}", wire::take(&wire::put(&read))), format!("{read:?}"));
+    let mut document = opened(&bytes).unwrap();
+    assert_eq!(said(&document), ["Third", "Second", "First"]);
+    // So it is after a change too, and a place in a note that another one has is not taken.
+    document.paragraphs[0].rich.push(" more", Look::default());
+    document.paragraphs[0].origin = None;
+    assert_eq!(said(&opened(&made(&document).bytes).unwrap()), ["Third", "Second", "First"]);
+    let mut read = files::read(&bytes).unwrap();
+    let blocks = &mut read.0.source.blocks;
+    let (one, two) = (blocks.len() - 2, blocks.len() - 1);
+    assert!(blocks[one].whole.start >= blocks[two].whole.end);
+    blocks[two].whole.end = blocks[one].whole.start + 1;
+    assert!(wire::take(&wire::put(&Ok(read))).is_err());
 }
 
 #[test]
