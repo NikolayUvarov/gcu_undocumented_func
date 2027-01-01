@@ -403,7 +403,7 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 struct Stack {
     links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>, visited: u8,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
-    minute: u64, counted: [(Tally, [u64; 5]); CARDS],
+    minute: u64, counted: [(Tally, [u64; 6]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
     sequence: u16, next_port: u16,
     // The card the default route goes out through, as last logged.
@@ -516,7 +516,7 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), visited: 0, minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), visited: 0, minute: 0, counted: [(Tally::default(), [0; 6]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: first_port(), default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
@@ -687,31 +687,40 @@ impl Stack {
 
     fn port(&mut self) -> u16 { let port = self.next_port; self.next_port = if port == u16::MAX { EPHEMERAL } else { port + 1 }; port }
 
-    // Asks absent drivers again (every second), runs the interfaces, finishes waiting calls and frees closed sockets.
-    fn poll(&mut self) {
+    // One card's visit: an absent driver is asked again (every second), a present one's interface runs.
+    fn visit(&mut self, visit: turn::Visit) {
+        let (index, now) = (visit.index, visit.started_ms);
+        let frames = || RECEIVED_FRAMES[index].load(Ordering::Relaxed) + SENDS[index].taken();
+        let before = frames();
+        self.visited |= 1 << index;
+        let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
+        if self.links[index].is_none() && turn::look(self.tried[index], now) {
+            self.tried[index] = Some(now); self.links[index] = Link::new(index, deadline, self.name.options());
+            if self.off & 1 << index != 0 && self.links[index].is_some() {
+                self.take_out(index);
+                mind::println!("[NETSTACK] CARD {} OUT OF USE FROM ITS START", index);
+            }
+        }
+        if let Some(link) = self.links[index].as_mut() { link.card.deadline = deadline; }
+        // Check link state before a busy receive queue can consume the remaining turn.
+        self.watch_link(index, now_ms());
+        if let Some(back) = self.links[index].as_mut().and_then(|link| link.poll()) { self.back(index, back, now_ms()); }
+        let now = now_ms();
+        if frames() != before { self.turn.moved(index, now); }
+        self.turn.finish(now);
+    }
+
+    // Visits the cards, finishes waiting calls and frees closed sockets. `asked`: a client's request came since the last poll.
+    fn poll(&mut self, asked: bool) {
         let now = now_ms();
         if self.name.read == 0 || now.saturating_sub(self.name.read) >= name::EVERY_MS {
             if self.name.refresh(now) { self.apply_name(); }
         }
         self.turn.begin(now_ms());
         self.visited = 0;
-        while let Some(visit) = self.turn.next(now_ms()) {
-            let (index, now) = (visit.index, visit.started_ms);
-            self.visited |= 1 << index;
-            let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
-            if self.links[index].is_none() && turn::look(self.tried[index], now) {
-                self.tried[index] = Some(now); self.links[index] = Link::new(index, deadline, self.name.options());
-                if self.off & 1 << index != 0 && self.links[index].is_some() {
-                    self.take_out(index);
-                    mind::println!("[NETSTACK] CARD {} OUT OF USE FROM ITS START", index);
-                }
-            }
-            if let Some(link) = self.links[index].as_mut() { link.card.deadline = deadline; }
-            // Check link state before a busy receive queue can consume the remaining turn.
-            self.watch_link(index, now_ms());
-            if let Some(back) = self.links[index].as_mut().and_then(|link| link.poll()) { self.back(index, back, now_ms()); }
-            self.turn.finish(now_ms());
-        }
+        while let Some(visit) = self.turn.next(now_ms()) { self.visit(visit); }
+        // Nobody waits: a busy card whose share is spent goes on (205-NET-0155).
+        if !asked { if let Some(visit) = self.turn.spare(now_ms()) { self.visit(visit); } }
         self.lo.poll();
         let default = self.route(0);
         if default != self.default {
@@ -1035,8 +1044,8 @@ impl Stack {
         self.minute = now / 60_000;
         for card in 0..CARDS {
             if self.links[card].is_none() { continue; }
-            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed)]);
-            let (minute, [passed, charged, ipc, again, waited]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
+            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed), self.turn.spares[card]]);
+            let (minute, [passed, charged, ipc, again, waited, spares]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4, 5].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
             self.counted[card] = (sends, counts);
             if minute.any() || passed > 0 {
                 mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {}, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
@@ -1045,6 +1054,7 @@ impl Stack {
             // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
             let longest = LONGEST_MS[card].swap(0, Ordering::Relaxed);
             if longest >= turn::CALL_MS as u64 / 2 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: A CALL TO ITS DRIVER TOOK {} MS (NONE IS BEGUN WITH LESS THAN {} MS LEFT)", card, longest, turn::CALL_MS); }
+            if spares > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} SPARE VISITS WHILE NOBODY WAITED, {} MS EACH AT MOST", card, spares, turn::SPARE_MS); }
             if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
@@ -1346,9 +1356,10 @@ fn main(_info: &'static BootInfo) {
     // Each card's own `wait` is held by a thread, so that a frame is read when it comes and not at the next look (205-NET-0146).
     let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, mind::network::BADGE_LOOP, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
     let (mut read, mut woken) = ([(0u64, 0u64); CARDS], [false; CARDS]);
+    let mut asked = false;
     loop {
         // One shared driver budget, then a client receive opportunity (550-NET-0032).
-        stack.poll();
+        stack.poll(core::mem::take(&mut asked));
         let read_ns = mind::time::monotonic_ns();
         for card in 0..CARDS {
             if waits.want(card, stack.links[card].as_ref().is_some_and(|link| !link.off)).is_err() { mind::println!("[NETSTACK] CARD {}: NO THREAD FOR ITS WAIT, LOOKED AT EVERY {} MS", card, POLL_MS); }
@@ -1376,10 +1387,11 @@ fn main(_info: &'static BootInfo) {
             questions.forget(badge);
             mind::println!("[NETSTACK] GRANT {} ENDED, {} SOCKETS CLOSED", badge, closed);
         }
-        // A short batch never waits the idle poll interval when its sender stops.
-        let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
+        // A short batch never waits the idle poll interval when its sender stops, nor does a busy card passed over.
+        let wait = if stack.turn.owes(now) || stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait, read_ns)) else { waits.quiet(); continue };
         if waits.take(&request) { continue; }
+        asked = true;
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let now = now_ms();
