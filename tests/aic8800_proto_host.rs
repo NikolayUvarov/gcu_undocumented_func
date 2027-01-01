@@ -118,8 +118,16 @@ fn data_keeps_two_credits_for_messages() {
     d.fw.borrow_mut().credits = VecDeque::from([2, 2, 3]);
     let mut buffer = [0u8; 1024];
     buffer[..4].copy_from_slice(&bus::record_header(100, bus::TYPE_DATA));
-    assert_eq!(bus::send_data(&mut d, &mut buffer, 104), Ok(512));
+    assert_eq!(bus::send_data(&mut d, &mut buffer, 104, bus::FRAME_CREDIT_NS), Ok(512));
     assert_eq!(d.fw.borrow().credit_reads, 3);
+    assert_eq!(d.fw.borrow().data.len(), 1);
+    // None freed: said so after the caller's own limit, and nothing is written.
+    d.fw.borrow_mut().credit = 2;
+    for limit in [bus::FRAME_CREDIT_NS, bus::CREDIT_NS] {
+        let start = d.now;
+        assert_eq!(bus::send_data(&mut d, &mut buffer, 104, limit), Err(Error::NoCredit(2, 512)));
+        assert!((limit..limit + 12_000_000).contains(&(d.now - start)));
+    }
     assert_eq!(d.fw.borrow().data.len(), 1);
 }
 
