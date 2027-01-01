@@ -44,6 +44,8 @@ mod paging;
 mod mmu;
 #[path = "../libmind/src/idl/codec.rs"]
 mod codec;
+#[path = "../kernel/src/cap_table.rs"]
+mod cap_table;
 #[path = "../kernel/src/task_state.rs"]
 mod task_state;
 #[path = "../kernel/src/user_heap.rs"]
@@ -420,9 +422,37 @@ fn pixels_reach_every_framebuffer_format() {
     assert_eq!(pixel_to_device(0x00FF_FFFF, PIXEL_BITMASK, [0xF800, 0x07E0, 0x001F]), 0xFFFF);
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Held { Page(usize), Other }
+impl cap_table::Names for Held { fn memory(&self) -> bool { matches!(self, Held::Page(_)) } }
+
+#[test]
+fn a_capability_table_gives_every_entry_that_names_memory_whatever_was_set_before() {
+    // The walks that decide whether memory is still in use see what this gives and nothing else.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as usize };
+    let mut table = cap_table::Caps::new_in(std::alloc::Global);
+    assert!(table.naming_memory().next().is_none());
+    assert!(table.grow(8));
+    for step in 0..20_000 {
+        if table.len() < 64 && random() % 500 == 0 { let more = table.len(); assert!(table.grow(more)); }
+        let index = random() % table.len();
+        table.set(index, match random() % 4 { 0 | 1 => None, 2 => Some(Held::Page(step)), _ => Some(Held::Other) });
+        let given: Vec<Held> = table.naming_memory().copied().collect();
+        let there: Vec<Held> = table.iter().flatten().copied().filter(|c| matches!(c, Held::Page(_))).collect();
+        assert_eq!(given, there, "step {step}");
+    }
+}
+
+fn picked(mine: &[usize], current: usize, ready: &impl Fn(usize) -> bool) -> usize {
+    let mut pick = task_state::Pick::after(current);
+    for &slot in mine { if ready(slot) { pick.offer(slot); } }
+    pick.slot()
+}
+
 #[test]
 fn round_robin_over_a_cpus_slots_picks_as_over_the_whole_table() {
-    // 171-KRN-0009: select picks among one CPU's sorted slots (next_in) what the pass over every slot picked (next_by).
+    // 171-KRN-0009: select picks among one CPU's sorted slots (Pick) what the pass over every slot picked (next_by).
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
     for _ in 0..2000 {
@@ -433,9 +463,9 @@ fn round_robin_over_a_cpus_slots_picks_as_over_the_whole_table() {
         let mine: Vec<usize> = (1..len).filter(|&slot| cpu_of[slot] == cpu).collect();
         let current = (random() % len as u64) as usize;
         let on_cpu = |slot: usize| slot < len && cpu_of[slot] == cpu && ready[slot];
-        assert_eq!(task_state::next_in(&mine, current, on_cpu), task_state::next_by(len, current, on_cpu), "{len} {current}");
+        assert_eq!(picked(&mine, current, &on_cpu), task_state::next_by(len, current, on_cpu), "{len} {current}");
         // A cursor past the table (it shrank since) starts from the first slot.
-        assert_eq!(task_state::next_in(&mine, len + 5, on_cpu), mine.iter().copied().find(|&slot| on_cpu(slot)).unwrap_or(0));
+        assert_eq!(picked(&mine, len + 5, &on_cpu), mine.iter().copied().find(|&slot| on_cpu(slot)).unwrap_or(0));
     }
 }
 

@@ -1,5 +1,5 @@
 {
-  "budget": 10217,
+  "budget": 10240,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -220,6 +220,11 @@
       "date": "2026-12-31",
       "to": 10217,
       "why": "205-KRN-0476 (32 common lines, 17 of them user_heap.rs's own unit test, which this count takes in). Whether a DMA region's cache lines may be written back or dropped is decided by whose mapping they lie in, which is the kernel's record, and the maintenance goes through the kernel's own alias, as user space has no cache instructions here (SCTLR_EL1.UCI stays off). The loop over long ranges and the use of it are in user space. 10217 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2027-01-01",
+      "to": 10240,
+      "why": "000-KRN-0490 (3 common lines) and 000-KRN-0491 (20 common lines). Which task runs next and who else names a page are questions only the kernel can answer, and each was asked at every switch or every shared buffer by a walk over all tasks or all capability slots. Now the first looks at ready tasks alone, and a table counts its entries that name memory, kept right by its one writer; a bare call costs 42 % of the instructions it did and one with a frame 44 %. 10240 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
