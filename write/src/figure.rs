@@ -59,9 +59,10 @@ pub enum Inside { Words(Words), Picture { from: String, place: [i32; 4], pose: P
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inner { pub after: usize, pub what: Inside }
 
-/// `site`: where it stands, if it is none of the words; `whole`: all is drawn that the file has of it.
+/// `site`: where it stands, if it is none of the words; `lower`: how far its foot is below that of the letters beside it, if it is one;
+/// `whole`: all is drawn that the file has of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Figure { pub wide: i32, pub high: i32, pub site: Option<Site>, pub parts: Vec<Part>, pub inner: Vec<Inner>, pub whole: bool }
+pub struct Figure { pub wide: i32, pub high: i32, pub lower: i32, pub site: Option<Site>, pub parts: Vec<Part>, pub inner: Vec<Inner>, pub whole: bool }
 
 /// No length of a figure is longer: some two metres.
 pub const FAR: i32 = 6_000 * POINT;

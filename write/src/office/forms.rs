@@ -22,19 +22,7 @@ pub struct Form { pub path: Path, pub ground: Option<i8>, pub line: bool }
 const FORMS: &str = include_str!("forms.txt");
 
 /// How far a point is turned from the right, as the hand of a clock goes.
-pub fn angle(x: f64, y: f64) -> f64 {
-    if x == 0.0 && y == 0.0 { return 0.0; }
-    // Halved until the series is short; the sum of what is left is right to the last figures of a page.
-    let (a, b) = (x.abs(), y.abs());
-    let mut part = if a > b { b / a } else { a / b };
-    for _ in 0..3 { part /= 1.0 + sqrt(1.0 + part * part); }
-    let (mut all, mut one, mut nth) = (0.0, part, 1.0);
-    while nth < 30.0 { all += one / nth; one *= -part * part; nth += 2.0; }
-    let near = all * 8.0;
-    let near = if a > b { near } else { PI / 2.0 - near };
-    let near = if x < 0.0 { PI - near } else { near };
-    if y < 0.0 { -near } else { near }
-}
+pub use mind::outline::angle;
 const DEGREE: f64 = 60_000.0;
 fn round(of: f64) -> f64 { of / DEGREE * PI / 180.0 }
 fn told(angle: f64) -> f64 { angle * 180.0 / PI * DEGREE }

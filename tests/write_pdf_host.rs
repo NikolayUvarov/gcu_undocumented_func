@@ -54,6 +54,10 @@ mod letters;
 mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[path = "metafile_files.rs"]
+mod metafile_files;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[path = "../libmind/src/outline.rs"]
@@ -166,6 +170,7 @@ mod pdf;
 mod random;
 
 use doc::*;
+use metafile_files::{Emf, Wmf};
 use pdf::cmap::Map;
 use pdf::draw::{letters, Store};
 use pdf::pages::{Document as Pages, Spot, Target};
@@ -784,7 +789,7 @@ fn figures_are_drawn_as_they_are() {
     let line = Line { tint: Tint::whole(BLUE), thick: 4 * POINT, dash: 0, round: false, sharp: true };
     // Two squares of 40 points over each other by a half, the second of which lets half through, and a line of dashes under them.
     let parts = vec![Part { steps: square(0), ground: Some(Tint::whole(RED)), line: None }, Part { steps: square(20), ground: Some(Tint { ink: BLUE, there: 128 }), line: None }, Part { steps: through(&[(0, 60), (100, 60)], false), ground: None, line: Some(Line { dash: 2, ..line }) }, Part { steps: through(&[(70, 5), (95, 5), (95, 35), (70, 35)], true), ground: Some(Tint::whole(RED)), line: Some(line) }];
-    let own = Figure { wide: 100 * POINT, high: 64 * POINT, site: None, parts, inner: Vec::new(), whole: true };
+    let own = Figure { wide: 100 * POINT, high: 64 * POINT, lower: 0, site: None, parts, inner: Vec::new(), whole: true };
     let begun = |figure: Figure| {
         let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
         let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
@@ -842,7 +847,7 @@ fn words_and_pictures_in_figures_are_drawn() {
     let words = |place: [i32; 4], turn: u16, ground: Option<[u8; 3]>| Inside::Words(Words { of: inner.clone(), id, place: place.map(|n| n * POINT), turn, long: false, ground });
     let picture = |place: [i32; 4], pose: pose::Pose| Inside::Picture { from: "p.png".into(), place: place.map(|n| n * POINT), pose };
     let figure = Figure {
-        wide: 300 * POINT, high: 200 * POINT, site: None, whole: true, parts: vec![Part { steps: steps(0, 0, 150, 50), ground: Some(Tint::whole(blue)), line: None }, Part { steps: steps(0, 100, 20, 20), ground: Some(Tint::whole(blue)), line: None }],
+        wide: 300 * POINT, high: 200 * POINT, lower: 0, site: None, whole: true, parts: vec![Part { steps: steps(0, 0, 150, 50), ground: Some(Tint::whole(blue)), line: None }, Part { steps: steps(0, 100, 20, 20), ground: Some(Tint::whole(blue)), line: None }],
         inner: vec![Inner { after: 1, what: words([0, 0, 150, 50], 0, Some(blue)) }, Inner { after: 1, what: picture([0, 100, 40, 20], pose::Pose::default()) }, Inner { after: 2, what: picture([200, 100, 40, 20], pose::Pose { turn: 900, ..Default::default() }) }, Inner { after: 2, what: words([200, 0, 100, 50], 900, None) }],
     };
     let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
@@ -883,6 +888,51 @@ fn words_and_pictures_in_figures_are_drawn() {
     let near = |got: [i32; 4], is: [i32; 4]| assert!(got.iter().zip(is).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} {is:?}");
     near(picture([-10, 90, 60, 40]), [10, 10, 49, 29]);
     near(picture([190, 80, 60, 60]), [20, 10, 39, 49]);
+}
+
+/// A metafile is in the file as the outlines that it has, so that it is sharp in any size; one whose dots turn what is under them is there
+/// as dots.
+#[test]
+fn metafiles_are_outlines() {
+    let (red, green) = (0xC8_141E, 0x00_A000);
+    let mut plain = Wmf::new();
+    plain.say(0x1E, &[]).say(0x416, &[500, 2000, 0, 0]).brush(0, green).pen(1, 5, 0, 0).say(0x418, &[1000, 2000, 0, 0]).say(0x127, &[-1]).brush(2, red).say(0x41B, &[1000, 2000, 500, 1000]);
+    let mut turned = Emf::new();
+    turned.bare().brush(1, 0xFF_FFFF ^ red).say(20, &[7]).say(43, &[500, 250, 1000, 500]);
+    let mut clear = Emf::new();
+    clear.bare().dots(114, 0x01FF_0000, [500, 250, 500, 250], (2, 2), &[0xFF00_0000 | red, 0x8000_0000, 0, 0xFF00_0000 | green]);
+    for (nth, file) in [plain.file(), turned.file(), clear.file()].into_iter().enumerate() {
+        let load = |_: &str, most: usize| Some(file[..file.len().min(most)].to_vec());
+        let (out, pages, left) = made(&files::read(b"---\nwrite: 2\n---\n\n![A sign](a.wmf){width=100%}\n").unwrap().0, &load);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        assert_eq!(told.elements(), "Document\n P {A sign}\n");
+        let (page, file) = (told.book.pages[0].clone(), &told.book.file);
+        let list = file.get(page.resources.dict().unwrap(), "XObject");
+        let (_, own) = list.dict().unwrap().0.iter().next().unwrap();
+        let own = file.value(own).clone();
+        let own = own.stream().unwrap();
+        let kind = |name: &str| match file.get(&own.dict, name) { Value::Name(name) => String::from_utf8_lossy(&name).into_owned(), _ => String::new() };
+        assert_eq!(kind("Subtype"), if nth == 1 { "Image" } else { "Form" }, "{nth}");
+        if nth == 0 {
+            let drawn = String::from_utf8(file.unpacked(own, usize::MAX).data).unwrap();
+            assert!(drawn.contains(" c\n") && drawn.matches("W").count() >= 1 && drawn.contains(" rg"), "{drawn}");
+        }
+        // As our own reader of such files draws it.
+        let (wide, high) = page.size();
+        let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+        let (layer, lacking) = pdf::draw::page(file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+        assert!(lacking.is_empty(), "{nth}: {lacking:?}");
+        let (left, top, long) = (25.0 / 25.4 * 72.0, 20.0 / 25.4 * 72.0, 165.0 / 25.4 * 72.0);
+        let at = |x: f64, y: f64| layer.pixels[((top + long / 2.0 * y) * 2.0) as usize * across as usize + ((left + long * x) * 2.0) as usize] & 0xFF_FFFF;
+        let seen = [(0.25, 0.25), (0.02, 0.05), (0.25, 0.75), (0.75, 0.25), (0.6, 0.6), (0.9, 0.6), (0.6, 0.9), (0.9, 0.9)].map(|(x, y)| at(x, y));
+        let white = 0xFF_FFFF;
+        match nth {
+            0 => assert_eq!(seen, [green, white, white, green, red, red, red, red]),
+            1 => assert_eq!(seen, [white, white, white, white, red, red, red, red]),
+            _ => { assert_eq!([seen[0], seen[4], seen[6], seen[7]], [white, red, white, green], "{seen:06x?}"); assert!((0x70..=0x90).contains(&(seen[5] & 0xFF)), "{seen:06x?}"); }
+        }
+    }
 }
 
 /// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph

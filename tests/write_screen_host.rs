@@ -62,6 +62,8 @@ mod letters;
 mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[path = "../libmind/src/outline.rs"]
