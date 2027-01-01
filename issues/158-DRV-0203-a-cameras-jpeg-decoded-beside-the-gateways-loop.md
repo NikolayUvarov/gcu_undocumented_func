@@ -21,8 +21,8 @@ No interface changes, and no new right: the loop looks every millisecond while a
 
 - [x] Host tests (`tests/video_gw_beside_host.rs`): a frame decoded beside the loop, two at once, a stream closed meanwhile, a frame that does not decode, no memory or no thread.
 - [x] The suites `cameras` and `svckill` on x86-64, on 4 CPUs; the new check also on 1. `cameras` has two cameras of Motion JPEG now (`motion_cameras_check`, over `tests/usbredir_stub.py`): every picture of both is whole and its own camera's, the frames cut short are dropped, and a program killed in a read leaves the other alone. With threads that cannot be started, the gateway decodes in its loop, and the check says so.
-- [ ] On the A733: one camera decoded by the CPU beside three by the engine, and the three keep the rate they have alone, to within a tenth.
-- [ ] On the A733 with its engine left out: four cameras by the CPU, before and after.
+- [x] On the A733: one camera decoded by the CPU beside three by the engine, and the three keep the rate they have alone, to within a tenth. RI57, 2027-01-01: 24.8, 24.8 and 24.7 pictures a second beside it, 24.8, 24.9 and 24.7 alone. Before (RI56) they had 3.5, 3.6 and 3.4.
+- [x] On the A733 with its engine left out: four cameras by the CPU, before and after. At 1280×720: 2.6 to 2.7 pictures a second each before, at most 379 ms apart; 12.0 to 14.4 after, at most 106 ms apart. A bench rule of both gateways left the engine out (a stream asked at 23 pictures a second is decoded by the CPU), not a machine without one.
 
 ## Related
 
