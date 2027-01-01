@@ -26888,6 +26888,10 @@ def capture_stick_check(args):
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=wav, audio_card="HDA",
                     extra=["-device", f"{controller},id=stickhost", "-chardev", f"socket,id=stick,path={path}",
                            "-device", "usb-redir,chardev=stick,bus=stickhost.0,id=stick"])
+            # Who was late with a stream, for a failure's text: the gateway's and the host's own lines.
+            def late():
+                return [line for service in ("audio_gw", "usb_host") for line in vm.service_logs(service).splitlines()
+                        if re.search(r"CAPTURE|STREAM (ENDED|STOPPED)|NO TD ENDED", line)]
             try:
                 log = ""
                 for _ in range(20):
@@ -26903,18 +26907,19 @@ def capture_stick_check(args):
                 alone = re.search(r"AUDIO STUB: CAPTURE (\d+) FRAMES IN (\d+) MS, \d+ BUFFERS, THE FIRST AFTER Some\((\d+)\) MS; PEAK LEFT (\d+) RIGHT (\d+) OF 32767; (\d+) OVERFLOWS", out)
                 assert alone, out
                 assert (int(alone[4]), int(alone[5])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole: {out}"
-                assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
-                # A packet of half a frame too few lost on the way: the stream begins again, and the channels keep their places.
+                assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", (out, late())
+                # A packet of half a frame too few lost on the way: the stream begins again, and the channels keep their places. An overflow on
+                # a loaded machine begins it again too, which takes nothing from the check: the packets are counted over the streams.
                 streams, stick.lose = stick.streams, 1200
                 out = vm.command("audiostub capture 3", timeout=40)
                 lossy = re.search(r"AUDIO STUB: CAPTURE \d+ FRAMES IN \d+ MS, .*PEAK LEFT (\d+) RIGHT (\d+) OF 32767", out)
-                assert lossy and stick.lose is None and stick.streams >= streams + 2, (out, stick.lose, streams, stick.streams)
+                assert lossy and stick.lose is None and stick.streams >= streams + 2, (out, stick.lose, streams, stick.streams, late())
                 assert (int(lossy[1]), int(lossy[2])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole after a lost packet: {out}"
                 require(vm.service_logs("audio_gw", "PACKETS LOST"), "[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN")
                 out = vm.command("audiostub duplex 3 440", timeout=40)
                 both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ, THE QUEUE FULL \d+ TIMES; AHEAD OF THE DEVICE AFTER Some\((\d+)\) MS", out)
                 # The stub's pieces of 480 frames follow one another in the ring's buffers of 1024 (205-DRV-0171).
-                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, out
+                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, (out, late())
                 assert stick.streams >= 2, (stick.streams, stick.error)
                 stick.unplug()
                 log = ""
