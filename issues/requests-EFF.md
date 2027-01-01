@@ -320,3 +320,22 @@ step failed when recovery returns Io. Do not disclose journal contents.
 For [550-NET-0127](../issues-done/550-NET-0127-a-flow-whose-card-is-no-longer-the-default.done), MC-12.3, asked by MOB from the A733 (205-DRV-0141): Wi-Fi came back and became the default again, and the agent's connection stayed on the wired card for hours. That is how the stack works, and it stays so. The owner can ask now: `mind::flow::moved(flow)`, with the client the agent already holds, its TLS connection included.
 
 Please ask it between sessions, no more often than the agent wakes anyway. When it says yes, close the idle connection and connect anew. Never during a session, a transfer or an operation. The case matters when the wired card is the next to go away.
+
+## Keep a removable profile recognizable on another PC (LNK, 2027-01-01)
+
+For [352-KRN-0495](352-KRN-0495-one-stick-live-start.md) the maintainer
+wants to recognize a USB stick by its configured name when booting
+different machines. With 750-EFF-0017, `machine` in `effector/src/main.rs`
+can replace both the ID and the configured hostname after a CPU/RAM
+change. Please support a stable, opt-in removable media label in the
+agent inventory, separate from the host identity. Keep the per-machine
+ID, journal isolation, policy, and the owner's ability to rename a PC.
+Check two launches on the same VM, another VM with a different machine
+print and an independently booted installed system. The latter should
+inherit no label, credentials, ID or outstanding work from the stick.
+
+Observed with the 50f23658d896 slot, the cf3e6caee8 outer loader and a
+local test server with synthetic state. A second USB boot on the same
+QEMU/KVM VM (4 CPUs, 1536 MiB) kept the configured label and ID. A third
+boot with 2048 MiB reported a different ID and hostname. The new label
+should be a display-only attribute, never an authorization selector.
