@@ -47,8 +47,6 @@ use discover::{Rails, Setup};
 const TAG: &str = "[AIC8800]";
 // The firmware's directory, which init lends as the scope's root (205-KRN-0388): files are named from it.
 const DIR: &str = "data/firmware/aic8800d80/";
-// Four lines at divider 1: 12 MHz or less under both controller clock models from a 24 MHz input.
-const DATA_DIVIDER: u8 = 1;
 const SCAN_NS: u64 = 20_000_000_000;
 // How long the firmware is given after its start before the first request, and how many of its records are said.
 const FIRMWARE_WAIT_NS: u64 = 500_000_000;
@@ -289,6 +287,45 @@ fn main(_info: &'static BootInfo) {
     loop { let _ = mind::time::sleep(60_000); }
 }
 
+/// The chip from its reset to a bus at its working clock, `limit` at most, everything found said; None: it said why not.
+fn select(port: &mut host::Host<Regs, System>, clocks: sdio::Clocks, base_hz: u64, limit: u64) -> Option<discover::Speed> {
+    // WLAN_REG_ON low, then high, at each start: a card left selected by an earlier start answers CMD5 again.
+    match pulse_reg_on() {
+        Ok(data) => say(format_args!("WLAN_REG_ON PULSED: LOW {} MS, HIGH {} MS (PM DATA {:#04x})", a733_rails::REG_ON_LOW_MS, a733_rails::REG_ON_HIGH_MS, data)),
+        Err(why) => say(format_args!("WLAN_REG_ON NOT PULSED: {}; GOING ON WITH INIT'S PULSE AT BOOT", why)),
+    }
+    let start = mind::time::monotonic_ns();
+    // Selection, then each function's identity said whatever it is (the first board run refused an identity unseen).
+    // Five tries 300 ms apart: a card left selected by an earlier start may take longer to come back after its reset.
+    let mut selected = None;
+    for attempt in 1..=5 {
+        match sdio::init(port, clocks, false) {
+            Ok(card) => { selected = Some(card); break; }
+            Err(e) => { say(format_args!("SELECTION TRY {} FAILED: {:?}", attempt, e)); let _ = mind::time::sleep(300); }
+        }
+    }
+    let Some(card) = selected else { return None };
+    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}",
+        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device));
+    for f in 1..=card.functions.min(7) {
+        let class = sdio::read_byte(port, 0, sdio::fbr(f)).map(|b| b & 15);
+        say(format_args!("FUNCTION {}: CLASS {:?}, CIS MANFID {:x?}", f, class, identify::identity(port, f)));
+    }
+    let d80 = match identify::probe(port, &card) {
+        Ok(d80) => d80,
+        Err(e) if card.vendor == 0xc8a1 => { say(format_args!("NOT THE D80 PAIR SEEN ON LINUX ({:?}); AN AICSEMI CARD: GOING ON, FUNCTION 1 TAKEN AS THE WI-FI'S", e)); identify::D80 { wlan: 1, bsp: 2 } }
+        Err(e) => { say(format_args!("IDENTIFICATION FAILED: {:?}", e)); return None; }
+    };
+    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}, BLOCK {}, SPEED {:#04x}",
+        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device, card.block_max, card.speed));
+    say(format_args!("FUNCTIONS: {} IS C8A1:0082 (WI-FI), {} IS C8A1:0182 (BSP), CLASS 07; IN {} MS", d80.wlan, d80.bsp, (mind::time::monotonic_ns() - start) / 1_000_000));
+    match discover::raise(port, &card, base_hz, limit) {
+        Ok(speed) => { say(format_args!("BUS: {} LINE(S) AT {} KHZ, {} SPEED{}", if speed.four { 4 } else { 1 }, speed.hz / 1000, if speed.high { "HIGH" } else { "DEFAULT" },
+            if speed.fell_back { "; THE CARD DID NOT ANSWER ALIKE AT HIGH SPEED" } else { "" })); Some(speed) }
+        Err(e) => { say(format_args!("BUS WIDTH OR CLOCK NOT SET ({:?}): NO FIRMWARE LOAD", e)); None }
+    }
+}
+
 fn run(args: &str) {
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { say(format_args!("NO REGISTERS IN SLOT_DEV0: NOT DRIVEN")); return; }
     let Ok(registers) = Mmio::map(SLOT_DEV0) else { say(format_args!("SDC1'S PAGE NOT MAPPED: NOT DRIVEN")); return };
@@ -301,45 +338,9 @@ fn run(args: &str) {
         Err(discover::Error::Controller(v)) => { say(format_args!("SDC1 REVISION {:#010x}, NOT {:#010x} OR {:#010x}: NOT TOUCHED", v, discover::VERSIONS[0], discover::VERSIONS[1])); return; }
         Err(e) => { say(format_args!("SDC1 NOT IDLE ({:x?}: GCTRL, IMASK|IDIE, DMAC, CMD, STATUS): NOT TOUCHED", e)); return; }
     };
-    // WLAN_REG_ON low, then high, at each start: a card left selected by an earlier start answers CMD5 again.
-    match pulse_reg_on() {
-        Ok(data) => say(format_args!("WLAN_REG_ON PULSED: LOW {} MS, HIGH {} MS (PM DATA {:#04x})", a733_rails::REG_ON_LOW_MS, a733_rails::REG_ON_HIGH_MS, data)),
-        Err(why) => say(format_args!("WLAN_REG_ON NOT PULSED: {}; GOING ON WITH INIT'S PULSE AT BOOT", why)),
-    }
     let mut port = host::Host::new(regs, System, true);
     let kept = port.kept();
     say(format_args!("SDC1 FOUND: REVISION {:#010x}, CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", version, kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
-    let start = mind::time::monotonic_ns();
-    // Selection, then each function's identity said whatever it is (the first board run refused an identity unseen).
-    // Five tries 300 ms apart: a card left selected by an earlier start may take longer to come back after its reset.
-    let mut selected = None;
-    for attempt in 1..=5 {
-        match sdio::init(&mut port, clocks, false) {
-            Ok(card) => { selected = Some(card); break; }
-            Err(e) => { say(format_args!("SELECTION TRY {} FAILED: {:?}", attempt, e)); let _ = mind::time::sleep(300); }
-        }
-    }
-    let Some(card) = selected else { return };
-    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}",
-        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device));
-    for f in 1..=card.functions.min(7) {
-        let class = sdio::read_byte(&mut port, 0, sdio::fbr(f)).map(|b| b & 15);
-        say(format_args!("FUNCTION {}: CLASS {:?}, CIS MANFID {:x?}", f, class, identify::identity(&mut port, f)));
-    }
-    let d80 = match identify::probe(&mut port, &card) {
-        Ok(d80) => d80,
-        Err(e) if card.vendor == 0xc8a1 => { say(format_args!("NOT THE D80 PAIR SEEN ON LINUX ({:?}); AN AICSEMI CARD: GOING ON, FUNCTION 1 TAKEN AS THE WI-FI'S", e)); identify::D80 { wlan: 1, bsp: 2 } }
-        Err(e) => { say(format_args!("IDENTIFICATION FAILED: {:?}", e)); return; }
-    };
-    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}, BLOCK {}, SPEED {:#04x}",
-        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device, card.block_max, card.speed));
-    say(format_args!("FUNCTIONS: {} IS C8A1:0082 (WI-FI), {} IS C8A1:0182 (BSP), CLASS 07; IN {} MS", d80.wlan, d80.bsp, (mind::time::monotonic_ns() - start) / 1_000_000));
-    match discover::widen(&mut port, &card, DATA_DIVIDER) {
-        Ok(four) => say(format_args!("BUS: {} LINE(S) AT DIVIDER {}", if four { 4 } else { 1 }, DATA_DIVIDER)),
-        Err(e) => { say(format_args!("BUS WIDTH OR CLOCK NOT SET ({:?}): NO FIRMWARE LOAD", e)); return; }
-    }
-    if let Err(e) = bus::init(&mut port) { say(format_args!("FUNCTION 1 SET-UP FAILED: {:?}", e)); return; }
-    let mut ctl = msg::Control::new(port);
     let mut files = Store { held: [None, None, None, None, None], said: [false; FILES.len()] };
     let mut table = [0u8; 24 * 1024];
     let mut log = |step: fw::Step<'_>| match step {
@@ -347,12 +348,32 @@ fn run(args: &str) {
         fw::Step::Uploaded(name, address, bytes) => say(format_args!("UPLOADED {} AT {:#x}: {} BYTES", name, address, bytes)),
         other => say(format_args!("LOAD: {:?}", other)),
     };
-    let start = mind::time::monotonic_ns();
-    let booted = match fw::load(&mut ctl, &mut files, &fw::Options::DEFAULT, &mut table, &mut log) {
-        Ok(b) => b,
-        Err(e) => { say(format_args!("FIRMWARE LOAD FAILED: {:?}; MESSAGES SENT {}, READS {}, STRAY {}", e, ctl.counts.sent, ctl.counts.reads, ctl.counts.stray)); return; }
+    // The bus was tried by reads alone when it was raised: a chip that does not take its firmware at high speed is started
+    // again, from its reset, and gets it at 25 MHz (205-DRV-0193).
+    let mut limit = sdio::HIGH_HZ;
+    let mut ctl = loop {
+        let Some(speed) = select(&mut port, clocks, setup.card_base_hz, limit) else { return };
+        let start = mind::time::monotonic_ns();
+        let mut ctl = msg::Control::new(port);
+        let again = match bus::init(&mut ctl.sdio) {
+            Err(e) => { say(format_args!("FUNCTION 1 SET-UP FAILED: {:?}", e)); true }
+            Ok(_) => match fw::load(&mut ctl, &mut files, &fw::Options::DEFAULT, &mut table, &mut log) {
+                Ok(booted) => {
+                    say(format_args!("FIRMWARE RUNNING: {:?}, IMAGE VERSION {:#010x}, BOOT STATUS {:#x}, IN {} MS", booted.chip, booted.version, booted.boot_status, (mind::time::monotonic_ns() - start) / 1_000_000));
+                    break ctl;
+                }
+                Err(e) => {
+                    say(format_args!("FIRMWARE LOAD FAILED: {:?}; MESSAGES SENT {}, READS {}, STRAY {}", e, ctl.counts.sent, ctl.counts.reads, ctl.counts.stray));
+                    !matches!(e, fw::LoadError::Missing(_) | fw::LoadError::Table(_))
+                }
+            }
+        };
+        if !(again && speed.high) { return; }
+        say(format_args!("THE CHIP IS STARTED AGAIN, ITS BUS AT 25 MHZ OR LESS"));
+        limit = sdio::DATA_HZ;
+        port = ctl.sdio;
+        port.phases(false);
     };
-    say(format_args!("FIRMWARE RUNNING: {:?}, IMAGE VERSION {:#010x}, BOOT STATUS {:#x}, IN {} MS", booted.chip, booted.version, booted.boot_status, (mind::time::monotonic_ns() - start) / 1_000_000));
     // Every channel listen-only: no probe request leaves the radio in this build.
     let mut two = [msg::Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 13];
     let mut five = [msg::Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 25];

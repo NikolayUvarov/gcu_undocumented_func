@@ -72,7 +72,7 @@ fn malformed_cis_stops_before_out_of_range_or_bulk_io() {
 
 const SETUP: Setup = Setup {
     base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, rails: Rails::Read { bldo5_uv: 1_800_000, cldo1_uv: 1_800_000 },
-    wlan_ready: true, exclusive_reset: true, card_base_hz: 24_000_000,
+    wlan_ready: true, exclusive_reset: true, card_base_hz: 12_000_000,
 };
 
 struct Sdc1 {
@@ -95,6 +95,7 @@ impl host::Bus for Sdc1 {
     }
 }
 fn port(faults: model::Faults) -> (Sdc1, model::TestClock) {
+    let faults = model::Faults { base_hz: faults.base_hz.or(Some(SETUP.card_base_hz)), ..faults };
     let model = model::Model::new(d80_card(), faults);
     let clock = model::TestClock { card: model.elapsed.clone(), ..Default::default() };
     (Sdc1 { model, inject: None, reads: 0, writes: 0 }, clock)
@@ -116,7 +117,7 @@ fn no_controller_access_before_radio_and_shared_reset_ownership() {
     ] {
         assert_eq!(discover(&mut s, &mut t, setup), Err(error));
     }
-    for card_base_hz in [0, 399_999, 102_400_001, 200_000_000, 204_000_000, 400_000_000, u64::MAX] {
+    for card_base_hz in [0, 399_999, 204_000_001, 400_000_000, u64::MAX] {
         assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz, ..SETUP }), Err(Start::Clock));
     }
     assert_eq!((s.reads, s.writes), (0, 0));
@@ -164,8 +165,8 @@ fn the_cards_interrupt_alone_is_let_through_and_the_next_start_takes_it_back() {
 
 #[test]
 fn discovery_stays_on_one_line_and_at_identification_speed_through_both_cis_reads() {
-    for (hz, expected) in [(400_000, 0), (400_001, 1), (800_001, 2), (12_000_000, 29),
-                           (24_000_000, 59), (100_000_000, 249), (102_400_000, 255)] {
+    for (hz, expected) in [(400_000, 0), (400_001, 1), (800_001, 2), (12_000_000, 15),
+                           (50_000_000, 63), (204_000_000, 255)] {
         let faults = model::Faults { base_hz: Some(hz), ocr: Some(0x0030_0000), ..Default::default() };
         let (mut s, mut t) = port(faults);
         assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz: hz, ..SETUP }), Ok(D80 { wlan: 1, bsp: 2 }));
@@ -175,7 +176,6 @@ fn discovery_stays_on_one_line_and_at_identification_speed_through_both_cis_read
         assert_eq!(d, expected);
         let shared_hz = if d == 0 { hz } else { hz / (2 * d) };
         assert!((100_000..=400_000).contains(&shared_hz));
-        assert!((100_000..=400_000).contains(&hz.div_ceil(d + 1)));
         assert!(s.model.seen.iter().all(|c| c.width == 0 && c.hz == shared_hz));
         let cmds = &s.model.seen;
         assert_eq!(cmds[0].arg, sdio::direct(true, 0, false, sdio::IO_ABORT, sdio::RESET));
@@ -212,4 +212,60 @@ fn sdc1s_own_revision_is_taken_and_others_named() {
     s.inject = Some((host::VERSION, 0x0305_0530));
     assert_eq!(discover(&mut s, &mut t, SETUP), Err(Start::Controller(0x0305_0530)));
     assert_eq!(s.writes, 0);
+}
+
+// 205-DRV-0193: the bus after identification. The model hears a card over 25 MHz in high speed alone, with the fast phases alone.
+fn raised(base_hz: u64, faults: model::Faults) -> (model::TestHost, Result<discover::Speed, host::Fault>) {
+    let mut host = model::host(d80_card(), model::Faults { base_hz: Some(base_hz), ..faults });
+    let ident = discover::divider(base_hz, sdio::IDENT_HZ).unwrap();
+    let card = sdio::init(&mut host, sdio::Clocks { ident, data: ident }, false).unwrap();
+    let speed = discover::raise(&mut host, &card, base_hz, sdio::HIGH_HZ);
+    (host, speed)
+}
+
+#[test]
+fn the_bus_runs_at_high_speed_where_the_card_answers_there() {
+    let (mut host, speed) = raised(50_000_000, model::Faults::default());
+    assert_eq!(speed, Ok(discover::Speed { four: true, hz: 50_000_000, high: true, fell_back: false }));
+    assert_eq!((host.bus.hz(), host.bus.card.cccr[0x13], host.bus.drv_dl, host.bus.ntsr), (50_000_000, 0x03, 0x3_0000, 0x8000_0110));
+    // The phases stay through the reset that follows a failed command.
+    host.bus.faults.stuck = Some(52);
+    sdio::read_byte(&mut host, 0, 0).unwrap_err();
+    host.bus.faults.stuck = None;
+    assert_eq!((host.bus.drv_dl, host.bus.ntsr), (0x3_0000, 0x8000_0110));
+    assert_eq!(sdio::read_byte(&mut host, 0, 0), Ok(0x43));
+}
+
+#[test]
+fn a_card_that_fails_at_high_speed_goes_back_to_25_mhz() {
+    let (mut host, speed) = raised(50_000_000, model::Faults { slow_only: true, ..Default::default() });
+    assert_eq!(speed, Ok(discover::Speed { four: true, hz: 25_000_000, high: false, fell_back: true }));
+    assert_eq!((host.bus.hz(), host.bus.card.cccr[0x13], host.bus.drv_dl, host.bus.ntsr), (25_000_000, 0x01, 0x1_0000, 1 << 31));
+    assert_eq!(sdio::read_byte(&mut host, 0, 0), Ok(0x43));
+}
+
+#[test]
+fn no_high_speed_without_the_cards_word_or_a_faster_source() {
+    // The mode not taken: 25 MHz, and nothing was tried faster.
+    let (host, speed) = raised(50_000_000, model::Faults { no_high_speed: true, ..Default::default() });
+    assert_eq!(speed, Ok(discover::Speed { four: true, hz: 25_000_000, high: false, fell_back: false }));
+    assert!(host.bus.seen.iter().all(|c| c.hz <= 25_000_000));
+    // The oscillator alone (PLL-PERI0 off): undivided, and the card's speed is not touched.
+    let (host, speed) = raised(12_000_000, model::Faults::default());
+    assert_eq!(speed, Ok(discover::Speed { four: true, hz: 12_000_000, high: false, fell_back: false }));
+    assert_eq!((host.bus.card.cccr[0x13], host.bus.drv_dl), (0x01, 0x1_0000));
+}
+
+#[test]
+fn a_card_started_again_without_high_speed_stays_at_25_mhz() {
+    let (mut host, speed) = raised(50_000_000, model::Faults::default());
+    assert!(speed.unwrap().high);
+    // The firmware was not taken; the chip's enable pin has reset the whole card, its speed with it.
+    host.bus.card = d80_card();
+    host.phases(false);
+    let card = sdio::init(&mut host, sdio::Clocks { ident: 63, data: 63 }, false).unwrap();
+    let from = host.bus.seen.len();
+    assert_eq!(discover::raise(&mut host, &card, 50_000_000, sdio::DATA_HZ), Ok(discover::Speed { four: true, hz: 25_000_000, high: false, fell_back: false }));
+    assert_eq!((host.bus.hz(), host.bus.card.cccr[0x13], host.bus.drv_dl, host.bus.ntsr), (25_000_000, 0x01, 0x1_0000, 1 << 31));
+    assert!(host.bus.seen[from..].iter().all(|c| c.hz <= 25_000_000));
 }
