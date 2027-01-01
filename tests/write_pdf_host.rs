@@ -926,6 +926,29 @@ fn capitals_are_shown() {
     assert_eq!(told.elements(), "Document\n P A WORD and STRASSE ANN.\n");
 }
 
+/// The same by the kind of a paragraph, whose number has it too (000-APP-0412); a picture among them is not underlined.
+#[test]
+fn capitals_of_a_kind_are_shown() {
+    let text = "---\nwrite: 2\nwrite-heading-1: small-capitals=yes underlined=yes bold=no size=10pt number=\"Part %1\"\nwrite-body: size=10pt\n---\n\n# Ab ![x](a.png)[c]{.caps}\n\n{small-capitals=no underlined=no}\n# Ab\n\nAb\n";
+    let document = files::read(text.as_bytes()).unwrap().0;
+    assert_eq!(writing::write(&document).text, text);
+    let (out, _, left) = made(&document, &|_, _| None);
+    assert!(left.iter().all(|(what, _)| what.contains("picture")), "{left:?}");
+    let told = Told::new(out);
+    let page = told.book.pages[0].clone();
+    let all = letters(&told.book.file, &page, &mut Store::default(), &|| true);
+    let line = |nth: usize| -> Vec<(char, i32)> {
+        let mut heights: Vec<i32> = all.iter().map(|letter| letter.at.1.round() as i32).collect();
+        heights.dedup();
+        all.iter().filter(|letter| letter.at.1.round() as i32 == heights[nth] && !letter.c.is_whitespace()).map(|letter| (letter.c, (letter.up.1.abs() * 10.0).round() as i32)).collect()
+    };
+    assert_eq!(line(0)[..6], [('P', 100), ('A', 80), ('R', 80), ('T', 80), ('1', 100), ('A', 100)]);
+    assert!(line(0)[6] == ('B', 80) && line(0).last() == Some(&('C', 100)), "{:?}", line(0));
+    assert_eq!((line(1), line(2)), ("Part2Ab".chars().map(|c| (c, 100)).collect(), vec![('A', 100), ('b', 100)]));
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    assert!(drawn.lines().filter(|line| line.contains(" re")).count() > 0, "{drawn}");
+}
+
 /// Makes a PDF file of MIND_FILE, or of each file named in MIND_FILES into the directory MIND_TO.
 #[test]
 #[ignore]

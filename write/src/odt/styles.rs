@@ -211,10 +211,9 @@ impl Styles {
             mark(RAISED, up);
             mark(LOWERED, down);
         }
-        // Two names for one thing: all capitals, and small ones.
-        let (all, small) = (value(words, "fo:text-transform").map(|way| way == "uppercase"), value(words, "fo:font-variant").map(|way| way == "small-caps"));
-        if let Some(on) = all.or(small.filter(|on| *on).map(|_| false)) { mark(CAPITALS, on); }
-        if let Some(on) = small.map(|on| on && all != Some(true)).or(all.filter(|on| *on).map(|_| false)) { mark(SMALL, on); }
+        let (all, small) = looks::cases(words);
+        if let Some(on) = all { mark(CAPITALS, on); }
+        if let Some(on) = small { mark(SMALL, on); }
         // Black is what words are without a colour.
         if let Some(ink) = value(words, "fo:color") { says.colour = Some(colour(ink).filter(|ink| *ink != [0; 3])); }
         if value(words, "style:use-window-font-color") == Some("true") { says.colour = Some(None); }

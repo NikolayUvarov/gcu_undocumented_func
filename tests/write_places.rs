@@ -6,7 +6,7 @@ use crate::pages::flow::What;
 use crate::pages::POINT;
 use crate::styles::{Line, Says};
 
-const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None, number: None };
+const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, underlined: None, capitals: None, small: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None, number: None };
 
 /// Opens the dialog and types into some of its fields; a space ticks the last one.
 fn stood(s: &mut Screen, answers: &[(usize, &str)]) -> Outcome {

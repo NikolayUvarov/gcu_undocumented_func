@@ -99,7 +99,7 @@ fn ink(text: &str) -> Option<[u8; 3]> { colour(&format!("#{text}")) }
 
 impl Words {
     pub fn of(raw: &str, letters: &Letters) -> Words {
-        let (mut words, mut marked, mut filled, mut capitals) = (Words::default(), None, false, false);
+        let (mut words, mut marked, mut filled) = (Words::default(), None, false);
         for (name, whole) in children(raw) {
             let Some(tag) = first(whole) else { continue };
             let says = &mut words.says;
@@ -120,14 +120,9 @@ impl Words {
                 "w:shd" => words.says.behind = Some(said(&tag, "fill").and_then(ink)),
                 "w:highlight" => marked = said(&tag, "val").and_then(|name| INKS.iter().find(|(other, _)| *other == name)).map(|(_, ink)| *ink),
                 "w:vanish" => words.hidden = Some(on(&tag)),
-                // One takes the place of the other, and both are all capitals.
-                "w:caps" | "w:smallCaps" => {
-                    let (own, other) = if name == "w:caps" { (CAPITALS, SMALL) } else { (SMALL, CAPITALS) };
-                    let on = on(&tag) && !(own == SMALL && capitals);
-                    capitals |= on && own == CAPITALS;
-                    mark(own, on);
-                    if on { mark(other, false); }
-                }
+                // Each by itself: words that are both are in capitals.
+                "w:caps" => mark(CAPITALS, on(&tag)),
+                "w:smallCaps" => mark(SMALL, on(&tag)),
                 "w:spacing" | "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
                 _ => {}
             }

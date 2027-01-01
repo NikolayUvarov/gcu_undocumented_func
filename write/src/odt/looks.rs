@@ -21,7 +21,7 @@ pub const LETTERS: [&str; 3] = [
     " fo:font-family=\"'Liberation Mono'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"",
 ];
 /// What is so where the file says nothing: as LibreOffice has it.
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
 
 fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse().ok().filter(|n: &f32| n.is_finite() && *n >= 0.0) }
 /// A size in 20ths of a point; one that is a part of what is around it is none.
@@ -106,6 +106,8 @@ pub fn own(parts: &Parts) -> Own {
     if let Some(size) = value(words, "fo:font-size") { match part(size) { Some(part) => own.part = Some((part + 0.5).min(10_000.0) as u16), None => says.size = Some(twips(size)) } }
     says.bold = value(words, "fo:font-weight").map(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600));
     says.italic = value(words, "fo:font-style").map(|style| matches!(style, "italic" | "oblique"));
+    says.underlined = value(words, "style:text-underline-style").or(value(words, "style:text-underline-type")).map(|line| line != "none");
+    (says.capitals, says.small) = cases(words);
     says.colour = if value(words, "style:use-window-font-color") == Some("true") { Some([0; 3]) } else { value(words, "fo:color").map(|ink| colour(ink).unwrap_or([0; 3])) };
     if value(words, "style:font-name").or(value(words, "fo:font-family")).is_some() { own.typeface = Some(text(&words.iter().filter(|(name, _)| FONTS.contains(&name.as_str()) && !name.ends_with("-asian") && !name.ends_with("-complex")).cloned().collect())); }
     own
@@ -150,6 +152,16 @@ fn split(block: &mut Attributes) {
 pub fn large(words: &mut Attributes, size: Option<u16>) { match size { Some(size) => each(words, "font-size", &(points(size) + "pt")), None => drop(words, &["fo:font-size", "style:font-size-asian", "style:font-size-complex"]) } }
 fn each(words: &mut Attributes, name: &str, said: &str) { put(words, &format!("fo:{name}"), said); for script in ["asian", "complex"] { let name = format!("style:{name}-{script}"); if value(words, &name).is_some() { put(words, &name, said); } } }
 
+/// Whether words are in capitals, and in small ones: two names for one thing, of which one takes the place of the other.
+pub fn cases(words: &Attributes) -> (Option<bool>, Option<bool>) {
+    let (all, small) = (value(words, "fo:text-transform").map(|way| way == "uppercase"), value(words, "fo:font-variant").map(|way| way == "small-caps"));
+    (all.or(small.filter(|on| *on).map(|_| false)), small.map(|on| on && all != Some(true)).or(all.filter(|on| *on).map(|_| false)))
+}
+/// What a line under words is said with.
+pub const UNDER: [&str; 5] = ["style:text-underline-style", "style:text-underline-type", "style:text-underline-width", "style:text-underline-color", "style:text-underline-mode"];
+pub fn under(on: bool) -> &'static [(&'static str, &'static str)] { if on { &[(UNDER[0], "solid"), (UNDER[2], "auto"), (UNDER[3], "font-color")] } else { &[(UNDER[0], "none")] } }
+fn underlined(words: &mut Attributes, on: bool) { drop(words, &UNDER); for (name, said) in under(on) { put(words, name, said); } }
+
 /// A style with more said in it.
 fn styled(mut parts: Parts, more: &Put) -> String {
     let says = &more.says;
@@ -159,6 +171,9 @@ fn styled(mut parts: Parts, more: &Put) -> String {
     if says.size.is_some() { large(words, says.size); }
     if let Some(bold) = says.bold { each(words, "font-weight", if bold { "bold" } else { "normal" }); }
     if let Some(italic) = says.italic { each(words, "font-style", if italic { "italic" } else { "normal" }); }
+    if let Some(on) = says.underlined { underlined(words, on); }
+    if let Some(on) = says.capitals { put(words, "fo:text-transform", if on { "uppercase" } else { "none" }); }
+    if let Some(on) = says.small { put(words, "fo:font-variant", if on { "small-caps" } else { "normal" }); }
     if says.font.is_some() {
         drop(words, &["style:font-name", "fo:font-family", "style:font-family-generic", "style:font-pitch", "style:font-style-name"]);
         words.extend(super::writing::told(&more.typeface));

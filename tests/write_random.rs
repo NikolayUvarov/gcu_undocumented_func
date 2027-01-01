@@ -77,11 +77,11 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
 pub fn placed(dice: &mut Dice, paragraph: &Paragraph) -> Says {
     // By dice of its own: so the documents of all seeds stay what they were otherwise.
     let mut close = Dice(dice.0.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
-    let close = (close.roll(4) == 0).then(|| close.roll(4) > 0);
+    let (close, not) = ((close.roll(4) == 0).then(|| close.roll(4) > 0), [(); 3].map(|()| (close.roll(3) == 0).then_some(false)));
     let mut some = |one: usize| (dice.roll(3) == 0).then(|| dice.roll(one));
     let says = Says {
         above: some(4).map(|n| [0, 60, 125, 480][n]), below: some(4).map(|n| [0, 40, 160, 300][n]), line: some(5).map(|n| [Line::Part(100), Line::Part(120), Line::Part(175), Line::Least(360), Line::Exact(290)][n]),
-        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), close, ..Says::default()
+        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), close, underlined: not[0], capitals: not[1], small: not[2], ..Says::default()
     };
     allowed(paragraph, says)
 }
@@ -298,6 +298,12 @@ pub fn looked(seed: u64) -> Styles {
     }
     let mut close = Dice(seed.wrapping_mul(0x9E6D_62D0_6F6A_9A9B) | 1);
     if close.roll(3) == 0 { for _ in 0..1 + close.roll(3) { let at = close.roll(styles.all.len()); styles.all[at].close = Some(close.roll(3) > 0); } }
+    // What came later has dice of its own too: lines under words, and capitals (000-APP-0412).
+    let mut marks = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    if marks.roll(2) == 0 { for _ in 0..1 + marks.roll(4) {
+        let (at, yes) = (marks.roll(styles.all.len()), Some(marks.roll(4) > 0));
+        match marks.roll(3) { 0 => styles.all[at].underlined = yes, 1 => styles.all[at].capitals = yes, _ => styles.all[at].small = yes }
+    } }
     styles.numbers = numbered(seed);
     styles.sound().unwrap()
 }

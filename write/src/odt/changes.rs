@@ -444,7 +444,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, old, .. } = folder;
     let regions = regions.into_iter().enumerate().map(|(nth, (name, change, mut paragraphs, way))| {
         // Words of one paragraph are no item and begin no page.
-        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (Opens::default(), crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
+        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (Opens::default(), crate::styles::Says::lacking(one.own.lacks())); }
         // Something between two of them, so that none goes on in another one.
         out.push(Paragraph::default());
         let begins = out.len();

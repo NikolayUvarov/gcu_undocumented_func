@@ -94,7 +94,7 @@ fn it_is_set_in_the_dialogs() {
 /// it themselves.
 #[test]
 fn it_is_set_for_a_kind() {
-    for (sort, last) in [(0, 10), (crate::styles::HEADING, 11)] {
+    for (sort, last) in [(0, 12), (crate::styles::HEADING, 13)] {
         let mut s = open("one\n\ntwo\n\n# three\n\n# four\n");
         s.key(key(f(2), MOD_SHIFT));
         press(&mut s, KEY_HOME);

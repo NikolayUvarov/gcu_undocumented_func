@@ -19,8 +19,8 @@ pub struct Usual { font: Font, size: u16, colour: Option<[u8; 3]>, /** What its 
 
 impl Usual {
     pub fn of(styles: &Styles, paragraph: &Paragraph) -> Self {
-        let Manner { font, bold, italic, colour, .. } = styles.manner(paragraph);
-        Self { font, size: size(styles, paragraph), colour, marks: if bold { STRONG } else { 0 } | if italic { EMPHASIS } else { 0 } }
+        let manner = styles.manner(paragraph);
+        Self { font: manner.font, size: size(styles, paragraph), colour: manner.colour, marks: manner.marks() }
     }
     /// What a look says beside that; black is what words without a colour are.
     pub fn beside(&self, look: Look) -> Look {
@@ -64,13 +64,15 @@ pub fn unsaid(styles: &Styles, paragraph: &Paragraph) -> Says {
     Says { above: room(kind.above), below: room(kind.below), line: Some(kind.line), left: aside(kind.left), right: aside(kind.right), first: aside(kind.first), close: near(paragraph).then_some(kind.close), ..Says::default() }
 }
 /// How it stands with what it says itself.
-pub fn stands(styles: &Styles, paragraph: &Paragraph) -> Says { let own = allowed(paragraph, paragraph.own); Says { size: None, bold: None, italic: None, page: None, number: None, ..own.over(unsaid(styles, paragraph)) } }
+pub fn stands(styles: &Styles, paragraph: &Paragraph) -> Says { let own = allowed(paragraph, paragraph.own); Says { size: None, page: None, number: None, ..own.over(unsaid(styles, paragraph)).bare() } }
 /// What a paragraph says itself, without what is so anyway.
 pub fn own(styles: &Styles, paragraph: &Paragraph) -> Says {
     if paragraph.own == Says::default() { return paragraph.own; }
     let (own, usual, kind) = (allowed(paragraph, paragraph.own), unsaid(styles, paragraph), styles.of(sort(paragraph)));
     macro_rules! beside { ($what:ident) => { own.$what.filter(|_| own.$what != usual.$what) } }
-    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), close: beside!(close), size: own.size.filter(|own| *own != size(styles, paragraph)), bold: own.bold.filter(|_| kind.bold), italic: own.italic.filter(|_| kind.italic), page: own.page.filter(|_| kind.page), number: own.number.filter(|_| styles.number(sort(paragraph)).is_some()), ..Says::default() }
+    // Of capitals and small ones it has those that are seen.
+    let lacks = Says::lacking(own.lacks() & styles.all[sort(paragraph)].over(styles.all[BODY]).gives());
+    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), close: beside!(close), size: own.size.filter(|own| *own != size(styles, paragraph)), page: own.page.filter(|_| kind.page), number: own.number.filter(|_| styles.number(sort(paragraph)).is_some()), ..lacks }
 }
 
 /// Whether a paragraph can say what room it has and how high its lines are; how far it is set in.
@@ -94,7 +96,7 @@ impl Stand {
     /// A paragraph says so from now on, and nothing that its kind has anyway.
     pub fn put(&self, styles: &Styles, paragraph: &mut Paragraph) {
         let (usual, says) = (unsaid(styles, paragraph), paragraph.own);
-        let mut own = if self.all { Says { size: says.size, bold: says.bold, italic: says.italic, number: says.number, ..Says::default() } } else { says };
+        let mut own = if self.all { Says { size: says.size, number: says.number, ..Says::lacking(says.lacks()) } } else { says };
         macro_rules! put { ($($field:ident $usual:expr),+) => { $(if let Some(said) = self.$field { own.$field = said.filter(|said| Some(*said) != $usual); })+ } }
         put!(above usual.above.or(Some(0)), below usual.below.or(Some(0)), line usual.line, left usual.left, right usual.right, first usual.first, close usual.close);
         if let Some(number) = self.number { own.number = number; }
@@ -124,7 +126,7 @@ pub fn said(styles: &Styles, paragraph: &Paragraph) -> Says {
     // That lists of a note stand apart is told in a file by the room of their paragraphs.
     let (around, usual) = (around(paragraph), if noted(paragraph) && listed(paragraph) { unsaid(styles, paragraph) } else { Says::default() });
     let room = |room: Option<u16>, usual: Option<u16>| room.filter(|room| (*room != 0 || around != Around::Close) && Some(*room) != usual);
-    Says { above: room(own.above, usual.above), below: room(own.below, usual.below), bold: None, italic: None, page: None, ..own }
+    Says { above: room(own.above, usual.above), below: room(own.below, usual.below), page: None, ..own.bare() }
 }
 /// How the lines of a paragraph stand by what is said of it or of its cell.
 pub fn aligned(paragraph: &Paragraph) -> Align {
@@ -153,7 +155,7 @@ pub fn plainer(styles: &Styles, paragraphs: &mut [Paragraph]) -> usize {
     for paragraph in paragraphs.iter_mut().filter(|p| p.stops.is_some() && !p.text().contains('\t')) { paragraph.stops = None; }
     for paragraph in paragraphs.iter_mut().filter(|p| p.own != Says::default() && p.within.iter().any(|frame| !matches!(frame, Frame::Quote(_)))) {
         bare(styles, paragraph);
-        let own = Says { bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, number: paragraph.own.number, ..Says::default() };
+        let own = Says { page: paragraph.own.page, number: paragraph.own.number, ..Says::lacking(paragraph.own.lacks()) };
         // No room in a list that has none is what there is.
         let nothing = |room: Option<u16>| room.is_none_or(|room| room == 0 && around(paragraph) == Around::Close);
         count += usize::from(Says { above: None, below: None, ..paragraph.own } != own || !nothing(paragraph.own.above) || !nothing(paragraph.own.below));
@@ -208,7 +210,7 @@ fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     let looks: [[i32; 7]; SORTS.len()] = core::array::from_fn(|nth| numbers(&now.of(nth)));
     for paragraph in paragraphs.iter_mut().filter(|p| text(p)) {
         let (own, look) = (numbers(&was.manner(paragraph)), looks[sort(paragraph)]);
-        paragraph.own = Says { size: paragraph.own.size, bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, number: paragraph.own.number, ..told(core::array::from_fn(|which| Some(own[which]).filter(|n| *n != look[which]))) };
+        paragraph.own = Says { size: paragraph.own.size, page: paragraph.own.page, number: paragraph.own.number, ..told(core::array::from_fn(|which| Some(own[which]).filter(|n| *n != look[which]))) }.over(Says::lacking(paragraph.own.lacks()));
     }
     now
 }
