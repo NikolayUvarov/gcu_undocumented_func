@@ -27,7 +27,8 @@
 - [x] `netstack` builds with the feature.
 - [x] The network groups pass: "x86: network, TLS and Effector", "aarch64: network, TLS and Effector". **Met** in round 183's gate.
 - [ ] **On the Ryzen** (DRV's run, 213-DRV-0031): a ping from the LAN to each card's address is answered.
-  - QEMU's user network sends the guest no echo request, so there is no QEMU case.
+  - QEMU's user network sends the guest no echo request, so there is no QEMU case. **Since 2027-01-01 there is one** ([550-NET-0154](550-NET-0154-the-first-ping-of-an-unknown-neighbour.md)): a peer of raw frames on QEMU's socket network pings the machine, in `static_setup_check`.
+  - MOB's runs on the Ryzen over Wi-Fi (boots 150, 152 and 153, 2026-12-14): echo requests from Windows were answered, the first of a series not. The wired card was not connected.
 
 ## Related
 

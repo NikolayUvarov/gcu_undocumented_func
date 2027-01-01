@@ -12,5 +12,10 @@ path = "../network_budget_host.rs"
 name = "listen"
 path = "../listen_host.rs"
 
+# The first echo request of a neighbour the stack does not know (550-NET-0154).
+[[test]]
+name = "first_ping"
+path = "first_ping.rs"
+
 [dependencies]
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "medium-ip", "proto-ipv4", "socket-udp", "socket-tcp"] }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "medium-ip", "proto-ipv4", "socket-udp", "socket-tcp", "auto-icmp-echo-reply"] }

@@ -304,7 +304,7 @@ Report firmware-owned DP presence transitions to KRN without giving up the firmw
 
 ## Ryzen release on the deadline poll (MOB, 2026-12-14)
 
-For [213-DRV-0104](213-DRV-0104-the-sends-answer-the-drivers-side.md) and [213-DRV-0090](213-DRV-0090-the-receiver-goes-deaf-on-a-busy-channel.md), MC-12.1 and MC-12.3. Please review `bb3ddae05` on `codex/213-MOB-ryzen-trial-1214`. A ready RPQ release on the first late poll can answer the caller before a negative result. The hard stops are preserved. [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) still had long genuine waits, three beacon gaps, full inbox reports and inbound losses. Keep the item open. Please assess the interaction of transmit ownership and receive draining under load. See also the independent [NET request](requests-NET.md#first-echo-on-ryzen-mob-2026-12-14).
+For [213-DRV-0104](213-DRV-0104-the-sends-answer-the-drivers-side.md) and [213-DRV-0090](213-DRV-0090-the-receiver-goes-deaf-on-a-busy-channel.md), MC-12.1 and MC-12.3. Please review `bb3ddae05` on `codex/213-MOB-ryzen-trial-1214`. A ready RPQ release on the first late poll can answer the caller before a negative result. The hard stops are preserved. [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) still had long genuine waits, three beacon gaps, full inbox reports and inbound losses. Keep the item open. Please assess the interaction of transmit ownership and receive draining under load. The first echo of a series is NET's, [550-NET-0154](550-NET-0154-the-first-ping-of-an-unknown-neighbour.md).
 
 ## A733 recorder camera and microphone paths (2026-12-14)
 
