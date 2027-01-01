@@ -377,6 +377,27 @@ fn h5_second_uart_with(tree: &Tree, gic: Option<&Gic>) -> Option<SecondUart> {
         .then_some(SecondUart { base: H5_UART1, spi: 1, ccu: H5_CCU, pio: H5_PIO })
 }
 
+// The A733's CCU, pin controller and UART1 (the AIC8800D80's Bluetooth line, PG6 to PG9).
+pub const A733_CCU: u64 = 0x0200_2000;
+pub const A733_PIO: u64 = 0x0200_0000;
+pub const A733_UART1: u64 = 0x0250_1000;
+
+/// The Orange Pi 4 Pro's UART1 on its exact tuple alone (205-KRN-0390): the board's root, the A733's CCU and pin
+/// controller enabled at their addresses and sizes, and the node at 0x02501000 enabled as `allwinner,uart-v100` (32-bit
+/// registers 4 bytes apart) with a 256-byte FIFO and four lines on SPI 3.
+pub fn a733_second_uart(tree: &Tree) -> Option<SecondUart> { a733_second_uart_with(tree, gic(tree).as_ref()) }
+
+fn a733_second_uart_with(tree: &Tree, gic: Option<&Gic>) -> Option<SecondUart> {
+    let at = |kind: &str, reg: (u64, u64)| tree.find(|n| n.compatible(&[kind]) && n.first_reg() == Some(reg)).filter(|n| (0..=n.depth).all(|d| n.ancestor(d).is_some_and(|p| p.enabled())));
+    let root = tree.at_path(b"/")?;
+    if !root.compatible(&["xunlong,orangepi-4-pro"]) || !root.compatible(&["arm,sun60iw2p1"]) { return None; }
+    at("allwinner,sun60iw2-ccu", (A733_CCU, 0x2000))?;
+    at("allwinner,sun60iw2-pinctrl", (A733_PIO, 0x600))?;
+    let uart = at("allwinner,uart-v100", (A733_UART1, 0x400))?;
+    (uart.u32("sunxi,uart-fifosize") == Some(256) && uart.u32("uart1_type") == Some(4) && !uart.has("reg-shift") && !uart.has("reg-io-width") && spi(&uart, gic) == Some(3))
+        .then_some(SecondUart { base: A733_UART1, spi: 3, ccu: A733_CCU, pio: A733_PIO })
+}
+
 /// A pin of an Allwinner pin controller: its port's registers (configuration, then data at 0x10) and the pin's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Led { pub port: u64, pub pin: u8 }
@@ -490,7 +511,7 @@ pub fn board(tree: &Tree) -> Board {
         (base != 0 && size >= 0x20).then_some(Watchdog { base, kind })
     });
     let dma_coherent = tree.find(|n| n.has("dma-coherent")).is_some();
-    let second_uart = h5_second_uart_with(tree, gic.as_ref());
+    let second_uart = h5_second_uart_with(tree, gic.as_ref()).or_else(|| a733_second_uart_with(tree, gic.as_ref()));
     Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent, second_uart }
 }
 
