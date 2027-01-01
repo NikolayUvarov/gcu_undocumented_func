@@ -1,6 +1,6 @@
 # A new gate machine: what to prepare, and how to hand it over
 
-**Version:** 1.0 (2026-12-31) · Russian: [effector-new-machine_RU.md](effector-new-machine_RU.md) · **Owner:** the kernel track (`KRN`) · **Serves:** MC-12.1, MC-12.9
+**Version:** 1.1 (2026-12-31): the packages by `gater_addon.sh`, the load by `gater_diag.sh` (000-KRN-0485); 1.0 (2026-12-31) · Russian: [effector-new-machine_RU.md](effector-new-machine_RU.md) · **Owner:** the kernel track (`KRN`) · **Serves:** MC-12.1, MC-12.9
 
 For whoever prepares a computer for the landing gate: a person, or an agent the maintainer has given it to. It leads to the state `x32-128` is in: a user `gater` without root, whose own service runs Effector's agent. The kernel session does the rest (section 7). How the machines are used is in [effector.md](effector.md).
 
@@ -69,13 +69,12 @@ loginctl enable-linger gater
 apt-get update && apt-get install -y git ca-certificates
 runuser -u gater -- git clone https://github.com/NikolayUvarov/gcu_undocumented_func /home/gater/setup-clone
 NEEDRESTART_SUSPEND=1 /home/gater/setup-clone/scripts/setup_build_env.sh gater /home/gater/setup-clone
-apt-get install -y --no-install-recommends g++-aarch64-linux-gnu ffmpeg rsync smartmontools stress-ng
-apt-mark hold qemu-system-x86 qemu-system-arm qemu-utils ovmf qemu-efi-aarch64 swtpm swtpm-tools
+bash /home/gater/setup-clone/scripts/gater_addon.sh
 ```
 
 - The script installs QEMU, the firmware, `swtpm`, Java, the Secure Boot tools and `openssh-server`, and for `gater` `rustup` with the toolchain the repository pins. It restarts nothing and may be run again. Its last line must be `>>> Ready: …`.
-- **What the second-to-last command installs is not in the script.** The aarch64 build needs `aarch64-linux-gnu-g++`. Without `ffmpeg` the camera's checks leave out a part and still pass.
-- **`apt-mark hold`** keeps an automatic update from changing QEMU or the firmware in the middle of a gate. They are what the evidence is tied to (MC-12.9), so they change only on purpose. The other packages go on getting their security updates.
+- **[`scripts/gater_addon.sh`](../scripts/gater_addon.sh)** installs what our builds and suites need besides, and may be run again at any time. It is the addon to `check-gater.sh`, another project's script. `--check`, as `gater`, only looks. The aarch64 build needs `aarch64-linux-gnu-g++`. Without `ffmpeg` the camera's checks leave out a part and still pass.
+- **It holds QEMU and the firmware** (`apt-mark hold`). That keeps an automatic update from changing QEMU or the firmware in the middle of a gate. They are what the evidence is tied to (MC-12.9), so they change only on purpose. The other packages go on getting their security updates.
 - **No proxy** for `gater`. If one is needed, set `NO_PROXY=127.0.0.1,localhost,::1` as well: the tests serve on the machine itself.
 - **Reachable over HTTPS:** `github.com`, `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org`, Ubuntu's archives and Effector's server.
 
@@ -96,26 +95,19 @@ Restart the machine once. The agent must be online again within a few minutes, w
 
 ## 6. An hour of load, before it is handed over
 
-Two machines failed only under load: an i9-13900K, and `dev-ubuntu26`, whose disk lost its power after 12 minutes. So, as root, with nothing else running:
+Two machines failed only under load: an i9-13900K, and `dev-ubuntu26`, whose disk lost its power after 12 minutes. So, with nothing else running there:
 
 ```bash
-D=$(lsblk -nslo NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" {print $1; exit}'); echo "disk: $D"
-smartctl -a /dev/$D > /root/smart-before.txt
-BEGUN=$(date '+%F %T')
-head -c 4G /dev/urandom > /dev/shm/load.src
-stress-ng --cpu 0 --vm 2 --vm-bytes 50% --verify --metrics-brief --timeout 60m & LOAD=$!
-while kill -0 $LOAD 2>/dev/null; do
-    cp /dev/shm/load.src /var/tmp/load.bin && sync /var/tmp/load.bin && echo 1 > /proc/sys/vm/drop_caches && cmp /dev/shm/load.src /var/tmp/load.bin || echo "DISK FAULT at $(date)"
-    sleep 60
-done
-wait $LOAD; echo "stress-ng ended with $?"
-rm -f /dev/shm/load.src /var/tmp/load.bin
-smartctl -a /dev/$D > /root/smart-after.txt
-diff /root/smart-before.txt /root/smart-after.txt
-journalctl -k --since "$BEGUN" | grep -iE "mce|hardware error|ata[0-9]+.*(error|reset|down)|nvme.*(timeout|reset)|I/O error|segfault|thermal|throttl"
+sudo bash gater_diag.sh           # looks the machine over: less than a minute
+sudo bash gater_diag.sh --load    # an hour; the terminal may be closed
+tail /var/log/mind-gater/report.txt
 ```
 
-It writes about 200 GB in all. **Good:** no `DISK FAULT`, `stress-ng` ends with 0, the last command prints nothing but throttling at most, and no count of errors, of power-ons or of reallocated sectors rose. **Anything else** goes into the report as it is, and the machine is not handed over.
+[`scripts/gater_diag.sh`](../scripts/gater_diag.sh) is one file and needs no clone. It loads the processors and the memory with `stress-ng`, writes a file to the system disk once a minute, reads it back from the disk and compares it. It looks at SMART, the kernel's log, the disk's late requests, the heat and the settings of sections 2 and 3, before and after. It writes about 200 GB in all.
+
+- **As root it sees everything.** As another user it does the same without SMART, the kernel's log and the crash records. It says so before and after, and names the command that shows them.
+- **Good:** the report ends with `GATER_DIAG_OK`. Another user's ends with `GATER_DIAG_OK_BUT_UNSEEN`, which is not enough by itself.
+- **Anything else** goes into the report as it is, and the machine is not handed over.
 
 ## 7. The report
 

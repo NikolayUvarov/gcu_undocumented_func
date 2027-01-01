@@ -14,14 +14,14 @@ git fetch -q origin main 2>/dev/null || true
 base=$(git merge-base HEAD origin/main)
 [[ $base == "$(git rev-parse HEAD)" ]] && base=$(git rev-parse HEAD^1)
 tmp=${TMPDIR:-/tmp}
-out=$tmp/mind-previous-$arch-$base
-# One previous tree for each architecture: any other of this name is removed, this base's kept with its build for the next run.
-other=$([[ $arch == x86_64 ]] && echo aarch64 || echo x86_64)
-for old in "$tmp"/mind-previous-*; do
-    [[ -d $old && $old != "$out" && $old != "$tmp/mind-previous-$other-"* ]] && { git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"; }
-done
+# One previous tree for each architecture, moved on to each new base, so that its build goes on from the last one: a build
+# from nothing was 3068 of the group's 3472 s on acc-2, after any commit to main (000-KRN-0487).
+out=$tmp/mind-previous-$arch
 git worktree prune
-[[ -e $out/.git ]] || git worktree add -q --detach "$out" "$base"
+if [[ ! -e $out/.git ]] || ! git -C "$out" checkout -q --detach --force "$base"; then
+    git worktree remove --force "$out" 2>/dev/null || rm -rf "$out"
+    git worktree add -q --detach "$out" "$base"
+fi
 echo "THE PREVIOUS RELEASE ($arch): $(git log -1 --format='%h %s' "$base")"
 # The build below the suites' priority: beside another gate lane at full priority it starved that lane's QEMU (000-KRN-0349).
 if ! (cd "$out" && ARCH=$arch nice -n 10 ./02_build.sh) > "$tmp/mind-previous-$arch-build.log" 2>&1; then
