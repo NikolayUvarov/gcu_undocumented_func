@@ -101,7 +101,7 @@ impl Sheet<'_> {
         let mut style = base;
         let has = |mark| look.marks & mark != 0;
         if base.fg == inks.text {
-            if has(UNDERLINE | RAISED | LOWERED) { style.fg = inks.under; }
+            if has(UNDERLINE | RAISED | LOWERED | SMALL) { style.fg = inks.under; }
             match (has(STRONG), has(EMPHASIS)) { (true, true) => style.fg = inks.both, (true, false) => style.fg = inks.strong, (false, true) => style.fg = inks.slanted, _ => {} }
         } else if has(EMPHASIS) { style.fg = inks.slanted; }
         if has(CODE) { style = Style::new(if style.fg == base.fg { inks.code } else { style.fg }, inks.code_paper); }
@@ -179,7 +179,7 @@ impl Sheet<'_> {
                     '\t' => all.extend([glyph(' '); 4]),
                     c if mind::shape::mark(c) => {}
                     c if c.is_control() => all.push(glyph('·')),
-                    c => all.push(glyph(c)),
+                    c => all.push(glyph(if look.marks & CAPITALS != 0 { capital(c) } else { c })),
                 }
             }
         }

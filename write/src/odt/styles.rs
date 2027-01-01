@@ -200,7 +200,7 @@ impl Styles {
         let (mut says, words) = (Says::default(), &parts.words);
         if let Some(font) = self.font(words) { says.lettered(font); }
         if let Some(size) = value(words, "fo:font-size").and_then(looks::size) { says.sized(size); }
-        let mut mark = |mark: u8, on: bool| if on { says.on |= mark } else { says.off |= mark };
+        let mut mark = |mark: Marks, on: bool| if on { says.on |= mark } else { says.off |= mark };
         if let Some(weight) = value(words, "fo:font-weight") { mark(STRONG, weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)); }
         if let Some(style) = value(words, "fo:font-style") { mark(EMPHASIS, matches!(style, "italic" | "oblique")); }
         if let Some(line) = value(words, "style:text-underline-style").or(value(words, "style:text-underline-type")) { mark(UNDERLINE, line != "none"); }
@@ -211,6 +211,10 @@ impl Styles {
             mark(RAISED, up);
             mark(LOWERED, down);
         }
+        // Two names for one thing: all capitals, and small ones.
+        let (all, small) = (value(words, "fo:text-transform").map(|way| way == "uppercase"), value(words, "fo:font-variant").map(|way| way == "small-caps"));
+        if let Some(on) = all.or(small.filter(|on| *on).map(|_| false)) { mark(CAPITALS, on); }
+        if let Some(on) = small.map(|on| on && all != Some(true)).or(all.filter(|on| *on).map(|_| false)) { mark(SMALL, on); }
         // Black is what words are without a colour.
         if let Some(ink) = value(words, "fo:color") { says.colour = Some(colour(ink).filter(|ink| *ink != [0; 3])); }
         if value(words, "style:use-window-font-color") == Some("true") { says.colour = Some(None); }
@@ -418,7 +422,7 @@ impl Styles {
 
     /// Whether a style of the document alone gives what a document here has no place for: letters apart and the like.
     pub fn more(&self, family: Family, name: &str) -> bool {
-        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant")))
+        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, value)| name == "fo:letter-spacing" || name == "fo:text-transform" && matches!(value.as_str(), "lowercase" | "capitalize")))
     }
 }
 

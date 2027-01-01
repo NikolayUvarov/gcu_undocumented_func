@@ -133,6 +133,8 @@ mod boxed;
 mod sheeted;
 #[path = "write_odt_close.rs"]
 mod close_there;
+#[path = "write_odt_capitals.rs"]
+mod capitals;
 #[path = "write_odt_headings.rs"]
 mod counted;
 #[path = "write_odt_walls.rs"]
@@ -753,6 +755,17 @@ fn any_document_is_written_and_read_again() {
     assert_eq!(bad, 0, "documents that lost something");
 }
 
+/// Whether a comment is on words before and after some that it is not on: there it goes from the first to the last of them.
+fn holed(document: &Document) -> bool {
+    let (mut open, mut done) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    document.paragraphs.iter().flat_map(|p| p.rich.spans().map(|(range, look)| (&p.rich.text[range], look.said))).filter(|(words, _)| words.contains(|c: char| c != OBJECT && !c.is_whitespace())).any(|(_, said)| {
+        let now: std::collections::BTreeSet<Id> = document.said(said).iter().copied().collect();
+        done.extend(open.difference(&now).copied());
+        open = now;
+        open.iter().any(|id| done.contains(id))
+    })
+}
+
 /// Every comment comes back, on the words it was on.
 #[test]
 fn comments_of_dice_come_back() {
@@ -767,6 +780,7 @@ fn comments_of_dice_come_back() {
         if written.left.iter().any(|(what, _)| what.contains("note") || what.starts_with("references")) { continue; }
         // The numbers of captions are digits in notes, heads and feet.
         series::without(&mut document);
+        if holed(&document) { continue; }
         // Without the signs of things and spaces, of which not all have a place there.
         let [mut was, mut now] = [&document, &again].map(|document| talks(document).iter().map(|talk| talk.replace('\u{FFFC}', "").replace("\\n", " ").replace([' ', '/'], "")).collect::<Vec<_>>());
         met += was.len();

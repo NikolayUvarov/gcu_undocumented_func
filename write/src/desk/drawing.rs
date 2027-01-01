@@ -217,9 +217,9 @@ impl Easel<'_, '_> {
             nth += count;
             let end = run.last().map_or(0, |set| set.x + set.advance);
             let (from, wide) = (x + run[0].x, end - run[0].x);
-            let em = dress.way.size as i32 * PIXEL;
+            let em = dress.full as i32 * PIXEL;
             if under {
-                let (up, below) = lead(if dress.up != 0 { dress.way.size * 8 / 5 } else { dress.way.size });
+                let (up, below) = lead(if dress.up != 0 { dress.full * 8 / 5 } else { dress.full });
                 // Large spaces make no line higher.
                 let (up, below) = if dress.tall[0] > line.up { (line.up, line.down) } else { (up, below) };
                 if let Some(colour) = dress.behind { self.fill(from, y - up, wide, up + below, colour); }

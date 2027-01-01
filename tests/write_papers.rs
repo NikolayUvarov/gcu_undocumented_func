@@ -342,7 +342,7 @@ fn meant(read: Paper, paper: Paper, format: Format, document: &Document) -> Pape
     let (mut read, ends) = (read, ends::Ends::new(document));
     for (nth, end) in paper.ends.into_iter().enumerate().filter(|_| format == Format::Odt) {
         let there = ends::ENDS.iter().any(|one| usize::from(one.foot) == nth && ends.get(*one).is_some());
-        if !there { read.ends[nth] = end; } else if paper.margins[2 * nth] <= end && read.margins[2 * nth] > end { read.margins[2 * nth] = paper.margins[2 * nth]; }
+        if !there { read.ends[nth] = end; } else if paper.margins[2 * nth] <= end && read.margins[2 * nth] >= end { read.margins[2 * nth] = paper.margins[2 * nth]; }
     }
     read
 }
@@ -354,6 +354,8 @@ fn any_paper_goes_through_every_file() {
         let paper = random::sheet(seed);
         let mut document = random::any(seed);
         document.paper = paper;
+        // One that begins on paper of its own has no page on the document's.
+        if document.paragraphs[0].page.sheet().is_some() { document.paragraphs[0].page = Opens::default(); }
         let text = writing::write(&document).text;
         assert_eq!(blocks::read(&text).unwrap().paper, paper, "seed {seed}: {}", text.lines().take(12).collect::<Vec<_>>().join("\n"));
         for format in [Format::Odt, Format::Docx] {

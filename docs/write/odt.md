@@ -34,7 +34,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a program's text of several lines | one paragraph for each line, as LibreOffice's own style is meant |
 | a rule | an empty paragraph of the style `Horizontal Line` |
 | a page's beginning | `fo:break-before="page"` in the paragraph's style; `auto` in a paragraph whose kind begins pages and which itself does not |
-| strong, slanted, struck, underlined, raised, lowered, colours | `text:span` with an automatic style |
+| strong, slanted, struck, underlined, raised, lowered, in capitals, colours | `text:span` with an automatic style; capitals are `fo:text-transform="uppercase"` and small ones `fo:font-variant="small-caps"` (000-APP-0410). Those that a style of paragraphs says are not shown yet |
 | code in a line | a span in the style `Source Text`, or in a font whose letters are all of one width |
 | a list with boxes | items that begin with ☐ or ☒, which is how Pandoc writes them; ☑ is read too |
 | a loose list | room below its paragraphs |

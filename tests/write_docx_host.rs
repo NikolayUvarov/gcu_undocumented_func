@@ -139,6 +139,8 @@ mod figured;
 mod sheeted;
 #[path = "write_docx_close.rs"]
 mod close_there;
+#[path = "write_docx_capitals.rs"]
+mod capitals;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/pose.rs"]

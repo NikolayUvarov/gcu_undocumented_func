@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 27;
+pub const FORM: u32 = 28;
 /// So deep words may stand in figures of words in figures.
 pub const DEEP: usize = 4;
 
@@ -194,7 +194,8 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             number(&mut out, *len as u64);
             // What few words have is said by one bit more.
             let more = look.font.is_some() || look.size.is_some();
-            out.extend([look.marks, u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
+            out.extend(look.marks.to_le_bytes());
+            out.extend([u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
             if more { out.push(look.font.map_or(0, |font| font as u8 + 1)); number(&mut out, look.size.unwrap_or(0).into()); }
             for id in [look.link, look.object, look.face, look.said, look.change] { if id != 0 { number(&mut out, u64::from(id)); } }
@@ -393,7 +394,8 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
         for _ in 0..count {
             let len: u32 = from.small().filter(|&len| len > 0)?;
             at = at.checked_add(len as usize).filter(|&at| text.is_char_boundary(at))?;
-            let (marks, flags) = (from.byte()?, from.byte()?);
+            let (marks, flags) = (Marks::from_le_bytes([from.byte()?, from.byte()?]), from.byte()?);
+            if marks >= SMALL << 1 { return None; }
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
             let (font, size) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }) } else { (None, None) };
             let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });

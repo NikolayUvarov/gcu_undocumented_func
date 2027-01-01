@@ -731,10 +731,12 @@ fn files_go_faster_and_slower_at_their_pitch() {
             while stream.feed(&mut source, &[]) {}
         }
         stream.finish();
-        // What was given out is where it says it is, to the end's 65 ms, which are laid as they are.
+        // What was given out is where it says it is, to the end's 65 ms, which are laid as they are; all of it is the end (268-APP-0411).
         assert_eq!(stream.made(), 4 * 48_000);
         let given = stream.pcm.len() as u64 / 2;
-        assert!(stream.place(given).abs_diff(stream.made()) < 48 * 130, "{speed} %: {given}");
+        assert!((given * speed as u64 / 100).abs_diff(stream.made()) < 48 * 130, "{speed} %: {given}");
+        assert_eq!((stream.place(given), stream.place(given + 1000)), (4 * 48_000, 4 * 48_000), "{speed} %");
+        assert!((0..=given).step_by(480).map(|given| stream.place(given)).is_sorted());
         // Within one file 440 turns up in a second, as at its own speed.
         let left: Vec<i16> = stream.pcm.iter().step_by(2).copied().collect();
         let part = 48_000 * 100 / speed as usize;

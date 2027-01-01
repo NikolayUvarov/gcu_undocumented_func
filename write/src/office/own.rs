@@ -234,14 +234,14 @@ pub fn settled(styles: &Styles, all: &mut [Paragraph], there: &[bool], spaced: &
 
 /// How letters look. Black is a colour here.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Voice { font: Font, typeface: Option<String>, size: u16, colour: [u8; 3], marks: u8 }
+struct Voice { font: Font, typeface: Option<String>, size: u16, colour: [u8; 3], marks: Marks }
 impl Voice {
     fn of(shown: &Shown) -> Voice {
         let Says { font, size, bold, italic, colour, .. } = shown.says;
         Voice { font: font.unwrap_or(Font::Serif), typeface: shown.typeface.clone(), size: size.unwrap_or(200), colour: colour.unwrap_or_default(), marks: marks(bold == Some(true), italic == Some(true)) }
     }
 }
-fn marks(bold: bool, italic: bool) -> u8 { (if bold { STRONG } else { 0 }) | (if italic { EMPHASIS } else { 0 }) }
+fn marks(bold: bool, italic: bool) -> Marks { (if bold { STRONG } else { 0 }) | (if italic { EMPHASIS } else { 0 }) }
 
 /// Whether something among words is a number that is reckoned, or words that say it.
 pub fn reckoned(thing: Option<&Thing>) -> bool { matches!(thing, Some(Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })) }
@@ -252,7 +252,7 @@ pub fn inked(inks: &Inks, paragraph: &Paragraph) -> Option<[u8; 3]> { if inks.is
 
 /// How the words of a paragraph look of which nothing is said: by its kind here, and by its style in the file.
 #[derive(Clone, Debug)]
-pub struct Ground { kind: Voice, style: Voice, /** The marks its kind has and its words have not. */ lacks: u8, /** The colour its box gives them. */ ink: Option<[u8; 3]> }
+pub struct Ground { kind: Voice, style: Voice, /** The marks its kind has and its words have not. */ lacks: Marks, /** The colour its box gives them. */ ink: Option<[u8; 3]> }
 
 impl Ground {
     /// `style`: how its style in the file looks; `typeface`: the font of its kind's; `ink`: the colour that its box has for words whose
@@ -293,18 +293,18 @@ impl Ground {
             _ => look.colour,
         }
     }
-    fn on(&self, says: &Said, mark: u8) -> bool { says.on & mark != 0 || says.off & mark == 0 && self.style.marks & mark != 0 }
-    fn known(&self, mark: u8) -> bool { self.kind.marks & !self.lacks & mark != 0 }
+    fn on(&self, says: &Said, mark: Marks) -> bool { says.on & mark != 0 || says.off & mark == 0 && self.style.marks & mark != 0 }
+    fn known(&self, mark: Marks) -> bool { self.kind.marks & !self.lacks & mark != 0 }
 
     // --- The way back ---
 
     /// Whether words of which this is said have a mark as `look` has it.
-    pub fn marked(&self, says: &Said, look: &Look, mark: u8) -> bool {
+    pub fn marked(&self, says: &Said, look: &Look, mark: Marks) -> bool {
         if mark & (STRONG | EMPHASIS) == 0 { return says.on & mark == look.marks & mark; }
         self.on(says, mark) == self.bold(look, mark) && (!self.known(mark) || self.style.marks & mark == 0 || says.on & mark == look.marks & mark)
     }
     /// Whether they are to have it, by themselves or by their kind.
-    pub fn bold(&self, look: &Look, mark: u8) -> bool { look.marks & mark != 0 || self.known(mark) }
+    pub fn bold(&self, look: &Look, mark: Marks) -> bool { look.marks & mark != 0 || self.known(mark) }
     pub fn letters(&self, says: &Said, look: &Look) -> bool {
         let has = if says.on & CODE != 0 { if self.kind.font == Font::Mono && self.style.font != Font::Mono { None } else { Some(Font::Mono) } }
             else if says.font.is_some() { says.font }
@@ -324,7 +324,7 @@ impl Ground {
     pub fn ink(&self, look: &Look) -> Option<[u8; 3]> { if look.link != 0 { look.colour } else { Some(look.colour.unwrap_or(self.kind.colour)).filter(|ink| *ink != [0; 3]) } }
     /// All of it.
     pub fn fits(&self, says: &Said, look: &Look) -> bool {
-        self.letters(says, look) && self.large(says, look) && self.inked(says, look) && says.behind.flatten() == look.behind && [STRONG, EMPHASIS, STRUCK, UNDERLINE, RAISED | LOWERED].iter().all(|mark| self.marked(says, look, *mark))
+        self.letters(says, look) && self.large(says, look) && self.inked(says, look) && says.behind.flatten() == look.behind && [STRONG, EMPHASIS, STRUCK, UNDERLINE, RAISED | LOWERED, CAPITALS | SMALL].iter().all(|mark| self.marked(says, look, *mark))
     }
 }
 
@@ -369,7 +369,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         let ground = Ground::of(&styles, paragraph, style, typefaces[sort(paragraph)].as_ref(), inked(inks, paragraph));
         let mut said: Vec<Said> = Vec::with_capacity(paragraph.rich.runs.len());
         for run in &paragraph.rich.runs { said.push(if run.look.object != 0 && (ground.ink.is_none() || !reckoned(document.get(run.look.object))) { Said::default() } else { *words.entry((face, run.look.face)).or_insert_with(|| says(&raw(document, face), &raw(document, run.look.face))) }); }
-        let without = |mark: u8| ground.kind.marks & mark != 0 && paragraph.rich.spans().zip(&said).any(|((range, look), said)| look.object == 0 && !ground.on(said, mark) && (look.marks & CODE != 0 || !paragraph.rich.text[range].trim().is_empty()));
+        let without = |mark: Marks| ground.kind.marks & mark != 0 && paragraph.rich.spans().zip(&said).any(|((range, look), said)| look.object == 0 && !ground.on(said, mark) && (look.marks & CODE != 0 || !paragraph.rich.text[range].trim().is_empty()));
         let ground = Ground { lacks: marks(without(STRONG), without(EMPHASIS)), ..ground };
         (own.bold, own.italic, own.number) = ((ground.lacks & STRONG != 0).then_some(false), (ground.lacks & EMPHASIS != 0).then_some(false), document.paragraphs[at].own.number);
         let begins = place.page.map(|kind| (kind, Place::begins(style, stood)));

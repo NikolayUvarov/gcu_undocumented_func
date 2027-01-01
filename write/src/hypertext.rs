@@ -49,7 +49,7 @@ pub fn harmless(to: &str) -> bool {
     !matches!(scheme.as_str(), "javascript" | "vbscript" | "data")
 }
 
-fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => "em", STRUCK => "del", UNDERLINE => "u", RAISED => "sup", _ => "sub" } }
+fn tag(mark: Marks) -> &'static str { match mark { STRONG => "strong", EMPHASIS => "em", STRUCK => "del", UNDERLINE => "u", RAISED => "sup", _ => "sub" } }
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
@@ -65,6 +65,9 @@ impl<'a> Html<'a> {
         for step in steps(rich) {
             let goes_on = core::mem::take(&mut code);
             match step {
+                Step::Open(Layer::Mark(CAPITALS)) => self.out.push_str("<span style=\"text-transform:uppercase\">"),
+                Step::Open(Layer::Mark(SMALL)) => self.out.push_str("<span style=\"font-variant:small-caps\">"),
+                Step::Close(Layer::Mark(CAPITALS | SMALL)) => self.out.push_str("</span>"),
                 Step::Open(Layer::Mark(mark)) => self.out.push_str(&format!("<{}>", tag(mark))),
                 Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
                 Step::Open(Layer::Colour([r, g, b])) => self.out.push_str(&format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">")),

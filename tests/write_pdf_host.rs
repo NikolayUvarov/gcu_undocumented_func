@@ -458,6 +458,11 @@ fn unlike(document: &Document) -> Option<String> {
     // And one letter may be larger than all the room there is, once it is chosen to be.
     let big = (0..styles::SORTS.len()).map(|sort| f32::from(document.styles.of(sort).size) / 20.0).fold(0.0, f32::max);
     let big = if big > 30.0 { big } else { 0.0 };
+    // A line that is told to be lower than its letters are has them stand out of it.
+    let low = document.paragraphs.iter().filter_map(|p| {
+        let styles::Line::Exact(high) = document.styles.manner(p).line else { return None };
+        p.rich.runs.iter().filter_map(|run| run.look.size).chain([usual::size(&document.styles, p)]).max().map(|size| f32::from(size.saturating_sub(high)) / 20.0)
+    }).fold(0.0, f32::max);
     for (nth, (page, sheet)) in told.book.pages.iter().zip(&sheets).enumerate() {
         let upper = point(if has(false) { sheet.top.min(sheet.ends[0]) } else { sheet.top });
         let lower = point(sheet.number().unwrap_or(sheet.height - sheet.bottom).max(if has(true) { sheet.height - sheet.ends[1] } else { 0 }));
@@ -468,7 +473,7 @@ fn unlike(document: &Document) -> Option<String> {
             let (left, right) = if out { (left.min(14.0), right.max(point(sheet.width) - 14.0)) } else { (left, right) };
             // A letter at a line's end stands a little nearer to the space after it than its width says; that of a mark over a
             // letter is not its own.
-            if !anywhere && !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 || y > lower + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
+            if !anywhere && !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 - low || y > lower + 0.1 + big + low) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
         }
     }
     None
@@ -899,6 +904,26 @@ fn pictures_are_behind_the_words_or_over_them() {
         let matrix: Vec<f64> = drawn.lines().find(|line| line.contains(" Do")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
         assert!((matrix[4] - 45.0 / 25.4 * 72.0).abs() < 0.2 && (matrix[0] - 0.3 * 165.0 / 25.4 * 72.0).abs() < 0.2, "{matrix:?}");
     }
+}
+
+/// Words shown as capitals, or as small ones (000-APP-0410): the letters of the page are capitals, the small ones are four fifths as
+/// large, and a line under them goes on at one height.
+#[test]
+fn capitals_are_shown() {
+    let text = "---\nwrite: 2\n---\n\nA [word]{.caps} and [Straße Ann]{.smallcaps .underline}.\n";
+    let (out, _, left) = made(&files::read(text.as_bytes()).unwrap().0, &|_, _| None);
+    assert!(left.is_empty(), "{left:?}");
+    let mut told = Told::new(out);
+    let page = told.book.pages[0].clone();
+    let all = letters(&told.book.file, &page, &mut Store::default(), &|| true);
+    let sizes: Vec<(char, i32)> = all.iter().filter(|letter| !letter.c.is_whitespace()).map(|letter| (letter.c, (letter.up.1.abs() * 10.0).round() as i32)).collect();
+    let want: Vec<(char, i32)> = [("A", 110), ("WORD", 110), ("and", 110), ("S", 110), ("TRASSE", 88), ("A", 110), ("NN", 88), (".", 110)].iter().flat_map(|(words, size)| words.chars().map(|c| (c, *size))).collect();
+    assert_eq!(sizes, want);
+    assert!(all.iter().all(|letter| letter.at.1 == all[0].at.1));
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    let lines: BTreeSet<Vec<&str>> = drawn.lines().filter(|line| line.contains(" re")).map(|line| { let all: Vec<&str> = line.split(' ').collect(); vec![all[1], all[3]] }).collect();
+    assert_eq!(lines.len(), 1, "{drawn}");
+    assert_eq!(told.elements(), "Document\n P A WORD and STRASSE ANN.\n");
 }
 
 /// Makes a PDF file of MIND_FILE, or of each file named in MIND_FILES into the directory MIND_TO.

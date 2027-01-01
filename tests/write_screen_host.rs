@@ -395,6 +395,41 @@ fn a_document_is_drawn_as_a_page() {
     assert!(of('b').fg != of('a').fg && of('e') == of('a') && of('c').fg == 0xC00000 && of('d').bg == 0xFFFF00);
 }
 
+/// Words are shown as capitals, and stay as they were written (000-APP-0410); small ones have a colour where all letters are as large.
+#[test]
+fn capitals_are_chosen_in_the_menu() {
+    let mut s = open("---\nwrite: 2\n---\none Straße three\n");
+    let word = |s: &mut Screen| { press(s, KEY_HOME); for _ in 0..4 { press(s, KEY_RIGHT); } for _ in 0..6 { s.key(key(KEY_RIGHT, MOD_SHIFT)); } };
+    word(&mut s);
+    menu(&mut s, "Words", "Capitals");
+    assert!(text(&s).contains("one [Straße]{.caps} three"), "{}", text(&s));
+    assert_eq!(page(&mut s, 80, 25)[0].trim(), "one STRAßE three");
+    menu(&mut s, "Words", "Small capitals");
+    assert!(text(&s).contains("one [Straße]{.smallcaps} three"), "{}", text(&s));
+    press(&mut s, KEY_END);
+    let (_, cells, _) = draw(&mut s, 80, 25);
+    let of = |c: char| cells[80..160].iter().find(|cell| cell.ch == c).unwrap().style;
+    assert!(of('S').fg != of('o').fg && of('S').bg == of('o').bg);
+    // All looks at once say which it is, and not both of them.
+    word(&mut s);
+    menu(&mut s, "Words", "All looks");
+    let shown = draw(&mut s, 80, 25).0.join("\n");
+    assert!(shown.contains("[ ] Capitals") && shown.contains("[x] Small capitals") && shown.contains("Their size"), "{shown}");
+    for _ in 0..7 { press(&mut s, KEY_TAB); }
+    typed(&mut s, " ");
+    press(&mut s, KEY_ENTER);
+    assert!(text(&s).contains("one [Straße]{.caps} three"), "{}", text(&s));
+    word(&mut s);
+    menu(&mut s, "Words", "Plain again");
+    assert!(text(&s).contains("one Straße three"), "{}", text(&s));
+    word(&mut s);
+    menu(&mut s, "Words", "All looks");
+    for _ in 0..7 { press(&mut s, KEY_TAB); }
+    typed(&mut s, " \t ");
+    press(&mut s, KEY_ENTER);
+    assert!(draw(&mut s, 80, 25).0.join("\n").contains("capitals or small ones, not both"));
+}
+
 /// Every place of a text is on one row, and a press there gives the same place again.
 #[test]
 fn every_place_is_somewhere_on_the_page() {
@@ -514,7 +549,7 @@ fn a_document_is_typed_with_keys_and_menus() {
     assert!(draw(&mut s, 80, 25).0.iter().any(|row| row.contains("[x] Bold")));
     for _ in 0..2 { press(&mut s, KEY_DOWN); }
     typed(&mut s, " ");
-    for _ in 0..5 { press(&mut s, KEY_DOWN); }
+    for _ in 0..7 { press(&mut s, KEY_DOWN); }
     typed(&mut s, "r\n");
     assert!(s.status().contains("LOOK=bold, underlined, red"), "{}", s.status());
     s.key(letter(' ', MOD_CTRL));

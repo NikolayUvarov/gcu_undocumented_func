@@ -17,13 +17,25 @@ use core::ops::Range;
 /// The number of a container or of a thing; 0 is none.
 pub type Id = u32;
 
-pub const STRONG: u8 = 1;
-pub const EMPHASIS: u8 = 2;
-pub const CODE: u8 = 4;
-pub const STRUCK: u8 = 8;
-pub const UNDERLINE: u8 = 16;
-pub const RAISED: u8 = 32;
-pub const LOWERED: u8 = 64;
+/// What is said of words with no more than yes or no, a bit each.
+pub type Marks = u16;
+pub const STRONG: Marks = 1;
+pub const EMPHASIS: Marks = 2;
+pub const CODE: Marks = 4;
+pub const STRUCK: Marks = 8;
+pub const UNDERLINE: Marks = 16;
+pub const RAISED: Marks = 32;
+pub const LOWERED: Marks = 64;
+/// All letters are shown as capitals; the words stay as they were written.
+pub const CAPITALS: Marks = 128;
+/// Small letters are shown as capitals that are smaller than the others.
+pub const SMALL: Marks = 256;
+/// Those that Markdown has no signs for.
+pub const TOLD: Marks = UNDERLINE | RAISED | LOWERED | CAPITALS | SMALL;
+/// The one that words cannot have with this one.
+pub fn opposite(mark: Marks) -> Marks { match mark { RAISED => LOWERED, LOWERED => RAISED, CAPITALS => SMALL, SMALL => CAPITALS, _ => 0 } }
+/// How a letter is shown among capitals: itself if it has no capital of one letter.
+pub fn capital(c: char) -> char { let mut all = c.to_uppercase(); match (all.next(), all.next()) { (Some(one), None) => one, _ => c } }
 
 /// A line's end in the file that is no more than a space to the reader.
 pub const SOFT: char = '\n';
@@ -34,7 +46,7 @@ pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
+pub struct Look { pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: u32, pub look: Look }
@@ -352,7 +364,7 @@ pub fn shared(a: &[Frame], b: &[Frame]) -> usize { a.iter().zip(b).take_while(|(
 
 /// What a tag of HTML does to the words after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Does { /** Ends the line. */ Break, /** Gives them a look. */ Begins(u8), Ends(u8) }
+pub enum Does { /** Ends the line. */ Break, /** Gives them a look. */ Begins(Marks), Ends(Marks) }
 
 /// What a tag does, if it is one of those that a page shows.
 pub fn does(tag: &str) -> Option<Does> {

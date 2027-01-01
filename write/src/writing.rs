@@ -639,7 +639,7 @@ impl<'a> Emit<'a> {
     }
 }
 
-fn signs(sign: u8, mark: u8) -> &'static str { match (sign, mark) { (b'~', _) => "~~", (b'_', EMPHASIS) => "_", (b'_', _) => "__", (_, EMPHASIS) => "*", _ => "**" } }
+fn signs(sign: u8, mark: Marks) -> &'static str { match (sign, mark) { (b'~', _) => "~~", (b'_', EMPHASIS) => "_", (b'_', _) => "__", (_, EMPHASIS) => "*", _ => "**" } }
 
 /// The steps with every strong or slanted look ended where another begins or ends.
 fn flat(rich: &Rich) -> Vec<Step> {

@@ -249,7 +249,9 @@ fn any_list_is_right() {
         let mut of = vec![0; list.heads.len()];
         for page in 0..count { for paragraph in s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(page, set).unwrap().spots.iter().filter(|spot| spot.line.as_ref().is_some_and(|(_, nth)| *nth == 0)).map(|spot| spot.paragraph).collect::<Vec<_>>()) { if let Some(head) = list.of(paragraph) { if of[head] == 0 { of[head] = page + 1; } } } }
         let (mut told, mut open) = (Vec::new(), Vec::new());
-        for page in 0..count { for (head, words, from, to) in lines(&mut s, page) { let room = i32::from(s.editor.document.paper.wide - s.editor.document.paper.margins[1] - s.editor.document.paper.margins[3]);
+        for page in 0..count { for (head, words, from, to) in lines(&mut s, page) {
+            // On the paper of that page, in tenths of a millimetre.
+            let room = s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(page, set).unwrap().page.sheet.wide()) * 254 / 72 / pages::POINT;
             // Letters may be larger than all the room there is in a deep place.
             let large = room - from < 300 || s.editor.document.styles.of(0).size > 600;
             assert!(from >= 0 && (to <= room + 1 || large), "{seed}: {words} from {from} to {to} of {}\n{:?}\n{}", s.editor.document.paper.told(), self::lines(&mut s, page), random::all(&s.editor.document).join("\n"));
