@@ -64,6 +64,8 @@ mod md5;
 mod numbers;
 #[path = "../libmind/src/metafile/mod.rs"]
 mod metafile;
+#[allow(dead_code)]
+mod metafile_files;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[path = "../libmind/src/outline.rs"]

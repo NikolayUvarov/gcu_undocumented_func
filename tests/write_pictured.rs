@@ -336,6 +336,35 @@ fn a_web_page_has_the_pictures_of_its_file() {
 }
 
 #[test]
+fn a_web_page_has_drawn_pictures_as_dots() {
+    // Left red and right green, 2 inches wide and 1 high.
+    let red_and_green: pictures::Load = &|_, _| { let mut all = crate::metafile_files::Wmf::new(); all.pen(0, 5, 0, 0).brush(1, 0xC8_141E).say(0x41B, &[1000, 1000, 0, 0]).brush(2, 0x00_A000).say(0x41B, &[1000, 2000, 0, 1000]); Some(all.file()) };
+    let held = |page: &str| {
+        let data = page.split("<img src=\"data:image/png;base64,").nth(1).unwrap_or_else(|| panic!("{page}"));
+        let (data, rest) = data.split_once('"').unwrap();
+        let (mut dots, own) = (Vec::new(), rest.split_once("/>").unwrap().0.to_string());
+        let size = crate::png::decode(&crate::mime::base64_decode(data.as_bytes()).unwrap(), 0, 4096, &mut |_, row| dots.extend_from_slice(row)).unwrap();
+        assert_eq!(size, (600, 300));
+        let at = |x: usize, y: usize| dots[y * 600 + x];
+        assert_eq!([at(0, 0), at(298, 299), at(301, 0), at(599, 299)], [0xC8_141E, 0xC8_141E, 0x00_A000, 0x00_A000]);
+        own
+    };
+    // As wide as the document says, and else as the picture does, whose dots here are finer.
+    for (text, wide) in [("{width=40%}", "width:40%"), ("", "width:192px")] {
+        let mut document = files::read(format!("---\nwrite: 2\n---\n\nSee ![the plan](plan.wmf){text}.\n").as_bytes()).unwrap().0;
+        document.source.album.insert("plan.wmf".into(), pictures::Taken { name: String::new(), bytes: red_and_green("", 0).map(Into::into), brought: true });
+        let own = held(&crate::hypertext::page(&document, "a.html", &|from| from.into(), &|_| None).text);
+        assert!(own.contains("alt=\"the plan\"") && own.contains(wide), "{own}");
+    }
+    // The same out of an office file, and one that cannot be drawn has its words.
+    let odt = |load: pictures::Load| files::written(&crate::blocks::read("See ![the plan](plan.wmf).\n").unwrap(), Format::Odt, None, load, NOWHERE).unwrap().bytes;
+    held(&String::from_utf8(saved(&mut opened(&odt(red_and_green), "ram:a.odt"), "a.html")).unwrap());
+    let mut s = opened(&odt(&|_, _| Some(crate::metafile_files::Emf::new().file()[..108].to_vec())), "ram:a.odt");
+    assert_eq!(named(&mut s, "a.html"), Outcome::Redraw);
+    has(&mut s, "pictures of a kind that browsers do not show, whose words stay");
+}
+
+#[test]
 fn a_file_with_pictures_has_bounds() {
     // Three of 20 MiB: two fit, and the third stays beside the file.
     let large: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, most| { let mut large = CAT.to_vec(); large.resize(20 << 20, 7); large.truncate(most); Some(large) };

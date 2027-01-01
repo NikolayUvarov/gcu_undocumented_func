@@ -101,6 +101,10 @@ pub fn size(head: &[u8]) -> Option<(f64, f64)> {
     let (wide, high) = if emf::is(head) { let frame = emf::frame(head)?; (frame.wide, frame.high) } else if !wmf::is(head) { return None } else if let Some(own) = wmf::within(head) { let frame = emf::frame(&own)?; (frame.wide, frame.high) } else { let frame = wmf::frame(head)?; (frame.wide, frame.high) };
     (wide > 0.0 && high > 0.0 && wide <= FAR && high <= FAR).then_some((wide, high))
 }
+/// The same in dots of which an inch has 96.
+pub fn dots(head: &[u8]) -> Option<(usize, usize)> { size(head).map(|(wide, high)| ((wide * 4.0 / 3.0 + 0.5) as usize, (high * 4.0 / 3.0 + 0.5) as usize)).map(|(wide, high)| (wide.max(1), high.max(1))) }
+/// What a picture is, by its beginning: "EMF" or "WMF".
+pub fn kind(head: &[u8]) -> Option<&'static str> { if emf::is(head) { Some("EMF") } else if wmf::is(head) { Some("WMF") } else { None } }
 /// All that a picture draws.
 pub fn open(data: &[u8]) -> Option<Sheet> {
     let (wide, high) = size(data)?;

@@ -46,8 +46,8 @@ Office files keep logos, signatures, schemes and formulas as EMF and WMF: lists 
 
 - Signs that no font here has, such as ∀, ⊂ and the pieces of tall brackets, are missing, and nothing tells of it. Seven of the 519 pictures are one such sign each and are a grey place. Hatches and patterns are one colour.
 - EMF+ records are passed by; a file with nothing else is a grey place. `PLGBLT` and `MASKBLT` are not drawn. TIFF and SVG pictures are not shown.
-- Words in such a picture are outlines in a PDF and are not found there. A web page has the words of the picture in its place, as before.
-- `read` and `gallery` do not show such pictures yet.
+- Words in such a picture are outlines in a PDF and are not found there. `gallery` does not show such files.
+- `read` and web pages came to have them with [000-APP-0415](000-APP-0415-emf-and-wmf-pictures-in-read-and-in-web-pages.done).
 
 ## Related
 

@@ -15532,7 +15532,8 @@ def write_charts_check(args):
 def write_metafiles_check(args):
     """000-APP-0414: pictures that say how they are drawn (WMF, EMF) are on the pages of `write`: one of a `.docx` file's text, and the
     one that an object of another program has, which stands as far below the line of words as the file says. A press takes each; the
-    file keeps them as they were, and a PDF file has them as outlines."""
+    file keeps them as they were, and a PDF file has them as outlines. 000-APP-0415: a web page has the first as a PNG, twice as fine
+    as it is shown, and `read` shows it in the document."""
     if not raw_tools():
         print("SKIP: write's check of metafiles needs mkfs.fat and mtools", flush=True)
         return
@@ -15579,10 +15580,10 @@ def write_metafiles_check(args):
             vm.send_bytes(data)
             return status_line(vm, wanted, timeout=timeout)
         # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
-        def shown():
+        def shown(left=250, top=60, wide=780, high=400):
             time.sleep(.5)
             found = {}
-            for y, row in enumerate(seen.rows(250, 60, 780, 400)):
+            for y, row in enumerate(seen.rows(left, top, wide, high)):
                 for x in range(len(row) // 3):
                     dot = tuple(row[x * 3:x * 3 + 3])
                     if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
@@ -15615,8 +15616,28 @@ def write_metafiles_check(args):
             keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
             keys(copy, "DIALOG=SAVEAS")
             keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.html\r", "SAID=A copy in b.html: ")
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            since = len(vm.log)
+            vm.send("read data/b.docx\n")
+            vm.logged("[READ] A WMF OF 320x160 PIXELS SHOWN AS 320x160, READ IN ", since)
+            found = shown(0, 0, 1280, 500)
+            vm.keep("read-metafiles", vm.screenshot())
+            red, green, blue = map(of, ("E01010", "10B010", "1010E0"))
+            assert near(red, (red or (0,))[0:1] + (red or (0, 0))[1:2] + (320, 160)), f"the picture in read: {found}"
+            assert near(green, (red[0] + 161, red[1] + 1, 158, 158)) and near(blue, (red[0] + 24, red[1] + 24, 112, 112)), f"the picture in read: {found}"
+            # Alone it is as large as the screen.
+            since = len(vm.log)
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            vm.send_bytes(b"\r")
+            vm.logged("[READ] A WMF OF 320x160 PIXELS SHOWN AS 1280x640, READ IN ", since)
+            assert any("WMF, drawn; any key closes it" in line for line in screen_text(vm)), "what is said under a picture alone"
+            vm.serial(enter=False)
+            vm.send_bytes(b" q")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[READ] DONE")
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-write-metafiles.log").write_text(vm.log)
@@ -15631,7 +15652,10 @@ def write_metafiles_check(args):
         pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", file, re.S) if one[:1] == b"\x78")
         for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".063 .063 .878 RG", b".878 .816 .063 rg"):
             assert wanted in pages, (wanted, pages[:3000])
-    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them and a PDF has them as outlines", flush=True)
+        page = raw("b.html").decode()
+        dots = base64.b64decode(page.split('<img src="data:image/png;base64,')[1].split('"')[0])
+        assert dots[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", dots[16:24]) == (640, 320) and page.count("<img ") == 1, page[:3000]
+    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page the first as dots, and read shows it", flush=True)
 
 
 def write_elsewhere_check(args):

@@ -24,6 +24,9 @@ mod inflate;
 #[path = "../libmind/src/zip.rs"]
 mod zip;
 #[allow(dead_code)]
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[allow(dead_code)]
 #[path = "../libmind/src/jpeg.rs"]
 mod jpeg;
 #[allow(dead_code)]
@@ -57,6 +60,17 @@ mod font16;
 #[allow(dead_code)]
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[allow(dead_code)]
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[allow(dead_code)]
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
+#[allow(dead_code)]
+mod metafile_files;
 #[allow(dead_code)]
 #[path = "../libmind/src/cff.rs"]
 mod cff;
@@ -142,6 +156,7 @@ use charset::Charset;
 use hyphen::Hyphens;
 use layout::{cells, Kind, Laid};
 use pages::{Pager, Setting, Spot};
+use metafile_files::{Emf, Wmf};
 use pictures::Pictures;
 use text::Text;
 
@@ -1392,7 +1407,7 @@ fn mutated_documents_are_read_without_a_crash() {
 
 #[path = "word97.rs"]
 mod word97;
-use word97::{blip, form, half, inline, level, listed, lists, plex, record, set, shape, shaped, word, Doc};
+use word97::{blip, drawn, form, half, inline, level, listed, lists, plex, record, set, shape, shaped, within, word, Doc};
 
 fn center() -> Vec<u8> { set(0x2403, &[1]) }
 fn special() -> Vec<u8> { set(0x0855, &[1]) }
@@ -1448,6 +1463,104 @@ fn kept(name: &str, bytes: &[u8]) {
     let path = format!("tests/data/read/{name}");
     if std::env::var_os("MIND_WRITE").is_some() { std::fs::write(&path, bytes).unwrap(); }
     assert!(std::fs::read(&path).unwrap() == bytes, "{path} is another file");
+}
+
+// Left red and right green, twice as wide as high: of a WMF with the head that says how large it is or without, and of an EMF.
+fn red_and_green() -> [Vec<u8>; 3] {
+    let (mut wmf, mut emf) = (Wmf::new(), Emf::new());
+    wmf.pen(0, 5, 0, 0).brush(1, 0xC8_141E).say(0x41B, &[1000, 1000, 0, 0]).brush(2, 0x00_A000).say(0x41B, &[1000, 2000, 0, 1000]);
+    emf.bare().brush(1, 0xC8_141E).polygon(&[(0, 0), (500, 0), (500, 500), (0, 500)]).brush(2, 0x00_A000).polygon(&[(500, 0), (1000, 0), (1000, 500), (500, 500)]);
+    [wmf.file(), wmf.bare(), emf.file()]
+}
+
+// Every picture of a book that has a size, and how large it is; each is read and is red and green whatever room there is for it.
+fn drawn_of(book: &dyn Book) -> Vec<(usize, usize)> {
+    pictures_of(book).into_iter().map(|link| {
+        let file = book.picture(link).unwrap();
+        let (own, alone) = (pictures::size(&file).unwrap(), pictures::alone(&file).unwrap());
+        assert!(alone.0 >= 10 * own.0 && alone.1 >= 10 * own.1);
+        for most in [(40, 20), own, (1200, 1200)] {
+            let mut pictures = Pictures::new(0xF4_ECD8);
+            let read = pictures.read(book, link, most, 0).as_ref().unwrap();
+            assert!(["EMF", "WMF"].contains(&read.kind) && read.stored == own && read.width.abs_diff(most.0) < 2 && read.height.abs_diff(most.0 / 2) < 2, "{} {most:?} {}x{}", read.kind, read.width, read.height);
+            let at = |x: usize, y: usize| read.dots[y * read.height / 10 * read.width + x * read.width / 10];
+            assert_eq!([at(1, 2), at(4, 7), at(6, 2), at(8, 7)], [0xC8_141E, 0xC8_141E, 0x00_A000, 0x00_A000]);
+        }
+        own
+    }).collect()
+}
+
+#[test]
+fn pictures_that_are_lists_of_what_to_draw() {
+    let [sized, bare, emf] = red_and_green();
+    let blip = |id: &str| format!("<w:r><w:drawing><wp:inline><wp:docPr id='1' name='x'/><a:blip r:embed='{id}'/></wp:inline></w:drawing></w:r>");
+    let body = [para("", &blip("a")), para("", "<w:r><w:object><v:shape style='width:9pt'><v:imagedata r:id='b' o:title=''/></v:shape><o:OLEObject Type='Embed' ProgID='Equation.3' r:id='o'/></w:object></w:r>"), para("", &blip("c")), para("", &blip("d"))].concat();
+    let book = opened(&docx_with(&body, &[("a", "image", "media/a.wmf", &sized), ("b", "image", "media/b.wmf", &bare), ("c", "image", "media/c.emf", &emf), ("d", "image", "media/d.emf", &emf[..30])]));
+    // One without a head is as large as its window; what is no more than a beginning has no size.
+    assert_eq!(drawn_of(&*book), [(192, 96), (2000, 1000), (378, 189)]);
+    // One that draws nothing is as clear as it says, and one of which nothing is there but its head says so.
+    let book = opened(&docx_with(&para("", &blip("a")), &[("a", "image", "media/a.wmf", &Wmf::new().file())]));
+    let link = pictures_of(&*book)[0];
+    assert!(Pictures::new(0xF4_ECD8).read(&*book, link, (20, 10), 0).as_ref().is_ok_and(|read| read.dots.iter().all(|&dot| dot == 0xF4_ECD8)));
+    let book = opened(&docx_with(&para("", &blip("a")), &[("a", "image", "media/a.emf", &emf[..108])]));
+    assert_eq!(Pictures::new(0).read(&*book, pictures_of(&*book)[0], (20, 10), 0).as_ref().err(), Some(&"nothing in it can be drawn here"));
+
+    // An old document has them packed, with their sizes apart: in the text, and beside it.
+    let sum = |bytes: &[u8]| bytes.iter().fold((1u32, 0u32), |(a, b), &byte| { let a = (a + u32::from(byte)) % 65_521; (a, (a + b) % 65_521) });
+    let sum = |bytes: &[u8]| { let (a, b) = sum(bytes); b << 16 | a };
+    let packed = |bytes: &[u8]| { let (mut out, mut deflate) = (vec![0x78, 0x9C], deflate::Deflate::new()); deflate.write(bytes, &mut out); deflate.finish(&mut out); out.extend(sum(bytes).to_be_bytes()); out };
+    let inch = 914_400;
+    let bytes = |cut: usize| {
+        let mut doc = old();
+        let says = shaped(&[(0x4104, 1, "")]);
+        for blip in [drawn(false, &packed(&bare), true, [2 * inch, inch]), drawn(true, &packed(&emf), true, [inch, inch]), drawn(false, &bare, false, [4 * inch, 2 * inch]), drawn(false, &packed(&bare)[..packed(&bare).len() - cut], true, [2 * inch, inch])] {
+            let at = doc.data(&within(&says, blip));
+            doc.run("\u{1}", &[special(), set(0x6A03, &word(at))]).end(0, &[]);
+        }
+        doc.close(0);
+        doc.bytes()
+    };
+    let made = |cut: usize| opened(&bytes(cut));
+    assert_eq!(drawn_of(&*made(0)), [(192, 96), (378, 189), (384, 192), (192, 96)]);
+    // The sum at its end is not needed, nor is what says that it ends.
+    assert_eq!(drawn_of(&*made(6)).len(), 4);
+
+    // Damaged ones are drawn in part or not at all.
+    let (whole, mut shown) = (bytes(0), [0, 0]);
+    let mut seed = 0x5DEE_CE66_D1CE_4E5Bu64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    let kept: Vec<usize> = (0..whole.len() - 32).filter(|&at| [7u8; 16] == whole[at..at + 16]).collect();
+    for _ in 0..4000 {
+        let mut bytes = whole.clone();
+        for _ in 0..1 + random(3) { let at = (kept[random(kept.len())] + random(300)).min(bytes.len() - 1); bytes[at] = [0, 0xFF, 0x7F, 0x80, random(256) as u8][random(5)]; }
+        let Ok(book) = formats::book(bytes, None, false, 64 << 20) else { continue };
+        for link in pictures_of(&*book) { shown[Pictures::new(0).read(&*book, link, (64, 64), 0).is_ok() as usize] += 1; }
+    }
+    assert!(shown[0] > 100 && shown[1] > 8000, "{shown:?}");
+}
+
+/// The pictures of real files that are lists of what to draw: MIND_FILES=<a list of files>, MIND_TO=<directory> for what is drawn.
+#[test]
+#[ignore]
+fn real_files_show_what_they_draw() {
+    let to = std::env::var("MIND_TO").ok();
+    for path in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines() {
+        let Ok(book) = formats::book(std::fs::read(path).unwrap(), None, false, 64 << 20) else { continue };
+        let name = path.rsplit('/').next().unwrap();
+        for (nth, link) in pictures_of(&*book).into_iter().enumerate() {
+            let Some(file) = book.picture(link) else { continue };
+            let (Some(kind), Some(own)) = (metafile::kind(&file), pictures::size(&file)) else { continue };
+            let start = std::time::Instant::now();
+            let mut pictures = Pictures::new(0xFF_FFFF);
+            match pictures.read(&*book, link, (own.0.min(800), own.1.min(800)), 0) {
+                Ok(read) => {
+                    println!("{name} {nth} {kind} {}x{} {:?}", own.0, own.1, start.elapsed());
+                    if let Some(to) = &to { std::fs::write(format!("{to}/{name}.{nth:03}.ppm"), [format!("P6 {} {} 255\n", read.width, read.height).as_bytes(), &read.dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>()].concat()).unwrap(); }
+                }
+                Err(why) => println!("{name} {nth} {kind} {}x{} {why}", own.0, own.1),
+            }
+        }
+    }
 }
 
 #[test]

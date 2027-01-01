@@ -58,6 +58,15 @@ mod font16;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[allow(dead_code)]
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[allow(dead_code)]
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
+#[allow(dead_code)]
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[allow(dead_code)]
