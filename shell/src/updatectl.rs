@@ -10,16 +10,16 @@ use mind::ipc::Endpoint;
 
 const UPDATER: Endpoint = Endpoint(mind::abi::SLOT_UPDATE);
 
-/// How often the updater is asked what it found, and for how long: it answers at once unless a release is being fetched.
-const EVERY_MS: u64 = 30_000;
+/// How long the updater is waited for when it is asked what it found: it answers at once unless it checks or fetches.
 const LOOK_MS: u32 = 250;
 /// How soon a line that found the console busy is tried again.
 const WAIT_MS: u64 = 500;
 
-/// What the updater had found when last asked, whether that is still to be said and from when, and when it is asked next.
-pub struct Seen { found: Option<Found>, unsaid: bool, say: u64, due: u64 }
+/// What the updater had found when last asked, whether that is still to be said and from when, when it is asked next, and how
+/// many looks it gave no answer to since.
+pub struct Seen { found: Option<Found>, unsaid: bool, say: u64, due: u64, missed: u32 }
 
-impl Seen { pub const fn new() -> Seen { Seen { found: None, unsaid: false, say: 0, due: 0 } } }
+impl Seen { pub const fn new() -> Seen { Seen { found: None, unsaid: false, say: 0, due: 0, missed: 0 } } }
 
 /// Whether this shell holds a client of the updater.
 pub fn holds() -> bool { mind::dev::cap_info(mind::abi::SLOT_UPDATE).0 == mind::abi::CAP_KIND_ENDPOINT }
@@ -35,12 +35,14 @@ fn look() -> Option<Found> {
     })
 }
 
-/// Each EVERY_MS: what the updater found kept for `wm`'s mark when it changed, whatever runs; and said once on the
+/// Each `updates::next`: what the updater found kept for `wm`'s mark when it changed, whatever runs; and said once on the
 /// console shown, above its prompt, once nothing is in the way.
 pub fn tend(shell: &mut crate::Shell, now: u64) {
     if now >= shell.update.due {
-        shell.update.due = if holds() { now + EVERY_MS } else { u64::MAX };
-        if let Some(found) = look().filter(|found| shell.update.found != Some(*found)) { keep(shell, found); }
+        let seen = look();
+        shell.update.missed = if seen.is_some() { 0 } else { shell.update.missed.saturating_add(1) };
+        shell.update.due = if holds() { now + updates::next(shell.update.missed) } else { u64::MAX };
+        if let Some(found) = seen.filter(|found| shell.update.found != Some(*found)) { keep(shell, found); }
     }
     if !shell.update.unsaid || now < shell.update.say { return; }
     let back = shell.active;
@@ -123,7 +125,7 @@ pub fn command(shell: &mut crate::Shell, args: &[u8]) {
     }
     let updater = UPDATER;
     // What is found is another by the end of these: it is asked again soon.
-    shell.update.due = 0;
+    (shell.update.due, shell.update.missed) = (0, 0);
     match asked {
         Asked::Status => {
             match update::status(updater) { Ok(state) => updates::state(&mut shell.term, &view(&state)), Err(_) => return silent(shell) }
