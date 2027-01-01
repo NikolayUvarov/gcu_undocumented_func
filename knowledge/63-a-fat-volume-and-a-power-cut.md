@@ -17,7 +17,8 @@ What a FAT16 or FAT32 volume looks like when the power goes in the middle of a c
 | append | 16 of 2630 | 26 of 2656 |
 | a new directory | 12 of 54 | 12 of 60 |
 | a directory that grows | 12 of 34 | 12 of 37 |
-| a new file; a file made shorter | 0 | 0 |
+| a file made shorter | 0 | 0 |
+| a new file | 0 in LBA order; 1032 of 4544 in any order (below) | 0; 352 of 2300 |
 
 - A new directory is worse than the others: its cluster is named before it is cleared, so it shows what the cluster held before.
 
@@ -28,7 +29,9 @@ One flush between two steps, wherever the second makes the first dangerous:
 1. **Remove, truncate:** the entry (and the chain's new end) first, then the clusters are freed.
 2. **Append:** the new clusters' marks first, then the link to them. It matters only when both do not lie in one FAT sector: once in 256 clusters on FAT16, once in 128 on FAT32.
 3. **A directory made or grown:** its cleared sectors first, then what names them.
-4. **Rename:** the new entry first, then a moved directory's `..`, then the old entry goes. No flush when all of it lies in one sector.
+4. **A new file's first bytes:** its clusters' marks first, then the entry that names the first. In LBA order the FAT comes first by itself; a drive that takes the writes since its last flush in another order needs the flush (see below).
+5. **A name that ends exactly at a sector's end,** in a directory with old entries behind its end: the new end mark, in the next sector, first. Else what lay behind the old end is read as entries. Only a directory another system wrote is like that.
+6. **Rename:** the new entry first, then a moved directory's `..`, then the old entry goes. No flush when all of it lies in one sector.
 
 - **What a cut leaves then** is lost space (clusters marked and named by nothing) or a rename under both names. Neither is dangerous to write beside.
 - **Both names** are two entries with the same first cluster, size and dates, and nothing else wrong. The mount can drop one by itself. Without that rule a cross-link holds the volume.
@@ -47,7 +50,17 @@ One flush between two steps, wherever the second makes the first dangerous:
 - **The mount check writes too,** so its own writes are cut in the same way.
 - **Taking each flush out alone** must fail the test. That is what shows each of them is needed.
 
+## A drive need not keep the order between two flushes
+
+- A flush orders what came before it against what comes after. Between two flushes a drive with a write cache may take the sectors in any order, so a cut leaves any part of them.
+- **The order of the cache in front of the drive is then worth nothing.** A new file's entry was on the medium and the FAT sector that marks its cluster was not: a chain into a free cluster, and the volume held read-only. Found on 2027-01-01 by the `powerloss` suite ([000-KRN-0494](../issues/000-KRN-0494-a-new-files-entry-waits-for-its-chain.md)), which throws for each such sector whether it is there.
+- **How often:** of the cuts of an update's write log (QEMU 8.2.2 under TCG, every 60th write, two throws each) 7 of 434 on `main` at c0312e75d1 (aarch64), and 12 of 498, 17 of 482 and 21 of 474 on a tree with larger releases. The suite boots one such cut with one fixed throw, so the sizes of a release's files decided whether it failed.
+- **On the host** a model that throws for every cut finds it at once: 1032 of 4544 cuts while new files are written (FAT16, a cache of 64 sectors, three throws a cut), 352 of 2300 on FAT32 (one throw).
+- **A cut at a flush's own length** still belongs to the writes before it: the drive has answered nothing yet. A model that counts that flush as done misses part of the cuts.
+- **Every flush of 0456 and 0457 is needed in this model as well,** each found by the test when it is taken out alone. One is not: the flush after the second FAT copy is brought up (`level_copies`), since a copy still behind is brought up again at the next mount.
+
 ## What this does not show
 
 - A drive that reorders writes across a flush it answered, or that tears a sector.
+- Every order between two flushes: each cut is thrown one to three times, not through all its parts.
 - The free count in FAT32's FSInfo sector after a cut: the tests do not look at it.
