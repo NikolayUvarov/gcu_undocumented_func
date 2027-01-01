@@ -85,6 +85,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [63-a-fat-volume-and-a-power-cut.md](63-a-fat-volume-and-a-power-cut.md) | A FAT volume when the power goes in the middle of a change: why a cache written in LBA order leaves it unusable, the order that holds, and a host test that cuts after every sector |
 | [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
 | [71-the-firmware-under-the-gates-machines.md](71-the-firmware-under-the-gates-machines.md) | The firmware under the gate's virtual machines: AAVMF stops now and then before it loads anything, how often and for how long; OVMF 2025.11 has no network boot without a random source |
+| [73-measuring-a-network-whose-server-is-on-wifi.md](73-measuring-a-network-whose-server-is-on-wifi.md) | Measuring a network when the bench's server is in WSL and on Wi-Fi: what it does to the figures, transfers cut short because WSL lost its network and how to see it, what gave figures that could be compared |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
