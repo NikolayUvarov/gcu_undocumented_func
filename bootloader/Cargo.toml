@@ -13,3 +13,6 @@ sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 
 [profile.release]
 panic = "abort"
+
+[features]
+usb-installer = []

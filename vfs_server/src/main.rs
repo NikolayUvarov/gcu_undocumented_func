@@ -638,6 +638,8 @@ fn main(info: &'static BootInfo) {
     // The boot volume: the one the bootloader read the system from, on whichever drive shows it (211-KRN-0012).
     let mut boot_disk = None;
     'disks: for (index, found) in disks.iter().enumerate() {
+        // A file-backed live start must never select a physical disk even if that disk holds the very same manifest.
+        if cfg!(feature = "usb-installer") && info.boot_volume.kind == VOLUME_ELTORITO && found.disk.kind() != mind::block::KIND_RAM { continue; }
         for &start in &found.starts {
             let Ok(mut volume) = Volume::mount_at(found.disk.clone(), start) else { continue };
             if !is_boot_volume(&mut volume, found.signature, info) { continue; }

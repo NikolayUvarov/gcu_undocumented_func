@@ -47,7 +47,8 @@ impl Live {
 
     // Whether a volume vfs_server mounted is on one of the disks.
     fn refusal(&self, target: &Target, mounted: &dyn Fn(&Shared) -> bool) -> Refusal {
-        if target.live { return Refusal::Live; }
+        // An ISO file on a working stick has no CD001 at the physical LBA. Reserve the whole USB bus in this installer.
+        if target.live || (cfg!(feature = "usb-installer") && target.disk.kind() == BLOCK_KIND_USB) { return Refusal::Live; }
         if mounted(&target.disk) { return Refusal::Mounted; }
         if !target.disk.writable() { return Refusal::ReadOnly; }
         match install::volume_sectors(&mut self.source.clone()).map(|volume| install::layout(target.disk.sectors(), volume)) {

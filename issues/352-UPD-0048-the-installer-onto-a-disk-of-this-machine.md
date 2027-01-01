@@ -115,3 +115,15 @@ Each `iso` suite printed its PASS line, which comes only after the written disk 
 ## Related
 
 [352](352-installable-media-for-pcs-and-arm-devices.md), [212](212-disk-tools.md), [211-PRT-0001](211-PRT-0001-writer-for-an-internal-disk.md), [351](351-self-update.md), [docs/update/slots.md](../docs/update/slots.md).
+
+## A second start on a working PC stick (2027-01-01)
+
+The maintainer delegated this part of UPD and KRN to Codex for review.
+On an x86-64 USB stick with A/B, keep the normal slot choice by default.
+An explicit local key before counting a trial may instead start a separate
+clean El Torito image from the same stick. Check the complete image before
+using it. Never use the owner's volume as the installation template. Refuse
+the USB source in the service, including when called by number, and keep
+both console confirmations for whole-disk writes. Test both paths with a
+disposable disk, including independent boot of the installed system and
+refusal of a damaged image. Actual hardware evidence stays separate.
