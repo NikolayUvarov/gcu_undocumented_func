@@ -54,6 +54,20 @@ fn unsaid(styles: &Styles, format: Format) -> bool {
     if format == Format::Docx { (0..SORTS.len()).any(|sort| styles.of(sort).size % 10 > 0) } else { (code.above, code.below) != (new.above, new.below) }
 }
 
+/// The title of a list of contents goes on looking as a heading when the text that looked so does not any more (000-APP-0412).
+#[test]
+fn the_title_of_the_contents_stays_a_heading() {
+    for format in KINDS {
+        let mut document = files::read(b"---\nwrite: 2\nwrite-body: bold=yes\n---\n\n{.contents levels=2}\n`Contents`\n\n# One\n\nwords\n").unwrap().0;
+        let title = |document: &Document| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Contents(_))).map(|p| (String::from(&p.rich.text), p.rich.runs[0].look.marks, p.own.bold)).unwrap();
+        assert_eq!(title(&document), ("Contents".into(), crate::doc::CODE, None));
+        document = opened(&made(&document, format).bytes, format);
+        document.styles.all[BODY].bold = Some(false);
+        let again = opened(&made(&document, format).bytes, format);
+        assert_eq!((title(&again), again.styles.of(BODY).bold, again.styles.of(HEADING).bold), (("Contents".into(), crate::doc::CODE, None), false, true), "{format:?}");
+    }
+}
+
 /// Whatever the kinds look like, a file has it: in a new one, and in one whose looks are changed after it was read.
 #[test]
 fn any_looks_are_kept() {
@@ -78,18 +92,19 @@ fn any_looks_are_kept() {
             let twice = made(&again, format);
             let last = opened(&twice.bytes, format);
             assert_eq!(same(&last.styles, &other), !told(&twice), "seed {seed} {format:?}\n{}--- is\n{}--- was", words(&last.styles), words(&other));
-            assert!(twice.lost.is_none() || written.lost.is_some(), "seed {seed} {format:?}");
+            assert!(twice.lost.is_none() || written.lost.is_some(), "seed {seed} {format:?}: {:?}", twice.lost);
             assert!(!told(&twice) || unsaid(&other, format), "seed {seed} {format:?}\n{}", words(&other));
             // Paragraphs of items, cells and notes stand where they do by themselves: they say so where their style would move them. So do words
-            // that are not bold or slanted, whatever their kind is.
+            // that are not bold or slanted, whatever their kind is. Small capitals are taken from words whose kind is in capitals now.
+            let small = again.paragraphs.iter().any(|p| other.manner(p).marks() & CAPITALS != 0 && p.rich.runs.iter().any(|run| run.look.marks & SMALL != 0));
             let places = |styles: &Styles| -> Vec<_> { (0..SORTS.len()).map(|sort| { let of = styles.of(sort); (of.above, of.below, of.left, of.right, of.first, of.close) }).collect() };
-            if places(&other) == places(&styles) && other.numbers == again.source.styles.numbers && document.paragraphs.iter().all(|p| (p.own.bold, p.own.italic) == (None, None)) { alike += 1; are_same(&part(&twice.bytes, text(format)), &part(&left.bytes, text(format)), &format!("seed {seed} {format:?}\n{}--- was\n{}", words(&other), words(&styles))); }
+            if places(&other) == places(&styles) && other.numbers == again.source.styles.numbers && document.paragraphs.iter().all(|p| p.own.lacks() == 0) && !small { alike += 1; are_same(&part(&twice.bytes, text(format)), &part(&left.bytes, text(format)), &format!("seed {seed} {format:?}\n{}--- was\n{}", words(&other), words(&styles))); }
             // And as they were before, it says nothing else than it did.
             again.styles = again.source.styles;
             are_same(&part(&made(&again, format).bytes, sheet(format)), &part(&written.bytes, sheet(format)), &format!("seed {seed} {format:?}"));
         }
     }
-    assert!(only.is_some() || exact > rounded && alike > exact / 3, "{exact}, {rounded} and {alike}");
+    assert!(only.is_some() || exact > rounded && alike > exact / 4, "{exact}, {rounded} and {alike}");
 }
 
 #[test]

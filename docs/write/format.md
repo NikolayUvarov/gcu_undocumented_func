@@ -187,6 +187,8 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 | `font` | `serif`, `sans`, `mono`: PT Serif, Arimo, PT Mono | `serif`; `mono` for code |
 | `size` | 2 to 200 `pt` | body 11, title 28, headings 18, 15, 13, 12, 11 and 11, code 9.5 |
 | `bold`, `italic` | `yes`, `no` | headings 1 to 5 are bold, 4 and 6 slanted |
+| `underlined` | `yes`, `no`: a line under all words of the kind (000-APP-0412) | `no` |
+| `capitals`, `small-capitals` | `yes`, `no`: its words are shown in capitals, or in small ones, and keep the letters they were typed with. Both are all capitals | `no` |
 | `color` | `#rrggbb` | black |
 | `align` | `left`, `center`, `right`, `justify` | `left` |
 | `above`, `below` | room in `pt`, to 500 | 0 and 8; headings 18 and 6, 14 and 5, 12 and 4, 10 and 3, 8 and 3, 8 and 3 |
@@ -257,8 +259,8 @@ and `first`, with the values they have for a kind.
 - `room-between=no` (000-APP-0385) leaves out the paragraph's own room, above and below, beside another of the same kind in the same place (the text, a cell, a quote, a note, a box). The
   other one's room stays, unless that says it too. `room-between=yes` is for a paragraph of a kind that has none. It is said of the text, the title, headings and captions, not in lists: whether
   the items of a list stand close is the list's.
-- `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
-  kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
+- `size=` before a paragraph without words is how high its line is. `bold=no`, `italic=no`, `underlined=no`, `capitals=no` and `small-capitals=no` before words that are
+  not so though their kind is, as in a heading: Markdown has no sign for that. They are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
 
 **Lines around a paragraph and a ground behind it** (000-APP-0380) are said in the same braces with the words of a table's cells, `lines=`, `line-above=`, `line-right=`, `line-below=`, `line-left=`, `background=` and `room=`:

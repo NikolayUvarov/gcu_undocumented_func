@@ -72,7 +72,7 @@ pub const NUMBER: u16 = 9 * 16;
 /// How a paragraph is set: the size of its letters (16ths of a point), its face and ink, the room above and below, how far
 /// its lines go up and down from where the letters stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, /** The same for other letters: how high a line is told to be, and what its face is made of. */ line: Line, small: bool, bold: bool, italic: bool, pub align: Align, pub page: bool }
+pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, /** The same for other letters: how high a line is told to be, and what its face is made of. */ line: Line, small: bool, bold: bool, italic: bool, /** What all its words are beside that: underlined, in capitals or in small ones. */ pub marks: Marks, pub align: Align, pub page: bool }
 
 impl Style {
     /// Of a paragraph; what it says itself is so in a note too.
@@ -91,7 +91,7 @@ impl Style {
         let (before, after) = (twips(manner.above.into()), twips(manner.below.into()));
         let [up, down] = tall(manner.font == Font::Sans, size, manner.line, low);
         let ink = manner.colour.map_or(INK, |[r, g, b]| u32::from_be_bytes([0, r, g, b]));
-        Self { size: size as u16, line: manner.line, small: low, bold: manner.bold, italic: manner.italic, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, page: manner.page }
+        Self { size: size as u16, line: manner.line, small: low, bold: manner.bold, italic: manner.italic, marks: manner.marks() & !(STRONG | EMPHASIS), face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, page: manner.page }
     }
     /// The body's, which signs before items and notes are set in.
     pub fn body(document: &Document) -> Self { Self::made(&document.styles.of(BODY), false, false, false) }
