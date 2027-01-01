@@ -86,6 +86,8 @@ pub trait Sdio {
     fn write_fifo(&mut self, function: u8, address: u32, data: &[u8]) -> Result<(), Self::Fault>;
     fn set_block_size(&mut self, function: u8, size: u16) -> Result<(), Self::Fault>;
     fn enable(&mut self, function: u8) -> Result<(), Self::Fault>;
+    /// The chip's interrupt let through to the CPU, or kept back; a bus without one does nothing.
+    fn card_interrupt(&mut self, _on: bool) {}
     fn now_ns(&mut self) -> u64;
     fn pause(&mut self, ns: u64);
 }
@@ -99,6 +101,7 @@ impl<B: host::Bus, C: host::Clock> Sdio for host::Host<B, C> {
     fn write_fifo(&mut self, function: u8, address: u32, data: &[u8]) -> Result<(), sdio::Error> { sdio::write(self, function, address, false, BLOCK, data) }
     fn set_block_size(&mut self, function: u8, size: u16) -> Result<(), sdio::Error> { Ok(sdio::set_block_size(self, function, size)?) }
     fn enable(&mut self, function: u8) -> Result<(), sdio::Error> { sdio::enable(self, function, ENABLE_NS) }
+    fn card_interrupt(&mut self, on: bool) { host::Host::card_interrupt(self, on) }
     fn now_ns(&mut self) -> u64 { host::Clock::now_ns(&mut self.clock) }
     fn pause(&mut self, ns: u64) { host::Host::pause(self, ns) }
 }
