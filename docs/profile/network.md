@@ -56,6 +56,22 @@ a driver cannot answer in time is a frame lost. So a card at its limit stops
 up to 20 ms early.
 Backwards/wrapped monotonic time fails closed instead of renewing allowance.
 
+**A card over its limit goes on while nobody waits (205-NET-0155).** It gets a spare visit when all three hold:
+- the client receive before this turn brought no client's request;
+- every card with time left has had its visit of this turn;
+- a frame went through the card, in or out, no longer than 100 ms ago.
+
+A turn has one spare visit, for 50 ms at most, whatever the number of such cards; they take it in turn. It is
+charged as any other, so the card's own share returns only after the traffic falls. While a turn passes over such a card, the client receive
+waits 1 ms at most.
+
+So the 2000 ms in 5 s are a bound on what a card takes **from others**, no longer on what it takes: a client that
+asks without a pause, or a card with time left, leaves it at the limit, and a client that comes during a spare
+visit waits for those 50 ms besides the turn. A card that falls silent can take up to 150 ms beyond the limit once
+after its last frame (100 ms, and the visit begun within them), and one that never moved a frame none. The minute's
+report counts the spare visits on a line of their own. Evidence: host tests of the rule
+(`tests/network_budget_host.rs`), on a model of the loop.
+
 The per-card minute report splits the visit total into elapsed milliseconds
 around driver calls (including timeout handling) and the rest of the visit
 (interface work and scheduling). Both consume the same budget. Neither
