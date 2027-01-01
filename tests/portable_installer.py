@@ -4,7 +4,10 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import shutil
+import struct
 import subprocess
+import time
 import tempfile
 
 import qemu_smoke as smoke
@@ -30,6 +33,22 @@ def prompt(vm):
     if vm.first_of(("\nMIND> ", smoke.BOOT_PASSPHRASE), timeout=150) == smoke.BOOT_PASSPHRASE:
         vm.send_bytes(b"\x1b")
         vm.expect("\nMIND> ", timeout=60)
+
+
+PRIVATE = ("data/effector/agent_id", "data/probe.txt", "data/effector/effector.conf", "data/wifi.txt", "system/effector/agent_id")
+
+
+def check_layout(target):
+    # Inspect before the first start. Stopping a VM while its desktop runs can leave its log volume dirty.
+    subprocess.run(["sfdisk", "--verify", str(target)], check=True)
+    with target.open("rb") as f:
+        mbr = f.read(512)
+    assert [mbr[450 + i * 16] for i in range(4)] == [0xef, 0x0e, 0x7f, 0]
+    for i in (0, 1):
+        first, sectors = struct.unpack_from("<II", mbr, 454 + 16 * i)
+        smoke.fsck_volume(target, first, sectors)
+    _, record = slots.newest(slots.records(target))
+    assert record["slot"] == "A" and record["confirmed"], record
 
 
 def install(args, source, bus, target):
@@ -58,9 +77,10 @@ def install(args, source, bus, target):
     finally:
         vm.close()
     assert digest(source) == before
+    check_layout(target)
     installed = slots.Image(target)
     assert installed.read("MIND/A/MANIFEST")
-    for name in ("data/effector/agent_id", "data/probe.txt", ISO):
+    for name in (*PRIVATE, ISO):
         assert installed.read(name) is None, name
     args.disk = bus.lower()
     vm = smoke.VM(args, str(target), raw=True, snapshot=False, prompt=False, extra=("-nic", "none"))
@@ -107,13 +127,73 @@ def cancel(args, source, target):
     print("PASS cancellation on partitioned NVMe, both images unchanged since prompt", flush=True)
 
 
+def second_usb(args, source, other, clone):
+    # In Live, usb_storage serves the first drive with media. Put the comparison disk on that port.
+    if clone:
+        shutil.copyfile(source, other)
+    else:
+        with other.open("wb") as f:
+            f.truncate(source.stat().st_size)
+    before = digest(source), digest(other)
+    vm = smoke.VM(args, str(source), other=str(other), usb=True, snapshot=False, prompt=False, extra=("-nic", "none"))
+    try:
+        choose(vm)
+        prompt(vm)
+        listing = vm.command("install", raw=True, timeout=60)
+        number, = re.findall(r"(\d+)  USB [^\n]*", listing)
+        if clone:
+            assert "REFUSED: THE MEDIUM" in listing, listing
+            assert "IS REFUSED: THE MEDIUM" in vm.command("install " + number, raw=True, timeout=60)
+        else:
+            words = f"USB {other.stat().st_size >> 20} EMPTY"
+            assert f"TO INSTALL: INSTALL {number}, THEN TYPE {words}" in listing, listing
+            vm.send("install " + number + "\n")
+            vm.expect("TYPE ITS WORDS: " + words + " (ESC: NO)", timeout=60)
+            vm.send_bytes(b"\x1b")
+            vm.expect("INSTALL: NOT INSTALLED", timeout=60)
+    finally:
+        vm.close()
+    assert before == (digest(source), digest(other))
+    print("PASS second USB " + ("same contents refused" if clone else "same size, empty, offered and cancelled"), flush=True)
+
+
+def cut(args, source, other):
+    with other.open("xb") as f:
+        f.truncate(1024 << 20)
+    before = digest(source)
+    extra = ("-nic", "none", "-drive", f"file={other},format=raw,if=none,id=cut", "-device", "nvme,serial=MINDCUT,drive=cut")
+    vm = smoke.VM(args, str(source), usb=True, snapshot=False, prompt=False, extra=extra)
+    try:
+        choose(vm)
+        prompt(vm)
+        listing = vm.command("install", raw=True, timeout=60)
+        number, = re.findall(r"TO INSTALL: INSTALL (\d+), THEN TYPE NVME 1024 EMPTY", listing)
+        vm.send("install " + number + "\n")
+        vm.expect("TYPE ITS WORDS: NVME 1024 EMPTY (ESC: NO)", timeout=60)
+        vm.send("NVME 1024 EMPTY\n")
+        vm.expect("INSTALL: WRITING", timeout=60)
+        end = time.monotonic() + 120
+        while time.monotonic() < end and other.stat().st_blocks * 512 < 16 << 20:
+            time.sleep(.01)
+        vm.qmp("stop")
+        assert 16 << 20 <= other.stat().st_blocks * 512 < 128 << 20
+    finally:
+        vm.close()
+    with other.open("rb") as f:
+        mbr = f.read(512)
+    assert mbr[510:] == b"\x55\xaa" and mbr[466] == 0x0e and mbr[482] == 0x7f
+    assert 0xef not in mbr[450:510:16]
+    assert digest(source) == before
+    print("PASS interrupted copy, no target ESP and no change to the source or its trial", flush=True)
+
+
 def run(args, work):
     pair = args.pair.resolve()
     payloads = usb.slots(usb.read_payloads(smoke.ROOT / "usb_root"), "x86_64")
     payloads.update({name.replace("MIND/A/", "MIND/B/"): data for name, data in payloads.items() if name.startswith("MIND/A/")})
     payloads["MIND/BOOT1"] = slots.record(2, "B", fallback="A", confirmed=True)
     payloads[EFI] = (pair / EFI).read_bytes()
-    payloads["data/probe.txt"] = b"DO NOT COPY"
+    payloads.update({name: b"DO NOT COPY" for name in PRIVATE})
     payloads["data/effector/agent_id"] = b"mind_0000000000000001\n"
     source = work / "portable.img"
     usb.pack(payloads, source, "qemu-img", "x86_64")
@@ -122,15 +202,26 @@ def run(args, work):
     iso = bytearray((pair / ISO).read_bytes())
     volume.write(ISO, iso)
     assert volume.read(ISO) == iso
+    normal = volume.read("MIND/BOOT1")
+    volume.write("MIND/BOOT1", slots.record(2, "B", fallback="A", tries=2))
+    cut(args, source, work / "cut.img")
+    second_usb(args, source, work / "other.img", True)
+    second_usb(args, source, work / "other.img", False)
+    volume.write("MIND/BOOT1", normal)
     for bus in ("NVME", "AHCI"):
         install(args, source, bus, work / (bus + ".img"))
     cancel(args, source, work / "NVME.img")
-    for mode in ("default", "fallback", "corrupt", "short", "missing"):
+    for mode in ("default", "fallback", "floor", "keys", "corrupt", "short", "missing"):
         if mode == "fallback":
             sig = volume.read("MIND/B/MANIFEST.SIG")
             volume.remove("MIND/B/MANIFEST.SIG")
-        if mode == "corrupt":
+        if mode == "floor":
             volume.write("MIND/B/MANIFEST.SIG", sig)
+            volume.write("MIND/BOOT1", slots.record(2, "B", confirmed=True, floor=1))
+        if mode == "keys":
+            volume.write("MIND/BOOT1", slots.record(2, "B", confirmed=True, keys=2))
+        if mode == "corrupt":
+            volume.write("MIND/BOOT1", normal)
             iso[-1024] ^= 1
             volume.write(ISO, iso)
         if mode == "short":
@@ -139,6 +230,14 @@ def run(args, work):
             volume.remove(ISO)
         vm = smoke.VM(args, str(source), usb=True, prompt=False, extra=("-nic", "none"))
         try:
+            if mode in ("floor", "keys"):
+                choose(vm)
+                why = "INSTALLER BELOW VERSION FLOOR" if mode == "floor" else "below the key file version"
+                vm.expect("BOOT: INSTALLER REFUSED: " + why, timeout=150)
+                vm.logged("BOOT: RECORD ", 0, timeout=60)
+                assert "BOOT: VOLUME EL TORITO" not in vm.log
+                print("PASS", mode, flush=True)
+                continue
             if mode in ("corrupt", "short"):
                 choose(vm)
                 vm.expect("BOOT: INSTALLER REFUSED:", timeout=150)
