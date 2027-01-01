@@ -161,6 +161,7 @@ pub fn refused(view: &View) -> Option<usize> {
 
 /// How long until the updater is asked again what it found (351-APP-0421). It serves one caller at a time: a look that fell into a
 /// check of its own gets no answer, and the next one comes soon. Each later one waits twice as long, as a look takes the shell's time.
+/// So it is while the running slot is on trial, when what was found is not to be kept.
 pub fn next(missed: u32) -> u64 { if missed == 0 { 30_000 } else { (1000 << (missed - 1).min(5)).min(30_000) } }
 
 /// Whether the running slot is still on trial: it booted so, and the newer record does not name it confirmed yet.
