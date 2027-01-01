@@ -27299,7 +27299,7 @@ def play_speed_check(args):
                 for key, speed in keys:
                     since = len(vm.log)
                     vm.send_bytes(key)
-                    vm.logged(f"[PLAY] {speed} % OF ITS SPEED FROM ", since, timeout=15)
+                    vm.logged(f"[PLAY] {speed} % OF ITS SPEED FROM ", since, timeout=15, line=True)
                     at = of + int(re.search(r"OF ITS SPEED FROM (\d+) MS", said(since))[1]) / 1000
                     parts.append((begin, at, was))
                     begin, was = at, speed
