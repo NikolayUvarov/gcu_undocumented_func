@@ -72,7 +72,7 @@ pub fn run<S: Sdio>(mut radio: Radio<S>, irq: Option<Irq>) -> ! {
         // With no room for another read the chip keeps what it has, and its line would ring for nothing.
         let listening = line.listening() && radio.room();
         if listening { radio.listen(true); }
-        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if listening { line.wait_ms() } else { crate::line::POLL_MS });
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if listening { line.wait_ms() } else { crate::line::POLL_MS }.min(radio.due_ms().unwrap_or(u32::MAX)));
         // Kept back before the line is acknowledged: the chip holds it until what it has is read.
         if listening { radio.listen(false); }
         let rang = received.as_ref().is_ok_and(|r| r.irq.is_some());
@@ -96,6 +96,8 @@ pub fn run<S: Sdio>(mut radio: Radio<S>, irq: Option<Irq>) -> ! {
             say(format_args!("THE CHIP'S LINE BY MINUTE {}: {} INTERRUPTS, {} WITH NOTHING TO READ, {} TIMES THE PERIOD FOUND SOMETHING WITHOUT ONE, {} TIMES NOT LISTENED TO", minute, line.rang, line.empty, line.missed, line.deaf));
             let (most, dropped, bare, aggregates) = radio.received();
             say(format_args!("RECEIVED BY MINUTE {}: AT MOST {} FRAMES WAITED FOR THE STATION, {} DROPPED, {} AGGREGATES TAKEN APART, {} FRAMES WITHOUT PROTECTION NOT TAKEN", minute, most, dropped, aggregates, bare));
+            let (order, rate) = radio.order();
+            say(format_args!("ORDER BY MINUTE {}: {} FRAMES WAITED FOR ONE BEFORE THEM, {} GIVEN UP, {} CAME LATE, {} TWICE; THE LAST ONE CAME AS {:?}", minute, order.waited, order.missing, order.late, order.twice, rate));
         }
         let (events, frames) = radio.waiting();
         if events + frames > 0 { for call in waiters.iter_mut().filter_map(Option::take) { let _ = wlanfm::reply_wait(call, frames as u32); } }
