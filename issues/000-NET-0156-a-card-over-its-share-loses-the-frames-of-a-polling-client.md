@@ -30,6 +30,8 @@ To be settled after 205-NET-0155 is in `main`. The share exists so that a driver
 
 The card that fell silent keeps its hard limit, and with several cards none may take the others' visits.
 
+**What DRV's figures say** (Orange Pi 4 Pro, the radio's card, 2026-12-31 and 2027-01-01): beside four cameras the calls to the driver are 77 to 81 % of the card's time, and without cameras 58 to 65 %. On acc-2 they are half. So the first way alone gives back a fifth of the share where that board runs out of it, and the second way is the one it needs.
+
 ## Acceptance criteria
 
 - [ ] Host tests (`tests/network_budget_host.rs`): a card that moves frames is read under a client that asks without a pause; a driver that holds its calls still leaves the clients their time; two busy cards share the visits.
