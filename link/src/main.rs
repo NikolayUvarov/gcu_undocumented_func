@@ -260,10 +260,12 @@ impl Programs {
         }
         // Its exit notice to the same endpoint (loader.wit 1.11); an older loader leaves the end to `alive`.
         let watched = matches!(loader::watch(Endpoint::LOADER, session, self.notices), Ok(Ok(())));
-        let (lent, flow) = self.lend(session, full);
+        let (lent, flow, scope) = self.lend(session, full);
         let pid = loader::commit(Endpoint::LOADER, session).map_err(lost)?.map_err(loader_code)?;
         // The network grant ends with the program (as the shell binds its own).
         if let Some(badge) = flow { let _ = netpolicy::bind(Endpoint(SLOT_NETPOLICY), badge, pid); }
+        // So does its client of the files, also one it never used (000-KRN-0488).
+        if let Some(badge) = scope { let _ = vfs::adopt(Endpoint(SLOT_VFS), badge, pid); }
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         let run = &mut self.runs[index];
@@ -279,13 +281,14 @@ impl Programs {
     /// the shell lends them: the station's (REQUEST_WIFI), the system monitor's (REQUEST_SYSINFO), the parser's
     /// (REQUEST_PARSE, which holds nothing), a client confined to link's own directory (REQUEST_FILES), a network grant
     /// from the policy broker (REQUEST_NETWORK), which `start` binds to the program, and with it TLS (REQUEST_TLS), never
-    /// as the device. What is missing is said before a flow is asked for. What was lent, and the grant's badge.
-    fn lend(&self, session: u32, full: &str) -> ([&'static str; 6], Option<u16>) {
+    /// as the device. What is missing is said before a flow is asked for. What was lent, and the badges of the grant
+    /// and of the files' client.
+    fn lend(&self, session: u32, full: &str) -> ([&'static str; 6], Option<u16>, Option<u16>) {
         let requests = match loader::inspect_requests(Endpoint::LOADER, full) { Ok(Ok(r)) => r, _ => 0 };
         let asks = |request: u32| requests & request != 0;
         let give = |slot: usize, cap: usize| matches!(loader::grant(Endpoint::LOADER, session, slot as u8, cap), Ok(Ok(())));
         let missing = |what: &str| mind::println!("[LINK] NO {} FOR {}: INIT GAVE LINK NONE TO LEND", what, full);
-        let mut lent = [""; 6];
+        let (mut lent, mut scope) = ([""; 6], None);
         if asks(mind::process::REQUEST_WIFI) && holds(SLOT_WIFI) && give(SLOT_WIFI, SLOT_WIFI) { lent[0] = " WIFI"; }
         if asks(mind::process::REQUEST_SYSINFO) && holds(SLOT_SYSINFO) && give(SLOT_SYSINFO, SLOT_SYSINFO) { lent[1] = " SYSINFO"; }
         if asks(mind::process::REQUEST_PARSE) {
@@ -294,7 +297,7 @@ impl Programs {
         if asks(mind::process::REQUEST_FILES) {
             // A client of its own, which ends with the program: a scope serves one task, and link's serves link.
             match own_directory(RECEIVE) {
-                Ok(()) => { if give(SLOT_FILE, RECEIVE) { lent[3] = " FILES"; } let _ = ipc::drop_cap(RECEIVE); }
+                Ok(()) => { if give(SLOT_FILE, RECEIVE) { (lent[3], scope) = (" FILES", Some(mind::dev::cap_info(RECEIVE).1 as u16)); } let _ = ipc::drop_cap(RECEIVE); }
                 Err(e) => mind::println!("[LINK] NO FILES FOR {}: {:?}", full, e),
             }
         }
@@ -304,7 +307,7 @@ impl Programs {
             let mut id_buf = [0u8; 64];
             let Some(program) = mind::network::program_identity(full, &mut id_buf) else {
                 mind::println!("[LINK] NO NETWORK FOR {}: INVALID IDENTITY", full);
-                return (lent, None);
+                return (lent, None, scope);
             };
             let broker = Endpoint(SLOT_NETPOLICY);
             match netpolicy::prepare(broker, program) {
@@ -319,7 +322,7 @@ impl Programs {
         }
         // Without a flow TLS reaches nothing, so it is not lent.
         if flow.is_some() && asks(mind::process::REQUEST_TLS) && holds(SLOT_TLS) && give(SLOT_TLS, SLOT_TLS) { lent[5] = " TLS"; }
-        (lent, flow)
+        (lent, flow, scope)
     }
 
     /// Whether a program may have changed link's files since this was last asked: one with them runs, or has ended.
