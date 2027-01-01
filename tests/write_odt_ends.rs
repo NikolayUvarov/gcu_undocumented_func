@@ -1,7 +1,7 @@
 //! Heads and feet of pages in `.odt` files (258-APP-0364): what is read of them, how they are changed, made and taken off, which
 //! kinds of pages have which, and the room they take, for tests/write_odt_host.rs.
 use super::*;
-use crate::ends::{End, Ends, ENDS};
+use crate::ends::{End, Ends, Stands, ENDS};
 use crate::paper::Paper;
 
 const HEAD: End = ENDS[0];
@@ -382,14 +382,14 @@ fn any_change_comes_back() {
         for _ in 0..1 + dice.roll(5) {
             match dice.roll(5) {
                 0 => { let own = [dice.roll(2) == 0, dice.roll(2) == 0]; let paper = Paper { ends: [dice.roll(150) as u16, dice.roll(150) as u16], ..editor.document.paper }; editor.heads(own, paper).unwrap(); }
-                1 => { let page = [None, Some(1), Some(2), Some(3)][dice.roll(4)]; editor.head(page, dice.roll(2) == 0).unwrap(); typed(&mut editor, "w"); }
-                2 => { let page = [None, Some(1), Some(2), Some(3)][dice.roll(4)]; editor.counted([Count::Page, Count::Pages][dice.roll(2)], page).unwrap(); }
+                1 => { let (number, foot) = ([None, Some(1), Some(2), Some(3)][dice.roll(4)], dice.roll(2) == 0); let own = Ends::new(&editor.document).on(&Stands { section: 0, first: number == Some(1), number }, foot); editor.head(own, foot).unwrap(); typed(&mut editor, "w"); }
+                2 => { let number = [None, Some(1), Some(2), Some(3)][dice.roll(4)]; let own = Ends::new(&editor.document).on(&Stands { section: 0, first: number == Some(1), number }, true); editor.counted([Count::Page, Count::Pages][dice.roll(2)], own).unwrap(); }
                 3 => { let end = *dice.one(&ENDS); editor.document.paragraphs.retain(|p| ends::of(p) != Some(end)); editor = Editor::new(editor.document.clone()); }
                 // The first paragraph may have asked for the kind of its page.
                 _ => if editor.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).count() > 1 { editor.document.paragraphs.remove(0); editor = Editor::new(editor.document.clone()); },
             }
         }
-        let pages = |document: &Document| { let ends = Ends::new(document); [1, 2, 3].map(|page| [false, true].map(|foot| ends.on(Some(page), foot).and_then(|end| ends.get(end)).map_or(String::new(), |range| document.paragraphs[range].iter().map(|p| p.text().to_string()).collect::<Vec<_>>().join("|")))) };
+        let pages = |document: &Document| { let ends = Ends::new(document); [1, 2, 3].map(|number| [false, true].map(|foot| ends.on(&Stands { section: 0, first: number == 1, number: Some(number) }, foot).and_then(|end| ends.get(end)).map_or(String::new(), |range| document.paragraphs[range].iter().map(|p| p.text().to_string()).collect::<Vec<_>>().join("|")))) };
         let written = odt::write(&editor.document, None, NONE, NOWHERE).unwrap();
         let again = opened(&written.bytes).unwrap();
         assert!(written.lost.is_none(), "seed {seed}");

@@ -87,7 +87,7 @@ pub fn foretold(document: &Document, style: impl Fn(&Paragraph, &str, Option<boo
     let (mut numbered, mut known) = (Numbered::default(), BTreeMap::new());
     document.paragraphs.iter().enumerate().map(|(at, paragraph)| {
         if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) { return 0; }
-        let last = |frame: &Frame| match frame { Frame::Item(_) => 1, Frame::Quote(_) => 2, Frame::Cell(_) => 3, Frame::Note(_) => 4, Frame::Box(_) => 5, Frame::End(end) => 6 + end.nth() as u8 };
+        let last = |frame: &Frame| match frame { Frame::Item(_) => 1, Frame::Quote(_) => 2, Frame::Cell(_) => 3, Frame::Note(_) => 4, Frame::Box(_) => 5, Frame::End(end) => 6 + end.nth() };
         let begins = || at == 0 || shared(&document.paragraphs[at - 1].within, &paragraph.within) < paragraph.within.len();
         let head = match paragraph.within.last() { Some(Frame::Cell(cell)) => Some(cell.head).filter(|_| begins()), _ => None };
         let cage = paragraph.within.iter().rev().find(|frame| frame.cages());

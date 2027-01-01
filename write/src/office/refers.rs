@@ -6,6 +6,7 @@ use super::contents::Names;
 use super::xml::first;
 use crate::contents::{heads, sums, Contents, Paged};
 use crate::doc::*;
+use crate::ends::Folio;
 use crate::headings::{numbers, ranked};
 use crate::refers::{any, followed, named, number, parted, places, said, told, LOST};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -171,7 +172,7 @@ pub fn fit(document: &Document, other: &mut Document, to: Format, untouched: boo
         let mut names = Names::of(document, other, to);
         // Pages stay those of the file while its headings and its paper are.
         let still = ours && crate::sheets::stay(document) && sums(&heads(other)) == document.source.heads;
-        let mut pages: Option<(Contents, Vec<usize>)> = None;
+        let mut pages: Option<(Contents, Vec<Option<Folio>>)> = None;
         // The new places: which part of a paragraph each is around; and the names of captions.
         let mut new: BTreeMap<(usize, By), String> = BTreeMap::new();
         let mut called: BTreeMap<Id, String> = BTreeMap::new();
@@ -189,7 +190,7 @@ pub fn fit(document: &Document, other: &mut Document, to: Format, untouched: boo
                     Some(own) => own.words.clone(),
                     None => {
                         let (contents, pages) = pages.get_or_insert_with(|| (Contents::new(document), paged(document)));
-                        contents.named.get(name).and_then(|nth| pages.get(*nth)).filter(|page| **page > 0).map_or(UNKNOWN.into(), |page| page.to_string())
+                        contents.named.get(name).and_then(|nth| *pages.get(*nth)?).map_or(UNKNOWN.into(), |page| page.to_string())
                     }
                 }
             } else { tidy(&super::fitting::clean(is)) };

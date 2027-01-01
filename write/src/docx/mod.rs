@@ -31,6 +31,7 @@ use crate::office::own::single;
 use crate::office::LARGEST;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec::Vec;
 use mind::numbers::Numbers;
 use mind::package::Files;
 use styles::Styles;
@@ -45,9 +46,10 @@ pub struct Relation { pub kind: String, /** The whole of it. */ pub of: String, 
 pub type Relations = BTreeMap<String, Relation>;
 
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its notes, its heads and its feet lead
-/// to, the names of the comments, which heads and feet are there with nothing in them, and how many more there are.
+/// to, the names of the comments, which heads and feet are there with nothing in them, which of those of other sections are feet, and how
+/// many more there are.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** The words of tables begin where the text does. */ pub out: bool, /** It is only shown: what would have to be kept as it is for a file is read as what it shows. */ pub seen: bool }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: Vec<Relations>, pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: Vec<bool>, pub left: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** The words of tables begin where the text does. */ pub out: bool, /** It is only shown: what would have to be kept as it is for a file is read as what it shows. */ pub seen: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
@@ -67,6 +69,7 @@ fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<c
     let mut document = reading::parsed(content, &texts.parts, &around)?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
     let leads = texts.leads();
+    document.source.headed = texts.ends.headed.clone();
     parts::read(&mut document, texts.parts[0].clone(), &|id| texts.end(&leads, id));
     document.source.paper = document.paper;
     crate::sheets::held(&mut document);

@@ -15717,6 +15717,90 @@ def write_metafiles_check(args):
     print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page has both as dots, and read shows the first", flush=True)
 
 
+def write_sections_check(args):
+    """000-APP-0419: the sections of a `.docx` file have the heads, the feet and the numbers of pages that the file says: a title page
+    with a head of its own, roman numbers before the text, and 1 again where that begins. From a page the menu leads to the head that
+    it has; what is typed there is in that part of the saved file alone, and on the pages of that section in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of sections needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/package/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    def paragraph(body, own=""): return f"<w:p><w:pPr>{own}</w:pPr>{body}</w:p>"
+    text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
+    shaded = lambda ground: f'<w:shd w:val="clear" w:color="auto" w:fill="{ground}"/>'
+    def section(names, more):
+        names = "".join(f'<w:{"header" if name.startswith("header") else "footer"}Reference w:type="{on}" r:id="{name}"/>' for on, name in names)
+        return f'<w:sectPr>{names}<w:type w:val="nextPage"/><w:pgSz w:w="8391" w:h="5103"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>{more}</w:sectPr>'
+    turned = "<w:pageBreakBefore/>"
+    document = (f'{head}<w:document xmlns:w="{main}" xmlns:r="{kinds}"><w:body>' + paragraph(text("One")) + paragraph(text("Two"), turned + section([("default", "header1"), ("default", "footer1"), ("first", "header2")], '<w:pgNumType w:fmt="lowerRoman"/><w:titlePg/>'))
+        + paragraph(text("Three, and more words than before")) + paragraph(text("Four"), turned) + section([("default", "header3")], '<w:pgNumType w:start="1"/>') + "</w:body></w:document>")
+    parts = {"header1": paragraph(text("Front"), shaded("10B010")), "header2": paragraph(text("Title"), shaded("E01010")), "header3": paragraph(text("Chapter"), shaded("1010E0")),
+        "footer1": paragraph(text("Page ") + '<w:fldSimple w:instr=" PAGE "><w:r><w:t>9</w:t></w:r></w:fldSimple>')}
+    kind = lambda name: name.rstrip("0123456789")
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", f'{head}<Types xmlns="{office}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind(name)}+xml"/>' for name in parts) + "</Types>")
+        out.writestr("_rels/.rels", f'{head}<Relationships xmlns="{office}/relationships"><Relationship Id="rId1" Type="{kinds}/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/_rels/document.xml.rels", f'{head}<Relationships xmlns="{office}/relationships">' + "".join(f'<Relationship Id="{name}" Type="{kinds}/{kind(name)}" Target="{name}.xml"/>' for name in parts) + "</Relationships>")
+        out.writestr("word/document.xml", document)
+        for name, body in parts.items(): out.writestr(f"word/{name}.xml", f'{head}<w:{"hdr" if kind(name) == "header" else "ftr"} xmlns:w="{main}">{body}</w:{"hdr" if kind(name) == "header" else "ftr"}>')
+    with tempfile.TemporaryDirectory(prefix="smoke-write-sections-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        down, right, menu, copy, away = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        # How many rows of the screen are on each ground.
+        def grounds():
+            time.sleep(.5)
+            rows = seen.rows(200, 32, 880, 720)
+            return [sum(1 for row in rows if [row[x:x + 3] for x in range(0, len(row), 3)].count(bytes.fromhex(ground)) > 200) for ground in ("E01010", "10B010", "1010E0")]
+        def quits(key, program):
+            vm.send_bytes(key)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            opened = seen.asked(b"write data/a.docx\n", "[WRITE] READY ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/4")
+            title, front, chapter = grounds()
+            assert title > 10 and front > 10 and not chapter, (title, front, chapter)
+            vm.keep("write-sections", vm.screenshot())
+            seen.asked(b"\x1b[1;5F", "PAGE=4/4")
+            title, front, chapter = grounds()
+            assert not title and not front and chapter > 20, (title, front, chapter)
+            # The second page has the head of the first section's pages.
+            seen.asked(b"\x1b[1;5H" + down, "PARAGRAPH=2/")
+            seen.asked(menu + right * 2 + down * 8 + b"\r", "background=#10b010, in the head of some pages")
+            seen.asked(b"New ", "AT=4/9 ")
+            seen.asked(copy, "DIALOG=SAVEAS")
+            seen.asked(away + b"b.pdf\r", "SAID=A copy in b.pdf: 4 pages, ", timeout=60)
+            seen.asked(copy, "DIALOG=SAVEAS")
+            seen.asked(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/b.pdf\n", " BYTES, PDF, 4 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            for words, page in (("Title", 1), ("New Front", 2), ("Page ii", 2), ("Chapter", 3), ("Page 1", 3), ("Page 2", 4)):
+                seen.asked(b"/" + (b"" if words == "Title" else b"\x19") + words.encode() + b"\r", f"[READ] FOUND ON PAGE {page}:")
+            seen.asked(b"/\x19Page i\r", "[READ] FOUND ON PAGE 2:")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-sections.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/b.docx"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        was, now = (zipfile.ZipFile(io.BytesIO(one)) for one in (package.getvalue(), raw))
+        other = [name for name in parts if was.read(f"word/{name}.xml") != now.read(f"word/{name}.xml")]
+        assert other == ["header1"] and "New Front" in re.sub("<[^>]*>", "", now.read("word/header1.xml").decode()), (other, now.read("word/header1.xml"))
+        body = now.read("word/document.xml").decode()
+        assert [body.count(one) for one in ('w:fmt="lowerRoman"', 'w:start="1"', "<w:titlePg/>", "Reference ")] == [1, 1, 1, 4], body
+    print("PASS: write has the heads, the feet and the numbers of each section of a .docx file on its pages and in a PDF, and what is typed in the head of one is in its part alone", flush=True)
+
+
 def write_columns_check(args):
     """000-APP-0418: the sections of a `.docx` file whose text stands in columns are on the pages of `write`: as high as one another
     where text goes on below them, with the line between them that the file asks for, and filled one after another before the end, where
@@ -45373,6 +45457,7 @@ def main():
             write_charts_check(args)
             write_metafiles_check(args)
             write_columns_check(args)
+            write_sections_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)

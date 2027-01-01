@@ -161,6 +161,7 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
 /// The document so.
 pub fn settled(document: &Document) -> Document {
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, comments: document.comments.clone(), ..Document::default() };
+    crate::ends::common(&mut other.paragraphs);
     // Markdown has no place for another file's things.
     if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
     (other.recording, other.paper, other.styles) = (document.recording, document.paper, document.styles);

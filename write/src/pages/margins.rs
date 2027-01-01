@@ -4,33 +4,43 @@ use super::flow::{Flow, Piece, Place, What};
 use super::paging::Page;
 use super::text::Text;
 use super::*;
-use crate::ends::{Ends, End, ENDS};
+use crate::ends::{End, Ends, Folio, Stands};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use mind::faces::Fonts;
 
 /// The numbers that are shown among the words: the page's own, and how many there are, as far as that is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Shows { pub page: Option<usize>, pub pages: Option<usize> }
+pub struct Shows { pub page: Option<Folio>, pub pages: Option<Folio> }
 
-impl Shows { pub fn of(&self, count: Count) -> Option<usize> { match count { Count::Page => self.page, Count::Pages => self.pages } } }
+impl Shows { pub fn of(&self, count: Count) -> Option<Folio> { match count { Count::Page => self.page, Count::Pages => self.pages } } }
 
-/// How high each head and each foot is, with what its file has between it and the text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rooms { high: [Option<i32>; 6] }
+/// How high each head and each foot is that pages of a part of the document have, with what its file has between it and the text; and how
+/// high the text of each of these pages can be at the least.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rooms { high: Rc<BTreeMap<End, i32>>, least: Option<i32> }
 
 impl Rooms {
-    pub fn new(set: &Setting, fonts: &mut Fonts) -> Self { if !set.ends.any() { return Self::default(); } Self { high: ENDS.map(|end| set.ends.get(end).map(|_| high(&laid(set, end, fonts)) + long(set.document.source.apart[usize::from(end.foot)].into()))) } }
+    /// `text`: the paragraphs of the part; `done`: what is known of other parts on such a sheet.
+    pub fn new(set: &Setting, text: Range<usize>, done: &[&Rooms], fonts: &mut Fonts) -> Self {
+        let ends = &set.ends;
+        if !ends.any() { return Self::default(); }
+        let high = ends.of(text.clone()).into_iter().map(|end| (end, done.iter().find_map(|other| other.high.get(&end).copied()).unwrap_or_else(|| high(&laid(set, end, fonts)) + long(set.document.source.apart[usize::from(end.foot)].into())))).collect();
+        let own = Self { high: Rc::new(high), least: None };
+        let least = (ends.section(text.start)..=ends.section(text.end.max(text.start + 1) - 1)).flat_map(|section| [(true, Some(1)), (true, Some(2)), (false, Some(1)), (false, Some(2)), (false, None)].map(|(first, number)| Stands { section, first, number })).map(|page| { let (top, bottom) = own.margins(&set.sheet, ends, &page); set.sheet.height - top - bottom }).min();
+        Self { least, ..own }
+    }
 
     /// How far from the sheet's upper edge the text of a page begins, and how far from the lower one it ends.
-    pub fn margins(&self, sheet: &Sheet, ends: &Ends, page: Option<usize>) -> (i32, i32) {
-        let [top, bottom] = [(false, sheet.top), (true, sheet.bottom)].map(|(foot, own)| ends.on(page, foot).and_then(|end| self.high[end.nth()]).map_or(own, |high| own.max(sheet.ends[usize::from(foot)] + high)));
+    pub fn margins(&self, sheet: &Sheet, ends: &Ends, page: &Stands) -> (i32, i32) {
+        let [top, bottom] = [(false, sheet.top), (true, sheet.bottom)].map(|(foot, own)| ends.on(page, foot).and_then(|end| self.high.get(&end).copied()).map_or(own, |high| own.max(sheet.ends[usize::from(foot)] + high)));
         // Something of the page is left for the text.
         let least = sheet.high().min(POINT * 72);
         let top = top.min(sheet.height - sheet.bottom - least);
         (top, bottom.min((sheet.height - least - top).max(sheet.bottom)))
     }
     /// How high the text of every page can be at the least.
-    pub fn high(&self, sheet: &Sheet, ends: &Ends) -> i32 { if !ends.any() { return sheet.high(); } [None, Some(1), Some(2)].map(|page| { let (top, bottom) = self.margins(sheet, ends, page); sheet.height - top - bottom }).into_iter().min().unwrap_or(0).max(POINT * 36) }
+    pub fn high(&self, sheet: &Sheet) -> i32 { self.least.map_or(sheet.high(), |least| least.max(POINT * 36)) }
 }
 
 fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
@@ -64,10 +74,10 @@ impl Page {
     pub fn dressed(mut self, set: &Setting, pages: Option<usize>, fonts: &mut Fonts) -> Self {
         let within = set.ends.within || set.contents.paged();
         if !set.ends.any() && !within { return self; }
-        let own = Setting { shows: Shows { page: self.known(), pages }, ..set.part(self.part) };
+        let own = Setting { shows: Shows { page: self.known(), pages: pages.map(Folio::of) }, ..set.part(self.part) };
         if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|put| &mut put.piece), &own, &mut Vec::new(), fonts); }
         for foot in [false, true] {
-            let Some(end) = set.ends.on(self.known(), foot) else { continue };
+            let Some(end) = set.ends.on(&self.stands, foot) else { continue };
             let pieces = laid(&own, end, fonts);
             let mut y = if foot { self.sheet.height - self.sheet.ends[1] - high(&pieces) } else { self.sheet.ends[0] };
             // On the smallest paper there may be no room beside the text.
@@ -76,5 +86,5 @@ impl Page {
         self
     }
     /// Whether its number stands in the margin below without anyone having put it there.
-    pub fn counted(&self, set: &Setting) -> bool { !set.document.source.dressed && !set.ends.numbers && set.ends.on(self.known(), true).is_none() }
+    pub fn counted(&self, set: &Setting) -> bool { !set.document.source.dressed && !set.ends.numbers && set.ends.on(&self.stands, true).is_none() }
 }

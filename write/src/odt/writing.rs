@@ -761,7 +761,7 @@ impl<'a> Writer<'a> {
                     Piece::Tab(..) => { self.out.push_str("<text:tab/>"); self.gap = true; continue; }
                     Piece::Number(name) => (name, if number.is_empty() || number.ends_with(' ') { number.into() } else { format!("{number} ") }),
                     Piece::Words(name) => (name, if line.number.is_empty() || !line.typed { line.words.clone() } else { format!("{} {}", line.number, line.words) }),
-                    Piece::Page(name) => (name, if line.page > 0 { format!("{}", line.page) } else { String::new() }),
+                    Piece::Page(name) => (name, line.page.map_or(String::new(), |page| format!("{page}"))),
                     Piece::Said(name, words) => (name, words.clone()),
                 };
                 if words.is_empty() { continue; }

@@ -186,7 +186,7 @@ fn pages_tell_where_things_are() {
     assert_eq!(s.editor.new_page(), Ok(()));
     assert_eq!([0, 1, 2, 3].map(|page| words(&mut s, page).join("; ")), ["3 2 4 ??; See 4", "Chapter 1. Here; See 4", "Chapter 2. Far; 3; See 4", "Figure 1. End; See 4"]);
     // The same in a file of its own, and among the words that are copied.
-    assert_eq!(pdf::pages(&s.editor.document, &|_, _| None), [2, 3, 4]);
+    assert_eq!(pdf::pages(&s.editor.document, &|_, _| None), [2, 3, 4].map(|nth| Some(crate::ends::Folio::of(nth))));
     assert_eq!(told(&s.editor.document)[0], "[page] [page] [page] ??");
     // Beside a list of contents, whose lines are the headings only.
     let mut s = pages(&format!("{FRONT}{{.contents levels=1}}\nContents\n\n{text}"));

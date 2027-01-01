@@ -2,7 +2,7 @@
 //! file's text is, so that all that a text can have is there. The file itself stays as it is.
 use super::boxes::Theme;
 use super::figures::Kinds;
-use super::package::Stretches;
+use super::package::alone;
 use super::{boxes, figures, ranks, reading, styles, Around};
 use crate::boxes::Boxed;
 use crate::doc::{Document, Id, Thing};
@@ -45,9 +45,11 @@ impl Ways<'_> {
         made
     }
     fn made(&mut self, content: String, words: &[&Raw], deep: usize) -> Option<(Rc<Document>, Vec<Option<Id>>)> {
-        let mut parts = Stretches::default();
-        parts[0] = 0..content.len();
-        let mut document = reading::parsed(content, &parts, &self.around).ok()?;
+        let parts = alone(&content);
+        let others = core::mem::take(&mut self.around.others);
+        let parsed = reading::parsed(content, &parts, &self.around);
+        self.around.others = others;
+        let mut document = parsed.ok()?;
         (document.paper, document.source.paper) = (self.paper, self.paper);
         document.widened(self.files, &|raw, paper, _| reading::shown(raw, paper));
         crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, paper, self.theme));

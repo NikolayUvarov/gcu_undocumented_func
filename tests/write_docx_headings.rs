@@ -108,7 +108,7 @@ fn a_new_file_counts_them() {
 fn the_title_of_contents_has_none() {
     let mut document = blocks::read("---\nwrite: 2\n---\n\n{.contents levels=2}\nContents\n\n# One\n\n## a\n\n# Two\n").unwrap();
     document.styles.numbers = WAYS[1].rules();
-    let written = docx::write(&document, None, NONE, &|document| vec![1; document.paragraphs.len()]).unwrap();
+    let written = docx::write(&document, None, NONE, &|document| vec![Some(crate::ends::Folio::of(1)); document.paragraphs.len()]).unwrap();
     assert!(written.lost.is_none() && written.left.is_empty(), "{:?}", written.left);
     let again = opened(&written.bytes).unwrap();
     // Without the marks that its lines lead to.

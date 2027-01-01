@@ -131,14 +131,25 @@ fn a_refused_margin_is_typed_again() {
 /// A file with some of its parts.
 fn package(parts: &[(&str, &str)]) -> Vec<u8> { let mut archive = Archive::new(None); for (name, text) in parts { archive.file(name, true); archive.write(text.as_bytes()); } archive.finish() }
 /// A `.docx` file with this in its body.
-pub fn docx(body: &str) -> Vec<u8> {
-    package(&[("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
+pub fn docx(body: &str) -> Vec<u8> { docx_with(body, &[], false) }
+/// With heads and feet, `header1`, `footer2` and so on, each led to by its name; `even`: pages of even numbers have their own.
+pub fn docx_with(body: &str, parts: &[(&str, &str)], even: bool) -> Vec<u8> {
+    let kind = |name: &str| if name.starts_with("header") { "header" } else { "footer" };
+    let about = |name: &str, text: String| if parts.is_empty() && !even { None } else { Some((String::from(name), text)) };
+    let to = |id: &str, kind: &str| format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{id}.xml\"/>");
+    let own: Vec<(String, String)> = [about("word/_rels/document.xml.rels", format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}{}</Relationships>", to("settings", "settings"), parts.iter().map(|(name, _)| to(name, kind(name))).collect::<String>())),
+        about("word/settings.xml", format!("<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{}</w:settings>", if even { "<w:evenAndOddHeaders/>" } else { "" }))].into_iter().flatten()
+        .chain(parts.iter().map(|(name, inside)| { let root = if kind(name) == "header" { "hdr" } else { "ftr" }; (format!("word/{name}.xml"), format!("<w:{root} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{inside}</w:{root}>")) })).collect();
+    let text = format!("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>{body}</w:body></w:document>");
+    let mut all = vec![("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
         ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
-        ("word/document.xml", &format!("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"))])
+        ("word/document.xml", &text)];
+    all.extend(own.iter().map(|(name, text)| (name.as_str(), text.as_str())));
+    package(&all)
 }
 /// The text of the part that a saved file has.
 fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(Files::open(bytes, 64 << 20, "").unwrap().read(name).unwrap().unwrap()).unwrap() }
-fn saves(s: &mut Screen) -> Vec<u8> { assert!(matches!(press(s, f(4)), Outcome::Save { .. }), "{}", s.status()); s.bytes().to_vec() }
+pub fn saves(s: &mut Screen) -> Vec<u8> { assert!(matches!(press(s, f(4)), Outcome::Save { .. }), "{}", s.status()); s.bytes().to_vec() }
 
 const WIDE: &str = "<w:sectPr w:rsidR=\"00A1\"><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\" w:code=\"9\"/><w:pgMar w:top=\"720\" w:right=\"720\" w:bottom=\"720\" w:left=\"720\" w:header=\"100\" w:footer=\"200\" w:gutter=\"0\"/><w:cols w:num=\"2\" w:space=\"708\"/></w:sectPr>";
 const USUAL: &str = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"-1440\" w:right=\"1800\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"360\"/><w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";

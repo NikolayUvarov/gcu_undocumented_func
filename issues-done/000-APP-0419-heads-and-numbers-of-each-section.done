@@ -1,0 +1,53 @@
+# 000-APP-0419 — The heads, the feet and the page numbers of each section of a Word file — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A `.docx` file says of each section which heads and feet its pages have, whether its first page has its own, and how its pages are numbered: from which number on, and in which digits. `write` showed the heads of one section on all pages and numbered them 1, 2, 3, and told of the rest when it opened the file. Of 1986 real files 31 have heads that differ between their sections, and 13 begin the numbers anew in a section. A list of contents made anew had the wrong numbers then.
+
+## Plan
+
+1. Read the heads and feet of all sections, each part once, and let the pages have those of their section.
+2. Number the pages as the sections say, in lists of contents, references and the text too.
+3. Lead to the head that the page of the cursor has, and write a change into that part alone.
+4. Keep what the sections say when text is typed, moved or deleted, sections among it.
+
+## Acceptance criteria
+
+- [x] Each page has the head and the foot of its section, also the first one and the even ones, on the screen and in a PDF.
+- [x] The numbers go on or begin anew as the file says, in its digits.
+- [x] What is typed in the head of one section is in its part of the saved file, and the other parts keep their bytes.
+- [x] Pages after any changes are those of the document laid out anew, and a saved file that is opened again has the same heads in its sections.
+- [x] Another kind of file, which has one head for all its pages, is not written before `write` names what it lacks.
+
+## Resolution
+
+**For the user:** a Word file with a title page, `i`, `ii` before the text and 1 where it begins has all that on the pages of `write`, in its PDF and in its list of contents. "Head of the pages" in the menu Insert leads to the head that the page has, and it can be written in there.
+
+**In the program:**
+
+- `write/src/ends.rs`: `On::Other`, heads and feet that only other sections have, up to 256; `Headed`, what the file says of them; `Ends::on`, which of them a page has; `Folio`, a number with its digits.
+- `write/src/docx/ends.rs`: what each section has, by the parts that are named; `Plan`, what has to be said in the sections so that they have it in the saved file. `docx/package.rs`, `reading.rs`, `writing.rs`: the parts beyond the six that one section can name.
+- `write/src/pages/`: the height of each head on its own pages, which section a page belongs to, its number. `desk/`, `pdf/`, `office/contents.rs`, `office/refers.rs`: the same numbers.
+- `write/src/wire.rs`, `packed.rs`: the way from the reader, and what is kept of a document that was not saved.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 532 in all. New: `tests/write_sections.rs`, eight tests. One of them makes files of any sections, changes them, compares the pages with those made anew, and saves and reads them again. It found four faults: another section stood for the text after the first one was deleted, even heads of other sections came back when even pages were asked for, and so did those of first pages; the rest of a paragraph after a break gave a page to the section before. It passed with 6808 files after that. Another test found that a copy of another kind said nothing when the first section has a head of its own on all its pages: such a copy has it on the first page only, and `write` names that now.
+- **Real files:** 1971 of 1986 are read as before, and the lists of what differs when they are changed, left, and turned into the other format are equal but for what is counted more, since the heads of other sections are read too. In the PDFs of the 169 files with several sections the words at the top and at the foot are those of LibreOffice 24.2.7.2 in 104 files, before in 97 ([knowledge/80](../knowledge/80-heads-and-page-numbers-in-word-files.md)). The lists of 362 `.odt` files are as before.
+- **In QEMU** (without KVM, 4 CPUs): new is `write_sections_check`: the heads of three kinds of pages by their grounds, the way to a head by the menu, what is typed there in the saved file and in the PDF, and the numbers `ii`, 1 and 2. The other 39 checks of `write` and `write_check` pass too. After the last change, to what is named before a copy, those of sections, of OpenDocument texts and of documents not saved ran again.
+
+**Not run:** the suites on aarch64, for which the program is built; a real machine; Word itself.
+
+**Known limits:**
+
+- Word prints an empty page where a section begins an even or an odd page and the number before it is left out. `write` only leaves out the number.
+- What Word numbers after a `continuous` section that begins anew in the middle of a page is not known here: [knowledge/80](../knowledge/80-heads-and-page-numbers-in-word-files.md).
+- Numbers of chapters before those of pages, and digits that lists do not have here, are told and kept; the pages have plain digits then.
+- A page number within a content control of a paragraph stays as it was saved (5 of the real files).
+- Sections and their numbers are not made or changed in `write`. In Markdown and `.odt` files all sections have one head.
+
+## Related
+
+[258-APP-0363](258-APP-0363-heads-and-feet-of-docx-files.done), [000-APP-0384](000-APP-0384-sheets-of-two-sizes-in-write.done), [000-APP-0418](000-APP-0418-columns-of-word-files-on-the-pages.done), [000-APP-0420](000-APP-0420-word-files-that-did-not-come-from-their-reader.done), [knowledge/80](../knowledge/80-heads-and-page-numbers-in-word-files.md).

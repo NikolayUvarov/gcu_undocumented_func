@@ -238,7 +238,7 @@ impl Making<'_> {
             let words = |text: &str| { let mut said = String::new(); say(&mut said, text); said };
             for number in counted.into_iter().chain([&line.number]).filter(|number| !number.is_empty()) { out.extend([run(&row.words, &words(number)), run(&row.words, "<w:tab/>")]); }
             out.extend([run(&row.words, &words(&line.words)), run(&row.page, "<w:tab/>")]);
-            let page = if line.page > 0 { run(&row.page, &format!("<w:t>{}</w:t>", line.page)) } else { String::new() };
+            let page = line.page.map_or(String::new(), |page| run(&row.page, &format!("<w:t>{page}</w:t>")));
             if line.place.is_empty() { out.push_str(&page); } else {
                 out.extend([run(&row.page, &field("begin")), run(&row.page, &format!("<w:instrText xml:space=\"preserve\"> PAGEREF {} \\h </w:instrText>", escaped(&line.place))), run(&row.page, &field("separate")), page, run(&row.page, &field("end"))]);
             }

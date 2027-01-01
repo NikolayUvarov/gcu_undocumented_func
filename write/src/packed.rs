@@ -3,7 +3,7 @@
 use crate::boxes::Boxed;
 use crate::doc::*;
 use crate::editing::Place;
-use crate::ends::ENDS;
+use crate::ends::End;
 use crate::figure::{self, Figure, Inner, Inside, Part, Step, Tint, Words, DASHES, FAR};
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 30;
+pub const FORM: u32 = 31;
 /// So deep words may stand in figures of words in figures.
 pub const DEEP: usize = 4;
 
@@ -177,7 +177,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
                 Frame::Quote(id) => { out.push(0); number(&mut out, u64::from(*id)); }
                 Frame::Note(id) => { out.push(1); number(&mut out, u64::from(*id)); }
                 Frame::Box(id) => { out.push(5); number(&mut out, u64::from(*id)); }
-                Frame::End(end) => out.extend([4, end.nth() as u8]),
+                Frame::End(end) => { out.push(4); number(&mut out, end.nth() as u64); }
                 Frame::Item(item) => {
                     out.extend([2, u8::from(item.from.is_some()) | u8::from(item.loose) << 1 | match item.ticked { None => 0, Some(false) => 4, Some(true) => 8 }]);
                     for n in [item.list, item.item].into_iter().chain(item.from) { number(&mut out, u64::from(n)); }
@@ -379,7 +379,7 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
                 0 => Frame::Quote(from.small()?),
                 1 => Frame::Note(from.small().filter(|&id| matches!(thing(id), Some(Thing::Note(_))))?),
                 5 => Frame::Box(from.small().filter(|&id| matches!(thing(id), Some(Thing::Box(_))))?),
-                4 => Frame::End(*ENDS.get(usize::from(from.byte()?))?),
+                4 => Frame::End(End::of(from.small()?)?),
                 2 => {
                     let flags = from.byte()?;
                     let (list, item) = (from.small()?, from.small()?);

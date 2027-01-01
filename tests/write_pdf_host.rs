@@ -453,7 +453,7 @@ fn unlike(document: &Document) -> Option<String> {
     if let Some((page, sheet)) = told.book.pages.iter().zip(&sheets).find(|(page, sheet)| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {sheet:?}", page.size())); }
     // A head or a foot stands nearer to the sheet's edge than the text.
     let own = ends::Ends::new(document);
-    let has = |foot: bool| [None, Some(1), Some(2)].into_iter().any(|page| own.on(page, foot).is_some());
+    let has = |foot: bool| [None, Some(1), Some(2)].into_iter().any(|number| own.on(&ends::Stands { section: 0, first: number == Some(1), number }, foot).is_some());
     // A list or a table in one of several columns, or on a narrow sheet, may be left with less room than a letter takes.
     let within = document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     // A table by itself may stand out into the margins, up to half a centimetre from the paper's edge.

@@ -5,7 +5,7 @@ use super::boxes::{tenths, ROOM};
 use super::charts;
 use super::inner::{self, Raw, Ways};
 use super::outline::Kind;
-use super::package::{self, PARTS};
+use super::package;
 use super::reading::{length, plain, site, stands, told, EMUS};
 use super::Relations;
 use crate::figure::{headed, held, Figure, Head, Inner, Inside, Line, Part, Tint, Words, DASHES, POINT};
@@ -620,7 +620,7 @@ pub fn drawn(document: &mut Document, ways: &mut Ways, deep: usize) {
         let Thing::Kept(kept) = thing else { continue };
         if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<w:object", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
         let id = (index + 1) as Id;
-        let part = document.originals.get(&id).and_then(|part| part.parse().ok()).filter(|part| *part < PARTS).unwrap_or(0);
+        let part = document.originals.get(&id).and_then(|part| part.parse().ok()).filter(|part| *part < ways.around.relations.len()).unwrap_or(0);
         let Some((mut figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.files, ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
         // Its run says how far it is moved up, in halves of a point.
         if figure.site.is_none() {

@@ -34,7 +34,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **Notes** stand at the foot of the page that names them first, in columns of text at that of their column, under a short line. A long one goes on over leaf.
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
 - **Heads and feet** (258-APP-0362, [pages.md](pages.md), section 1) stand as far from the paper's edges as the document says, and one that is higher than its margin takes room from the text. If one of
-  them or the text says how many pages there are, all pages are made once before to count them.
+  them or the text says how many pages there are, all pages are made once before to count them. Those of a `.docx` file are the ones of its sections, with their numbers (000-APP-0419).
 - **A list of contents** (258-APP-0366, [pages.md](pages.md), section 1) has the numbers of the pages in this file. All pages are made once before for them too.
 - **A page's number** is at its foot, if there are two pages or more and the document is not a `.docx` or `.odt` file, which has only the numbers that are in it (258-APP-0363, 0364), in the middle of the margin there, unless the page has a foot of the document's own or one of the heads and
   feet says the number. A margin below of less than 18
