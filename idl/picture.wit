@@ -1,28 +1,33 @@
 /// A decoder of pictures in hardware (`sunxi_ve` on the A733, 205-DRV-0186): a JPEG goes in through memory the client
 /// lends, and comes out as pixels in memory it lends, at the size it asks for. The engine works while the client goes on:
-/// `start` returns at once, `take` waits for the rest. One picture is held at a time, and one client is served: the badge
-/// init gives `video_gw`. A picture the engine does not decode is `unsupported` at once, so that the client decodes it
-/// itself. The service maps lent memory for the call only and reads each byte of it once.
-package mind:picture@1.0.0;
+/// `start` returns at once, `take` waits for the rest. Two pictures are held where the pool has room for both (205-DRV-0202):
+/// the engine works on the second while the first is turned into pixels and given. One client is served: the badge init
+/// gives `video_gw`. A picture the engine does not decode is `unsupported` at once, so that the client decodes it itself.
+/// The service maps lent memory for the call only and reads each byte of it once. 2.0 numbers the pictures; 1.0 held one.
+package mind:picture@2.0.0;
 
 interface picture {
     /// `malformed`: the bytes are not a whole JPEG header, or lent memory is shorter than said, or lacks the right to
     /// write where the service writes; `unsupported`: a JPEG the engine does not decode (greyscale, 4:4:4, progressive,
-    /// a size past `limits`); `damaged`: its coded data is bad or ends too early; `not-found`: no picture was started, or it
-    /// was taken; `unavailable`: no engine, or it did not come out of its reset; `denied`: the caller is not the client served.
-    enum error { malformed, unsupported, damaged, not-found, unavailable, denied }
+    /// a size past `limits`); `damaged`: its coded data is bad or ends too early; `not-found`: no such picture is held;
+    /// `unavailable`: no engine, or it did not come out of its reset; `busy`: no room beside the picture kept; `denied`: the
+    /// caller is not the client served.
+    enum error { malformed, unsupported, damaged, not-found, unavailable, busy, denied }
     /// The largest picture and the most bytes of one.
     record limits { width: u16, height: u16, bytes: u32 }
     /// Pictures decoded, damaged and refused since the service started, how often the engine was reset because one did not
-    /// end, and the microseconds the engine worked.
+    /// end, and the microseconds from each start of the engine until its end was seen.
     record status { decoded: u32, damaged: u32, refused: u32, resets: u32, engine-micros: u64 }
 
     limits: func() -> result<limits, error>;
-    /// Starts the engine on the JPEG in the first `bytes` of the lent memory, baseline and with YCbCr samples of 4:2:0 or
-    /// 4:2:2 (what cameras send). Returns about how many microseconds it takes. A picture not taken yet is dropped.
-    start: func(bytes: u32, data: borrow<memory>) -> result<u32, error>;
-    /// Waits for the picture started last and writes it as `width` x `height` pixels of 0x00RRGGBB, row after row, each the nearest
-    /// one of the picture. Returns the microseconds the engine worked. A picture is taken once.
-    take: func(width: u16, height: u16, pixels: borrow<memory>) -> result<u32, error>;
+    /// Takes the JPEG in the first `bytes` of the lent memory, baseline and with YCbCr samples of 4:2:0 or 4:2:2 (what
+    /// cameras send), and starts the engine on it, at once or as soon as the picture kept ends. `keep`: the number of a
+    /// picture started before and still to be taken, 0 for none; every other one is dropped. `busy`: this one has no room
+    /// beside it, and nothing changed: take that one first. Returns the picture's number, never 0 nor one given before.
+    start: func(bytes: u32, keep: u32, data: borrow<memory>) -> result<u32, error>;
+    /// Waits for picture `number` and writes it as `width` x `height` pixels of 0x00RRGGBB, row after row, each the nearest one
+    /// of the picture. Returns the microseconds the engine worked, until its end was seen. A picture is taken once; one
+    /// started before it is dropped.
+    take: func(number: u32, width: u16, height: u16, pixels: borrow<memory>) -> result<u32, error>;
     status: func() -> status;
 }

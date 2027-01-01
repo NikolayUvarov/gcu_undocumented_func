@@ -60,7 +60,7 @@ fn main(_info: &'static BootInfo) {
     let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
     let words = engine::IDENTITY.map(|(offset, _)| engine::Registers::read(&mut dev, offset));
     let mut service = serve::Service::new(&mut dev, client);
-    mind::println!("[VE] VERSION WORDS {:#010X} {:#010X}, POOL {:#X} ({} KIB), {}: SERVING mind:picture 1.0 TO BADGE {:?}, {}", words[0], words[1], base, len / 1024,
+    mind::println!("[VE] VERSION WORDS {:#010X} {:#010X}, POOL {:#X} ({} KIB), {}: SERVING mind:picture 2.0 TO BADGE {:?}, {}", words[0], words[1], base, len / 1024,
         if line { "LINE BOUND" } else { "POLLED" }, client, if service.ready() { "READY" } else { "UNAVAILABLE" });
     serve(&mut dev, &mut service, shared)
 }
@@ -68,7 +68,7 @@ fn main(_info: &'static BootInfo) {
 fn error(e: serve::Error) -> idl::Error {
     match e {
         serve::Error::Malformed => idl::Error::Malformed, serve::Error::Unsupported => idl::Error::Unsupported, serve::Error::Damaged => idl::Error::Damaged,
-        serve::Error::NotFound => idl::Error::NotFound, serve::Error::Unavailable => idl::Error::Unavailable, serve::Error::Denied => idl::Error::Denied,
+        serve::Error::NotFound => idl::Error::NotFound, serve::Error::Unavailable => idl::Error::Unavailable, serve::Error::Busy => idl::Error::Busy, serve::Error::Denied => idl::Error::Denied,
     }
 }
 
@@ -96,17 +96,17 @@ fn serve(dev: &mut Engine, service: &mut serve::Service, pool: serve::Pool) -> !
                 let _ = idl::reply_limits(call, limits.as_ref().map_err(|e| *e));
                 None
             }
-            Ok((idl::Request::Start { bytes, data }, call)) => {
-                let started = service.serves(badge).and_then(|()| lent(data, bytes as usize, false)).and_then(|m| service.start(badge, dev, pool, &m.as_slice()[..bytes as usize]));
+            Ok((idl::Request::Start { bytes, keep, data }, call)) => {
+                let started = service.serves(badge).and_then(|()| lent(data, bytes as usize, false)).and_then(|m| service.start(badge, dev, pool, keep, &m.as_slice()[..bytes as usize]));
                 let _ = idl::reply_start(call, started.map_err(error));
-                started.err()
+                started.err().filter(|e| *e != serve::Error::Busy)
             }
-            Ok((idl::Request::Take { width, height, pixels }, call)) => {
+            Ok((idl::Request::Take { number, width, height, pixels }, call)) => {
                 let (w, h) = (width as usize, height as usize);
                 let taken = service.serves(badge).and_then(|()| lent(pixels, w * h * 4, true)).and_then(|mut m| {
                     // Mapped on a page's boundary, and as many bytes as asked for.
                     let out = unsafe { core::slice::from_raw_parts_mut(m.as_mut_slice().as_mut_ptr().cast::<u32>(), w * h) };
-                    service.take(badge, dev, pool, w, h, out)
+                    service.take(badge, dev, pool, number, w, h, out)
                 });
                 let _ = idl::reply_take(call, taken.map_err(error));
                 if let (Ok(micros), false) = (taken, shown) { shown = true; mind::println!("[VE] THE FIRST PICTURE DECODED IN {} US, GIVEN AT {}X{}", micros, w, h); }
