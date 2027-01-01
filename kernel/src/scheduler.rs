@@ -1,4 +1,5 @@
 use crate::abi::*;
+use crate::cap_table::{Caps, Names};
 use crate::input::{Events, Queue};
 use crate::memory::{Frames, Region};
 use crate::task_state::{self, State};
@@ -105,9 +106,12 @@ impl Capability {
         match kind { CAP_KIND_INPUT => Some(Self::Input), CAP_KIND_DISPLAY => Some(Self::Display), CAP_KIND_SPAWN => Some(Self::Spawn), CAP_KIND_CONTROL => Some(Self::Control), CAP_KIND_OBSERVE => Some(Self::Observe), CAP_KIND_FIRMWARE => Some(Self::Firmware), _ => None }
     }
     fn overlaps(self, physical: usize, size: usize) -> bool {
-        match self { Self::Memory(p, s, _) | Self::Dma(p, s) => p < physical + size && physical < p + s, _ => false }
+        self.extent().is_some_and(|(p, s)| p < physical + size && physical < p + s)
     }
+    // The memory a capability names. `overlaps` and the tables' count (000-KRN-0491) both ask here which kinds name any.
+    fn extent(self) -> Option<(usize, usize)> { match self { Self::Memory(p, s, _) | Self::Dma(p, s) => Some((p, s)), _ => None } }
 }
+impl Names for Capability { fn memory(&self) -> bool { self.extent().is_some() } }
 
 // A task and its kernel structures live in the frame pool, charged to its payers (171-KRN-0032).
 type TaskBox = alloc::boxed::Box<Task, Frames>;
@@ -153,7 +157,7 @@ struct Task {
     input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read: u64, console_reader: (usize, u64, u64),
     text: Option<alloc::boxed::Box<Text, Frames>>, // its text input, if it was started with one (SPAWN_TEXT)
     // Capability table, grown on demand up to CAP_SLOTS_MAX (issue 171); the generation of each kernel-allocated slot.
-    cspace: Vec<Option<Capability>, Frames>, generations: Vec<u32, Frames>,
+    cspace: Caps<Capability, Frames>, generations: Vec<u32, Frames>,
     nodes: Vec<Node, Frames>,
     kernel: usize, // bytes of its kernel structures charged to its payers (171-KRN-0032)
     ran_out: bool, // still ready when its CPU last switched from it, or new: preempted or placed, not woken (000-KRN-0231)
@@ -902,7 +906,7 @@ impl Scheduler {
     // Stores a new capability with its node in a free kernel-allocated slot and returns its handle.
     fn insert(task: &mut Task, cap: Capability, node: Node) -> Option<usize> {
         let index = Self::room(task)?;
-        task.cspace[index] = Some(cap); task.nodes[index] = node; Some(Self::handle(task, index))
+        task.cspace.set(index, Some(cap)); task.nodes[index] = node; Some(Self::handle(task, index))
     }
     // A free kernel-allocated slot. The table doubles when full; a frame pool that cannot grow it refuses the capability.
     // The growth is charged at the task's next system call (settle_kernel).
@@ -910,15 +914,15 @@ impl Scheduler {
         let index = Self::free_slot(&task.cspace)?;
         if index == task.cspace.len() {
             let more = task.cspace.len().min(CAP_SLOTS_MAX - task.cspace.len());
-            if task.cspace.try_reserve_exact(more).is_err() || task.generations.try_reserve_exact(more).is_err() || task.nodes.try_reserve_exact(more).is_err() { return None; }
-            task.cspace.resize(task.cspace.len() + more, None); task.generations.resize(task.generations.len() + more, 1); task.nodes.resize(task.nodes.len() + more, Node::default());
+            if task.generations.try_reserve_exact(more).is_err() || task.nodes.try_reserve_exact(more).is_err() || !task.cspace.grow(more) { return None; }
+            task.generations.resize(task.generations.len() + more, 1); task.nodes.resize(task.nodes.len() + more, Node::default());
         }
         Some(index)
     }
     fn root(&mut self) -> Node { Node { id: self.fresh(), parent: 0 } }
     // Frees a slot; a kernel-allocated slot moves to the next generation (20 bits) so old handles stay invalid.
     fn clear(task: &mut Task, index: usize) {
-        task.cspace[index] = None;
+        task.cspace.set(index, None);
         if index >= SLOT_DYNAMIC { task.generations[index] = (task.generations[index] % HANDLE_GENERATION_MAX as u32) + 1; }
     }
 
@@ -932,13 +936,13 @@ impl Scheduler {
     }
     // Whether a physical range is still in use by someone else: via a capability, an in-flight send or a mapping.
     fn referenced(&self, physical: usize, size: usize) -> bool {
-        self.tasks.iter().flatten().any(|t| t.cspace.iter().flatten().chain(t.pending_cap.as_ref().map(|p| &p.cap)).any(|c| c.overlaps(physical, size)) || t.heap.maps_foreign(physical, size))
+        self.tasks.iter().flatten().any(|t| t.cspace.naming_memory().chain(t.pending_cap.as_ref().map(|p| &p.cap)).any(|c| c.overlaps(physical, size)) || t.heap.maps_foreign(physical, size))
     }
     // No writable capability, writable mapping or DMA region overlaps the range (sealed: SHARE_RO holds).
     fn sealed(&self, physical: usize, size: usize) -> bool {
         let writes = |c: &Capability| match *c { Capability::Memory(p, s, r) => r & CAP_WRITE != 0 && p < physical + size && physical < p + s, Capability::Dma(..) => c.overlaps(physical, size), _ => false };
         !self.dma.iter().any(|r| (r.ptr() as usize) < physical + size && physical < r.ptr() as usize + r.len())
-            && !self.tasks.iter().flatten().any(|t| t.screen.as_ref().is_some_and(|s| (s.ptr() as usize) < physical + size && physical < s.ptr() as usize + s.len()) || t.cspace.iter().flatten().chain(t.pending_cap.as_ref().map(|p| &p.cap)).any(writes) || t.heap.writes(physical, size))
+            && !self.tasks.iter().flatten().any(|t| t.screen.as_ref().is_some_and(|s| (s.ptr() as usize) < physical + size && physical < s.ptr() as usize + s.len()) || t.cspace.naming_memory().chain(t.pending_cap.as_ref().map(|p| &p.cap)).any(writes) || t.heap.writes(physical, size))
     }
     // Keeps memory alive while referenced or while a CPU is still to forget its translations (MC-3.6); a living owner keeps
     // paying for it (heap quota) until it is released.
@@ -1494,9 +1498,9 @@ impl Scheduler {
         // The fixed slots from the grants, then free kernel-allocated ones; the table grows later as needed (issue 171).
         if self.on_cpu[cpu].try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: TASK LIST"); }
         if new_shared.is_some() && self.shared_images.len() == self.shared_images.capacity() && self.shared_images.try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: SHARED IMAGE"); }
-        let (mut cspace, mut generations, mut table) = (Vec::new_in(Frames), Vec::new_in(Frames), Vec::new_in(Frames));
-        if cspace.try_reserve_exact(CAP_SLOTS).is_err() || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
-        cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
+        let (mut cspace, mut generations, mut table) = (Caps::new_in(Frames), Vec::new_in(Frames), Vec::new_in(Frames));
+        if !cspace.grow(CAP_SLOTS) || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
+        for (index, cap) in caps.iter().enumerate() { cspace.set(index, *cap); } generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
         let shared_image = (ro_total != 0).then_some(key);
         let payer = charged.or(parent);
@@ -1555,7 +1559,7 @@ impl Scheduler {
         }
         self.remove(to, receive); // a capability overwritten in a fixed slot is removed like a drop
         let receiver = self.tasks[to].as_mut().unwrap();
-        receiver.cspace[receive] = Some(pending.cap); receiver.nodes[receive] = pending.node;
+        receiver.cspace.set(receive, Some(pending.cap)); receiver.nodes[receive] = pending.node;
         let pid = receiver.pid; self.arrived(&pending, At::Slot { task: to, pid, index: receive });
     }
     // A named capability that may only be moved but is being copied.
@@ -2125,7 +2129,7 @@ impl Scheduler {
             runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(),
             _image: Vec::new_in(Frames), shared_image: None, ro_charged: 0, _stack: Region::empty(), screen: None, abi,
             input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read: 0, console_reader: (0, 0, 0), text: None,
-            cspace: Vec::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
+            cspace: Caps::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
             kernel: kbytes, ran_out: true, home: target_cpu, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0,
             reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
             parent: None, quota_tasks: 0, quota_endpoints: 0, memory_quota: 0, memory_tree: 0, payer: None, exit_reason: 0, handed_by: None,
@@ -2704,7 +2708,7 @@ impl Scheduler {
                             // it is kept at a copy while its task does not run, and its first write marks it again.
                             if source != self.composited {
                                 self.dirty = false; if !any_ready || held { t.space.keep(paging::USER_SCREEN, frame_bytes(&self.boot)); }
-                                crate::screen::take(); self.composited = source; self.remove(leader, request.arg1); let task = (*(*tasks).ptr(leader)).as_mut().unwrap(); task.cspace[request.arg1] = Some(Capability::Memory(source, frame_bytes(&self.boot), CAP_READ)); task.nodes[request.arg1] = self.root(); Ok(2)
+                                crate::screen::take(); self.composited = source; self.remove(leader, request.arg1); let task = (*(*tasks).ptr(leader)).as_mut().unwrap(); task.cspace.set(request.arg1, Some(Capability::Memory(source, frame_bytes(&self.boot), CAP_READ))); task.nodes[request.arg1] = self.root(); Ok(2)
                             } else if drawing {
                                 // Held at its next wait, where a frame ends, and copied at the next pull (000-KRN-0186).
                                 if !t.space.unwritten() || self.dirty { self.wanted = Some((focused, t.pid, leader)); Ok(COMPOSITOR_BUSY) } else { Ok(0) }

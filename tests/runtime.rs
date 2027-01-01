@@ -44,6 +44,8 @@ mod paging;
 mod mmu;
 #[path = "../libmind/src/idl/codec.rs"]
 mod codec;
+#[path = "../kernel/src/cap_table.rs"]
+mod cap_table;
 #[path = "../kernel/src/task_state.rs"]
 mod task_state;
 #[path = "../kernel/src/user_heap.rs"]
@@ -418,6 +420,28 @@ fn pixels_reach_every_framebuffer_format() {
     assert_eq!(pixel_to_device(0x00FF_0001, PIXEL_BITMASK, [0x3FF0_0000, 0xF_FC00, 0x3FF]), 0x3FC0_0004);
     // A 5:6:5 layout keeps the high bits of each channel.
     assert_eq!(pixel_to_device(0x00FF_FFFF, PIXEL_BITMASK, [0xF800, 0x07E0, 0x001F]), 0xFFFF);
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Held { Page(usize), Other }
+impl cap_table::Names for Held { fn memory(&self) -> bool { matches!(self, Held::Page(_)) } }
+
+#[test]
+fn a_capability_table_gives_every_entry_that_names_memory_whatever_was_set_before() {
+    // The walks that decide whether memory is still in use see what this gives and nothing else.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as usize };
+    let mut table = cap_table::Caps::new_in(std::alloc::Global);
+    assert!(table.naming_memory().next().is_none());
+    assert!(table.grow(8));
+    for step in 0..20_000 {
+        if table.len() < 64 && random() % 500 == 0 { let more = table.len(); assert!(table.grow(more)); }
+        let index = random() % table.len();
+        table.set(index, match random() % 4 { 0 | 1 => None, 2 => Some(Held::Page(step)), _ => Some(Held::Other) });
+        let given: Vec<Held> = table.naming_memory().copied().collect();
+        let there: Vec<Held> = table.iter().flatten().copied().filter(|c| matches!(c, Held::Page(_))).collect();
+        assert_eq!(given, there, "step {step}");
+    }
 }
 
 fn picked(mine: &[usize], current: usize, ready: &impl Fn(usize) -> bool) -> usize {
