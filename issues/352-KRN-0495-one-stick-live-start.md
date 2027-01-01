@@ -71,3 +71,10 @@ The `powerloss` suite passed all 12 cut points into B and all four into
 A. The six host installer cases, 12 boot record cases and five ISO
 cases passed. These regression checks cover the ordinary build. Only
 the separate staged-pair tests exercise the optional installer.
+
+The KVM `rollback` suite also passed. After 608 seconds without the
+fixture the trial was refused. Slot A returned under the same agent ID,
+reported the fallback and answered the operation. The outstanding item
+is KRN/UPD review before the integrator's round. The tested changes are
+on the task branch. The hardware record above identifies the earlier
+build on the removable medium.
