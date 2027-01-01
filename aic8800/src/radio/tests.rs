@@ -27,7 +27,7 @@ fn random(out: &mut [u8; 32]) -> bool { out.fill(0x5A); true }
 fn radio() -> (Radio<'static, Direct>, Rc<RefCell<Fw>>) {
     let (ctl, fw) = control();
     NOTES.with(|n| n.borrow_mut().clear());
-    (Radio::new(ctl, Box::leak(vec![0; FRAMES_BYTES].into_boxed_slice()), 0, OWN, true, &CHANNELS, random, noted), fw)
+    (Radio::new(ctl, (Box::leak(vec![0; FRAMES_BYTES].into_boxed_slice()), Box::leak(vec![0; reorder::BYTES].into_boxed_slice())), 0, OWN, true, &CHANNELS, random, noted), fw)
 }
 
 // SCANU_RESULT_IND's parameters for a beacon of `bssid`.
@@ -857,6 +857,90 @@ fn frames_past_the_room_stay_in_the_chip_and_none_is_lost() {
     assert_eq!(got, (0..40).flat_map(|read| (0..10).map(move |k| (read, k, 1416))).collect::<Vec<_>>());
     assert_eq!(r.received().1, 0);
     assert!(r.received().0 > 40);
+}
+
+// A QoS data record with a sequence number, `ordered` by the chip's word, of `tid`; its body's first byte is the number's low one.
+fn numbered(number: u16, tid: u8, ordered: bool, length: usize) -> Vec<u8> {
+    let mut mpdu = vec![0x88, 0x42, 0, 0];
+    for a in [OWN, AP, AP] { mpdu.extend_from_slice(&a); }
+    mpdu.extend_from_slice(&(number << 4).to_le_bytes());
+    mpdu.extend_from_slice(&[tid, 0, 1, 0, 0, 0x20, 0, 0, 0, 0, 0xAA, 0xAA, 0x03, 0, 0, 0, 8, 0]);
+    mpdu.resize(mpdu.len() + length, number as u8);
+    let mut record = vec![0u8; bus::RX_HW_HEADER];
+    record[0..2].copy_from_slice(&(mpdu.len() as u16).to_le_bytes());
+    // Received at 80 MHz in VHT, MCS 7.
+    (record[12], record[21]) = (0x24, 0x87);
+    record[data::RX_STATUS_AT..data::RX_STATUS_AT + 4].copy_from_slice(&(data::DECR_CCMP128 << 2).to_le_bytes());
+    let flags = data::RX_FLAG_UPLOAD | (STA as u32) << 16 | if ordered { data::RX_FLAG_ORDER } else { 0 };
+    record[data::RX_FLAGS_AT..data::RX_FLAGS_AT + 4].copy_from_slice(&flags.to_le_bytes());
+    record.extend_from_slice(&mpdu);
+    while record.len() % 4 != 0 { record.push(0); }
+    record
+}
+
+fn numbers(r: &mut Radio<Direct>) -> Vec<u8> { received(r).iter().map(|f| f[14]).collect() }
+
+#[test]
+fn a_frame_sent_again_is_waited_for_and_given_up_in_time() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().queue([1, 3, 4].iter().map(|&n| numbered(n, 0, true, 60)).collect());
+    while r.pump().unwrap() {}
+    assert_eq!((numbers(&mut r), r.due_ms()), (vec![1], Some(50)));
+    // Another priority and a frame to all are not held up by it.
+    fw.borrow_mut().queue(vec![numbered(9, 5, true, 60), rx([0xFF; 6], AP, AP, [8, 6], &[77; 60], true)]);
+    while r.pump().unwrap() {}
+    assert_eq!(numbers(&mut r), [9, 77]);
+    fw.borrow_mut().queue(vec![numbered(2, 0, true, 60)]);
+    while r.pump().unwrap() {}
+    assert_eq!((numbers(&mut r), r.due_ms()), (vec![2, 3, 4], None));
+    // One that never comes: the frames behind it wait 50 ms, with nothing else to read.
+    fw.borrow_mut().queue(vec![numbered(6, 0, true, 60)]);
+    while r.pump().unwrap() {}
+    r.ctl.sdio.now += reorder::GAP_NS / 2;
+    assert!(!r.pump().unwrap() && r.waiting().1 == 0 && r.due_ms().unwrap() <= 25);
+    r.ctl.sdio.now += reorder::GAP_NS / 2;
+    assert!(!r.pump().unwrap());
+    assert_eq!((numbers(&mut r), r.order().0.missing), (vec![6], 1));
+    // The session is over: what waits goes up before the frame that says so.
+    fw.borrow_mut().queue(vec![numbered(8, 0, true, 60), numbered(9, 0, false, 60), numbered(30, 0, true, 60)]);
+    while r.pump().unwrap() {}
+    assert_eq!(numbers(&mut r), [8, 9, 30]);
+    assert_eq!(r.order().1, Some(data::Rate { format: "802.11AC", width: 2, mcs: 7 }));
+}
+
+#[test]
+fn frames_that_wait_are_dropped_with_their_association() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().queue(vec![numbered(1, 0, true, 60), numbered(3, 0, true, 60)]);
+    while r.pump().unwrap() {}
+    r.leave().unwrap();
+    let _ = events(&mut r);
+    assert_eq!((r.waiting(), r.due_ms()), ((0, 0), None));
+    lab(&mut r, &fw);
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().queue(vec![numbered(3, 0, true, 60)]);
+    while r.pump().unwrap() {}
+    assert_eq!(numbers(&mut r), [3], "the new association's window begins with its own first frame");
+}
+
+#[test]
+fn the_chip_is_not_read_while_what_waits_for_its_turn_would_find_no_room() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().queue(vec![numbered(0, 0, true, 1400)]);
+    // 63 frames wait for number 1; the ring fills with another priority's.
+    for n in 2..64 { fw.borrow_mut().queue(vec![numbered(n, 0, true, 1400)]); }
+    for n in 0..300 { fw.borrow_mut().queue(vec![numbered(n, 6, true, 1400)]); }
+    let mut got = 0;
+    for _ in 0..100_000 {
+        while r.pump().unwrap() {}
+        got += numbers(&mut r).len();
+        if got == 1 + 62 + 300 { break; }
+        r.ctl.sdio.now += 1_000_000;
+    }
+    assert_eq!((got, r.received().1), (363, 0));
 }
 
 #[test]
