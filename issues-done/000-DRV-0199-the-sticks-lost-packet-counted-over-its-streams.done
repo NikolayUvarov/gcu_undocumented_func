@@ -1,6 +1,6 @@
-# 000-DRV-0199 — The capture stick's check counts its packet to lose over all of its streams
+# 000-DRV-0199 — The capture stick's check counts its packet to lose over all of its streams — done
 
-**Type:** defect (a test) · **Owner:** `DRV` · **Priority:** P1 (it can fail the gate) · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** 158, 205 · **Constitution:** MC-12.1, MC-12.2
+**Type:** defect (a test) · **Owner:** `DRV` · **Priority:** P1 (it can fail the gate) · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** 158, 205 · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -20,10 +20,16 @@ The overflows mean that `usb_host` or `audio_gw` was late for the stream's packe
 
 - [x] With a stick that breaks every stream after 0.8 s while a loss is awaited, the check of before fails as in the gate, twice of two, and this one passes, three times of three (LEG9 at a load of 9 to 12).
 - [x] The suite `usbaudio` on x86-64 (LEG9).
-- [ ] The suite `usbaudio` on aarch64.
+- [x] The suite `usbaudio` on aarch64. Passed on 6673e7a500, 2027-01-01.
 
 **Seen on the way:** on LEG9 at a load of 45 the first capture, before any loss, failed once with two overflows. `audiostub duplex` then failed three times for too few frames played, with the old check as well. Both pass once the machine is quieter. So the suite still needs a machine that is not short of processors.
 
 ## Related
 
-[205-DRV-0170](../issues-done/205-DRV-0170-a-microphone-beside-a-camera-on-ehci.done), [000-DRV-0188](../issues-done/000-DRV-0188-two-usb-checks-on-the-gates-machines.done).
+[205-DRV-0170](205-DRV-0170-a-microphone-beside-a-camera-on-ehci.done), [000-DRV-0188](000-DRV-0188-two-usb-checks-on-the-gates-machines.done).
+
+## Resolution
+
+**2027-01-01.** The check of `usbaudio` counts the packet it loses over all of the stick's streams, so a stream that ends while the loss is awaited no longer fails it.
+
+**Evidence** (MC-12.1): with a stick that breaks every stream after 0.8 s the earlier check failed twice of two and this one passed three times of three; every group of the gate on both architectures, on one tree with the day's other branches (6673e7a500), on LEG9, acc-1 and acc-2, without the suite `edit`; "power lost during an update" with the repair of 000-KRN-0494 in that tree, which it needs; the x86-64 image was built of b5e921b0bc, which differs from that tree in the A733's radio driver, the harness and text.

@@ -335,8 +335,11 @@ fn run(args: &str) {
     let setup = match setup(args, registers.len()) { Ok(s) => s, Err(why) => { say(format_args!("{}: NOT DRIVEN", why)); return } };
     let clocks = match setup.clocks() { Ok(c) => c, Err(e) => { say(format_args!("SETUP REFUSED ({:?}) FOR {:?}", e, args)); return } };
     let mut regs = Regs(registers);
-    let version = match discover::idle(&mut regs) {
-        Ok(v) => v,
+    let version = match discover::found(&mut regs) {
+        Ok(found) => {
+            if let Some(words) = found.stopped { say(format_args!("THE DRIVER BEFORE THIS ONE WAS STOPPED IN A TRANSFER ({:x?}: GCTRL, IMASK|IDIE, DMAC, CMD, STATUS): SDC1 AND THE CHIP ARE RESET", words)); }
+            found.version
+        }
         Err(discover::Error::Controller(v)) => { say(format_args!("SDC1 REVISION {:#010x}, NOT {:#010x} OR {:#010x}: NOT TOUCHED", v, discover::VERSIONS[0], discover::VERSIONS[1])); return; }
         Err(e) => { say(format_args!("SDC1 NOT IDLE ({:x?}: GCTRL, IMASK|IDIE, DMAC, CMD, STATUS): NOT TOUCHED", e)); return; }
     };

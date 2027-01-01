@@ -1,6 +1,6 @@
-# 205-DRV-0193: the A733's radio bus runs from PLL-PERI0, at 50 MHz where the card answers there
+# 205-DRV-0193: the A733's radio bus runs from PLL-PERI0, at 50 MHz where the card answers there — done
 
-**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** 205-DRV-0192 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
+**Type:** Improvement · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-DRV-0192 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.4
 
 ## Problem
 
@@ -51,4 +51,12 @@ What can be said of the bus alone is the driver's own time for handing a frame o
 
 ## Related
 
-[205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.md), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+[205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.done), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+
+## Resolution
+
+**2027-01-01.** The radio's bus runs at 50 MHz instead of 6. The driver tries the faster clock with reads whose answers it knows, and goes back to 25 MHz if one differs or if the firmware cannot be loaded.
+
+**Evidence** (MC-12.1): four clocks timed on the board; the firmware running after 1.3 s, two networks joined, no bus error; the way back to 25 MHz shown with a bench build that called the first load failed.
+
+**Not covered:** a bus that fails once the firmware runs, and any other board or module.

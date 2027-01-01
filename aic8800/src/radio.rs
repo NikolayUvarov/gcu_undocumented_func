@@ -344,10 +344,11 @@ impl<'b, S: Sdio> Radio<'b, S> {
     }
 
     /// Joins `ssid` at `bssid` (zero: the strongest BSS of the SSID) on `channel` (0: any), a network the last scan
-    /// heard; WPA2-PSK with CCMP pairwise and group, or open. The outcome is a LinkUp or a LinkDown event.
+    /// heard; WPA2-PSK with CCMP pairwise and group, or open. The outcome is a LinkUp or a LinkDown event; a link that
+    /// stood ends first, with its own LinkDown.
     pub fn join(&mut self, ssid: &[u8], bssid: [u8; 6], channel: u8, kind: Security, pmk: &[u8; 32]) -> Result<(), Refusal> {
         if self.broken { return Err(Refusal::Failed); }
-        if self.st.scanning.is_some() || self.st.link != Link::Idle { return Err(Refusal::Busy); }
+        if self.st.scanning.is_some() || !matches!(self.st.link, Link::Idle | Link::Up { .. }) { return Err(Refusal::Busy); }
         let wpa = match kind { Security::Open => false, Security::Wpa2Psk => true, Security::Wpa2PskTkipGroup => return Err(Refusal::Unsupported) };
         if ssid.is_empty() || ssid.len() > 32 || (channel != 0 && !self.allowed(channel)) || (wpa && pmk == &[0; 32]) { return Err(Refusal::Invalid); }
         let k = self.st.heard[..self.st.heard_len].iter().enumerate()
@@ -370,6 +371,8 @@ impl<'b, S: Sdio> Radio<'b, S> {
             ies: if wpa { &rsne } else { &[] }, listen_interval: 0, dont_wait_bcmc: false, auth: msg::AUTH_OPEN, uapsd_queues: 1, vif: self.vif,
         };
         let param = msg::connect(&connect).map_err(|_| Refusal::Invalid)?;
+        // `busy` is for a scan or a join under way: a link that stands ends first, as in `bcm_fmac` (205-DRV-0200).
+        if matches!(self.st.link, Link::Up { .. }) { self.leave()?; }
         (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
         self.st.forget();
         self.st.sealed = wpa;
@@ -432,9 +435,11 @@ impl<'b, S: Sdio> Radio<'b, S> {
 
     /// Country limits as wlanfm's `set-country`: the channels it may use become those of `limits` it supports, each
     /// listen-only where its limit says so (the firmware's channel list, ME_CHAN_CONFIG_REQ); the country code itself
-    /// is not given to the firmware. A refusal leaves the radio on the channels it had.
+    /// is not given to the firmware. A refusal leaves the radio on the channels it had. A link or a join under way ends
+    /// first: a station started anew sets its limits before anything else and knows of no link (205-DRV-0200).
     pub fn set_country(&mut self, limits: &[(u8, u8, bool)]) -> Result<Info, Refusal> {
-        if self.st.scanning.is_some() || self.st.link != Link::Idle { return Err(Refusal::Busy); }
+        if self.st.scanning.is_some() { return Err(Refusal::Busy); }
+        self.leave()?;
         let mut two = [Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 14];
         let mut five = [Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 28];
         let (mut n2, mut n5, mut kept, mut kept_len) = (0, 0, [0u8; CHANNELS_MAX], 0);

@@ -1,6 +1,6 @@
-# 205-DRV-0197: frames that come together are kept, not only the first eight
+# 205-DRV-0197: frames that come together are kept, not only the first eight — done
 
-**Type:** Fault · **Owner:** DRV · **Priority:** P2 · **Status:** in progress · **Blocked by:** 205-DRV-0195 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-2.5, MC-6.4
+**Type:** Fault · **Owner:** DRV · **Priority:** P2 · **Status:** done (2027-01-01) · **Blocked by:** 205-DRV-0195 in `main` · **Roadmap:** H / 205 · **Constitution:** MC-2.5, MC-6.4
 
 ## Problem
 
@@ -41,7 +41,7 @@ Two bench images one after the other in the night to 2027-01-01, the same access
 - 36 frames waited at most where the old queue held 8, so the old one did lose frames under this load. How many, the old image did not count.
 - No aggregate came and no frame without protection. The parts of this change that deal with them have only the host tests behind them.
 - The evening's radio was not the same for both images, so the gain is no measure of this change alone.
-- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/73-measuring-a-network-whose-server-is-on-wifi.md)).
+- The server of `netbench` ran in WSL on a computer on Wi-Fi, so the whole path is measured, its second way through the air included ([knowledge/73](../knowledge/75-measuring-a-network-whose-server-is-on-wifi.md)).
 
 ## Not covered
 
@@ -52,4 +52,12 @@ Two bench images one after the other in the night to 2027-01-01, the same access
 
 ## Related
 
-[205-DRV-0195](205-DRV-0195-a-full-chip-is-said-to-be-busy.md), [205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.md), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+[205-DRV-0195](205-DRV-0195-a-full-chip-is-said-to-be-busy.done), [205-DRV-0192](205-DRV-0192-the-a733s-radio-by-its-interrupt.done), [hwdocs/aic8800.md](../hwdocs/aic8800.md).
+
+## Resolution
+
+**2027-01-01.** Received frames wait in a ring of 128 KiB, the chip is read only while its longest read fits, and a frame that carries several packets is taken apart. Over WPA2 a frame without protection is refused, and so is a fragment.
+
+**Evidence** (MC-12.1): 33 host tests; on the board 36 frames waited at most and none was dropped, where the old queue held 8.
+
+**Not covered:** frames replayed: the driver does not look at packet numbers.

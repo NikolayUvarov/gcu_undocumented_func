@@ -524,6 +524,46 @@ fn after_a_country_the_channels_it_may_send_on_are_probed_with_the_wildcard_ssid
 }
 
 #[test]
+fn limits_that_come_while_joined_end_the_link_and_are_applied() {
+    // 205-DRV-0200: a station started anew sets its limits first and does not know of the link its predecessor made.
+    let (mut r, fw) = radio();
+    let limits: Vec<(u8, u8, bool)> = CHANNELS.iter().map(|&c| (c, 20, c > 11)).collect();
+    let _ = up(&mut r, &fw);
+    assert_eq!(events(&mut r), vec![(Happened::LinkUp, Cause::None)]);
+    let from = fw.borrow().requests.len();
+    assert!(r.set_country(&limits).is_ok());
+    assert_eq!(ids(&fw.borrow())[from..], [msg::MM_KEY_DEL_REQ, msg::MM_KEY_DEL_REQ, msg::SM_DISCONNECT_REQ, msg::ME_CHAN_CONFIG_REQ], "the link ends before the limits");
+    assert_eq!(events(&mut r), vec![(Happened::LinkDown, Cause::Left)]);
+    assert!(!r.holds_keys() && !r.linked());
+    // The new station's own join goes up.
+    let _ = up(&mut r, &fw);
+    assert!(r.linked());
+    // A join over a link that stands ends that one first; a refused one leaves it.
+    let _ = events(&mut r);
+    assert_eq!(r.join(b"another", [0; 6], 0, Security::Wpa2Psk, &[7; 32]), Err(Refusal::Invalid));
+    assert!(r.linked());
+    let from = fw.borrow().requests.len();
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &[7; 32]).unwrap();
+    assert_eq!(ids(&fw.borrow())[from..], [msg::MM_KEY_DEL_REQ, msg::MM_KEY_DEL_REQ, msg::SM_DISCONNECT_REQ, msg::SM_CONNECT_REQ]);
+    assert_eq!(events(&mut r), vec![(Happened::LinkDown, Cause::Left)]);
+    // The predecessor stopped in the middle of its join: that one ends too.
+    r.leave().unwrap();
+    let _ = events(&mut r);
+    lab(&mut r, &fw);
+    let _ = events(&mut r);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &[7; 32]).unwrap();
+    assert!(r.set_country(&limits).is_ok());
+    assert_eq!(events(&mut r), vec![(Happened::LinkDown, Cause::Left)]);
+    let _ = up(&mut r, &fw);
+    assert!(r.linked());
+    // A scan under way keeps its channels: busy, as the interface has it.
+    r.leave().unwrap();
+    let _ = events(&mut r);
+    r.scan(&[]).unwrap();
+    assert_eq!(r.set_country(&limits).err(), Some(Refusal::Busy));
+}
+
+#[test]
 fn a_step_lost_in_the_exchange_ends_the_join_once_with_nothing_kept() {
     // NET's review of wlanfm 1.1, section 4: each step lost in turn ends in one link-down, no link-up before it, the keys
     // out of the firmware and the PMK wiped.

@@ -6014,29 +6014,29 @@ def iso_suite(args):
 
 
 def drive_models_check(args, temp, cdrom):
-    """352-DRV-0118: the live system with two blank disks of one size: the PC's IDE one (aarch64: virtio_blk, which names no
-    model) and one on AHCI, NVMe or USB in turn; `install` lists each under the model it names itself by, which tells them
-    apart. Two at a time: vfs_server is given three whole disks, the live volume in memory one of them (BLOCK_DEVICES)."""
+    """352-DRV-0118: the live system with four blank disks of one size at once (352-KRN-0473): the PC's IDE one (aarch64:
+    virtio_blk, which names no model), one on AHCI, one on NVMe and one on USB. `install` lists each under the model it
+    names itself by, which tells them apart."""
     legacy = "ATA QEMU HARDDISK" if args.arch == "x86_64" else "VIRTIO"
-    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model,bus=models.0,model=MIND TEST SATA DISK"),
-              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model"),
-              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=models", "-device", "usb-storage,drive=model,bus=models.0")}
-    first, second = temp / "model1.img", temp / "model2.img"
-    for path in (first, second):
+    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model1,bus=models.0,model=MIND TEST SATA DISK"),
+              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model2"),
+              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=modelsusb", "-device", "usb-storage,drive=model3,bus=modelsusb.0")}
+    disks = [temp / f"model{n}.img" for n in range(4)]
+    for path in disks:
         with path.open("wb") as f:
             f.truncate(512 << 20)
-    drive = ("-drive", f"file={second.relative_to(ROOT).as_posix().replace(',', ',,')},format=raw,if=none,id=model")
-    for name, device in others.items():
-        vm = VM(args, first.relative_to(ROOT).as_posix(), raw=True, extra=(*cdrom, *drive, *device))
-        try:
-            listed = vm.command("install")
-            found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
-            assert sorted(found) == sorted([legacy, name]), (found, listed)  # which comes first is the drivers' order, another on each architecture
-        finally:
-            vm.close()
-    for path in (first, second):
+    named = [path.relative_to(ROOT).as_posix() for path in disks]
+    drives = [word for n in (1, 2, 3) for word in ("-drive", f"file={named[n].replace(',', ',,')},format=raw,if=none,id=model{n}")]
+    vm = VM(args, named[0], raw=True, extra=(*cdrom, *drives, *(word for device in others.values() for word in device)))
+    try:
+        listed = vm.command("install")
+        found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
+        assert sorted(found) == sorted([legacy, *others]), (found, listed)  # which comes first is the drivers' order, another on each architecture
+    finally:
+        vm.close()
+    for path in disks:
         path.unlink()
-    print(f"PASS: install lists two blank disks of one size by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
+    print(f"PASS: install lists four blank disks of one size at once by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
 
 
 def install_check(vm, args):
@@ -26782,6 +26782,7 @@ def usbaudio_suite(args):
                     break
             require(log, again)
             if not codec:
+                refused_microphone_check(args, vm)
                 # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
                 vm.command("svc restart usb_host", timeout=60)
                 log = ""
@@ -26821,6 +26822,21 @@ def usbaudio_suite(args):
     if codec:
         audiostub_check(args)
         capture_stick_check(args)
+
+
+def refused_microphone_check(args, vm):
+    """205-DRV-0165 on aarch64: tests/levels_stub holds the audio client every program gets, and the gateway refuses it
+    the microphone and the levels; the same client plays (beep, before and after). The `audio` suite has it on x86."""
+    stub = ROOT / IMAGE / "fixture-levels.elf"
+    if not stub.exists():
+        print("SKIP: the microphone refused to a plain client: no tests/levels_stub build (scripts/build_aarch64.sh --fixtures)", flush=True)
+        return
+    out = vm.command("fixture-levels", timeout=30)
+    require(out, "LEVELS STUB: SET-VOLUME RIGHTS, SET-GAIN RIGHTS")
+    require(out, "LEVELS STUB: MICROPHONE RIGHTS, RIGHTS, RIGHTS")  # it did not ask for the microphone (205-KRN-0429)
+    require(out, "LEVELS STUB: RECORD-START RIGHTS, RECORD-READ RIGHTS, RECORD-STOP RIGHTS")
+    require(vm.service_logs("audio_gw", "HAS NO CAPTURE BADGE"), "[AUDIO] CAPTURE: PID ")
+    print("PASS: the microphone refused to a program with the plain audio client, which plays (205-DRV-0165)", flush=True)
 
 
 def audiostub_check(args):
@@ -43392,7 +43408,7 @@ def store_disk_check(args, disk):
 
 def dma_check(args, disk):
     """205-KRN-0476: a DMA region mapped cached and DMA_SYNC. tests/dma_stub runs in usb_host's place, whose registers and
-    region of 512 KiB it holds: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
+    region it holds, as large as init makes it: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
     DMA_SYNC takes ranges of up to 256 KiB within the mapping made so, and refuses every other range, mapping and direction;
     what is written through one mapping is read through the other. QEMU's CPUs have no caches to be out of step: that a
     device sees what the driver wrote, and the driver what the device wrote, is shown on the A733 (docs/boards)."""
@@ -43411,9 +43427,10 @@ def dma_check(args, disk):
             log = vm.service_logs("usb_host", "[DMA] ENDED")
         finally:
             vm.close()
-    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] 524288 BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true",
-                "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
-    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, 512 KiB each way through DMA_SYNC; "
+    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
+    region = re.search(r"\[DMA\] (\d+) BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true", log)
+    assert region and int(region[1]) >= 512 << 10, log
+    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, {int(region[1]) >> 10} KiB each way through DMA_SYNC; "
           "registers, memory, other flags, ranges that leave the mapping, more than 256 KiB, other mappings and other directions refused", flush=True)
 
 

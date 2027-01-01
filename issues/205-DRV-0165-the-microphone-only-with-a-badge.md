@@ -18,15 +18,26 @@ Every program holds `audio_gw`'s client, the loader's standard grant in `SLOT_AU
 
 ## Acceptance criteria
 
-- [ ] A program with the loader's plain client gets `rights` for all three calls in QEMU, on x86 and aarch64, and still plays (`tests/levels_stub`, the `audio` suite).
+- [x] A program with the loader's plain client gets `rights` for all three calls in QEMU, on x86 and aarch64, and still plays (`tests/levels_stub`; the `audio` suite on x86, `usbaudio` on aarch64).
 - [ ] With KRN's grants, `hear`, `listen`, `rec`, `camera -a`, `wm`'s meter and the shell's `voice` record as before.
-- [ ] A recorder that is killed leaves no open capture 1 s later, with no other program calling.
-- [ ] The mark is called for while a capture is open and not after (205-KRN-0429's criterion 2 reads the screen).
+- [x] A recorder that is killed leaves no open capture 1 s later, with no other program calling.
+- [x] The mark is called for while a capture is open and not after (205-KRN-0429's criterion 2 reads the screen).
 - [ ] On a real machine: HD Audio and the H5's codec refuse an unbadged `record-start`.
 
 ## Progress
 
 **2026-12-30.** Points 1 to 5 are written, over KRN's mark (ecd908f48). The `audio` suite reads the compositor's lines about the mark once KRN's grants let a program record. Not landed alone: without 205-KRN-0429's grants every recorder would be refused.
+
+**2027-01-01, in `main` with 205-KRN-0429's grants.** What is shown:
+
+| Where | What |
+|---|---|
+| QEMU x86-64, suite `audio` | The plain client gets `rights` for the three calls, and the gateway logs its PID; `beep` plays |
+| QEMU x86-64, suite `listen` | A recorder is killed: `ITS CAPTURE IS CLOSED`, then the mark goes off, with no other program calling |
+| Orange Pi 4 Pro, its own codec | The same refusal (`PID 54 HAS NO CAPTURE BADGE: REFUSED`). A killed `listen` has its capture closed at once, and the mark goes off 1 s later. Board log RI31-23, SHA-256 a6bdbb4498991c9b… |
+| QEMU aarch64, suite `usbaudio` | The refusal, by the same test program, on a machine whose only sound is a USB device. `beep` plays there through the same client |
+
+**Left:** a run of `hear`, `rec`, `camera -a`, `wm`'s meter and the shell's `voice` on a real machine with a microphone, and the refusal on HD Audio and on the H5's codec there.
 
 ## Related
 

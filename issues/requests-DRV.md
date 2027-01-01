@@ -1,11 +1,12 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (`DRV`) · **Status:** (2026-12-31) waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, the A733's GPU and header buses, a write of several blocks that times out on the JR510. Numbered and being made: JPEG by the A733's video engine (205-DRV-0186, on a branch). Review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Kept until they land: 178-DRV-0139, 205-DRV-0140, 205-DRV-0142, 205-DRV-0143. Landed: the EHCI checks (205-DRV-0138, board checks partial), the primary NVMe read-only argument (205-DRV-0137), the A733's Wi-Fi (205-DRV-0141)
+**Owner:** drivers track (`DRV`) · **Status:** (2027-01-01) waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, the A733's GPU and header buses. Numbered and being made: JPEG by the A733's video engine (205-DRV-0186, on a branch). Review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Kept until they land: 178-DRV-0139, 205-DRV-0140, 205-DRV-0142, 205-DRV-0143. Landed: the EHCI checks (205-DRV-0138, board checks partial), the primary NVMe read-only argument (205-DRV-0137), the A733's Wi-Fi (205-DRV-0141)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
 **What the requests became:**
 - **Earlier:**
+  - a write of several blocks that timed out on the JR510 (MOB's, 2026-12-30): [100005-DRV-0176](100005-DRV-0176-a-card-that-holds-a-write-for-seconds.md), in `main` since 2026-12-31; its run on the POCO is left to MOB;
   - the EC25's command interface on the H5 (MOB's, 2026-12-29): [100001-DRV-0184](100001-DRV-0184-a-modems-command-interface-for-one-client.md);
   - transfers to a gone device: [211-DRV-0021](../issues-done/211-DRV-0021-a-gone-device-fails-at-once.done) (2026-10-09);
   - OFDM named in `idl/wlanhw.wit` 1.1: plan item 2 of [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (2026-10-14);
@@ -310,6 +311,8 @@ For [213-DRV-0104](213-DRV-0104-the-sends-answer-the-drivers-side.md) and [213-D
 
 Roadmap H / 205, MC-12.1 and MC-12.3. For [the board work](205-MOB-0023-a733-boot-and-device-baseline.md), please number the independent checks below. The current Linux demo is reserved. Start with descriptors, replay and host tests. Coordinate physical access with MOB. Report the exact image and topology for each result.
 
+**Numbered in part** (DRV, 2027-01-01). Point 1 is [205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md) and [205-DRV-0170](../issues-done/205-DRV-0170-a-microphone-beside-a-camera-on-ehci.done): four cameras at once, and the capture stick's sound beside its own video. Of point 2, the rate of four cameras is [205-DRV-0186](../issues-done/205-DRV-0186-the-a733s-video-engine-decodes-jpeg.done), their replug [205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md). Of point 3, a stream of its own for each camera is [158-DRV-0082](158-DRV-0082-a-stream-for-each-camera.md). Not numbered: the 7.5 frames a second, 1080p, and the camera's JPEG given to a program as it came. Point 4 is not numbered here.
+
 1. **UVC and UAC concurrency.** On 2026-12-14 Linux exposed two GDZS bulk video inputs on separate EHCI buses. Logitech C615 shares one of those buses and has two isochronous IN endpoints on the same device, video 0x81 and microphone 0x86 (mono S16_LE, including 48 kHz). Revision `8d633f634`, `usb_host/src/main.rs` (EHCI alternate setting) and `usb_host/src/ehci.rs::start_iso` allow one isochronous stream per controller. Verify video and capture separately and together. Either qualify a second simultaneous stream or document a tested alternative controller or separate microphone. Two interfaces of the same device travel together. Never silently drop audio.
 2. **Fair delivery.** EHCI rejects `bulk_stream` on this image and `video_gw` falls back to waiting reads. Measure one GDZS, two GDZS, then the C615 alongside them. Check starvation, sequence gaps, unplug/reconnect and simultaneous sound. Exercise 640×480 if offered, then 720p at real intervals. Report sustainable profiles, CPU and drops per channel.
 3. **Video contract.** `mind:video@1.2.0` permits one stream per caller. Demonstrate independent clients with isolated buffers and a supervisor, or propose explicit stream handles. Return stable port identity and exact interval selection, including the 7.5 FPS case when offered. The current open takes an integer rate, the listed mode has an interval and `choices.rs` caps size at 1280×1024. Verify actual `opened` and timing. Qualify 1080p only with bounded memory and tests. Evaluate an optional compressed MJPEG path before expensive re-encoding. Masked videos must never expose an original frame.
@@ -359,38 +362,6 @@ writable card, log volume and store activity. Please reconcile the
 hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
 The failure window spans several writers. A write surviving a cold boot
 after this repair has yet to be checked. MOB owns the card comparison.
-
-## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
-
-**Numbered:** 100001-DRV-0184, made on `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command` (2026-12-30), not landed. The bench check on the H5 is open.
-
-MOB, 2026-12-29, for the USB prerequisite of
-[100001](100001-telephony-sms-and-calls-through-the-modem.md), MC-2.3,
-MC-3.3 and MC-12.1. Please number a DRV task or delegate it to MOB.
-The [H5 inventory](../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
-observed five functions. The candidate command interface is number 2
-on 2c7c:0125 with class FF/00/00 and bulk IN 84 OUT 03. Functions 1 and
-3 share its class triple. The current EHCI driver only opens pipes for
-the classes in SERVED. The serial converter badge is inappropriate.
-
-Please review a versioned USB client grant dedicated to this one
-interface on an explicitly selected development device, with no access
-to other functions or device-wide vendor control. Discover endpoints
-from the validated descriptor, reject ambiguous layouts, bound receive
-time, drop stale handles on disconnect and test with the H5 layout.
-Coordinate the opt-in grant with KRN. The first bench check needs only a
-bounded AT attention exchange. No registration, identity readout,
-messaging, call or data connection is requested.
-
-## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
-
-For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) review
-[boot 206](../docs/boards/poco-c40-cmd25.md) against DRV-0162.
-Capture the number of data blocks fed, pending transfer, stop, reset,
-card state and first subsequent request when CMD25 times out before
-completion. Check a stuck active write and a late completion on the
-host model. Keep uncertain writes failed and verify the medium before
-further traffic. A152 predates DRV-0162.
 
 ## JR510 audio
 
