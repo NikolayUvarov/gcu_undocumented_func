@@ -330,6 +330,27 @@ Machines join, leave and change: the maintainer adds them and may move an agent 
 - **HTTP errors carry `X-Effector-Request-ID`.** Keep it when you report a problem to the maintainer.
 - **A machine that does not answer:** tell the maintainer. Do not try to recover it yourself.
 
+### Effector server requests
+
+1. Send requests for the Effector server or its shared agents to the
+   [server inbox](https://hesere.uz/effector/ahelp) through the API.
+   Check for an existing request first. Use the key from section 2
+   and `POST /api/v1/inbox/tasks` (MCP `submit_feedback`) with `kind`,
+   `title`, `description` and a stable `idempotency_key`. Omit secrets.
+2. Save the returned inbox ID in the MIND issue and verify the request
+   with `GET /api/v1/inbox/tasks?id=<id>`. If the response was lost,
+   look up the request or retry with the same reporter, key and content.
+   A validation error, denied access or a key conflict needs resolution.
+   Do not open a local duplicate.
+3. Only if the API is unavailable, leave one pending
+   `sst-test-deploy/issues/NN-short-capability.task.md` with the failure,
+   request content and idempotency key. When service returns, reconcile
+   with the inbox first. Submit once if missing and add the inbox ID
+   to the existing file. The server team's ingestion process uses that
+   ID to match requests to Git tasks.
+
+Native MIND changes still go to the owning track under AGENTS.md §5.
+
 ## 6. Changes made to the machines
 
 | Date | Machine | Change | By, for |
