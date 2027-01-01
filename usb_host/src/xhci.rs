@@ -4,6 +4,7 @@
 use core::sync::atomic::{fence, Ordering};
 use crate::close::{self, Counted};
 use crate::isoch;
+use crate::pool::{self, Pool};
 use crate::revive;
 use crate::spill::Spill;
 use crate::words;
@@ -11,15 +12,17 @@ use mind::dev::{Dma, Mmio};
 
 pub const TRB: usize = 16;
 pub const PAGE: usize = 4096;
-const RING_TRBS: usize = PAGE / TRB; // command, event, control and bulk rings: one page
+const RING_TRBS: usize = PAGE / TRB; // command, control, bulk and stream rings: one page
+// The event ring: four pages, as every TD of the streams may end between two looks (000-DRV-0190).
+const EVENT_TRBS: usize = 4 * PAGE / TRB;
 const INTERRUPT_TRBS: usize = 64; // an interrupt ring: 1 KiB, then its report buffers in the same page
 const REPORT_BUFFERS: usize = 16; const REPORT_BYTES: usize = 64; const REPORT_AREA: usize = 0x400;
 pub const ARMED: usize = 8; // interrupt TRBs kept on the ring
 
 // DMA region layout (512 KiB, 64 KiB aligned).
-const DCBAA: usize = 0x0000; const SCRATCH_ARRAY: usize = 0x0800; const COMMAND_RING: usize = 0x1000; const EVENT_RING: usize = 0x2000;
+const DCBAA: usize = 0x0000; const SCRATCH_ARRAY: usize = 0x0800; const COMMAND_RING: usize = 0x1000; const EVENT_RING: usize = 0x8000;
 const ERST: usize = 0x3000; const INPUT: usize = 0x4000; pub const SMALL: usize = 0x6000; const SCRATCH_PAGES: usize = 0x10000;
-const MAX_SCRATCH: usize = 32; pub const DATA: usize = 0x30000; const POOL: usize = 0x40000; const POOL_PAGES: usize = 64;
+const MAX_SCRATCH: usize = 32; pub const DATA: usize = 0x30000; const POOL: usize = 0x40000; const POOL_PAGES: usize = pool::MOST;
 pub const DMA_BYTES: usize = POOL + POOL_PAGES * PAGE;
 // Scratchpad pages beyond MAX_SCRATCH come from the pool (211-DRV-0040: the DEXP's controller asks 34), at most half of it.
 const POOL_SCRATCH: usize = POOL_PAGES / 2;
@@ -63,8 +66,8 @@ const MAX_INTERRUPTS: usize = 8; const MAX_DONE: usize = 8;
 /// An isochronous stream's TDs: each one TRB, one service interval's packets, in a buffer of its own, in ISO_PAGES pages;
 /// a wide one's in more, so that its ring lasts from one look at it to the next (isoch.rs, 205-DRV-0167).
 /// A bulk stream's (158-DRV-0082): each a page, as many as leave POOL_KEPT pages of the pool free, BULK_LEAST at least.
-pub const STREAM_TDS: usize = 32; const STREAM_PAGES: usize = 32; const ISO_PAGES: usize = 4; const MAX_STREAMS: usize = 4;
-const POOL_KEPT: usize = 12; const BULK_LEAST: usize = 8;
+pub const STREAM_TDS: usize = isoch::COVER; const STREAM_PAGES: usize = isoch::COVER; const ISO_PAGES: usize = 4; const MAX_STREAMS: usize = 4;
+const POOL_KEPT: usize = 12; const BULK_LEAST: usize = 8; const BULK_TDS: usize = 32;
 /// The bytes a bulk stream's spill holds at most beyond its TDs (158-DRV-0082): eight times the 32 pages on its ring.
 const SPILL_BYTES: usize = 1 << 20;
 /// An isochronous IN stream's spill (000-DRV-0094): the speakerphone's capture for more than half a second.
@@ -153,7 +156,7 @@ impl Stream {
 
 pub struct Xhci {
     mmio: Mmio, pub dma: Dma, op: usize, runtime: usize, doorbells: usize, context: usize, ports: usize, pub slots: usize,
-    command: Ring, event: Ring, free: u64, completion: Option<(u32, u32)>, done: [Option<Done>; MAX_DONE], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
+    command: Ring, event: Ring, free: Pool, completion: Option<(u32, u32)>, done: [Option<Done>; MAX_DONE], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
     streams: [Option<Stream>; MAX_STREAMS],
     pub last: u32, // completion code of the last command or transfer (0: no answer), for reports
     pub brief: bool, // the control requests are a HID interface's: `control_attempts`
@@ -249,11 +252,11 @@ impl Xhci {
         mmio.write32(op + 0x38, slots as u32);
         mmio.write64(op + 0x30, dma.physical(DCBAA));
         let mut xhci = Self { mmio, dma, op, runtime, doorbells, context, ports: (hcs1 >> 24) as usize, slots,
-            command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: RING_TRBS, index: 0, cycle: 1 },
-            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, brief: false, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
+            command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: EVENT_TRBS, index: 0, cycle: 1 },
+            free: Pool::new(pooled, POOL_PAGES), completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, brief: false, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
         xhci.link(xhci.command);
         xhci.mmio.write64(op + 0x18, xhci.dma.physical(COMMAND_RING) | 1);
-        let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, RING_TRBS as u32);
+        let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, EVENT_TRBS as u32);
         let interrupter = runtime + 0x20;
         xhci.mmio.write32(interrupter + 0x08, 1);
         xhci.mmio.write64(interrupter + 0x18, event);
@@ -281,14 +284,11 @@ impl Xhci {
 
     // DMA pages for device contexts and transfer rings.
     pub fn alloc(&mut self) -> Option<usize> {
-        let bit = self.free.trailing_zeros() as usize;
-        if bit >= POOL_PAGES { return None; }
-        self.free &= !(1 << bit);
-        let page = POOL + bit * PAGE;
+        let page = POOL + self.free.take()? * PAGE;
         self.dma.zero(page, PAGE);
         Some(page)
     }
-    pub fn release(&mut self, page: usize) { if page >= POOL { self.free |= 1 << ((page - POOL) / PAGE); } }
+    pub fn release(&mut self, page: usize) { if page >= POOL { self.free.give((page - POOL) / PAGE); } }
     pub fn physical(&self, offset: usize) -> u64 { self.dma.physical(offset) }
 
     /// A transfer ring in a fresh page: a full page, or an interrupt ring with its report buffers.
@@ -328,7 +328,7 @@ impl Xhci {
             if control & 1 != self.event.cycle { break; }
             fence(Ordering::SeqCst);
             let pointer = self.dma.read32(at) as u64 | (self.dma.read32(at + 4) as u64) << 32; let status = self.dma.read32(at + 8);
-            self.event.index += 1; if self.event.index == RING_TRBS { self.event.index = 0; self.event.cycle ^= 1; }
+            self.event.index += 1; if self.event.index == EVENT_TRBS { self.event.index = 0; self.event.cycle ^= 1; }
             let next = self.dma.physical(self.event.page + self.event.index * TRB);
             self.mmio.write64(self.runtime + 0x20 + 0x18, next | 8);
             let (slot, dci) = ((control >> 24) as u8, ((control >> 16) & 0x1F) as u8);
@@ -549,8 +549,8 @@ impl Xhci {
         if bytes > PAGE { return None; }
         let step = 1u32 << interval.min(15);
         // The room for a wide one: what leaves POOL_KEPT pages, its ring's page off as well.
-        let room = (self.free.count_ones() as usize).saturating_sub(POOL_KEPT + 1);
-        let tds = isoch::tds(size, step as usize, PAGE, ISO_PAGES, room, STREAM_TDS);
+        let room = self.free.count().saturating_sub(POOL_KEPT + 1);
+        let tds = isoch::tds(size, step as usize, PAGE, ISO_PAGES, room, input);
         let ring = self.ring(false)?;
         let mut pages = [0usize; STREAM_PAGES];
         for n in 0..(tds * size).div_ceil(PAGE) {
@@ -566,7 +566,7 @@ impl Xhci {
     /// already names: its TDs of a page each go on it at once. The TDs it got, or None without room.
     pub fn new_bulk_stream(&mut self, slot: u8, dci: u8, interface: u8, ring: Ring) -> Option<usize> {
         let at = self.streams.iter().position(Option::is_none)?;
-        let tds = (self.free.count_ones() as usize).saturating_sub(POOL_KEPT).min(STREAM_TDS);
+        let tds = self.free.count().saturating_sub(POOL_KEPT).min(BULK_TDS);
         if tds < BULK_LEAST { return None; }
         let mut pages = [0usize; STREAM_PAGES];
         for n in 0..tds {
@@ -768,9 +768,9 @@ impl Xhci {
             t.state[t.oldest] = Td::Free;
             t.oldest = (t.oldest + 1) % t.tds;
             (taken, freed) = (taken + 1, freed + 1);
-            // A ring's TDs at most, so the other clients wait no longer for one that brings bytes as fast as they are read.
-            if taken >= t.tds { break; }
-            // A long take gives the ring its TDs back as it goes: a wide stream's ring lasts 4 ms.
+            // So many TDs at most, so the other clients wait no longer for one that brings bytes as fast as they are read.
+            if taken >= t.tds.min(BULK_TDS) { break; }
+            // A long take gives the ring its TDs back as it goes.
             if freed * 4 >= t.tds { self.pump(); self.refill(index); freed = 0; }
         }
         self.refill(index);
