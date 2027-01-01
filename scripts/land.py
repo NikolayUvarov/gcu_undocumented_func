@@ -398,11 +398,15 @@ LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks a
 # minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
 # and held round 260's pool for 18 minutes (000-KRN-0452). play reads its large cover there for longer than the
 # sound it plays (000-KRN-0439). un-MS-7808's sound breaks up in `rec` in the same way (000-KRN-0485).
+# The two x86 groups that put a whole release through the emulated cable (000-KRN-0485): each byte leaves the guest many times,
+# which these two machines' processors make dear. un-MS-7808 had not put 62 MB in 2400 s, where x32-128 takes 729 to 1146;
+# dev-ubuntu26 passed the cable in 2568 s, where x32-128 takes about 1230.
 # The reproducible build is two clean builds one after the other: 2437 to 3307 s on acc-1 and acc-2, the longest group of a
 # gate once the others are split, so it goes to a machine that builds in a third of that (000-KRN-0487).
 KEPT_OFF = {"x86: network": {"x32", "i9"}, "x86: TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
             "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu", "acc1", "acc2", "dev26", "ms7808"},
-            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu", "ms7808"}}
+            "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu", "ms7808"},
+            "x86: the updater and an update through the link": {"dev26", "ms7808"}, "x86: the cable with no words": {"dev26", "ms7808"}}
 
 
 def pool_end(queue, lanes, seconds, pace):
