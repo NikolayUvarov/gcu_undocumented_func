@@ -353,7 +353,7 @@ fn a_web_page_has_drawn_pictures_as_dots() {
     for (text, wide) in [("{width=40%}", "width:40%"), ("", "width:192px")] {
         let mut document = files::read(format!("---\nwrite: 2\n---\n\nSee ![the plan](plan.wmf){text}.\n").as_bytes()).unwrap().0;
         document.source.album.insert("plan.wmf".into(), pictures::Taken { name: String::new(), bytes: red_and_green("", 0).map(Into::into), brought: true });
-        let own = held(&crate::hypertext::page(&document, "a.html", &|from| from.into(), &|_| None).text);
+        let own = held(&crate::hypertext::page(&document, "a.html", &|from| from.into(), &|_| None, crate::hypertext::BARE).text);
         assert!(own.contains("alt=\"the plan\"") && own.contains(wide), "{own}");
     }
     // The same out of an office file, and one that cannot be drawn has its words.

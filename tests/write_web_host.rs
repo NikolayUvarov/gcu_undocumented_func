@@ -164,7 +164,7 @@ use random::*;
 
 fn read(page: &str) -> Document { web::read(page).unwrap() }
 fn body(document: &Document) -> String { let body = Html::new(document, false).body(); if body.lines().count() == 1 && body.ends_with(">&nbsp;</p>\n") { String::new() } else { body } }
-fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into(), &|_| None).text }
+fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text }
 
 /// Takes paragraphs away; one that is all of an item or a cell becomes an empty one.
 fn goes(all: &mut Vec<Paragraph>, which: impl Fn(&Paragraph) -> bool) {
@@ -573,7 +573,7 @@ fn turned() {
     if path.ends_with(".md") {
         let document = blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap();
         let size = |from: &str| crate::pictures::size(&std::fs::read(std::path::Path::new(&path).parent()?.join(from)).ok()?);
-        return std::fs::write(std::env::var("MIND_TO").unwrap(), hypertext::page(&document, "a", &|from| from.into(), &size).text).unwrap();
+        return std::fs::write(std::env::var("MIND_TO").unwrap(), hypertext::page(&document, "a", &|from| from.into(), &size, hypertext::BARE).text).unwrap();
     }
     let document = read(&web::text(&bytes).0);
     println!("{}\n\n{}\n{:?} {:?}", all(&document).join("\n"), text(&document), document.source.beside, document.source.album.keys());

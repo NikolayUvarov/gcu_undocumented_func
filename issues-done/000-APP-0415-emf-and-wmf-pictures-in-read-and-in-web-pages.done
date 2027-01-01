@@ -41,7 +41,7 @@
 **Known limits:**
 
 - `read` names a picture among the words of a line, as it does those of other kinds, so a formula within a line is still `[picture]` there.
-- Shapes, charts and the pictures of objects are not in a web page, only their words.
+- Shapes, charts and the pictures of objects are not in a web page; [000-APP-0416](000-APP-0416-shapes-and-charts-in-web-pages.done) puts them there.
 - PICT pictures are not shown. `gallery` does not show EMF and WMF files: the fonts that they need would make it some five times as large.
 
 ## Related

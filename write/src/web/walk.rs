@@ -810,7 +810,7 @@ impl<'a> Walk<'a> {
         let own = tag.get(STANDS).filter(|_| self.exact).and_then(|words| crate::attributes::read(&alloc::format!("{{{words}}}"))).map(|(said, _)| said).unwrap_or_default();
         let stands = own.site.site(own.align).flatten();
         if own.pose != Pose::default() { return self.object(Thing::Image { from, words, title, width: own.width, site: stands, pose: own.pose }); }
-        let site = stands.or(site);
+        let (site, wide) = (stands.or(site), if own.width > 0 { Some(Wide::Part(own.width)) } else { wide });
         self.object(Thing::Image { from, words, title, width: if let Some(Wide::Part(part)) = wide { part } else { 0 }, site, pose: Pose::default() });
         // As wide as it is high, where only that is said.
         let high = if let Some(Wide::Of(high)) = high { high } else { 0.0 };

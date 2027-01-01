@@ -15279,6 +15279,40 @@ def write_pose_check(args):
     print("PASS: a picture in write is stretched by the middle of its side with the mouse, and made higher, cut, mirrored and turned by the menu; .docx and .odt files keep it at the same dots, a web page and a PDF file show it so", flush=True)
 
 
+def page_pictures(page):
+    """The PNG pictures in a web page that `write` made: of each what its tag and the one around it say, and a function that gives the
+    dot at a place, in the dots that the page shows, as red, green, blue and how much of it there is."""
+    out = []
+    for before, data, after in re.findall(r'((?:<span [^>]*>)?)<img src="data:image/png;base64,([^"]*)"([^>]*)/>', page):
+        file, at, parts = base64.b64decode(data), 8, {}
+        while at < len(file):
+            size, name = struct.unpack(">I4s", file[at:at + 8])
+            parts[name] = parts.get(name, b"") + file[at + 8:at + 8 + size]
+            at += size + 12
+        wide, high, depth, kind = struct.unpack(">IIBB", parts[b"IHDR"][:10])
+        step = {2: 3, 6: 4}[kind]
+        raw, last, rows = zlib.decompress(parts[b"IDAT"]), bytes(wide * step), []
+        assert depth == 8 and len(raw) == high * (wide * step + 1), (wide, high, depth, kind, len(raw))
+        for y in range(high):
+            way, row = raw[y * (wide * step + 1)], bytearray(raw[y * (wide * step + 1) + 1:(y + 1) * (wide * step + 1)])
+            for n in range(len(row)):
+                left, up, corner = row[n - step] if n >= step else 0, last[n], last[n - step] if n >= step else 0
+                near = left + up - corner
+                row[n] = row[n] + (0, left, up, (left + up) // 2, min((left, up, corner), key=lambda one: abs(near - one)))[way] & 255
+            rows.append(bytes(row))
+            last = bytes(row)
+        said = before + after
+        place = float(re.search(r"width:([\d.]+)px", said)[1])
+        whole = float((re.search(r"max-width:none;width:([\d.]+)%", said) or (0, 100))[1]) / 100
+        aside, above = (-float((re.search(rf"{side}:(-?[\d.]+)%", after) or (0, 0))[1]) / 100 for side in ("left", "top"))
+        tall = float((re.search(r"aspect-ratio:[\d.]+/([\d.]+)", said) or (0, place * high / wide))[1])
+        def dot(x, y, rows=rows, step=step, fine=wide / whole / place, aside=aside * place, above=above * tall):
+            row, n = rows[int((y + above) * fine)], int((x + aside) * fine) * step
+            return tuple(row[n:n + step]) + (255,) * (4 - step)
+        out.append((said, dot))
+    return out
+
+
 def write_figures_check(args):
     """000-APP-0406: what a `.docx` file has drawn is on the pages of `write`: a group of shapes at its place, one of which lets half
     of what is behind it through, a turned triangle in the line of words, and a line across half of the text. A press takes one where
@@ -15406,6 +15440,8 @@ def write_figures_check(args):
             keys(copy, "DIALOG=SAVEAS")
             keys(over + b"b.pdf\r", "SAID=A copy in b.pdf: ")
             keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.html\r", "SAID=A copy in b.html: ", timeout=40)
+            keys(copy, "DIALOG=SAVEAS")
             keys(over + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
             done()
             keys(b"write data/b.docx\n", "PARAGRAPH=1/4 ", timeout=40)
@@ -15426,7 +15462,14 @@ def write_figures_check(args):
         assert len(letters) == 2 and letters[0] == letters[1], letters
         for wanted in (b".878 .063 .063 rg", b"/T128 gs", b".063 .69 .063 RG"):
             assert wanted in pages, (wanted, pages[:3000])
-    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned", flush=True)
+        # In a web page each is a picture: of the group the square, what is half seen through on it and beside it, and nothing above that.
+        page = raw("b.html").decode()
+        pictures = page_pictures(page)
+        said, dot = next(one for one in pictures if "left:21.2mm;top:15.9mm" in one[0])
+        close = lambda one, wanted: all(abs(a - b) <= 3 for a, b in zip(one, wanted))
+        seen = [dot(20, 20), dot(60, 40), dot(100, 40), dot(100, 10), dot(130, 40)]
+        assert len(pictures) == 4 and "position:absolute" in said and all(map(close, seen, ((0xE0, 0x10, 0x10, 255), (0x78, 0x10, 0x78, 255), (0x10, 0x10, 0xE0, 128), (0, 0, 0, 0), (0x10, 0xB0, 0x10, 255)))), (len(pictures), said, seen)
+    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned; a web page has each as a picture, clear where nothing is drawn", flush=True)
 
 
 def write_charts_check(args):
@@ -15510,6 +15553,8 @@ def write_charts_check(args):
             keys(copy, "DIALOG=SAVEAS")
             keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
             keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.html\r", "SAID=A copy in b.html: ", timeout=40)
+            keys(copy, "DIALOG=SAVEAS")
             keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
@@ -15526,7 +15571,11 @@ def write_charts_check(args):
         for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".878 .816 .063 rg"):
             assert wanted in pages, (wanted, pages[:3000])
         assert re.search(rb"/F\d+ 14 Tf", pages), pages[:3000]
-    print("PASS: a chart of a .docx file is on write's pages with its bars, its title, the words at its axes and a shape drawn over it; a press takes it, the file keeps its parts as they were and a PDF draws it", flush=True)
+        # In a web page it is a picture with the bars and what is over them where they are on the page here.
+        [(said, dot)] = page_pictures(raw("b.html").decode())
+        bars = [dot(96, 110), dot(192, 90), dot(128, 110), dot(300, 24), dot(86, 62)]
+        assert all(all(abs(a - b) < 4 for a, b in zip(one, wanted)) for one, wanted in zip(bars, (red, red, green, yellow, (0, 0, 0, 0)))), (said, bars)
+    print("PASS: a chart of a .docx file is on write's pages with its bars, its title, the words at its axes and a shape drawn over it; a press takes it, the file keeps its parts as they were, a PDF draws it and a web page has it as a picture", flush=True)
 
 
 def write_metafiles_check(args):
@@ -15654,8 +15703,11 @@ def write_metafiles_check(args):
             assert wanted in pages, (wanted, pages[:3000])
         page = raw("b.html").decode()
         dots = base64.b64decode(page.split('<img src="data:image/png;base64,')[1].split('"')[0])
-        assert dots[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", dots[16:24]) == (640, 320) and page.count("<img ") == 1, page[:3000]
-    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page the first as dots, and read shows it", flush=True)
+        assert dots[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", dots[16:24]) == (640, 320) and page.count("<img ") == 2, page[:3000]
+        # The object's picture is open in the middle, and as far below the line.
+        said, dot = page_pictures(page)[1]
+        assert "width:80px;aspect-ratio:80/40;vertical-align:-16px" in said and all(abs(a - b) < 4 for a, b in zip(dot(4, 4), bytes.fromhex("E0D010"))), (said, dot(4, 4))
+    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page has both as dots, and read shows the first", flush=True)
 
 
 def write_elsewhere_check(args):

@@ -169,7 +169,7 @@ fn pages_far_from_a_change_have_its_numbers() {
 #[test]
 fn web_pages_have_them() {
     let document = own("# One *a*\n\n## \\<Two>\n\n{number=no}\n## Three\n");
-    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("<span data-heading=\"\">Chapter I.\u{2003}</span>One") && page.contains("<span data-heading=\"\">a) </span>&lt;Two&gt;"), "{page}");
     // They are no words of the page when it is read again.
     let again = web::read(&page).unwrap();
@@ -187,7 +187,7 @@ fn nothing_of_them_is_lost_on_the_way() {
         let document = random::any(seed * 6 + 5);
         let back = packed::unpack(&packed::pack(&document, Place::default())).unwrap().0;
         assert_eq!((back.differs(&document), back.styles), (None, document.styles), "seed {seed}");
-        let page = web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None).text).unwrap();
+        let page = web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text).unwrap();
         assert_eq!(page.styles, document.styles, "seed {seed}");
         let (again, _) = files::read(writing::write(&document).text.as_bytes()).unwrap();
         assert_eq!((told(&again), again.styles), (told(&document), document.styles), "seed {seed}");
