@@ -242,7 +242,7 @@ class VM:
                 self.send_bytes(b"\x1b")
                 self.expect("MIND> ", timeout=30, after="(LATER: THEY WAIT FOR IT")
             global BASE
-            BASE = len(self.services())
+            BASE = self.last_service()
         except BaseException:
             self.close()
             raise
@@ -304,6 +304,24 @@ class VM:
         for down in (True, False):
             self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
             time.sleep(wait)
+
+    def last_service(self):
+        # The last PID the services and their threads took before the first program. netstack starts a thread for each card once
+        # its driver is attached (205-NET-0146), which a loaded machine may do after the prompt. No list shows a thread, but it
+        # takes a PID: a number missing from `ps`, or, the last one of all, known by netstack's line. Waited for, 5 s at most.
+        deadline = time.monotonic() + 5
+        while True:
+            rows = [(int(pid), name, state) for pid, name, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", self.command("ps", raw=True), re.M)]
+            first = min((pid for pid, name, _ in rows if name not in SERVICES), default=math.inf)
+            listed = {pid for pid, name, _ in rows if pid < first}
+            last = max(listed, default=0)
+            cards = sum(name in ("virtio_net", "virtio_net#1") and state != "EXITED" for _, name, state in rows)
+            missing = cards - (last - len(listed - {0}))
+            if missing <= 0 or time.monotonic() > deadline:
+                return last
+            if self.log.count("WOKEN BY ITS DRIVER WHEN A FRAME COMES") >= cards:
+                return last + missing
+            time.sleep(.1)
 
     def services(self):
         # Real service PIDs from the ps table (the harness does not translate its rows); an exited row never hides a live one.
@@ -3070,7 +3088,8 @@ def monitors_check(vm):
     a screenshot sends Enter to the program in front."""
     baseline = heap_used(vm)
     clock = int(re.search(r"PID=(\d+) NAME=clock BACKGROUND", vm.command("run clock &"))[1])
-    tasks = BASE + 2  # the services, clock and the monitor
+    # The services, clock and the monitor; a service's threads are in no list (205-NET-0146).
+    tasks = 1 + sum(state != "EXITED" for state in re.findall(r"^\d+ [\w#-]+ (\S+)", vm.command("ps", raw=True), re.M))
     require(vm.command(f"budget {clock} 20 100"), f"BUDGET PID={clock} 20 MS PER 100 MS")  # top shows it (000-APP-0034)
     # top: the task table agrees with ps; details, sorting, filter and tree.
     vm.send("top\n")
@@ -32964,11 +32983,15 @@ def static_setup_check(args, disk):
         device = "virtio-net-pci,netdev=n0" + (f",mac={mac}" if mac else "")
         vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "hubport,id=n0,hubid=7", "-device", device])
         try:
-            require(vm.service_logs("netstack", "WAITING FOR DHCP"), "[NETSTACK] CARD 0")
-            start = time.monotonic()
+            log = vm.service_logs("netstack", "WAITING FOR DHCP")
+            require(log, "[NETSTACK] CARD 0")
             if mac is None:
-                require(vm.service_logs("netstack", "[NETSTACK] STATIC"), "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
-                waited = time.monotonic() - start
+                # The harness looks at the boot for a while first, so one read may have had both lines; the time between them is the log's.
+                log += "" if "[NETSTACK] STATIC" in log else vm.service_logs("netstack", "[NETSTACK] STATIC")
+                require(log, "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
+                told = vm.command("dmesg -s netstack", raw=True)
+                began, ended = (float(re.search(rf"\[ *(\d+\.\d+)\][^\n]*{line}", told)[1]) for line in ("WAITING FOR DHCP", r"\[NETSTACK\] STATIC"))
+                waited = ended - began
             else:
                 # Three times as long as QEMU's MAC needed, and at least 8 s: still no address.
                 time.sleep(max(8, 3 * waited))
@@ -37764,6 +37787,8 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        # The frames came by the driver's `wait`, which a thread of the stack holds, not only at the stack's own looks (205-NET-0146).
+        require(vm.command("dmesg -s netstack"), "[NETSTACK] CARD 0: WOKEN BY ITS DRIVER WHEN A FRAME COMES")
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
         # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
