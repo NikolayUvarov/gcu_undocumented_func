@@ -99,7 +99,7 @@ fn ink(text: &str) -> Option<[u8; 3]> { colour(&format!("#{text}")) }
 
 impl Words {
     pub fn of(raw: &str, letters: &Letters) -> Words {
-        let (mut words, mut marked) = (Words::default(), None);
+        let (mut words, mut marked, mut filled) = (Words::default(), None, false);
         for (name, whole) in children(raw) {
             let Some(tag) = first(whole) else { continue };
             let says = &mut words.says;
@@ -116,6 +116,7 @@ impl Words {
                 "w:sz" => if let Some(size) = looks::size(&tag) { says.sized(size); },
                 // Black is what words are without a colour.
                 "w:color" => words.says.colour = Some(ink(said(&tag, "val").unwrap_or("")).filter(|ink| *ink != [0; 3])),
+                "w14:textFill" => filled = true,
                 "w:shd" => words.says.behind = Some(said(&tag, "fill").and_then(ink)),
                 "w:highlight" => marked = said(&tag, "val").and_then(|name| INKS.iter().find(|(other, _)| *other == name)).map(|(_, ink)| *ink),
                 "w:vanish" => words.hidden = Some(on(&tag)),
@@ -124,6 +125,8 @@ impl Words {
             }
         }
         if marked.is_some() { words.says.behind = Some(marked); }
+        // Letters filled with several colours have one of their own, which is not read.
+        if filled && words.says.colour.is_none() { words.says.colour = Some(None); }
         words
     }
 }

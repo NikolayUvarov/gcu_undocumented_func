@@ -38,7 +38,7 @@ The rules are those of `.odt` files:
 | a program's text of several lines | one paragraph with `w:br` between the lines; paragraphs of such a style that follow one another are read as one |
 | a rule | an empty paragraph with a line below it |
 | a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns |
-| strong, slanted, struck, underlined, raised, lowered, colours | the words' own `w:rPr`; a colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd` |
+| strong, slanted, struck, underlined, raised, lowered, colours | the words' own `w:rPr`; a colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd`. Letters filled in a way of their own (`w14:textFill`) without a `w:color` are black here, and stay filled until they are given another colour |
 | code in a line | the style `HTML Code`, or a font whose letters are all of one width |
 | a list | `w:numPr` with a list of the file's or a new one; an item's later paragraphs have its indent and no number |
 | a list with boxes | items that begin with ☐ or ☒; ☑ is read too |
@@ -66,6 +66,8 @@ The rules are those of `.odt` files:
 - **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things, and drawn with their words (below), are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
 - **How one looks:** its line (`a:ln`; double, dashed and dotted ones), its ground (`a:solidFill`; the mean of its colours where it goes from one to another), the room around its words, where they stand, and its height, which is exact, or that of the words with `a:spAutoFit`. What it says by a
   colour or an index of the theme is looked up in `word/theme/`.
+- **The colour that its shape has for words** (`a:fontRef`, 000-APP-0409) is that of the words, and of page numbers and references among them, which say none and whose style says none. Written again they do not say it either; black words in such a box say `auto`. In a new shape, or in a file of another kind, they say
+  their colour themselves.
 - **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
   One of the older kind whose look changes becomes one of the newer kind.
 - **Told before a save:** lines that are not alike at all sides, as a shape has one line; a least height that is more than the words need, since a shape is as high as its words or as it says; notes in a box, whose marks then stand beside it; a second mark of one box; places of comments in it.
