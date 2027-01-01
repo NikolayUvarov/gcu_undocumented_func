@@ -2047,6 +2047,11 @@ impl Init {
             "a733_gmac" => {
                 let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
                 self.gmac_open()?;
+                // The MAC's own line, first of the node's four (205-DRV-0196); one the kernel refuses leaves the driver polling, said once.
+                match minted.mint(PLATFORM_NODE_IRQ, b.mac, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] a733_gmac: SPI 172 NOT LENT ({:?}): THE DRIVER POLLS", e),
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.mac, 0)?, 0);
                 grants.copy(SLOT_MEM, self.dma(index, a733_gmac::DMA_BYTES)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
