@@ -1,0 +1,49 @@
+# 000-APP-0415 — EMF and WMF pictures in `read`, and in the web pages that `write` makes — done
+
+**Type:** task, tools (`read/`, `write/`, `libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+`write` draws EMF and WMF pictures since [000-APP-0414](000-APP-0414-emf-and-wmf-pictures-and-the-pictures-of-objects.done), but the same file had `[picture]` in their places in `read`, and words in a web page that `write` made of it. Old Word files (`.doc`) keep such pictures packed, and `read` did not unpack them.
+
+## Plan
+
+1. `read` shows them in `.docx` files, those of inserted objects too, as large as the file says, and one alone as large as the screen.
+2. It unpacks those of `.doc` files.
+3. A web page gets them as PNG, which browsers and our own programs show.
+
+## Acceptance criteria
+
+- [x] EMF and WMF pictures of `.docx` and `.doc` files that stand by themselves are shown in `read`, in the text and alone on the screen.
+- [x] A web page that `write` makes has them as dots, twice as fine as they are shown there, and as wide as in the document.
+- [x] A damaged one does not stop `read`, and one of which nothing can be drawn is named as before.
+
+## Resolution
+
+**For the user:** logos, charts, formulas and parts of workbooks that Office keeps as EMF or WMF are in the text of a Word document in `read`, both of the new and of the old kind of file. A press on one, or O, shows it as large as the screen. In a web page that `write` makes they are pictures too.
+
+**In the program:**
+
+- `mind::metafile` has `dots` (how large a picture is at 96 dots an inch) and `kind`. An EMF without the record that says that it ends is no longer called whole, also if it is cut where a record begins.
+- `read/src/pictures.rs`: the size of a picture of any kind, and the drawing of these two at the size that is asked for, up to 16 times as large as the file says.
+- `read/src/compound.rs`, `read/src/doc.rs`: the records of EMF, WMF and PICT in a `.doc` file have no tag byte and a head of 34 bytes; what follows is unpacked when it is asked for. A WMF gets the head with its size, which Office leaves out there.
+- `write/src/dots.rs::drawn`: a PNG on white, with a longer side of 600 dots at least and 4 million dots at most. `write/src/hypertext.rs` states its width, as the dots do not say it.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** `read_host` 44 (new: pictures of both kinds and of an object in a `.docx` file, and packed and not packed ones in a `.doc` file, each at three sizes, dot by dot; 4000 damaged ones), `read_page_host` 15, `read_sheets_host` 13, the three tests of PDF files, `metafile_host` 11; the nine tests of `write`, 505 in all (new: the PNG of a web page and its width, out of a Markdown text and out of an `.odt` file, and the words of one that cannot be drawn). One of them, `hostile_texts_are_read_in_a_time_that_grows_with_them`, failed once while eighteen other programs ran; its file passed whole when it ran again with little beside it.
+- **Real files:** the same 509 of 519 pictures are drawn as before. `read` draws all 273 EMF and WMF pictures of the old Word files here, each in less than 50 ms, and of 151 in 55 `.docx` files all but seven signs that no font here has. Web pages of the 153 `.docx` files with such pictures have 55 of them in 22 files; four were looked at in Chromium.
+- **In QEMU** (without KVM, 4 CPUs): `write_metafiles_check` also saves a web page and looks at the picture in `read`, dot by dot and alone on the screen. It, `write_check`, the other 37 checks of `write` and the 11 of `read` pass with these programs. Seven of them did not see a program start in time, or a picture drawn, while the host tests were compiled on the same four CPUs, and five of these a second time beside another compilation; with neither beside them they passed.
+- `write` and `read` are built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word and Windows.
+
+**Known limits:**
+
+- `read` names a picture among the words of a line, as it does those of other kinds, so a formula within a line is still `[picture]` there.
+- Shapes, charts and the pictures of objects are not in a web page; [000-APP-0416](000-APP-0416-shapes-and-charts-in-web-pages.done) puts them there.
+- PICT pictures are not shown. `gallery` does not show EMF and WMF files: the fonts that they need would make it some five times as large.
+
+## Related
+
+[000-APP-0414](000-APP-0414-emf-and-wmf-pictures-and-the-pictures-of-objects.done), [docs/tools/README.md](../docs/tools/README.md), [docs/write/docx.md](../docs/write/docx.md), [knowledge/78](../knowledge/78-metafiles-in-word-files.md)

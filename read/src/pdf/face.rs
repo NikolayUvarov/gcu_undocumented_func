@@ -7,7 +7,7 @@ use super::function::numbers;
 use super::metrics::TIMES;
 use super::names::{self, Base};
 use super::pages::four;
-use super::shape::Matrix;
+use mind::outline::Matrix;
 use super::type1::Type1;
 use super::value::{Dict, Stream, Value};
 use alloc::collections::BTreeMap;

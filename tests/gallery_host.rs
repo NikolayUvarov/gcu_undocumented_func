@@ -8,6 +8,16 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/moving.rs"]
+mod moving;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/jpeg.rs"]
@@ -31,16 +41,20 @@ mod clock;
 mod exif;
 #[path = "../gallery/src/look.rs"]
 mod look;
+#[path = "../gallery/src/marks.rs"]
+mod marks;
 #[path = "../gallery/src/moves.rs"]
 mod moves;
 #[path = "../gallery/src/names.rs"]
 mod names;
 #[path = "../rec/src/shelf.rs"]
 mod shelf;
+#[path = "../gallery/src/turns.rs"]
+mod turns;
 #[path = "../gallery/src/wire.rs"]
 mod wire;
 
-use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
+use album::{groups, File, Layout, Wish, Order, GAP, HEAD, TILES};
 use look::{paint, Look};
 use moves::Moves;
 use picture::{shrunk, Picture};
@@ -54,7 +68,7 @@ fn listed(path: &str, modified: u32) -> File { File { path: path.into(), size: 1
 #[test]
 fn names_tell_pictures_and_videos() {
     for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))), ("v.1.AVI", Some(("v.1", ".AVI"))),
-        ("few.GIF", Some(("few", ".GIF"))), (".jpg", None), ("a.webp", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
+        ("few.GIF", Some(("few", ".GIF"))), (".jpg", None), ("a.webp", Some(("a", ".webp"))), ("a.tiff", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
     for (path, is) in [("data/videos/a.avi", true), ("A.Avi", true), ("a.avi.jpg", false), ("data.avi/a", false), ("avi", false), ("", false)] { assert_eq!(names::is_video(path), is, "{path}"); }
     for (path, dir, name) in [("data/photos/a.jpg", "data/photos", "a.jpg"), ("ram:a.jpg", "ram:", "a.jpg"), ("ram:b/a.jpg", "ram:b", "a.jpg"), ("a.jpg", "", "a.jpg")] {
         assert_eq!(names::part(path), (dir, name));
@@ -77,19 +91,28 @@ fn pictures_are_ordered_and_grouped() {
 
 #[test]
 fn the_grid_finds_its_tiles() {
-    // Three across: 5 under one heading, 1 under the next, 4 under the last.
-    let width = 3 * (TILE.0 + GAP) + GAP + 7;
-    let grid = Layout::new(width, &[5, 1, 4]);
-    let tall = TILE.1 + GAP;
+    // Three across at each size: 5 under one heading, 1 under the next, 4 under the last. Smaller tiles take the room left over.
+    for (size, tile) in [(0, (168, 128)), (1, (130, 99)), (2, (90, 69))] { grid_of_three(size, tile); }
+    // One column where not even one fits, and no pictures at all.
+    assert_eq!(Layout::new(50, &[2], 0).rows.len(), 3);
+    let none = Layout::new(500, &[], 0);
+    assert_eq!((none.height, none.step(0, 1), none.at(9, 9), none.reveal(0, 7, 100), none.shown(0, 100).len()), (0, 0, None, 0, 0));
+}
+
+fn grid_of_three(size: usize, tile: (usize, usize)) {
+    let width = 3 * (TILES[size] + GAP) + GAP + 7;
+    let grid = Layout::new(width, &[5, 1, 4], size);
+    assert_eq!(grid.tile, tile);
+    let tall = tile.1 + GAP;
     assert_eq!(grid.rows.iter().map(|row| (row.first, row.count)).collect::<Vec<_>>(), [(0, 0), (0, 3), (3, 2), (5, 0), (5, 1), (6, 0), (6, 3), (9, 1)]);
     assert_eq!(grid.height, 3 * HEAD + 5 * tall);
     // Each tile is found by its corners and nothing beside it.
     for index in 0..10 {
         let (x, y) = grid.place(index).unwrap();
-        for (dx, dy) in [(0, 0), (TILE.0 - 1, 0), (0, TILE.1 - 1), (TILE.0 - 1, TILE.1 - 1)] { assert_eq!(grid.at(x + dx, y + dy), Some(index)); }
-        assert_ne!(grid.at(x + TILE.0, y), Some(index));
-        assert_eq!((grid.at(x, y + TILE.1), grid.at(x.saturating_sub(grid.left + 1), y).filter(|&at| at == index)), (None, None));
-        assert!(x + TILE.0 <= width);
+        for (dx, dy) in [(0, 0), (tile.0 - 1, 0), (0, tile.1 - 1), (tile.0 - 1, tile.1 - 1)] { assert_eq!(grid.at(x + dx, y + dy), Some(index)); }
+        assert_ne!(grid.at(x + tile.0, y), Some(index));
+        assert_eq!((grid.at(x, y + tile.1), grid.at(x.saturating_sub(grid.left + 1), y).filter(|&at| at == index)), (None, None));
+        assert!(x + tile.0 <= width);
     }
     assert_eq!((grid.place(10), grid.at(0, 0), grid.at(grid.left, 5), grid.at(grid.left, grid.height + 5)), (None, None, None, None));
     // Up and down keep the column, or take the row's last.
@@ -99,11 +122,35 @@ fn the_grid_finds_its_tiles() {
     assert_eq!(grid.shown(HEAD, 1), &grid.rows[1..2]);
     let page = 200;
     assert_eq!(grid.reveal(0, 500, page), 0);
-    for index in 0..10 { for top in (0..grid.height).step_by(37) { let (top, y) = (grid.reveal(index, top, page), grid.place(index).unwrap().1); assert!(y >= top && y + TILE.1 <= top + page, "{index}: {y} from {top}"); assert_eq!(grid.reveal(index, top, page), top); } }
-    // One column where not even one fits, and no pictures at all.
-    assert_eq!(Layout::new(50, &[2]).rows.len(), 3);
-    let none = Layout::new(500, &[]);
-    assert_eq!((none.height, none.step(0, 1), none.at(9, 9), none.reveal(0, 7, 100), none.shown(0, 100).len()), (0, 0, None, 0, 0));
+    for index in 0..10 { for top in (0..grid.height).step_by(37) { let (top, y) = (grid.reveal(index, top, page), grid.place(index).unwrap().1); assert!(y >= top && y + tile.1 <= top + page, "{index}: {y} from {top}"); assert_eq!(grid.reveal(index, top, page), top); } }
+}
+
+#[test]
+fn tiles_go_side_by_side_on_a_narrow_screen() {
+    let (free, asked) = (Wish::default(), |tiles| Wish { tiles: Some(tiles), ..Wish::default() });
+    // A phone's 720 dots at 200 %: three across, and nothing left over beside them; two when the middle size is asked for, one at the largest.
+    let across = |width: usize, wish: Wish| { let grid = Layout::new(width, &[100], wish.size(width)); (grid.rows[1].count, grid.tile, grid.left) };
+    assert_eq!((across(344, free), across(344, asked(1)), across(344, asked(0))), ((3, (104, 80), 8), (2, (160, 122), 8), (1, (168, 128), 88)));
+    // Windows of an ordinary width have the largest, as many as fit, in the middle.
+    assert_eq!((across(960, free), across(1280, free), across(540, free)), ((5, (168, 128), 44), (7, (168, 128), 28), (3, (168, 128), 10)));
+    assert_eq!((across(1280, asked(1)), across(1280, asked(2))), ((9, (133, 101), 9), (13, (89, 68), 13)));
+    // Nothing is wider than the grid but a tile that is wider alone, none is below its size or above the largest, and a thumbnail fits in it.
+    for width in 60..2000 { for size in 0..TILES.len() {
+        let grid = Layout::new(width, &[100], size);
+        let count = grid.rows[1].count;
+        assert!((TILES[size]..=TILES[0]).contains(&grid.tile.0) && (count == 1 || 2 * GAP + count * (grid.tile.0 + GAP) - GAP <= width), "{width}: {:?}", grid.tile);
+        let most = grid.fitted((160, 120));
+        assert!(most.0 <= 160 && most.0 + 8 <= grid.tile.0 && most.1 + 8 <= grid.tile.1 && most.0 + 10 >= grid.tile.0, "{width}: {most:?} in {:?}", grid.tile);
+    } }
+    assert_eq!((Layout::new(1280, &[1], 0).fitted((160, 90)), Layout::new(1280, &[1], 0).fitted((20, 10)), Layout::new(344, &[1], 2).fitted((160, 40))), ((160, 90), (20, 10), (96, 24)));
+}
+
+#[test]
+fn the_grid_is_as_it_was_left() {
+    for order in [Order::Date, Order::Folder] { for tiles in [None, Some(0), Some(1), Some(2)] { let wish = Wish { order, tiles }; assert_eq!(Wish::read(wish.write().as_bytes()), wish); } }
+    // Of a file that is not ours, or damaged, what says something is taken.
+    for data in [&b""[..], b"order folder\n", b"MIND GALLERY GRID 2\norder folder\n", b"MIND GALLERY GRID 1\norder up\ntiles 3\ntiles\n\n", b"\xFF"] { assert_eq!(Wish::read(data), Wish::default()); }
+    assert_eq!(Wish::read(b"MIND GALLERY GRID 1\nnew thing\ntiles 2"), Wish { order: Order::Date, tiles: Some(2) });
 }
 
 #[test]
@@ -202,6 +249,12 @@ fn exif_says_how_and_when_a_picture_was_taken() {
     assert_eq!(read, exif::Exif { turn: Turn::of(6), taken: Some(((2026, 11, 30), (9, 8, 7))), camera: "MIND Phone 1".into() });
     assert_eq!(exif::read(&data("plain.jpg")), exif::Exif::default());
     assert_eq!(exif::read(&data("rgb.png")), exif::Exif::default());
+    // A WebP has it in a chunk after the picture (000-APP-0391), and says nothing if that is cut.
+    let webp = data("exif.webp");
+    assert_eq!((exif::read(&webp), webp.windows(4).position(|four| four == b"EXIF").unwrap() > 100), (read, true));
+    for cut in 0..webp.len() - 1 { assert_eq!(exif::read(&webp[..cut]), exif::Exif::default(), "{cut}"); }
+    for at in 0..webp.len() { for value in [0, 1, 0x7F, 0xFF] { let mut other = webp.clone(); other[at] = value; exif::read(&other); } }
+    assert_eq!(exif::read(&data("exact.webp")), exif::Exif::default());
     for big in [false, true] {
         let whole = segment(big, 3, &[(0x10F, "Canon"), (0x110, "EOS 80D")], "2025:01:02 03:04:05");
         assert_eq!(exif::read(&whole), exif::Exif { turn: Turn::of(3), taken: Some(((2025, 1, 2), (3, 4, 5))), camera: "Canon EOS 80D".into() }, "{big}");
@@ -258,7 +311,8 @@ fn a_video_fills_the_area() {
 fn the_clock_goes_with_the_sound() {
     use clock::Clock;
     let second = 1_000_000_000;
-    let mut clock = Clock::stand(2_000_000);
+    let mut clock = Clock::new();
+    clock.stand(2_000_000);
     assert_eq!((clock.place(5 * second), clock.goes()), (2_000_000, false));
     clock.go(5 * second);
     assert_eq!((clock.place(5 * second), clock.place(6 * second + 500_000_000), clock.goes()), (2_000_000, 3_500_000, true));
@@ -272,15 +326,46 @@ fn the_clock_goes_with_the_sound() {
     assert_eq!(kept.place(7 * second), 4_100_000);
     kept.stop(8 * second);
     kept.keep(9 * second, 0, 21_333);
-    assert_eq!((kept, kept.place(99 * second)), (Clock::stand(5_100_000), 5_100_000));
+    assert_eq!((kept.goes(), kept.place(99 * second)), (false, 5_100_000));
     // A machine's clock a part in a thousand off the device's stays within a buffer of it, and never goes back.
-    let (mut clock, mut last) = (Clock::stand(0), 0);
+    let (mut clock, mut last) = (Clock::new(), 0);
     clock.go(0);
     for ms in 1..60_000u64 {
         let (now, heard) = (ms * 1_001_000, ms * 1000 / 21_333 * 21_333);
         clock.keep(now, heard, 21_333);
         assert!(clock.place(now) >= last && clock.place(now).abs_diff(ms * 1000) <= 21_334, "{ms}: {}", clock.place(now));
         last = clock.place(now);
+    }
+}
+
+#[test]
+fn a_video_goes_faster_and_slower() {
+    use clock::Clock;
+    let second = 1_000_000_000;
+    let mut clock = Clock::new();
+    clock.stand(1_000_000);
+    clock.set(150);
+    clock.go(3 * second);
+    assert_eq!((clock.place(3 * second), clock.place(5 * second), clock.takes(300_000)), (1_000_000, 4_000_000, 200_000));
+    // Stopped and set again it goes on from its place; where it stands does not change its speed.
+    clock.stop(5 * second);
+    clock.set(50);
+    clock.go(6 * second);
+    assert_eq!((clock.place(8 * second), clock.takes(300_000)), (5_000_000, 600_000));
+    clock.stand(0);
+    assert_eq!((clock.speed(), clock.goes(), clock.place(99 * second)), (50, false, 0));
+    // In step with a device that tells a buffer at a time, at every speed.
+    for speed in [50, 75, 125, 150, 200u32] {
+        let (mut clock, mut last) = (Clock::new(), 0);
+        clock.set(speed);
+        clock.go(0);
+        let of = |device: u64| device * speed as u64 / 100;
+        for ms in 1..60_000u64 {
+            let (now, heard) = (ms * 999_000, of(ms * 1000 / 21_333 * 21_333));
+            clock.keep(now, heard, of(21_333));
+            assert!(clock.place(now) >= last && clock.place(now).abs_diff(of(ms * 1000)) <= of(21_333) + 2, "{speed} {ms}: {}", clock.place(now));
+            last = clock.place(now);
+        }
     }
 }
 
@@ -387,9 +472,70 @@ fn the_trash_keeps_a_pictures_name() {
     assert!(shelf::title(" ", ".jpg").is_err() && shelf::title("a/b", ".jpg").is_err());
 }
 
+#[test]
+fn several_are_marked_and_go_into_folders() {
+    let files: Vec<File> = ["data/photos/a.jpg", "data/photos/x/b.png", "data/photos/x/c.gif", "data/videos/x/deep/d.avi", "data/videos/e.avi"].iter().map(|path| listed(path, 0)).collect();
+    let mut marks = marks::Marks::default();
+    for path in ["data/photos/x/c.gif", "data/photos/a.jpg", "data/videos/e.avi", "data/photos/a.jpg"] { marks.turn(path); }
+    assert_eq!((marks.of(&files), marks.count(), marks.size(&files)), (vec!["data/photos/x/c.gif".to_string(), "data/videos/e.avi".into()], 2, 2));
+    // Those that are no more lose their marks; all, and then none.
+    marks.keep(&files[..3]);
+    assert_eq!((marks.count(), marks.has("data/videos/e.avi")), (1, false));
+    marks.all(&files);
+    assert_eq!(marks.count(), 5);
+    marks.all(&files);
+    assert_eq!(marks.count(), 0);
+    // The chosen one stays, or the next that stays comes, or the one before.
+    let after = |chosen, gone: &[usize]| marks::after(&files, chosen, |path| gone.iter().any(|&at| files[at].path == path)).map(|path| files.iter().position(|file| file.path == path).unwrap());
+    assert_eq!([after(1, &[0]), after(1, &[1, 2]), after(4, &[4, 3]), after(2, &[0, 1, 2, 3, 4]), after(9, &[])], [Some(1), Some(3), Some(2), None, None]);
+    // A folder is one of the place the picture was found in, however deep it is there.
+    let dirs: Vec<String> = ["data", "data/photos", "data/videos", "data/photo"].map(String::from).into();
+    assert_eq!(files.iter().map(|file| marks::place(&dirs, &file.path)).collect::<Vec<_>>(), ["data/photos", "data/photos", "data/photos", "data/videos", "data/videos"]);
+    assert_eq!((marks::place(&[String::new()], "a.jpg"), marks::place(&["ram:".into()], "ram:a.jpg"), marks::place(&["b".into()], "ram:a.jpg")), ("", "ram:", ""));
+    assert_eq!((marks::folder("data/photos", " Лето 2026. "), marks::folder("ram:", "x"), marks::folder("data", "  ")), (Ok("data/photos/Лето 2026".into()), Ok("ram:x".into()), Ok("data".into())));
+    for typed in ["a/b", "..", ".x", "a:b", "Trash", &"x".repeat(61)] { assert!(marks::folder("data", typed).is_err(), "{typed}"); }
+    assert_eq!(marks::folders(&dirs, &files).into_iter().collect::<Vec<_>>(), ["x"]);
+}
+
+#[test]
+fn turns_given_by_hand_are_kept() {
+    use turns::Turns;
+    let (a, b, c) = (listed("data/photos/a b.jpg", 7), listed("data/photos/Вид.png", 8), listed("c.avi", 9));
+    let mut turns = Turns::default();
+    assert_eq!(turns.write(), None);
+    for file in [&a, &b, &b, &c, &c, &c, &c] { turns.turn(file); }
+    assert_eq!([&a, &b, &c].map(|file| turns.of(file)), [1, 2, 0]);
+    let kept = turns.write().unwrap();
+    assert_eq!((String::from_utf8_lossy(&kept), turns.write()), ("MIND GALLERY TURNS 1\n1 1 7 data/photos/a b.jpg\n2 1 8 data/photos/Вид.png\n".into(), None));
+    // Read again it is the same; a file written anew is as it says itself.
+    let mut turns = Turns::read(&kept);
+    assert_eq!((turns.of(&a), turns.of(&b), turns.of(&File { modified: 9, ..a.clone() }), turns.of(&File { size: 2, ..a.clone() }), turns.write()), (1, 2, 0, 0, None));
+    // The turn goes where the file goes, over one that was there, and away with it.
+    turns.moved(&a.path, Some(&b.path));
+    assert_eq!((turns.of(&a), turns.of(&b), turns.of(&File { path: b.path.clone(), ..a.clone() })), (0, 0, 1));
+    turns.moved("data/none.png", None);
+    turns.moved(&b.path, None);
+    assert_eq!(turns.write().unwrap(), b"MIND GALLERY TURNS 1\n");
+    // Lines that say nothing are passed over, and another kind of file is none.
+    let damaged = "MIND GALLERY TURNS 1\n4 1 7 a\n0 1 7 a\nx\n1 1 7\n1 1 7 \n\n3 1 7 a\n1 -1 7 b\n2 1 99999999999 b";
+    assert_eq!((Turns::read(damaged.as_bytes()).of(&listed("a", 7)), Turns::read(damaged.as_bytes()).of(&listed("b", 7))), (3, 0));
+    for data in [&b"1 1 7 a\n"[..], b"MIND GALLERY TURNS 11 7 a", b"\xFF", b""] { assert_eq!(Turns::read(data).of(&listed("a", 7)), 0); }
+    // Past the most, or too many bytes, the first ones go.
+    for (count, name) in [(turns::MOST + 5, "x".to_string()), (3000, "x".repeat(250))] {
+        let files: Vec<File> = (0..count).map(|n| listed(&format!("{name}{n}"), 7)).collect();
+        let mut turns = Turns::default();
+        for file in &files { turns.turn(file); }
+        let data = turns.write().unwrap();
+        let again = Turns::read(&data);
+        let there = files.iter().filter(|file| again.of(file) == 1).count();
+        assert!(data.len() <= turns::LARGEST && files[count - there..].iter().all(|file| again.of(file) == 1), "{count}");
+        assert!(there == turns::MOST || data.len() + 300 > turns::LARGEST, "{there}");
+    }
+}
+
 // What a worker answers about `data`, in memory that begins where a dot may.
 fn answered(ask: Ask, data: &[u8]) -> Vec<u32> { answered_on(&mut None, ask, data) }
-fn answered_on(stage: &mut Option<gif::Stage>, ask: Ask, data: &[u8]) -> Vec<u32> {
+fn answered_on(stage: &mut Option<moving::Stage>, ask: Ask, data: &[u8]) -> Vec<u32> {
     let answer = wire::answer(Ask::of_word(ask.word()), data, 0x123456, stage, |length| movie::Movie::open(length, &mut |at, buffer| {
         let there = data.get(at..).unwrap_or(&[]);
         let got = there.len().min(buffer.len());
@@ -438,33 +584,39 @@ fn a_worker_answers_what_the_decoder_reads() {
     assert_eq!(wire::index(bytes(&answer)), Err(wire::BROKEN.into()));
 }
 
-/// The pictures of a GIF that moves (267-APP-0389), asked for in any order and size, are those that ImageMagick shows.
+/// The pictures of a GIF that moves (267-APP-0389), asked for in any order and size, are those that ImageMagick shows, and those
+/// of a WebP (000-APP-0391) what libwebp makes of them.
 #[test]
-fn a_worker_answers_with_each_picture_of_a_moving_gif() {
-    let file = data("moves.gif");
-    let all: Vec<u32> = data("moves.gif.rgb").chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).map(|dot| if dot == 0x336699 { 0x123456 } else { dot }).collect();
+fn a_worker_answers_with_each_picture_of_a_moving_one() {
+    each_picture("moves.gif", "GIF", &[200, 50, 100, 700, 120, 330]);
+    each_picture("moves.webp", "WEBP", &[200, 50, 100, 700, 33]);
+}
+
+fn each_picture(name: &str, kind: &str, pauses: &[u32]) {
+    let (file, count) = (data(name), pauses.len());
+    let all: Vec<u32> = data(&format!("{name}.rgb")).chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).map(|dot| if dot == 0x336699 { 0x123456 } else { dot }).collect();
     let seen = |answer: &[u32]| wire::picture(bytes(answer));
     let first = seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &file)).unwrap();
-    assert_eq!((first.of, first.repeats, first.pause), (6, Some(3), 200));
+    assert_eq!((first.of, first.repeats, first.pause), (count, Some(3), 200));
     let mut stage = None;
-    for at in [0, 1, 2, 3, 4, 5, 0, 3, 3, 1] { for most in [(24, 16), (500, 500), (12, 16), (7, 3)] {
+    for at in [0, 1, 2, 3, 4, count - 1, 0, 3, 3, 1] { for most in [(24, 16), (500, 500), (12, 16), (7, 3)] {
         let answer = answered_on(&mut stage, Ask::Moving { most, at }, &file);
         let told = seen(&answer).unwrap();
         let mut want = vec![0; most.0 * most.1];
         let (width, height) = picture::shrink(&all[at * 24 * 16..][..24 * 16], (24, 16), most, &mut want).unwrap();
-        assert_eq!((told.kind, told.stored, told.width, told.height, told.of, told.repeats, told.pause), ("GIF", (24, 16), width, height, 6, Some(3), [200, 50, 100, 700, 120, 330][at]));
+        assert_eq!((told.kind, told.stored, told.width, told.height, told.of, told.repeats, told.pause), (kind, (24, 16), width, height, count, Some(3), pauses[at]));
         assert!(wire::dots(bytes(&answer), &told) == &want[..width * height], "{at} in {most:?}");
     } }
     // One there is not, and what does not move or is no GIF.
-    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 6 }, &file)), Err("a GIF of fewer pictures".into()));
-    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 5 }, &file)).unwrap().pause, 330);
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: count }, &file)), Err("there are fewer pictures in it".into()));
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: count - 1 }, &file)).unwrap().pause, pauses[count - 1]);
     assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &data("exif.jpg"))), Err("not a GIF".into()));
-    for (name, of) in [("few.gif", 1), ("moving.gif", 2), ("exif.jpg", 0), ("grey.png", 0)] { assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &data(name))).unwrap().of, of, "{name}"); }
+    for (name, of) in [("few.gif", 1), ("moving.gif", 2), ("usual.webp", 1), ("exif.jpg", 0), ("grey.png", 0)] { assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &data(name))).unwrap().of, of, "{name}"); }
     // One too large to be kept whole shows its first picture alone: 4096 by 2049 dots.
     let mut large = data("moving.gif");
     (large[6], large[7], large[8], large[9]) = (0, 16, 1, 8);
     assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &large)).unwrap().of, 0);
-    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &large)), Err("too large a moving GIF".into()));
+    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &large)), Err("too large a moving picture".into()));
 }
 
 /// The pictures of a GIF follow one another by their pauses, as often as the file says; stopped by hand it goes on from there.
@@ -534,7 +686,7 @@ fn an_answer_is_trusted_no_more_than_a_file() {
                 Ok(seen) => {
                     taken += 1;
                     assert_eq!(wire::dots(bytes(&bad), &seen).len(), seen.width * seen.height);
-                    assert!(seen.of < 1 << 24 && seen.pause <= 655_350);
+                    assert!(seen.of < 1 << 24 && seen.pause < 1 << 24);
                     assert!(seen.width <= seen.stored.0 && seen.height <= seen.stored.1 && seen.stored.0 <= 16_384 && seen.stored.1 <= 16_384 && !seen.exif.camera.contains(char::is_control) && seen.exif.turn.quarters < 4);
                 }
                 Err(why) => { refused += 1; assert!(!why.is_empty() && why.len() <= 160 && !why.contains(char::is_control)); }

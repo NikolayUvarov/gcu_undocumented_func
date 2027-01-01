@@ -31,6 +31,14 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 - **A list of contents** (258-APP-0366) is a `nav` with a link to each heading, without numbers of pages. A heading has an `id` made of its words as soon as a link or a list leads to it (`part-two`), and
   a second one of the same words `part-two-1`. `write` reads the list from `data-write=".contents levels=3"` at its title and leaves the lines: they are made anew. Contents of other programs' pages are the paragraphs and links they are.
 
+- **Shapes, charts and the pictures of objects** (000-APP-0416, `write/src/desk/paint.rs`) of a `.docx` file are PNG pictures in the page, as large as on the pages of `write`, and made by what draws them there. Their words are the `alt` of the picture.
+  - They are drawn twice as fine as 96 dots an inch or finer, with a longer side of 600 dots at least and 4 million dots at most, once on white and once on black. So it is known how much of what is behind a dot is seen, and the picture is clear there.
+  - What is drawn beyond their edges, such as the half of a line, is in the picture too, which then stands in a `span` as large as the place of the shape. What is more than 24 points beyond them is cut.
+  - One beside the words stands as a picture does (`float`). One over them or behind them is moved from the paragraph that it goes with (`position:absolute`). If its place is measured from the sheet's edge, `write` makes the pages to know how far below the paragraph that is. Where one of the first page reaches into the margin above the text, the page has as much room there (`padding-top`).
+  - How far down the words are in a browser depends on its letters and on how wide its window is, so what belongs together only by standing on one page can be apart there.
+  - `write` reads them as pictures when it opens the page, at the same places.
+  - What is not drawn of them, or not all, is named before the page is made, as the line below the text names it when the file is opened. So are formulas and the other things that are not shown.
+
 ## 2. What a page's elements are there
 
 | In the page | In `write` |
@@ -52,7 +60,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 - **A head that says nothing** of where its words stand is aligned as its column is, if all cells of that are alike.
 - **A table that only puts things beside each other is none:** one with another table in it, with `role="presentation"`, or of one cell.
 - **Styles** in the page's `style` elements and `style` values count for what a document has: bold, slanted, underlined, struck out,
-  raised, colours, alignment, new pages, spaces kept as they stand, and what is not shown (`display: none`). Sheets of other files,
+  raised, in capitals or small ones (`text-transform: uppercase`, `font-variant: small-caps`), colours, alignment, new pages, spaces kept as they stand, and what is not shown (`display: none`). Sheets of other files,
   what stands in `@media`, and all other properties do not. White words on no colour of their own are not white on paper, and a
   link's blue is not said twice.
 

@@ -1,0 +1,47 @@
+# 268-APP-0403 — `play` faster and slower at the same pitch — done
+
+**Type:** task, tools (`play/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+`play` had one speed. Spoken books, lectures and podcasts are often listened to faster, and a lesson in a language slower. `rec` (269-APP-0271) and `gallery` (267-APP-0402) have it for their own files.
+
+## Plan
+
+- Two keys and two words of the bottom line change the speed by a quarter, from half to twice, at the same pitch.
+- One file still follows another with no gap, and the place, the bar and a press on it stay in the file's own time.
+- The speed goes on over the files of the list, and with the last list when `play` is started alone. Another list begins at its own speed: music is not to be heard at a book's.
+- At its own speed the sound is the same as before, sample for sample.
+
+## Acceptance criteria
+
+- [x] In QEMU's capture each second lasts as long as the speed says and has its own pitch, over the join of two files too.
+- [x] The place said at a change is the one heard.
+- [x] `play` alone goes on at the speed the last list had.
+
+## Resolution
+
+**For the user:** `]` is faster, `[` slower: 0.5, 0.75, 1, 1.25, 1.5, 1.75 and 2 times. The title says `1.5x`.
+
+**In the program:**
+- `play/src/stream.rs`: the stream's samples pass through `mind::stretch::Stretch` at another speed than the files' own. Its places stay frames at their own speed, so that what joins the files, counts the place and fetches the next one in time is as it was; `Stream::place` says where so many of the frames given to the device are.
+- `play/src/main.rs`: a change is a jump to the place heard: what was queued, up to 0.6 s, is made again. The next file is read so much earlier as the sound is faster.
+- `place.txt` in its own directory has the speed as a third number. One written before is not read: the last list then begins at its first file, once.
+- **A fault found in `mind::stretch`:** it looked for the best place of the next piece in the sum of both channels. In a sound whose channels are opposite the sum is nothing, and a tone of 440 Hz came out as 430. Each channel is now compared by itself, for `rec` and `gallery` too.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM):
+- `play_speed_check` (new, suite `audio`), on a sound with another tone in each second: two files joined at 150 %, a third at 200 and 50 %, and on at 75 % when `play` was started again. 18 seconds, each at its pitch and as long as its speed says to within 75 ms, 0 underruns.
+- The whole `audio` suite: passes (`play`'s other checks on AC'97 and HD Audio, all of `rec`'s).
+- `tests/play_host.rs`: 36 passed; new: four files of three rates at six speeds, each file at its place and its pitch, at 100 % the same samples as without. `tests/stretch_host.rs`: 6; new: opposite channels.
+- `play`, `rec` and `gallery` build for both processors without warnings.
+
+**Not run:** a real machine; aarch64 in QEMU.
+
+**Known limits:**
+- A change is heard as a short break, as a jump is.
+- The method is made for speech: music at another speed has its faults.
+- The last 65 ms of a list are at their own speed.
+
+## Related
+
+[268-an-audio-player](../issues/268-an-audio-player.md), [267-APP-0402](267-APP-0402-videos-faster-and-slower-in-gallery.done), [269-APP-0271](269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)

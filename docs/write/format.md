@@ -48,7 +48,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | What | How it is written |
 |---|---|
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, `{above=12pt line=150% left=10mm}`, several in one pair of braces |
-| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
+| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.caps` and `.smallcaps` (capitals and small ones, 000-APP-0410: the letters stay as they are typed), `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A caption of a picture or a table | `{.caption}` before the paragraph (below) |
 | A number that counts its series | `[#]{.number of="Figure"}` (below) |
@@ -187,6 +187,8 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 | `font` | `serif`, `sans`, `mono`: PT Serif, Arimo, PT Mono | `serif`; `mono` for code |
 | `size` | 2 to 200 `pt` | body 11, title 28, headings 18, 15, 13, 12, 11 and 11, code 9.5 |
 | `bold`, `italic` | `yes`, `no` | headings 1 to 5 are bold, 4 and 6 slanted |
+| `underlined` | `yes`, `no`: a line under all words of the kind (000-APP-0412) | `no` |
+| `capitals`, `small-capitals` | `yes`, `no`: its words are shown in capitals, or in small ones, and keep the letters they were typed with. Both are all capitals | `no` |
 | `color` | `#rrggbb` | black |
 | `align` | `left`, `center`, `right`, `justify` | `left` |
 | `above`, `below` | room in `pt`, to 500 | 0 and 8; headings 18 and 6, 14 and 5, 12 and 4, 10 and 3, 8 and 3, 8 and 3 |
@@ -257,8 +259,8 @@ and `first`, with the values they have for a kind.
 - `room-between=no` (000-APP-0385) leaves out the paragraph's own room, above and below, beside another of the same kind in the same place (the text, a cell, a quote, a note, a box). The
   other one's room stays, unless that says it too. `room-between=yes` is for a paragraph of a kind that has none. It is said of the text, the title, headings and captions, not in lists: whether
   the items of a list stand close is the list's.
-- `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
-  kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
+- `size=` before a paragraph without words is how high its line is. `bold=no`, `italic=no`, `underlined=no`, `capitals=no` and `small-capitals=no` before words that are
+  not so though their kind is, as in a heading: Markdown has no sign for that. They are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
 
 **Lines around a paragraph and a ground behind it** (000-APP-0380) are said in the same braces with the words of a table's cells, `lines=`, `line-above=`, `line-right=`, `line-below=`, `line-left=`, `background=` and `room=`:
@@ -438,7 +440,7 @@ A document is a row of paragraphs, not a tree. Each paragraph has
 - the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note, a head or a foot of the pages. Two paragraphs stand in one
   quote or cell when the same number is there;
 - what it says of itself beside its kind: where its lines stand, its room, lines and indents, a new page;
-- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind,
+- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, in capitals or small ones, a colour, a colour behind,
   letters and a size of their own, a link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
 - the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
   the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks

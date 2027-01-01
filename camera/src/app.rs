@@ -29,6 +29,8 @@ const RESERVE_MOST: u64 = 256 << 20;
 const LAST: u64 = 2 << 20;
 /// A key held repeats itself: a shutter pressed again sooner is the same press.
 const HELD_MS: u64 = 600;
+/// And one pressed while a photo or a video was written comes within this of its end.
+const QUEUED_MS: u64 = 100;
 /// How long the picture's edge is lit after a photo.
 const FLASH_MS: u64 = 250;
 const RED: u32 = 0xFF_5050;
@@ -276,6 +278,9 @@ impl App<'_> {
         .filter(|&act| act != Act::Shutter || self.pressed.replace(now_ms()).is_none_or(|before| now_ms() - before >= HELD_MS))
     }
 
+    // Something was written, which may have taken longer than a key held is known for: the presses that waited are the one before.
+    fn written(&mut self) { self.pressed = self.pressed.map(|pressed| pressed.max((now_ms() + QUEUED_MS).saturating_sub(HELD_MS))); }
+
     fn act(&mut self, act: Act) -> Asked {
         let busy = self.film.is_some() || self.begins.is_some();
         match act {
@@ -338,6 +343,7 @@ impl App<'_> {
                 Err(why) => { mind::println!("[CAMERA] NO PHOTO: {}", why); format!("not kept: {}", why) }
             };
             self.asked_ms = 0;
+            self.written();
             return;
         }
         self.look();
@@ -382,6 +388,7 @@ impl App<'_> {
             Ok(film) => { mind::println!("[CAMERA] RECORDING {}, {}", film.files()[0], sound); (self.film, self.taken, self.told) = (Some(film), taken, 0); }
             Err(why) => { mind::println!("[CAMERA] NO VIDEO: {}", why); self.said = format!("not recorded: {}", why); }
         }
+        self.written();
     }
 
     // A step of the video under way, which ends when it fails or the disk is full.
@@ -410,6 +417,7 @@ impl App<'_> {
         };
         self.said = if why.is_empty() { said } else { format!("{}; {}", why, said) };
         self.asked_ms = 0;
+        self.written();
     }
 }
 

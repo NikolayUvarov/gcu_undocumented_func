@@ -1,0 +1,54 @@
+# 000-APP-0406 — `write` draws the shapes, arrows and groups of `.docx` files — done
+
+**Type:** task, tools (`write/`, `libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A drawing in a `.docx` file was a grey word in the text view and nothing on the pages: a scheme of boxes and arrows, a line under a letterhead, a frame around a page. The file kept it, but who read or printed the document did not see that something was missing except for a line of words when it was opened.
+
+What `write` kept and did not show of the 1971 real `.docx` files here that it reads: shapes in 180 files, groups and canvases in 131, charts in 117, frames that are no text boxes here in 91, formulas in 40, embedded objects in 35 ([knowledge/74](../knowledge/74-shapes-in-word-files.md)). Shapes come first: the most files have them, and what is drawn for them is needed for the others.
+
+## Plan
+
+This is the first of a series; each step is of use by itself.
+
+1. **Shapes, lines and groups drawn** (this task): on the screen and in a PDF, as the file has them, and the file left as it is.
+2. Words and pictures in shapes and groups.
+3. Pictures of the kinds EMF and WMF (152 files), charts, formulas, WordArt, the drawing that a SmartArt has beside it.
+4. The shapes of `.odt` files. The files here have almost none, so files that LibreOffice made of others will serve.
+
+## Acceptance criteria
+
+- [x] Shapes, lines, groups and canvases of both ways of drawing are on the pages at the place, in the size, turn, colours and lines that the file says.
+- [x] A PDF has them as lines and grounds, not as dots.
+- [x] The file keeps them byte by byte when something else is changed.
+- [x] What of a drawing is not shown is told.
+- [x] No file makes `write` stop, whatever its drawings say.
+
+## Resolution
+
+**For the user:** the shapes, arrows and groups that another program drew are on the pages and in a PDF. A press selects one, Delete takes it out; nothing else changes them. What is not drawn yet, such as words in a shape, is told when the file is opened and before a PDF is made.
+
+**In the program:**
+
+- `mind::outline` was `read`'s module for the shapes of PDF pages; it is moved, not changed, so that `write` draws with it.
+- `write/src/figure.rs`: what is drawn, in 1/1024 of a point: parts with an outline, a ground and a line, how much of what is behind them is seen, dashes and the heads of arrows. `write/src/desk/figures.rs` draws it on the screen, `write/src/pdf/figures.rs` says it in a PDF.
+- `write/src/office/forms.rs` and `forms.txt`: 129 of the 187 forms that a file only names, with the numbers that a file may change, and outlines of a file's own. The table was written by hand after the geometry that ISO/IEC 29500-1 has for these names, and looked at beside LibreOffice; no file of another program was copied.
+- `write/src/docx/figures.rs` and `docx/outline.rs`: both ways of drawing, groups in groups, the theme's looks.
+- A line across the text (`o:hr`) that is as wide as the text is a rule, as in Markdown.
+- **Mended by the way:** a picture that is turned and mirrored once was turned the wrong way if the file said it in the older way (000-APP-0386).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **On the host:** the nine tests of `write`, among them 16 new ones: `tests/write_docx_figures.rs` (each named form, both ways side by side, groups turned and mirrored, looks by the theme, what is told, files that say anything), `tests/write_figures.rs` (dots, places on the page, presses, what is kept for a crash), and one in `tests/write_pdf_host.rs`. The four tests of `read`'s PDF pages after the move of `mind::outline`.
+- **Against LibreOffice 24.2.7.2:** a sheet with all named forms, and the pages of 19 real files, side by side as pictures. Where they differ, the files were read: of `1548.docx` (a line half as wide as the text) and `0082.docx` (two arrows that are not turned) `write` draws what the file says and LibreOffice does not.
+- **Real files:** of 1986 the same 1971 are read as before. 440 drawings are drawn whole and 168 but for a part, which is mostly words. 84 are not drawn: 31 of SmartArt, 28 of WordArt, 7 with nothing but words, 8 with nothing but a picture, and 10 that have nothing to draw, such as a kind of shape without a shape.
+- **In QEMU** (without KVM, 4 CPUs): `write_figures_check`, a group with a shape half seen through and an arrow, a turned triangle in the line of words and a line across, dot by dot; one taken out and put back; the file and a PDF after a change. The 34 other checks of `write` pass; two of them, `write_kept_check` and `write_paper_check`, ran out of time with two others and a build beside them and passed alone. They ran before the last addition, drawings named as `lc:lockedCanvas` (8 files). With it `write_figures_check`, `write_docx_check` and `write_pdf_check` ran again and pass, and so do `read_sheets_check`, `read_page_check` and `read_words_check` after the move of `mind::outline`.
+
+**Not run:** the suites on aarch64, for which only `write` and `init` were built; a real machine.
+
+**Known limits:** a ground that goes from one colour to another, or has a pattern, is one colour, their mean. Shadows and glows are not drawn and not told. Drawings lie over one another in the order of the text, not by what they say of that (`relativeHeight`). In `.odt` files nothing changed.
+
+## Related
+
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done), [000-APP-0383](000-APP-0383-text-boxes.done), [000-APP-0386](000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done), [knowledge/74](../knowledge/74-shapes-in-word-files.md)

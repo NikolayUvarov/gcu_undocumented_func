@@ -55,7 +55,9 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 
 **Three checks could fail by their own timing,** as KRN and DRV reported. `write_desk_check` asked for the number of pages before all were made, `read_words_check` took a number of the log before its line was whole, and `read_worker_check` pressed for a stop when the text was open already. They wait for the right thing now.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 

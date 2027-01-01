@@ -1,0 +1,30 @@
+# 268-APP-0411 — `play` says where the sound ended, at any speed — done
+
+**Type:** task, tools (`play/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sound) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+`play_speed_check` ([268-APP-0403](268-APP-0403-play-faster-and-slower.done)) failed in a run of the whole `audio` suite on one of the remote machines: a file of exactly four seconds, played one and a half times as fast, `ENDED AT 0:03`. All of it had been heard, without an underrun.
+
+At another speed than its own `play` reckons the place from what was given to the device, times the speed. The last 65 ms at most of a sound are laid as they are, whatever the speed, and begin where they best go on from the piece before, up to 15 ms later. So the place at the end was off by some milliseconds to either side, and a file could seem a second shorter in the log, and in the place that is kept.
+
+## Plan
+
+Once all of a stream is given out, its place is the end of the sound.
+
+## Acceptance criteria
+
+- [x] At each speed the place after the last frame is the sound's length, and the places before it never go back or past it.
+- [x] `play_speed_check` passes.
+
+## Resolution
+
+`play/src/stream.rs`: the stream counts the frames it gave out. `place` is the end of the sound when all of them are out and the sound was made to its end, and never lies behind that end before.
+
+**Tested here** (2027-01-01, x86-64): `tests/play_host.rs`, 36 tests (`files_go_faster_and_slower_at_their_pitch` asks for the end to the frame at six speeds, and that places grow). In QEMU `play_speed_check` passes with the new program. `play` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suite `audio` as a whole with this program; a real machine.
+
+## Related
+
+[268-APP-0403](268-APP-0403-play-faster-and-slower.done), [269-APP-0271](269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)

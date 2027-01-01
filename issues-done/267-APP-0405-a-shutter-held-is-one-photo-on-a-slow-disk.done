@@ -1,0 +1,29 @@
+# 267-APP-0405 — A shutter held down in `camera` is one photo on a slow disk too — done
+
+**Type:** defect, tools (`camera/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+A key held down repeats itself, so `camera` takes a shutter pressed again within 0.6 s for the same press. While a photo is written no key is read. When the writing took longer than that, the repeats that had waited came as a new press and made a second photo. In the same way a video could end as it began, or a new one begin as one ended.
+
+Found by `camera_app_check` with two and three other checks beside it on 4 CPUs: five photos where four were taken.
+
+## Plan
+
+What was pressed while something was written is the press before it, however long the writing took.
+
+## Acceptance criteria
+
+- [x] The check that failed passes under the same load.
+
+## Resolution
+
+**In the program:** `camera/src/app.rs`: at the end of a photo, and at the beginning and end of a video, the last press is taken for one that came at most half a second ago. The repeats that waited are then within 0.6 s of it, and each renews it; a press 0.1 s after the end is a new one.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM, 4 CPUs): `camera_app_check` beside three other checks of `gallery`: five photos in place of four with the `camera` before, four with this one. Alone it passes with both. `camera` builds for both processors without warnings.
+
+**Not run:** a real camera; a real slow disk.
+
+## Related
+
+[267-camera-and-gallery](../issues/267-camera-and-gallery.md), [267-APP-0282](267-APP-0282-camera-takes-photos-and-videos.done)

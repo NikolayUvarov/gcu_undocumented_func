@@ -35,6 +35,9 @@ mod resample;
 #[allow(dead_code)]
 #[path = "../libmind/src/vorbis.rs"]
 mod vorbis;
+#[path = "../libmind/src/stretch.rs"]
+#[allow(dead_code)]
+mod stretch;
 
 #[allow(dead_code)]
 #[path = "../libmind/src/inflate.rs"]
@@ -54,6 +57,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
@@ -588,7 +599,7 @@ fn a_press_does_what_is_drawn_there() {
     assert_eq!(shown(240, 67).cover, Some((190, 1, 48, 24)));
     let l = shown(45, 50);
     assert_eq!((l.cover, l.width, l.top, l.at(2, 7), l.at(2, 28)), (Some((2, 7, 40, 20)), 41, 28, None, Some(Act::Row(l.first))));
-    assert_eq!((shown(45, 24).cover, shown(45, 22).cover, shown(50, 20).cover, shown(20, 8).cover), (Some((2, 7, 14, 7)), None, None, None));
+    assert_eq!((shown(45, 24).cover, shown(45, 22).cover, shown(50, 20).cover, shown(20, 8).cover), (Some((2, 7, 12, 6)), None, None, None));
     // No size breaks it, and what it answers is a row there is or a cell of the bar.
     for buttons in [PLAYING, NAMING, LISTS] { for cols in 0..90 { for rows in 0..30 { for count in [0, 1, 40] {
       for size in [(0, 0), (600, 600), (600, 200), (30, 4000)] {
@@ -644,9 +655,9 @@ fn a_kept_list_goes_on_as_it_was() {
 
 #[test]
 fn a_place_is_read_back_or_the_start() {
-    assert_eq!(place_read(place_text(3, 125).as_bytes(), 4), (3, 125));
-    for text in ["", "3", "3,", ",5", "3,-1", "4,7", "3,1,2", "x,y"] { assert_eq!(place_read(text.as_bytes(), 4), (0, 0), "{}", text); }
-    assert_eq!(place_read(b"\xFF,1", 4), (0, 0));
+    assert_eq!((place_read(place_text(3, 125, 150).as_bytes(), 4), place_read(b"3,125,100", 4)), ((3, 125, 150), (3, 125, 100)));
+    for text in ["", "3", "3,1", "3,,100", ",5,100", "3,-1,100", "4,7,100", "3,1,2", "3,1,201", "3,1,100,1", "x,y,z"] { assert_eq!(place_read(text.as_bytes(), 4), (0, 0, 100), "{}", text); }
+    assert_eq!(place_read(b"\xFF,1,100", 4), (0, 0, 100));
 }
 
 #[test]
@@ -703,6 +714,39 @@ fn files_of_other_rates_follow_with_nothing_between() {
     assert_eq!(pcm.len(), 2 * 28_800);
     // Each part is the file as it sounds alone, but the two of one rate, which are resampled as one.
     for (index, file) in files.iter().enumerate() { assert!(joined(&[file.clone()], 48_000).1 == pcm[index * 9_600..][..9_600], "file {index}"); }
+}
+
+#[test]
+fn files_go_faster_and_slower_at_their_pitch() {
+    let rates = [44_100, 8_000, 48_000, 48_000];
+    let files: Vec<Vec<u8>> = rates.iter().map(|&rate| tone(rate, 0, rate as usize)).collect();
+    let mut stream = Stream::new(48_000, 8 << 20);
+    for speed in [50, 75, 125, 150, 200, 100] {
+        stream.set_speed(speed);
+        stream.clear();
+        for (index, file) in files.iter().enumerate() {
+            let mut source = Source::open(file, 8 << 20).unwrap();
+            // Its place is the one it has at its own speed, whatever was made of those before it.
+            assert_eq!(stream.begin(rates[index]).unwrap(), index as u64 * 48_000);
+            while stream.feed(&mut source, &[]) {}
+        }
+        stream.finish();
+        // What was given out is where it says it is, to the end's 65 ms, which are laid as they are; all of it is the end (268-APP-0411).
+        assert_eq!(stream.made(), 4 * 48_000);
+        let given = stream.pcm.len() as u64 / 2;
+        assert!((given * speed as u64 / 100).abs_diff(stream.made()) < 48 * 130, "{speed} %: {given}");
+        assert_eq!((stream.place(given), stream.place(given + 1000)), (4 * 48_000, 4 * 48_000), "{speed} %");
+        assert!((0..=given).step_by(480).map(|given| stream.place(given)).is_sorted());
+        // Within one file 440 turns up in a second, as at its own speed.
+        let left: Vec<i16> = stream.pcm.iter().step_by(2).copied().collect();
+        let part = 48_000 * 100 / speed as usize;
+        for index in [0, 1, 3] {
+            let within = &left[index * part + part / 8..(index + 1) * part - part / 8];
+            let turns = within.windows(2).filter(|pair| pair[0] < 0 && pair[1] >= 0).count() as f64 * 48_000.0 / within.len() as f64;
+            assert!((turns - 440.0).abs() < 5.0, "{speed} %, file {index}: {turns}");
+        }
+        if speed == 100 { assert!(stream.pcm == joined(&files, 48_000).1); }
+    }
 }
 
 #[test]
@@ -1177,6 +1221,9 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
         let cover = Picture::decode(&read(name), 0, (128, 128), &mut || {}).unwrap();
         assert_eq!((cover.kind, cover.dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>()), (kind, read(&format!("{name}.rgb"))), "{name}");
     }
+    // A WebP cover, as libwebp decodes it (000-APP-0391).
+    let cover = Picture::decode(&read("exact.webp"), 0, (128, 128), &mut || {}).unwrap();
+    assert_eq!((cover.kind, cover.dots.iter().flat_map(|dot| (dot | 0xFF00_0000).to_be_bytes()).collect::<Vec<_>>()), ("WEBP", read("exact.webp.argb")));
     // 160 by 96 shrunk to 128 by 77: each dot against the mean of its pixels, from the picture's own formula.
     let big = |x: usize, y: usize| { let n = (x * 7919 + y * 104_729 + x * y * 31) % 251; [(x * 3 + n / 8) & 255, (y * 5 + n / 4) & 255, n & 255] };
     let mut calls = 0;
@@ -1214,7 +1261,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     }
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
-    for (data, why) in [(&b""[..], "neither a JPEG, a PNG, a GIF nor a BMP"), (b"-->", "neither a JPEG, a PNG, a GIF nor a BMP"), (b"GIF89a\x10\0\x10\0", "a GIF cut short")] {
+    for (data, why) in [(&b""[..], "no JPEG, PNG, GIF, WebP or BMP"), (b"-->", "no JPEG, PNG, GIF, WebP or BMP"), (b"GIF89a\x10\0\x10\0", "a GIF cut short")] {
         assert_eq!(Picture::decode(data, 0, (128, 128), &mut || {}).err(), Some(why));
     }
     for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Picture::decode(&data[..cut], 0, (128, 128), &mut || {}).is_err(), "{cut} of {}", data.len()); } }

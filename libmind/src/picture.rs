@@ -1,7 +1,7 @@
-//! A picture on a screen (268-APP-0264, 266-APP-0276, 267-APP-0281): a JPEG, PNG, GIF or BMP shrunk as its rows come, so that a
+//! A picture on a screen (268-APP-0264, 266-APP-0276, 267-APP-0281): a JPEG, PNG, GIF, WebP or BMP shrunk as its rows come, so that a
 //! large one is never held whole, and drawn in cells with the quarter blocks (U+2580 to U+259F), four dots of two colours in
 //! a cell. No system calls: tested on the host by tests/play_host.rs.
-use crate::{bmp, gif, jpegdec, png};
+use crate::{bmp, gif, jpegdec, png, webp};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -12,7 +12,7 @@ const AREA: usize = 1 << 27;
 const PART: usize = 1 << 16;
 
 pub struct Picture {
-    /// "JPEG", "PROGRESSIVE JPEG", "PNG", "GIF" or "BMP", and the size it is stored at.
+    /// "JPEG", "PROGRESSIVE JPEG", "PNG", "GIF", "WEBP" or "BMP", and the size it is stored at.
     pub kind: &'static str, pub stored: (usize, usize),
     /// An eighth of its size where more was wanted: what a damaged progressive JPEG may still give.
     pub coarse: bool,
@@ -117,15 +117,15 @@ pub fn shrink(dots: &[u32], size: (usize, usize), most: (usize, usize), to: &mut
     whole.drawn("", size).map(|drawn| (drawn.width, drawn.height))
 }
 
-/// What `data` is, "JPEG", "PNG", "GIF" or "BMP", and the size it is stored at; its beginning is enough.
+/// What `data` is, "JPEG", "PNG", "GIF", "WEBP" or "BMP", and the size it is stored at; its beginning is enough.
 pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> {
     let of = |kind, size: Option<(usize, usize)>| size.map(|size| (kind, size));
-    of("PNG", png::size(data)).or_else(|| of("JPEG", jpegdec::size(data))).or_else(|| of("GIF", gif::size(data))).or_else(|| of("BMP", bmp::size(data)))
+    of("PNG", png::size(data)).or_else(|| of("JPEG", jpegdec::size(data))).or_else(|| of("GIF", gif::size(data))).or_else(|| of("WEBP", webp::size(data))).or_else(|| of("BMP", bmp::size(data)))
 }
 
 /// The dots `draw` needs room for: those of the picture in `data` shrunk to fit in `most`.
 pub fn room(data: &[u8], most: (usize, usize)) -> Result<usize, &'static str> {
-    let (_, (w, h)) = size(data).ok_or("neither a JPEG, a PNG, a GIF nor a BMP")?;
+    let (_, (w, h)) = size(data).ok_or("no JPEG, PNG, GIF, WebP or BMP")?;
     if w == 0 || h == 0 || w > LIMIT || h > LIMIT || w * h > AREA { return Err("too large a picture, or an empty one"); }
     // An eighth of it, rounded up, may be shrunk to a row or a column more.
     let dots = |size: (usize, usize)| { let (width, height) = shrunk(size, most); width * height };
@@ -138,11 +138,11 @@ pub fn room(data: &[u8], most: (usize, usize)) -> Result<usize, &'static str> {
 /// of its size is read where it is enough (268-APP-0265).
 pub fn draw(data: &[u8], under: u32, most: (usize, usize), dots: &mut [u32], between: &mut dyn FnMut()) -> Result<Drawn, &'static str> {
     room(data, most)?;
-    let (kind, stored) = size(data).ok_or("neither a JPEG, a PNG, a GIF nor a BMP")?;
+    let (kind, stored) = size(data).ok_or("no JPEG, PNG, GIF, WebP or BMP")?;
     let (w, h) = stored;
     let whole = RefCell::new(Shrink::new(stored, most, &mut *dots, &mut *between)?);
     let (row, read) = (&mut |y: usize, row: &[u32]| whole.borrow_mut().row(y, row), &mut |pixels| whole.borrow_mut().read(pixels));
-    let decoded = match kind { "PNG" => png::decode_told(data, under, LIMIT, row, read), "GIF" => gif::decode_told(data, under, LIMIT, row, read), "BMP" => bmp::decode(data, LIMIT, row), _ => jpegdec::decode(data, LIMIT, row) };
+    let decoded = match kind { "PNG" => png::decode_told(data, under, LIMIT, row, read), "GIF" => gif::decode_told(data, under, LIMIT, row, read), "WEBP" => webp::decode(data, under, LIMIT, row), "BMP" => bmp::decode(data, LIMIT, row), _ => jpegdec::decode(data, LIMIT, row) };
     let mut whole = whole.into_inner();
     if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.drawn(kind, stored)); }
     let (kind, eighth) = ("PROGRESSIVE JPEG", (w.div_ceil(8), h.div_ceil(8)));

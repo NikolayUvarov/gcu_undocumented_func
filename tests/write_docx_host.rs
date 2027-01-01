@@ -11,6 +11,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -23,6 +31,18 @@ mod mime;
 mod picture;
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/css.rs"]
@@ -37,6 +57,12 @@ mod inflate;
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[path = "../libmind/src/shape.rs"]
@@ -77,6 +103,8 @@ mod styles;
 mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/docx/mod.rs"]
@@ -117,10 +145,16 @@ mod counted;
 mod walled;
 #[path = "write_docx_boxes.rs"]
 mod boxed;
+#[path = "write_docx_figures.rs"]
+mod figured;
+#[path = "write_docx_charts.rs"]
+mod charted;
 #[path = "write_docx_sheets.rs"]
 mod sheeted;
 #[path = "write_docx_close.rs"]
 mod close_there;
+#[path = "write_docx_capitals.rs"]
+mod capitals;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/pose.rs"]
@@ -131,6 +165,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -146,7 +182,13 @@ use doc::*;
 use random::*;
 
 /// A file read as `write` opens it: with the file itself.
-fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = docx::read(bytes)?; document.source.package = bytes.to_vec(); Ok(document) }
+// Whatever is read comes through to the screen from the process that read it.
+fn opened(bytes: &[u8]) -> Result<Document, &'static str> {
+    let mut document = docx::read(bytes)?;
+    if let Err(why) = wire::take(&wire::put(&Ok((document.clone(), None)))) { panic!("{why}"); }
+    document.source.package = bytes.to_vec();
+    Ok(document)
+}
 
 /// The parts of a file, by their names.
 fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
@@ -605,6 +647,34 @@ fn a_reader_is_not_trusted() {
     assert!(good > 20, "{good}");
 }
 
+/// The notes of a file may stand in it in another order than their signs in the text.
+#[test]
+fn notes_in_another_order_come_from_the_reader() {
+    let document = blocks::read("One[^a] and two[^b] and three[^c]\n\n[^a]: First\n\n[^b]: Second\n\n[^c]: Third\n").unwrap();
+    let bytes = made(&document).bytes;
+    let text = part(&bytes, "word/document.xml");
+    let ids: Vec<&str> = text.split("<w:footnoteReference w:id=\"").skip(1).map(|rest| &rest[..rest.find('"').unwrap()]).collect();
+    assert_eq!(ids.len(), 3);
+    let sign = |id: &str| format!("<w:footnoteReference w:id=\"{id}\"");
+    let turned = text.replace(&sign(ids[0]), "FIRST").replace(&sign(ids[2]), &sign(ids[0])).replace("FIRST", &sign(ids[2]));
+    let bytes = with(&bytes, &[("word/document.xml", &turned)]);
+    let said = |document: &Document| document.paragraphs.iter().filter(|p| matches!(p.within[..], [Frame::Note(_)])).map(|p| p.text().to_string()).collect::<Vec<_>>();
+    let read = files::read(&bytes);
+    assert_eq!(format!("{:?}", wire::take(&wire::put(&read))), format!("{read:?}"));
+    let mut document = opened(&bytes).unwrap();
+    assert_eq!(said(&document), ["Third", "Second", "First"]);
+    // So it is after a change too, and a place in a note that another one has is not taken.
+    document.paragraphs[0].rich.push(" more", Look::default());
+    document.paragraphs[0].origin = None;
+    assert_eq!(said(&opened(&made(&document).bytes).unwrap()), ["Third", "Second", "First"]);
+    let mut read = files::read(&bytes).unwrap();
+    let blocks = &mut read.0.source.blocks;
+    let (one, two) = (blocks.len() - 2, blocks.len() - 1);
+    assert!(blocks[one].whole.start >= blocks[two].whole.end);
+    blocks[two].whole.end = blocks[one].whole.start + 1;
+    assert!(wire::take(&wire::put(&Ok(read))).is_err());
+}
+
 #[test]
 fn broken_files_end_nothing() {
     let sample = std::fs::read(SAMPLE).unwrap();
@@ -831,8 +901,9 @@ fn files_are_read() {
                 let mut here = std::collections::BTreeSet::new();
                 for (_, what) in &document.source.fragile { if here.insert(what.clone()) { *fragile.entry(what.clone()).or_insert(0) += 1; } }
                 let mut here = std::collections::BTreeSet::new();
-                for thing in &document.things { if let Thing::Kept(thing) = thing { let what = format!("{} {:?}{}", thing.what, thing.stands, if thing.what == "something else" { format!(" {}", thing.file.split([' ', '>', '/']).next().unwrap()) } else { String::new() }); if here.insert(what.clone()) { *kept.entry(what).or_insert(0) += 1; } } }
+                for thing in &document.things { if let Thing::Kept(thing) = thing { let what = format!("{} {:?}{}{}", thing.what, thing.stands, match thing.drawn.as_ref() { Some(figure) if figure.whole => ", drawn", Some(_) => ", drawn but for a part", None => "" }, if thing.what == "something else" { format!(" {}", thing.file.split([' ', '>', '/']).next().unwrap()) } else { String::new() }); if here.insert(what.clone()) { *kept.entry(what).or_insert(0) += 1; } } }
                 let boxes = document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+                for thing in &document.things { if let Thing::Kept(Kept { drawn: Some(figure), .. }) = thing { *kept.entry(format!("drawn, all: {}", if figure.whole { "whole" } else { "but for a part" })).or_insert(0) += 1; } }
                 if boxes > 0 { *kept.entry("boxes, files with".into()).or_insert(0) += 1; *kept.entry("boxes, all".into()).or_insert(0) += boxes; if std::env::var("MIND_ALL").is_ok() { println!("BOXES {boxes} {path}"); } }
             }
         }

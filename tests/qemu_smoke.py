@@ -13615,7 +13615,7 @@ def write_check(vm):
     vm.serial(enter=False)
     # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
     keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
-    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 7 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
     keys(f4, "SAID=Saved")
     assert "with write's own signs for what Markdown has none for" in vm.log
     # Copies with their looks, and as Markdown for others.
@@ -14288,12 +14288,13 @@ def write_paper_check(args):
 def write_styles_check(args):
     """258-APP-0355, 0356: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
     pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. Copies as
-    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text."""
+    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text. 000-APP-0412: in capitals and
+    underlined too, whose letters stay as they were typed."""
     if not raw_tools():
         print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
         return
     text = b"# One\n\nSome words.\n\n# Two\n\nMore words.\n\n> Somebody's words.\n"
-    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt color=#c00000\nwrite-quote: font=sans\n---\n\n"
+    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt capitals=yes color=#c00000\nwrite-quote: font=sans underlined=yes\n---\n\n"
     with tempfile.TemporaryDirectory(prefix="smoke-write-styles-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
         down, right, copy, looks, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x1b[12;2~", b"\x7f" * 40
@@ -14311,10 +14312,10 @@ def write_styles_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             assert red() == []
-            # The cursor is in a heading, whose kind is chosen in the list: the third colour, and 24 points.
+            # The cursor is in a heading, whose kind is chosen in the list: the third colour, capitals, and 24 points.
             keys(looks, "DIALOG=STYLES")
             keys(b"\r", "DIALOG=FORM")
-            keys(down + right * 3 + down * 4 + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, red, ")
+            keys(down + right * 3 + down * 5 + right + down + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, capitals, red, ")
             bands = red()
             vm.keep("write-styles", vm.screenshot())
             assert len(bands) == 2 and all(18 <= end - begins <= 30 for begins, end in bands), f"both headings are red and larger: {bands}"
@@ -14325,7 +14326,7 @@ def write_styles_check(args):
             assert red() == bands
             keys(looks, "DIALOG=STYLES")
             keys(down * 6 + b"\r", "DIALOG=FORM")
-            keys(right + right + b"\r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, ")
+            keys(right + right + down * 5 + b" \r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, underlined, ")
             keys(b"\x1bOS", "SAID=Saved ")
             for name in ("a.html", "a.pdf"):
                 keys(copy, "DIALOG=SAVEAS")
@@ -14341,7 +14342,7 @@ def write_styles_check(args):
                 keys(f"write data/a.{kind}\n".encode(), f"STYLES=2 FILE=data/a.{kind}", timeout=40)
                 keys(looks, "DIALOG=STYLES")
                 keys(b"\r", "DIALOG=FORM")
-                keys(down * 5 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, red, ")
+                keys(down * 7 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, capitals, red, ")
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
                 vm.send_bytes(b"\x1b[21~")
@@ -14353,24 +14354,26 @@ def write_styles_check(args):
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert raw("a.md") == says + text, raw("a.md")
         page = raw("a.html").decode()
-        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
+        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000;text-transform:uppercase", page) and re.search(r"blockquote p\{font-family:Arimo[^}]*text-decoration:underline", page) and ">One</h1>" in page, page[:3000]
         drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
         assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
-        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2),
-                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1)}
-        for kind, (styles, body, style, size, colour, times) in heading.items():
+        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2, "<w:caps/>", '<w:u w:val="single"/>', r'<w:style [^>]*w:styleId="Quote">.*?</w:style>'),
+                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1, 'fo:text-transform="uppercase"', 'style:text-underline-style="solid"', r'<style:style style:name="Quotations" .*?</style:style>')}
+        for kind, (styles, body, style, size, colour, times, capitals, line, quote) in heading.items():
             for name, points in (("a", 24), ("b", 20)):
                 of = re.search(style, part(f"{name}.{kind}", styles), re.S)[0]
-                assert size.format(points * times) in of and colour in of, of
+                assert size.format(points * times) in of and colour in of and capitals in of and line not in of, of
+                of = re.search(quote, part(f"{name}.{kind}", styles), re.S)[0]
+                assert line in of and capitals not in of, of
             assert part(f"a.{kind}", body) == part(f"b.{kind}", body), f"the text of the .{kind} file is as it was"
-    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red, larger and in capitals on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
 
 
 def write_letters_check(args):
     """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
     pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
-    changed again, in a web page and in a PDF file."""
+    changed again, in a web page and in a PDF file. 000-APP-0392: 60 letters that come together take fewer than 30 pictures."""
     if not raw_tools():
         print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
         return
@@ -14396,9 +14399,16 @@ def write_letters_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             before = lines()
+            # Letters that come together are taken before the next picture, not each with one of its own (000-APP-0392).
+            since = len(vm.log)
+            keys(b"x" * 60, "PARAGRAPH=1/2 AT=60/74 ")
+            pictures = vm.log[since:].count("[WRITE] PARAGRAPH=")
+            assert pictures < 30, f"60 letters at once took {pictures} pictures"
+            keys(b"\x15", "UNDO=0/1")
+            keys(b"\x1b[1;5H", "PARAGRAPH=1/2 AT=0/14 ")
             keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
             keys(b"\x1bOQ", "DIALOG=FORM")
-            keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
+            keys(down * 11 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
             time.sleep(.5)
             after = lines()
             vm.keep("write-letters", vm.screenshot())
@@ -14446,7 +14456,74 @@ def write_letters_check(args):
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
         assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
-    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+    print(f"PASS: 60 letters sent to write at once taken with {pictures} pictures; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_capitals_check(args):
+    """000-APP-0410: words of a letter in `write` are shown in capitals and in small ones, chosen in the dialog of looks and in the
+    menu, with their letters in the text as they were; so they are in a `.docx` and an `.odt` file, which are opened with them again, in a
+    web page and in a PDF file, where the letters are the large ones."""
+    if not raw_tools():
+        print("SKIP: write's check of capitals needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-capitals-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"Letters of Strand and more.\n"})
+        copy, more, over = b"\x1b[14;2~", b"\x1b[1;2C", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def shown(words):
+            # The cursor goes out of the words' way.
+            keys(b"\x1b[F", "PARAGRAPH=1/1 AT=27/27 ")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            assert any(words in line for line in screen), (words, screen)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/1 ", timeout=40)
+            keys(b"\x1b[H" + more * 7, "SELECTED=1:0-1:7")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(b"\t" * 7 + b" \r", "UNDO=1/0 CHANGED")
+            shown("LETTERS of Strand and more.")
+            keys(b"\x1b[H" + b"\x1b[C" * 11 + more * 6, "SELECTED=1:11-1:17")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(b"\t" * 8 + b" \r", "UNDO=2/0 CHANGED")
+            shown("LETTERS of Strand and more.")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf", "a.docx", "a.odt"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", "FILE=data/a.odt SAID=Saved " if name == "a.odt" else "FILE=data/a.docx SAID=Saved " if name == "a.docx" else f"SAID=A copy in {name}: ")
+            keys(b"\x1b[21~", "[WRITE] DONE")
+            # Each is opened again and is what it was.
+            for name in ("a.docx", "a.odt"):
+                time.sleep(.3)
+                vm.collect(); vm.output = ""
+                keys(f"write data/{name}\n".encode(), "PARAGRAPH=1/1 ", timeout=40)
+                shown("LETTERS of Strand and more.")
+                keys(b" too", "AT=31/31 ")
+                keys(b"\x1bOS", "SAID=Saved ")
+                keys(b"\x1b[21~", "[WRITE] DONE")
+            vm.hmp("quit")
+            vm.process.wait(5)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], capture_output=True, check=True).stdout
+        assert raw("a.md").decode().rstrip().endswith("[Letters]{.caps} of [Strand]{.smallcaps} and more."), raw("a.md")
+        page = raw("a.html").decode()
+        assert '<span style="text-transform:uppercase">Letters</span> of <span style="font-variant:small-caps">Strand</span> and more.' in page, page[-600:]
+        word = zipfile.ZipFile(io.BytesIO(raw("a.docx"))).read("word/document.xml").decode()
+        runs = {words: looks for looks, words in re.findall(r"<w:r>(?:<w:rPr>(.*?)</w:rPr>)?<w:t[^>]*>(.*?)</w:t></w:r>", word)}
+        assert "<w:caps/>" in runs["Letters"] and "<w:smallCaps/>" in runs["Strand"] and not any("aps" in looks for words, looks in runs.items() if words not in ("Letters", "Strand")) and " too" in "".join(runs), runs
+        text = zipfile.ZipFile(io.BytesIO(raw("a.odt"))).read("content.xml").decode()
+        styles = dict(re.findall(r'<style:style style:name="([^"]*)"[^>]*><style:text-properties([^>]*)>', text))
+        spans = {words: styles[name] for name, words in re.findall(r'<text:span text:style-name="([^"]*)">([^<]*)</text:span>', text)}
+        assert 'fo:text-transform="uppercase"' in spans["Letters"] and 'fo:font-variant="small-caps"' in spans["Strand"] and " too" in text, (spans, text[-900:])
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        sizes = {float(size) for size in re.findall(rb"/F\w+ ([\d.]+) Tf", drawn)}
+        assert len(sizes) == 2 and abs(min(sizes) / max(sizes) - .8) < .01, f"small capitals are letters of four fifths: {sizes}"
+    print("PASS: capitals in write (000-APP-0410): words in capitals and in small ones by the dialog of looks, shown so with their letters kept, in a text, a web page, a PDF file, and in .docx and .odt files that are opened and changed again", flush=True)
 
 
 def write_room_check(args):
@@ -14567,7 +14644,7 @@ def write_close_check(args):
             before = lines()
             keys(looks, "DIALOG=STYLES")
             keys(b"\r", "DIALOG=FORM")
-            keys(down * 10 + b" \r", "UNDO=1/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=")
+            keys(down * 12 + b" \r", "UNDO=1/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=")
             close = lines()
             vm.keep("write-close", vm.screenshot())
             # The 8 pt below each are 10 or 11 dots.
@@ -15229,18 +15306,564 @@ def write_pose_check(args):
     print("PASS: a picture in write is stretched by the middle of its side with the mouse, and made higher, cut, mirrored and turned by the menu; .docx and .odt files keep it at the same dots, a web page and a PDF file show it so", flush=True)
 
 
+def page_pictures(page):
+    """The PNG pictures in a web page that `write` made: of each what its tag and the one around it say, and a function that gives the
+    dot at a place, in the dots that the page shows, as red, green, blue and how much of it there is."""
+    out = []
+    for before, data, after in re.findall(r'((?:<span [^>]*>)?)<img src="data:image/png;base64,([^"]*)"([^>]*)/>', page):
+        file, at, parts = base64.b64decode(data), 8, {}
+        while at < len(file):
+            size, name = struct.unpack(">I4s", file[at:at + 8])
+            parts[name] = parts.get(name, b"") + file[at + 8:at + 8 + size]
+            at += size + 12
+        wide, high, depth, kind = struct.unpack(">IIBB", parts[b"IHDR"][:10])
+        step = {2: 3, 6: 4}[kind]
+        raw, last, rows = zlib.decompress(parts[b"IDAT"]), bytes(wide * step), []
+        assert depth == 8 and len(raw) == high * (wide * step + 1), (wide, high, depth, kind, len(raw))
+        for y in range(high):
+            way, row = raw[y * (wide * step + 1)], bytearray(raw[y * (wide * step + 1) + 1:(y + 1) * (wide * step + 1)])
+            for n in range(len(row)):
+                left, up, corner = row[n - step] if n >= step else 0, last[n], last[n - step] if n >= step else 0
+                near = left + up - corner
+                row[n] = row[n] + (0, left, up, (left + up) // 2, min((left, up, corner), key=lambda one: abs(near - one)))[way] & 255
+            rows.append(bytes(row))
+            last = bytes(row)
+        said = before + after
+        place = float(re.search(r"width:([\d.]+)px", said)[1])
+        whole = float((re.search(r"max-width:none;width:([\d.]+)%", said) or (0, 100))[1]) / 100
+        aside, above = (-float((re.search(rf"{side}:(-?[\d.]+)%", after) or (0, 0))[1]) / 100 for side in ("left", "top"))
+        tall = float((re.search(r"aspect-ratio:[\d.]+/([\d.]+)", said) or (0, place * high / wide))[1])
+        def dot(x, y, rows=rows, step=step, fine=wide / whole / place, aside=aside * place, above=above * tall):
+            row, n = rows[int((y + above) * fine)], int((x + aside) * fine) * step
+            return tuple(row[n:n + step]) + (255,) * (4 - step)
+        out.append((said, dot))
+    return out
+
+
+def write_figures_check(args):
+    """000-APP-0406: what a `.docx` file has drawn is on the pages of `write`: a group of shapes at its place, one of which lets half
+    of what is behind it through, a turned triangle in the line of words, and a line across half of the text. A press takes one where
+    something of it is, and asks nothing; a key takes it out. The file has it as it was after the words were changed, and a PDF file
+    draws it. 000-APP-0407: the words in a shape are on its ground, those of a turned one go down, and a picture of the group is turned. 000-APP-0417: a shape over the group that the file hides is
+    not there."""
+    if not raw_tools():
+        print("SKIP: write's check of drawn shapes needs mkfs.fat and mtools", flush=True)
+        return
+    names = " ".join(f'xmlns:{name}="{of}"' for name, of in (
+        ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"), ("wp", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"),
+        ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"), ("wps", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"),
+        ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"), ("v", "urn:schemas-microsoft-com:vml"), ("o", "urn:schemas-microsoft-com:office:office"),
+        ("pic", "http://schemas.openxmlformats.org/drawingml/2006/picture"), ("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")))
+    # In points: the group is 120 by 60, 60 to the right of the text and 45 under its paragraph.
+    emu = lambda points: points * 12700
+    fill = lambda ink, more="": f'<a:solidFill><a:srgbClr val="{ink}">{more}</a:srgbClr></a:solidFill>'
+    def shape(x, y, wide, high, form, look):
+        return f'<wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(wide)}" cy="{emu(high)}"/></a:xfrm><a:prstGeom prst="{form}"><a:avLst/></a:prstGeom>{look}</wps:spPr><wps:bodyPr/></wps:wsp>'
+    bare = "<a:ln><a:noFill/></a:ln>"
+    group = (f'<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="column"><wp:posOffset>{emu(60)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{emu(45)}</wp:posOffset></wp:positionV><wp:extent cx="{emu(120)}" cy="{emu(60)}"/><wp:wrapNone/><wp:docPr id="1" name="Group"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{emu(120)}" cy="{emu(60)}"/><a:chOff x="0" y="0"/><a:chExt cx="{emu(120)}" cy="{emu(60)}"/></a:xfrm></wpg:grpSpPr>'
+        + shape(0, 0, 60, 60, "rect", fill("E01010") + bare) + shape(30, 15, 60, 30, "rect", fill("1010E0", '<a:alpha val="50000"/>') + bare)
+        + shape(90, 30, 30, 0, "line", f'<a:ln w="38100">{fill("10B010")}<a:tailEnd type="triangle"/></a:ln>') + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    # 180 by 60, as far to the right as the first: two boxes of 60 by 60 and 60 by 30, the second one turned, and a picture of two colours.
+    def said(x, y, wide, high, ink, turn):
+        words = '<w:p><w:r><w:rPr><w:b/><w:color w:val="101010"/><w:sz w:val="28"/></w:rPr><w:t>Said</w:t></w:r></w:p>'
+        return shape(x, y, wide, high, "rect", fill(ink) + bare).replace("<a:xfrm>", f'<a:xfrm rot="{turn * 60000}">').replace("<wps:bodyPr/>", f'<wps:txbx><w:txbxContent>{words}</w:txbxContent></wps:txbx><wps:bodyPr/>')
+    second = group[:group.index("</wpg:grpSpPr>") + 14].replace(f'cx="{emu(120)}"', f'cx="{emu(180)}"').replace('id="1" name="Group"', 'id="2" name="Words"').replace(f"<wp:posOffset>{emu(45)}<", f"<wp:posOffset>{emu(30)}<")
+    second += (said(0, 0, 60, 60, "30D0D0", 0) + said(60, 15, 60, 30, "D0D030", 90)
+        + f'<pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="two"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdTwo"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="5400000"><a:off x="{emu(130)}" y="{emu(20)}"/><a:ext cx="{emu(40)}" cy="{emu(20)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
+        + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>')
+    # It would cover the first group.
+    hidden = group[:group.index("</wpg:grpSpPr>") + 14].replace('id="1" name="Group"', 'id="4" name="Cover" hidden="1"') + shape(0, 0, 120, 60, "rect", fill("F010F0") + bare) + '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing>'
+    # Its left half and its right one: turned by a quarter, the upper one and the lower one.
+    part = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    two = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 40, 20, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes((0xF0, 0x80, 0x10)) * 20 + bytes((0x80, 0x10, 0xF0)) * 20) * 20)) + part(b"IEND", b"")
+    turned = '<w:pict><v:shapetype id="_x0000_t5" coordsize="21600,21600" o:spt="5" adj="10800" path="m@0,l,21600r21600,xe"><v:formulas><v:f eqn="val #0"/></v:formulas></v:shapetype><v:shape id="s" type="#_x0000_t5" style="width:60pt;height:30pt;rotation:90" fillcolor="#e0d010" stroked="f"/></w:pict>'
+    across = '<w:pict><v:rect id="_x0000_i1025" style="width:0;height:3pt" o:hrpct="500" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="#804020" stroked="f"/></w:pict>'
+    words = " ".join(["Some words of a paragraph with what is drawn over it."] * 14)
+    text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{group}</w:r>{text(words)}<w:r>{hidden}</w:r></w:p><w:p>{text("Before ")}<w:r>{turned}</w:r>{text(" after.")}</w:p><w:p><w:r>{across}</w:r></w:p><w:p><w:r>{second}</w:r>{text("The end.")}</w:p>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/_rels/document.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTwo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/two.png"/></Relationships>')
+        out.writestr("word/media/two.png", two)
+        out.writestr("word/document.xml", document)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-figures-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown():
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(250, 60, 780, 500)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        red, green, yellow, brown = (0xE0, 0x10, 0x10), (0x10, 0xB0, 0x10), (0xE0, 0xD0, 0x10), (0x80, 0x40, 0x20)
+        level, upended, upper, lower = (0x30, 0xD0, 0xD0), (0xD0, 0xD0, 0x30), (0xF0, 0x80, 0x10), (0x80, 0x10, 0xF0)
+        # Where the dark dots are in a part of what is shown.
+        def dark(x, y, wide, high):
+            dots = [(a, b) for b, row in enumerate(seen.rows(250 + x, 60 + y, wide, high)) for a in range(wide) if max(row[a * 3:a * 3 + 3]) < 0x50]
+            return (min(a for a, _ in dots), min(b for _, b in dots), max(a for a, _ in dots) + 1, max(b for _, b in dots) + 1) if dots else None
+        def of(found, colour):
+            return next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, colour))), None)
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/4 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            first = shown()
+            vm.keep("write-figures", vm.screenshot())
+            # At 96 dots an inch: the group's red square of 80 dots, half of it under one that half is seen through.
+            square = of(first, red)
+            assert near(square, (square or (0,))[0:1] + (square or (0, 0))[1:2] + (80, 80)) and near(square[4:], (80 * 80 - 40 * 40,), 500), f"the red square: {first}"
+            x, y = square[:2]
+            both, alone = of(first, (0x78, 0x10, 0x78)), of(first, (0x87, 0x87, 0xEF))
+            assert near(both, (x + 40, y + 20, 40, 40), 2) and near(alone, (x + 80, y + 20, 40, 40), 2), f"half of what is behind is seen: {both}, {alone}; the square is at {square}"
+            arrow = of(first, green)
+            assert near(arrow, (x + 120, y + 40 - 6, 40, 12), 2), f"the arrow: {arrow}; the square is at {square}"
+            # Turned by a quarter its point is at the right; the text begins 80 dots before the square, and is 624 wide.
+            triangle = of(first, yellow)
+            assert near(triangle[2:], (40, 80, 40 * 80 / 2), 60) and near(triangle[2:4], (40, 80), 2), f"the triangle: {triangle}"
+            line = of(first, brown)
+            wide = (11906 - 1134 - 1417) / 1440 * 96
+            assert near(line, (x - 80 + wide / 4, line[1], wide / 2, 4), 2), f"the line across: {line}; the text begins at {x - 80}"
+            # The second group: its first box, the turned one that is as high as it was wide, and the picture's halves.
+            box = of(first, level)
+            assert near(box, (x, box[1], 80, 80)) and near(of(first, upended), (x + 100, box[1], 40, 80), 2), f"the boxes: {box}, {of(first, upended)}; the text begins at {x - 80}"
+            assert near(of(first, upper), (x + 187, box[1] + 13, 27, 27), 2) and near(of(first, lower), (x + 187, box[1] + 40, 27, 27), 2), f"the picture: {of(first, upper)}, {of(first, lower)}; the box is at {box}"
+            plain, down = dark(x, box[1], 80, 80), dark(x + 100, box[1], 40, 80)
+            assert plain and plain[0] in range(8, 14) and plain[1] in range(4, 14) and plain[3] < 26 and plain[2] in range(35, 56), f"its words: {plain}"
+            # The same words from the upper edge down, their feet to the left.
+            assert down and near((down[1], 40 - down[2], down[3], 40 - down[0]), plain, 3), f"the turned words: {down}; the others are {plain}"
+            # A press between them is on the words, one on the square takes the group; a second one asks nothing, and no handle is there.
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            between = press(x + 100, y + 8, "PARAGRAPH=1/4 ")
+            assert "SELECTED=" not in between, between
+            press(x + 10, y + 10, "LOOK=shapes SELECTED=1:0-1:3 ")
+            since = len(vm.log)
+            for _ in range(2):
+                vm.tablet_click()
+                time.sleep(.4)
+            assert "DIALOG=" not in vm.log[since:], vm.log[since:]
+            keys(b"\x1b[3~", "UNDO=1/0")
+            gone = shown()
+            assert of(gone, red) is None and of(gone, yellow), f"the group is taken out: {gone}"
+            keys(b"\x15", "UNDO=0/1")
+            back = of(shown(), red)
+            assert near(back, square[:4]), f"it is back where it was: {back}, {square}"
+            # Typed at the end of the document; the file and a PDF of it.
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=4/4 AT=15/15 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.html\r", "SAID=A copy in b.html: ", timeout=40)
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            done()
+            keys(b"write data/b.docx\n", "PARAGRAPH=1/4 ", timeout=40)
+            again = shown()
+            assert all(near(of(again, colour), of(first, colour)) for colour in (red, green, yellow, brown, level, upended, upper, lower)) and dark(x, box[1], 80, 80) == plain, f"in the file that was saved: {again}; it was {first}"
+            done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-figures.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
+        assert group in saved and hidden in saved and second in saved and turned in saved and across in saved and "The end. More." in saved, saved
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        # A quarter of a turn of the words and of the picture; both boxes say the same letters.
+        assert len(re.findall(rb"q 0 -1 1 0 [\d.]+ [\d.]+ cm", pages)) == 2 and pages.count(b" Do") == 1, pages[:3000]
+        letters = re.findall(rb"/F\d+ 14 Tf.*?\[(.*?)\]TJ", pages, re.S)
+        assert len(letters) == 2 and letters[0] == letters[1], letters
+        for wanted in (b".878 .063 .063 rg", b"/T128 gs", b".063 .69 .063 RG"):
+            assert wanted in pages, (wanted, pages[:3000])
+        # In a web page each is a picture: of the group the square, what is half seen through on it and beside it, and nothing above that.
+        page = raw("b.html").decode()
+        pictures = page_pictures(page)
+        said, dot = next(one for one in pictures if "left:21.2mm;top:15.9mm" in one[0])
+        close = lambda one, wanted: all(abs(a - b) <= 3 for a, b in zip(one, wanted))
+        seen = [dot(20, 20), dot(60, 40), dot(100, 40), dot(100, 10), dot(130, 40)]
+        assert len(pictures) == 4 and "position:absolute" in said and all(map(close, seen, ((0xE0, 0x10, 0x10, 255), (0x78, 0x10, 0x78, 255), (0x10, 0x10, 0xE0, 128), (0, 0, 0, 0), (0x10, 0xB0, 0x10, 255)))), (len(pictures), said, seen)
+    print("PASS: what a .docx file has drawn is on write's pages: a group with a shape half seen through and an arrow, a turned triangle in the line of words, a line across half of the text; a press takes one and a key takes it out, the file keeps them as they were, and a PDF file draws them; words in a shape are on its ground, those of a turned one go down, and a picture in a group is turned; a web page has each as a picture, clear where nothing is drawn; a shape that the file hides is nowhere", flush=True)
+
+
+def write_charts_check(args):
+    """000-APP-0413: a chart of a `.docx` file is on the pages of `write`: its bars as high as their numbers, each series in its colour,
+    its title and the numbers at its axis, and what was drawn over it. A press takes it; the file keeps its parts as they were, and a PDF
+    file draws it."""
+    if not raw_tools():
+        print("SKIP: write's check of charts needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/drawingml/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    names = f'xmlns:a="{office}/main" xmlns:c="{office}/chart" xmlns:r="{kinds}"'
+    fill = lambda ink: f'<c:spPr><a:solidFill><a:srgbClr val="{ink}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+    bare = '<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>'
+    points = lambda all: f'<c:ptCount val="{len(all)}"/>' + "".join(f'<c:pt idx="{nth}"><c:v>{one}</c:v></c:pt>' for nth, one in enumerate(all))
+    series = lambda nth, name, ink, values: (f'<c:ser><c:idx val="{nth}"/><c:order val="{nth}"/><c:tx><c:strRef><c:f>A</c:f><c:strCache>{points([name])}</c:strCache></c:strRef></c:tx>{fill(ink)}'
+        f'<c:cat><c:strRef><c:f>B</c:f><c:strCache>{points(["North", "South"])}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>C</c:f><c:numCache>{points(values)}</c:numCache></c:numRef></c:val></c:ser>')
+    axis = lambda kind, own, other, side, scale: (f'<c:{kind}><c:axId val="{own}"/><c:scaling>{scale}</c:scaling><c:delete val="0"/><c:axPos val="{side}"/><c:majorTickMark val="none"/>{bare}<c:crossAx val="{other}"/></c:{kind}>')
+    # Of 240 by 120 points; its plot from 48 to 192 and from 30 to 90.
+    chart = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace {names}><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400" b="1"/></a:pPr><a:r><a:t>Sold</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+        '<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.2"/><c:y val="0.25"/><c:w val="0.6"/><c:h val="0.5"/></c:manualLayout></c:layout>'
+        f'<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{series(0, "One", "E01010", [1, 3])}{series(1, "Two", "10B010", [2, 4])}<c:gapWidth val="100"/><c:axId val="1"/><c:axId val="2"/></c:barChart>'
+        + axis("catAx", 1, 2, "b", "") + axis("valAx", 2, 1, "l", '<c:max val="4"/><c:min val="0"/>') + f'</c:plotArea></c:chart>{bare}<c:userShapes r:id="rId1"/></c:chartSpace>')
+    over = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:userShapes {names} xmlns:cdr="{office}/chartDrawing"><cdr:relSizeAnchor><cdr:from><cdr:x>0.9</cdr:x><cdr:y>0.1</cdr:y></cdr:from><cdr:to><cdr:x>1</cdr:x><cdr:y>0.2</cdr:y></cdr:to>'
+        f'<cdr:sp macro="" textlink=""><cdr:nvSpPr><cdr:cNvPr id="2" name="Mark"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="E0D010"/></a:solidFill><a:ln><a:noFill/></a:ln></cdr:spPr></cdr:sp></cdr:relSizeAnchor></c:userShapes>')
+    drawing = (f'<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{240 * 12700}" cy="{120 * 12700}"/><wp:docPr id="1" name="Chart"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="{office}/chart"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing>')
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="{office}/wordprocessingDrawing" {names}><w:body><w:p><w:r>{drawing}</w:r></w:p>'
+        '<w:p><w:r><w:t>The end.</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    leads = lambda *all: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="{own}" Type="{kinds}/{kind}" Target="{to}"/>' for own, kind, to in all) + "</Relationships>"
+    types = "".join(f'<Override PartName="/{name}" ContentType="application/vnd.openxmlformats-officedocument.{kind}+xml"/>' for name, kind in (("word/document.xml", "wordprocessingml.document.main"), ("word/charts/chart1.xml", "drawingml.chart"), ("word/drawings/drawing1.xml", "drawingml.chartshapes")))
+    parts = {"word/charts/chart1.xml": chart, "word/charts/_rels/chart1.xml.rels": leads(("rId1", "chartUserShapes", "../drawings/drawing1.xml")), "word/drawings/drawing1.xml": over}
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{types}</Types>')
+        out.writestr("_rels/.rels", leads(("rId1", "officeDocument", "word/document.xml")))
+        out.writestr("word/_rels/document.xml.rels", leads(("rIdChart", "chart", "charts/chart1.xml")))
+        out.writestr("word/document.xml", document)
+        for name, part in parts.items(): out.writestr(name, part)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-charts-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown():
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(250, 60, 780, 400)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        of = lambda found, colour: next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, colour))), None)
+        dark = lambda x, y, wide, high: sum(max(row[a * 3:a * 3 + 3]) < 0x50 for row in seen.rows(250 + x, 60 + y, wide, high) for a in range(wide))
+        red, green, yellow = (0xE0, 0x10, 0x10), (0x10, 0xB0, 0x10), (0xE0, 0xD0, 0x10)
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/2 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=2/2 ")
+            first = shown()
+            vm.keep("write-charts", vm.screenshot())
+            # At 96 dots an inch the plot is 192 dots wide and 80 high, a bar 32 wide, and 1 is 20 high.
+            bars = of(first, red)
+            assert near(bars, (bars or (0,))[0:1] + (bars or (0, 0))[1:2] + (128, 60)) and near(bars[4:], (32 * 20 + 32 * 60,), 200), f"the red bars: {first}"
+            x, y = bars[0] - 80, bars[1] - 60
+            others, mark = of(first, green), of(first, yellow)
+            assert near(others, (x + 112, y + 40, 128, 80)) and near(others[4:], (32 * 40 + 32 * 80,), 200), f"the green bars: {others}; the red ones are at {bars}"
+            assert near(mark, (x + 288, y + 16, 32, 16)), f"what is over it: {mark}; the red bars are at {bars}"
+            # The title in the middle above, the names under it, the numbers on the left, and nothing between.
+            title, under, left, none = dark(x + 130, y + 2, 60, 26), dark(x + 70, y + 122, 180, 22), dark(x + 30, y + 30, 32, 100), dark(x + 66, y + 42, 40, 50)
+            assert title > 60 and under > 60 and left > 10 and none == 0, f"its words: {title}, {under}, {left}, {none}"
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(x + 90, y + 110, "SELECTED=1:0-1:3 ")
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=2/2 AT=14/14 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.html\r", "SAID=A copy in b.html: ", timeout=40)
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-charts.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx")))
+        text = saved.read("word/document.xml").decode()
+        assert drawing in text and "The end. More." in text, text
+        for name, part in parts.items(): assert saved.read(name).decode() == part, name
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".878 .816 .063 rg"):
+            assert wanted in pages, (wanted, pages[:3000])
+        assert re.search(rb"/F\d+ 14 Tf", pages), pages[:3000]
+        # In a web page it is a picture with the bars and what is over them where they are on the page here.
+        [(said, dot)] = page_pictures(raw("b.html").decode())
+        bars = [dot(96, 110), dot(192, 90), dot(128, 110), dot(300, 24), dot(86, 62)]
+        assert all(all(abs(a - b) < 4 for a, b in zip(one, wanted)) for one, wanted in zip(bars, (red, red, green, yellow, (0, 0, 0, 0)))), (said, bars)
+    print("PASS: a chart of a .docx file is on write's pages with its bars, its title, the words at its axes and a shape drawn over it; a press takes it, the file keeps its parts as they were, a PDF draws it and a web page has it as a picture", flush=True)
+
+
+def write_metafiles_check(args):
+    """000-APP-0414: pictures that say how they are drawn (WMF, EMF) are on the pages of `write`: one of a `.docx` file's text, and the
+    one that an object of another program has, which stands as far below the line of words as the file says. A press takes each; the
+    file keeps them as they were, and a PDF file has them as outlines. 000-APP-0415: a web page has the first as a PNG, twice as fine
+    as it is shown, and `read` shows it in the document."""
+    if not raw_tools():
+        print("SKIP: write's check of metafiles needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/drawingml/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ink = lambda rgb: int.from_bytes(bytes.fromhex(rgb), "little")
+    # Of 240 by 120 points, in 20 parts a point: red all over, with a green ellipse on its right half and a blue frame of 4 points on its left one.
+    def record(kind, *numbers):
+        data = b"".join(struct.pack("<H", number & 0xFFFF) for number in numbers)
+        return struct.pack("<IH", 3 + len(data) // 2, kind) + data
+    brush = lambda rgb: record(0x2FC, 0, ink(rgb), ink(rgb) >> 16, 0)
+    wmf = (struct.pack("<IHhhhhHIH", 0x9AC6CDD7, 0, 0, 0, 4800, 2400, 1440, 0, 0) + struct.pack("<HHHIHIH", 1, 9, 0x300, 0, 8, 0, 0) + record(0x103, 8) + record(0x20B, 0, 0) + record(0x20C, 2400, 4800)
+        + record(0x2FA, 5, 0, 0, 0, 0) + record(0x12D, 0) + brush("E01010") + record(0x12D, 1) + record(0x41B, 2400, 4800, 0, 0) + brush("10B010") + record(0x12D, 2) + record(0x418, 2400, 4800, 0, 2400)
+        + record(0x2FA, 0, 80, 0, ink("1010E0"), ink("1010E0") >> 16) + record(0x12D, 3) + record(0x2FC, 1, 0, 0, 0) + record(0x12D, 4) + record(0x41B, 2000, 2000, 400, 400) + record(0))
+    # Yellow, with a hole that a path of two squares leaves: 100 by 50 millimetres on a device of ten dots a millimetre.
+    def part(kind, *numbers): return struct.pack(f"<II{len(numbers)}i", kind, 8 + 4 * len(numbers), *numbers)
+    square = lambda left, top, right, low: part(27, left, top) + part(54, right, top) + part(54, right, low) + part(54, left, low) + part(61)
+    emf = (part(1, 0, 0, 999, 499, 0, 0, 10000, 5000, 0x464D4520, 0x10000, 0, 0, 0, 0, 0, 0, 1000, 500, 100, 50, 0, 0, 0, 0, 0) + part(37, 0x80000008 - (1 << 32)) + part(39, 1, 0, ink("E0D010"), 0) + part(37, 1)
+        + part(59) + square(0, 0, 1000, 500) + square(400, 100, 600, 400) + part(60) + part(62, 0, 0, 0, 0) + part(14, 0, 16, 20))
+    picture = (f'<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{240 * 12700}" cy="{120 * 12700}"/><wp:docPr id="1" name="Sign" descr="A sign"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="{office}/picture"><pic:pic>'
+        '<pic:nvPicPr><pic:cNvPr id="1" name="Sign"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdSign"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>'
+        f'<a:ext cx="{240 * 12700}" cy="{120 * 12700}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>')
+    made = ('<w:object w:dxaOrig="1200" w:dyaOrig="600"><v:shape id="s" style="width:60pt;height:30pt" o:ole=""><v:imagedata r:id="rIdMade" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Equation.3" ShapeID="s" DrawAspect="Content" ObjectID="_1" r:id="rIdOle"/></w:object>')
+    names = f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="{office}/wordprocessingDrawing" xmlns:a="{office}/main" xmlns:pic="{office}/picture" xmlns:r="{kinds}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"'
+    text = lambda said: f'<w:r><w:t xml:space="preserve">{said}</w:t></w:r>'
+    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {names}><w:body><w:p><w:r>{picture}</w:r></w:p><w:p>{text("none ")}<w:r><w:rPr><w:position w:val="-24"/></w:rPr>{made}</w:r>{text(" more")}</w:p><w:p>{text("The end.")}</w:p>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    leads = lambda *all: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="{own}" Type="{kinds}/{kind}" Target="{to}"/>' for own, kind, to in all) + "</Relationships>"
+    parts = {"word/media/a.wmf": wmf, "word/media/b.emf": emf, "word/embeddings/ole1.bin": b"what the other program keeps"}
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="wmf" ContentType="image/x-wmf"/><Default Extension="emf" ContentType="image/x-emf"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", leads(("rId1", "officeDocument", "word/document.xml")))
+        out.writestr("word/_rels/document.xml.rels", leads(("rIdSign", "image", "media/a.wmf"), ("rIdMade", "image", "media/b.emf"), ("rIdOle", "oleObject", "embeddings/ole1.bin")))
+        out.writestr("word/document.xml", document)
+        for name, one in parts.items(): out.writestr(name, one)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-metafiles-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where the dots of each colour are, and how many: left, top, how wide, how high, how many.
+        def shown(left=250, top=60, wide=780, high=400):
+            time.sleep(.5)
+            found = {}
+            for y, row in enumerate(seen.rows(left, top, wide, high)):
+                for x in range(len(row) // 3):
+                    dot = tuple(row[x * 3:x * 3 + 3])
+                    if max(dot) - min(dot) > 60: found.setdefault(dot, []).append((x, y))
+            sides = lambda dots: [(min(side), max(side) - min(side) + 1) for side in zip(*dots)]
+            return {dot: (*(side[0] for side in sides(dots)), *(side[1] for side in sides(dots)), len(dots)) for dot, dots in found.items() if len(dots) > 60}
+        near = lambda one, wanted, by=1: one is not None and all(abs(a - b) <= by for a, b in zip(one, wanted))
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/3 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=3/3 ")
+            found = shown()
+            vm.keep("write-metafiles", vm.screenshot())
+            of = lambda rgb: next((where for dot, where in found.items() if all(abs(a - b) < 4 for a, b in zip(dot, bytes.fromhex(rgb)))), None)
+            red, green, blue, yellow = map(of, ("E01010", "10B010", "1010E0", "E0D010"))
+            # At 96 dots an inch it is 320 by 160 dots, its ellipse 160 by 160 with a soft edge, its frame 112 by 112 with the line.
+            assert near(red, (red or (0,))[0:1] + (red or (0, 0))[1:2] + (320, 160)), f"the red ground: {found}"
+            x, y = red[:2]
+            assert near(green, (x + 161, y + 1, 158, 158)) and near(green[4:], (20106,), 600), f"the green ellipse: {green}; the ground is at {red}"
+            assert near(blue, (x + 24, y + 24, 112, 112)) and near(blue[4:], (112 * 112 - 101 * 101,), 300), f"the blue frame: {blue}; the ground is at {red}"
+            # The other one is 80 by 40 dots, a fifth of it by three fifths open; its foot is 12 points below the line that the letters stand on.
+            assert yellow and near(yellow[2:4], (80, 40)) and near(yellow[4:], (80 * 40 - 16 * 24,), 80), f"the object: {yellow}"
+            letters = [nth for nth, row in enumerate(seen.rows(250 + x, 60 + yellow[1] - 20, yellow[0] - x - 6, 58)) if any(max(row[at:at + 3]) < 0x60 for at in range(0, len(row), 3))]
+            assert letters and abs(yellow[1] + 40 - (yellow[1] - 20 + letters[-1] + 1) - 16) <= 1, f"how far down the object is: {yellow}, the letters' rows {letters}"
+            press = lambda a, b, wanted: (vm.tablet_at(250 + a, 60 + b), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(x + 40, y + 10, "SELECTED=1:0-1:3 ")
+            press(yellow[0] + 8, yellow[1] + 20, "SELECTED=2:5-2:8 ")
+            keys(b"\x1b[1;5F More.", "PARAGRAPH=3/3 AT=14/14 ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.html\r", "SAID=A copy in b.html: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            since = len(vm.log)
+            vm.send("read data/b.docx\n")
+            vm.logged("[READ] A WMF OF 320x160 PIXELS SHOWN AS 320x160, READ IN ", since)
+            found = shown(0, 0, 1280, 500)
+            vm.keep("read-metafiles", vm.screenshot())
+            red, green, blue = map(of, ("E01010", "10B010", "1010E0"))
+            assert near(red, (red or (0,))[0:1] + (red or (0, 0))[1:2] + (320, 160)), f"the picture in read: {found}"
+            assert near(green, (red[0] + 161, red[1] + 1, 158, 158)) and near(blue, (red[0] + 24, red[1] + 24, 112, 112)), f"the picture in read: {found}"
+            # Alone it is as large as the screen.
+            since = len(vm.log)
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            vm.send_bytes(b"\r")
+            vm.logged("[READ] A WMF OF 320x160 PIXELS SHOWN AS 1280x640, READ IN ", since)
+            assert any("WMF, drawn; any key closes it" in line for line in screen_text(vm)), "what is said under a picture alone"
+            vm.serial(enter=False)
+            vm.send_bytes(b" q")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[READ] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-metafiles.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        saved = zipfile.ZipFile(io.BytesIO(raw("b.docx")))
+        text = saved.read("word/document.xml").decode()
+        assert made in text and 'r:embed="rIdSign"' in text and "The end. More." in text, text
+        for name, one in parts.items(): assert saved.read(name) == one, name
+        file = raw("b.pdf")
+        assert b"/Subtype/Image" not in file and len(re.findall(rb"/Subtype\s*/Form", file)) == 2, re.findall(rb"/Subtype\s*/\w+", file)
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", file, re.S) if one[:1] == b"\x78")
+        for wanted in (b".878 .063 .063 rg", b".063 .69 .063 rg", b".063 .063 .878 RG", b".878 .816 .063 rg"):
+            assert wanted in pages, (wanted, pages[:3000])
+        page = raw("b.html").decode()
+        dots = base64.b64decode(page.split('<img src="data:image/png;base64,')[1].split('"')[0])
+        assert dots[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", dots[16:24]) == (640, 320) and page.count("<img ") == 2, page[:3000]
+        # The object's picture is open in the middle, and as far below the line.
+        said, dot = page_pictures(page)[1]
+        assert "width:80px;aspect-ratio:80/40;vertical-align:-16px" in said and all(abs(a - b) < 4 for a, b in zip(dot(4, 4), bytes.fromhex("E0D010"))), (said, dot(4, 4))
+    print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page has both as dots, and read shows the first", flush=True)
+
+
+def write_columns_check(args):
+    """000-APP-0418: the sections of a `.docx` file whose text stands in columns are on the pages of `write`: as high as one another
+    where text goes on below them, with the line between them that the file asks for, and filled one after another before the end, where
+    a break within a paragraph goes on in the next one. The cursor and a press of the mouse find the lines of each; what is typed
+    moves the rest from one to the next. The file keeps its sections, and a PDF file has the columns too."""
+    if not raw_tools():
+        print("SKIP: write's check of columns needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/package/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    # Lines of 20 points each, on a ground of their own colour.
+    shaded = lambda ground: f'<w:shd w:val="clear" w:color="auto" w:fill="{ground}"/>'
+    def paragraph(body, ground="", end=""): return f'<w:p><w:pPr>{shaded(ground) if ground else ""}<w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/>{end}</w:pPr>{body}</w:p>'
+    text = lambda said: f"<w:r><w:t>{said}</w:t></w:r>"
+    paper = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/>'
+    lined, plain = '<w:cols w:num="2" w:sep="1" w:space="720"/>', '<w:cols w:num="2" w:space="720"/>'
+    section = lambda columns, kind: f'<w:sectPr><w:type w:val="{kind}"/>{paper}{columns}</w:sectPr>'
+    document = (f'{head}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + paragraph(text("Above"), end=section("", "nextPage")) + paragraph(text("first"), "E01010") + paragraph(text("second"))
+        + paragraph(text("third"), "10B010") + paragraph(text("fourth"), end=section(lined, "continuous")) + paragraph(text("Below"), "E0D010", section("", "continuous"))
+        + paragraph(text("before") + '<w:r><w:br w:type="column"/></w:r>' + text("after"), "1010E0") + section(plain, "continuous") + "</w:body></w:document>")
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", f'{head}<Types xmlns="{office}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", f'{head}<Relationships xmlns="{office}/relationships"><Relationship Id="rId1" Type="{kinds}/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", document)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-columns-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where each ground is: the runs of its dots on its first row, how far down that is and how many rows there are; and the dark line that
+        # stands between two runs of it.
+        def grounds():
+            time.sleep(.5)
+            rows, found = seen.rows(250, 60, 780, 500), {}
+            for name, colour in (("red", "E01010"), ("green", "10B010"), ("yellow", "E0D010"), ("blue", "1010E0")):
+                colour = bytes.fromhex(colour)
+                own = [(y, [x for x in range(780) if row[x * 3:x * 3 + 3] == colour]) for y, row in enumerate(rows) if colour in row]
+                own = [(y, all) for y, all in own if len(all) > 60]
+                assert own, f"no {name} ground"
+                ends = [x for x in own[0][1] if x - 1 not in own[0][1]], [x + 1 for x in own[0][1] if x + 1 not in own[0][1]]
+                found[name] = (list(zip(*ends)), own[0][0], own[-1][0] - own[0][0] + 1)
+            return rows, found
+        near = lambda one, wanted, by=1: abs(one - wanted) <= by
+        # Between the lines of words the whole width is of the ground.
+        def stand(found, second):
+            (red, top, high), (green, other, _), (yellow, below, _), (blue, last, tall) = (found[name] for name in ("red", "green", "yellow", "blue"))
+            left = red[0][0]
+            line = 20 / 72 * 96
+            assert len(red) == len(green) == len(yellow) == 1 and len(blue) == 2, found
+            assert near(red[0][1] - left, 288) and near(green[0][0] - left, 336) and near(green[0][1] - left, 624) and (near(yellow[0][0], left) and near(yellow[0][1] - left, 624)), found
+            assert near(blue[0][0], left) and near(blue[0][1] - left, 288) and near(blue[1][0] - left, 336) and near(blue[1][1] - left, 624), found
+            assert near(high, line) and near(other - top, second[0] * line) and near(below - top, second[1] * line) and near(last - below, line) and near(tall, line), (found, second)
+            return left, top
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/7 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=7/7 ")
+            rows, found = grounds()
+            vm.keep("write-columns", vm.screenshot())
+            # Two lines stand in each column; the blue paragraph is parted by its break and stands in both.
+            left, top = stand(found, (0, 2))
+            dark = lambda rows, x: [y for y, row in enumerate(rows) if max(row[x * 3:x * 3 + 3]) < 0x90]
+            between = {x: dark(rows, x) for x in range(left + 294, left + 331)}
+            between = {x: own for x, own in between.items() if own}
+            assert len(between) in (1, 2) and all(near(x - left, 312, 2) and near(own[0], top) and near(len(own), 53, 2) for x, own in between.items()), (between, found)
+            # Down from the end of the first column is the beginning of the second one; a press is for the column it is in.
+            press = lambda x, y, wanted: (vm.tablet_at(250 + x, 60 + y), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(left + 280, top + 40, "PARAGRAPH=3/7 AT=6/6 ")
+            keys(b"\x1b[B", "PARAGRAPH=4/7 ")
+            keys(b"\x1b[A", "PARAGRAPH=3/7 ")
+            press(left + 620, top + 10, "PARAGRAPH=4/7 AT=5/5 ")
+            press(left + 620, top + 53 + 27 + 13, "PARAGRAPH=7/7 ")
+            # Two more lines: the first column has three, and the green one is the second of the other.
+            press(left + 280, top + 40, "PARAGRAPH=3/7 AT=6/6 ")
+            keys(b"\rmore\rand more", "PARAGRAPH=5/9 AT=8/8 ")
+            stand(grounds()[1], (1, 3))
+            vm.keep("write-columns-more", vm.screenshot())
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], stdout=subprocess.PIPE, check=True).stdout
+        body = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
+        assert [body.count(one) for one in (lined, plain, '<w:br w:type="column"/>', "<w:sectPr")] == [1, 1, 1, 4] and ">and more</w:t>" in body, body
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        grounds = [(ink.decode(), *map(float, box)) for ink, *box in re.findall(rb"([\d.]+ [\d.]+ [\d.]+) rg[^a-z]*?([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", pages)]
+        left = 1417 / 20
+        green = [box for box in grounds if box[0].startswith(".063 .69")]
+        assert green and near(green[0][1], left + 251.9, .5) and near(green[0][3], 215.9, .5), grounds
+    print("PASS: write shows the columns of a .docx file's sections: even, with the line between them, parted by a break, and moved by what is typed", flush=True)
+
+
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
-    saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant."""
+    saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
+    000-APP-0394: a WebP picture goes into the `.docx` file as a PNG of the same dots; 000-APP-0398: one whose camera was held on its
+    side is upright everywhere."""
     if not raw_tools():
         print("SKIP: write's check of documents saved elsewhere needs mkfs.fat and mtools", flush=True)
         return
     images = ROOT / "tests/data/images"
     pictures = {name: (size, (images / f"{name}.rgb").read_bytes()) for name, size in (("noise.gif", (160, 96)), ("woven8.png", (40, 24)))}
+    argb = (images / "smooth.webp.argb").read_bytes()
+    pictures["smooth.webp"] = ((203, 90), bytes(argb[at + n] for at in range(0, len(argb), 4) for n in (1, 2, 3)))
+    # One without loss that says behind its dots that it is to be turned a quarter clockwise.
+    plain, argb = (images / "exact.webp").read_bytes(), (images / "exact.webp.argb").read_bytes()
+    said = b"II*\0\x08\0\0\0\x01\0" + struct.pack("<HHIII", 0x112, 3, 1, 6, 0)
+    body = b"WEBPVP8X" + struct.pack("<II", 10, 8) + bytes([39, 0, 0, 23, 0, 0]) + plain[12:] + b"EXIF" + struct.pack("<I", len(said)) + said
+    files = {**{name: (images / name).read_bytes() for name in pictures}, "held.webp": b"RIFF" + struct.pack("<I", len(body)) + body}
+    pictures["held.webp"] = ((24, 40), bytes(argb[((23 - x) * 40 + y) * 4 + n] for y in range(40) for x in range(24) for n in (1, 2, 3)))
     with tempfile.TemporaryDirectory(prefix="smoke-write-elsewhere-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={
-            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
-            **{f"data/docs/pics/{name}": (images / name).read_bytes() for name in pictures}})
+            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n\n![smooth](pics/smooth.webp)\n\n![held](pics/held.webp)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
+            **{f"data/docs/pics/{name}": data for name, data in files.items()}})
         right, copy, over, follow = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40, b"\x1b[23~"
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         seen = Painted(vm)
@@ -15259,7 +15882,7 @@ def write_elsewhere_check(args):
                 places = [(y, at) for y, row in enumerate(rows[:-high]) for at in [row.find(line(0))] if at >= 0 and at % 3 == 0]
                 assert any(all(rows[y + n][at:at + wide * 3] == line(n) for n in range(high)) for y, at in places), f"{when}: {name} is not on the page as its file has it"
         try:
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             shown("opened")
             vm.keep("write-elsewhere", vm.screenshot())
@@ -15271,13 +15894,13 @@ def write_elsewhere_check(args):
             keys(follow, "PARAGRAPH=1/1 ")
             require(keys(b"\x1b[F", "AT=9/9 "), "FILE=data/docs/b.md")
             keys(b"\x1bOR", "DIALOG=OPEN")
-            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/3 ")
+            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/5 ")
             shown("opened again")
             for name in ("c.odt", "out/deep.md"):
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + f"data/docs/{name}\r".encode(), f"FILE=data/docs/{name} SAID=Saved ")
             done()
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/3 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             keys(copy, "DIALOG=SAVEAS")
             # The program shows pages as it did when it was left.
             keys(over + b"data/docs/out/a.md\r", "VIEW=PAGES ZOOM=100 PAGE=1/1 FILE=data/docs/out/a.md SAID=Saved ")
@@ -15286,7 +15909,7 @@ def write_elsewhere_check(args):
             # In gallery, not enlarged.
             for name, ((wide, high), dots) in pictures.items():
                 text = seen.asked(f"gallery data/docs/pics/{name}\n".encode(), f"[GALLERY] SHOWN data/docs/pics/{name}: ")
-                x, y = map(int, re.search(rf" OF 2, {wide}x{high} AT (\d+),(\d+)", text).groups())
+                x, y = map(int, re.search(rf" OF 4, {wide}x{high} AT (\d+),(\d+)", text).groups())
                 assert b"".join(seen.rows(x, y, wide, high)) == dots, f"gallery: {name} is not as its file has it"
                 done(b"q", "GALLERY")
         finally:
@@ -15296,11 +15919,14 @@ def write_elsewhere_check(args):
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/docs/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert 'Target="../b.md"' in part("out/a.docx", "word/_rels/document.xml.rels"), part("out/a.docx", "word/_rels/document.xml.rels")
+        kinds = lambda name, inner: sorted(entry.rsplit(".")[-1] for entry in zipfile.ZipFile(io.BytesIO(raw(name))).namelist() if entry.startswith(inner) and not entry.endswith("/"))
+        # The .odt file is made from the .docx one.
+        assert (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/")) == (["gif", "png", "png", "png"], ["gif", "png", "png", "png"]), (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/"))
         # An address in an .odt file leads from within it.
         assert 'xlink:href="../b.md"' in part("c.odt", "content.xml"), part("c.odt", "content.xml")
         for name, wanted in (("a.md", b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)"), ("out/a.md", b"[The plan](../b.md) is beside it.\n\n![noise](../pics/noise.gif)"), ("out/deep.md", b"[The plan](../b.md) is beside it.\n\n![noise](deep-pictures/")):
             assert wanted in raw(name), (name, raw(name))
-    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant", flush=True)
+    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant; a WebP picture, one held on its side too, is a PNG of the same dots in the .docx file", flush=True)
 
 
 def write_box_check(args):
@@ -16301,7 +16927,8 @@ def write_contents_files_check(args):
                 seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
                 seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
                 assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
-                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                # "Three and more" and the place that the list leads to: two marks in a Word file, one in an OpenDocument text.
+                seen.asked(last + up + end + b" and more", f"AT={'16/16' if kind == 'docx' else '15/15'} KIND=Heading 1")
                 seen.asked(up + end, "PARAGRAPH=6/8 ")
                 seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
                 seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
@@ -17530,7 +18157,8 @@ def read_page_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, line=True)
                 time.sleep(.5)
                 return since
             before = dots(vm)
@@ -17675,7 +18303,8 @@ def read_sheets_check(args):
                 since = len(vm.log)
                 vm.tablet_click()
                 if line:
-                    vm.logged(line, since, timeout=40)
+                    # The whole line: what it says after these words is read out of it (000-APP-0408).
+                    vm.logged(line, since, timeout=40, line=True)
                 time.sleep(.5)
                 return since
             # The third line of the page's own contents leads to page 5; its last leads out of the file.
@@ -18421,7 +19050,8 @@ def gallery_check(args):
     """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
     pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
     picture renamed, thrown away, put back and removed for good, thumbnails kept for the next start, and a picture opened
-    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone."""
+    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone. A turn given by hand
+    (267-APP-0396) goes with the picture's name, its thumbnail has it, and the next start finds it; turned round, none is kept."""
     if not raw_tools():
         print("SKIP: gallery's check needs mkfs.fat and mtools", flush=True)
         return
@@ -18515,8 +19145,8 @@ def gallery_check(args):
             turned = b"".join(small[((23 - x) * 40 + y) * 3:][:3] for y in range(40) for x in range(24))
             assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "a picture turned by hand is not turned"
             asked(b"\x1b[D", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
-            # Thrown away; in the trash; put back; the next takes its place each time.
-            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 40x24 AT ")
+            # Thrown away; in the trash; put back; the next takes its place each time, turned as it was left.
+            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 24x40 AT ")
             thrown = re.search(r"TO THE TRASH: (data/photos/trash/\d{4}-\d\d-\d\d phone\.jpg)", text)[1]
             asked(b"n", "")
             vm.send_bytes(b"\x7f" * 10)
@@ -18524,8 +19154,10 @@ def gallery_check(args):
             vm.send_bytes("Берег".encode())
             time.sleep(.3)
             vm.logged("[GALLERY] RENAMED: data/photos/Берег.PNG", press_words(vm, "[ OK ]"))
-            asked(b"g", "")
-            asked(b"t", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            asked(b"g", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            time.sleep(.3)
+            assert b"".join(rows(*(at + by for at, by in zip(tile(0, 200), (72, 44))), 24, 40)) == turned, "the thumbnail of a picture turned by hand is not turned"
+            asked(b"t", "[GALLERY] THUMBNAILS: 6 MADE, ")
             assert (words(title), words(foot)) == (canon("The trash: 1 picture"), canon("phone.jpg   24×40   1 KB   23 December 2026 12:00   30 days left")), (words(title), words(foot))
             asked(b"u", "[GALLERY] PUT BACK: data/photos/phone.jpg")
             assert words(title) == canon("The trash: 0 pictures"), words(title)
@@ -18546,6 +19178,23 @@ def gallery_check(args):
             vm.send("gallery\n")
             vm.logged("[GALLERY] 4 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
             vm.logged("[GALLERY] THUMBNAILS: 1 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ", since)
+            # The turn is there again. Turned on to where it began the picture has none; another one is given one.
+            asked(b"\x1b[F\r", "[GALLERY] SHOWN data/photos/Берег.PNG: 4 OF 4, 24x40 AT ")
+            time.sleep(.3)
+            assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "the turn given by hand was not kept"
+            asked(b"rrr", "")
+            asked(b"\x1b[H", "[GALLERY] SHOWN data/photos/2026-12/sea.bmp: 1 OF 4, ")
+            asked(b"r", "")
+            asked(b"\x1b[C", "[GALLERY] SHOWN data/media/screen-001.bmp: 2 OF 4, 13x7 AT ")
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 4 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ")
+            # One larger than its tile fits into it on its side too: 75 by 120 dots of 1280 by 800.
+            asked(b"\x1b[H", "")
+            assert words(foot).startswith(canon("sea.bmp   800×1280")), words(foot)
+            x, y = tile(0, 32)
+            inside, around = rows(x + 46, y + 4, 75, 120), rows(x + 8, y + 4, 36, 120) + rows(x + 124, y + 4, 36, 120)
+            ground = b"".join(around)[:3]
+            assert b"".join(around) == ground * (72 * 120) and sum(row != ground * 75 for row in inside) > 110, "a large picture turned by hand is not in its tile"
             # By directory the phone's picture is the first of the second one's.
             asked(b"o", "")
             assert words(title) == canon("4 pictures, by folder"), words(title)
@@ -18556,7 +19205,7 @@ def gallery_check(args):
             vm.send("fm data/media\n")
             vm.expect("[FM] READY")
             time.sleep(.3)
-            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 13x7 AT ")
+            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 7x13 AT ")
             asked(b"\x1b", "[GALLERY] DONE")
             time.sleep(.5)
             since = len(vm.log)
@@ -18568,14 +19217,17 @@ def gallery_check(args):
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
-    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
+        kept = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/system/own/gallery/turns"], env=MTOOLS_ENV, capture_output=True).stdout.decode()
+        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 3072054 \d+ data/photos/2026-12/sea\.bmp\n1 {len(files['media/screen-001.bmp'][0])} \d+ data/media/screen-001\.bmp\n", kept), kept
+    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned for the next time too, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
 
 
 
 def gallery_reading_check(args):
     """267-APP-0336: gallery's files are read by a worker. While a picture of 12 megapixels is read, for its thumbnail and
     alone, the next one is shown at once; read to its end, its rows are its own. The worker killed as it reads it at its
-    full size, the picture stays as it was, and the next ones are read. A machine that has it at once is not kept waiting."""
+    full size, the picture stays as it was, and the next ones are read. A machine that has it at once is not kept waiting.
+    The next picture is read while one is looked at (267-APP-0397): once it is, it is shown at once, the same rows."""
     if not raw_tools():
         print("SKIP: the check of gallery's reader needs mkfs.fat and mtools", flush=True)
         return
@@ -18614,7 +19266,16 @@ def gallery_reading_check(args):
                 since = len(vm.log)
                 vm.send_bytes(keys)
                 vm.logged("[GALLERY] data/photos/large.png: ", since, line=True)
-                return "BEING READ BY PID=" in vm.log[since:]
+                return "BEING READ" in vm.log[since:]
+
+            def own_rows(since):
+                vm.collect()
+                across, down, x, y = map(int, re.search(r"SHOWN data/photos/large\.png: 1 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", ANSI.sub("", vm.log[since:])).groups())
+                assert abs(across * 3 - down * 4) <= 4 and y == 0, (across, down, x, y)
+                for row, line in enumerate(screen.rows(x, 0, across, down)):
+                    want = [sum(channel) / len(channel) for channel in zip(*map(large, range(-(-row * 3000 // down), max(-(-(row + 1) * 3000 // down), 1))))]
+                    assert all(abs(got - want) <= 1 for got, want in zip(line[:3], want)) and line == line[:3] * across, (row, line[:6], want)
+                return across, down, x
 
             since = len(vm.log)
             vm.send("gallery\n")
@@ -18629,12 +19290,7 @@ def gallery_reading_check(args):
             vm.logged("[GALLERY] SHOWN data/photos/large.png: 1 OF 3, ", since, timeout=300)
             whole = time.monotonic() - began
             time.sleep(.3)
-            vm.collect()
-            across, down, x, y = map(int, re.search(r"SHOWN data/photos/large\.png: 1 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", ANSI.sub("", vm.log[since:])).groups())
-            assert abs(across * 3 - down * 4) <= 4 and y == 0, (across, down, x, y)
-            for row, line in enumerate(screen.rows(x, 0, across, down)):
-                want = [sum(channel) / len(channel) for channel in zip(*map(large, range(-(-row * 3000 // down), max(-(-(row + 1) * 3000 // down), 1))))]
-                assert all(abs(got - want) <= 1 for got, want in zip(line[:3], want)) and line == line[:3] * across, (row, line[:6], want)
+            across, down, x = own_rows(since)
             asked(b"1", "[GALLERY] AT 100 %: 4000x3000 FROM ")
             if slow:
                 # The rows read before stay until there are more.
@@ -18653,7 +19309,25 @@ def gallery_reading_check(args):
                 time.sleep(.5)
                 assert (told := words(down + 2)).startswith(canon("1/3   large.png   4000×3000 PNG   100 %")) and canon("not to be read at this size") in told, told
             left_for(b" ", "small.png")  # the arrows move a picture larger than the screen
+            since = len(vm.log)
             left_for(b" ", "third.png")
+            # Round the end the large one is next. While it is read ahead the user goes back at once.
+            time.sleep(1)
+            if slow:
+                vm.collect()
+                assert "READ AHEAD: data/photos/large.png" not in vm.log[since:], "read too soon to be left"
+                left_for(b"\x7f", "small.png")
+                since = len(vm.log)
+                left_for(b" ", "third.png")
+            # Read while the third is looked at, it is there at once.
+            vm.logged("[GALLERY] READ AHEAD: data/photos/large.png", since, timeout=300)
+            since = len(vm.log)
+            left_for(b" ", "large.png")
+            soon = waits[-1]
+            time.sleep(.3)
+            own_rows(since)
+            assert "BEING READ" not in vm.log[since:], vm.log[since:]
+            left_for(b"\x7f", "third.png")
             since = len(vm.log)
             asked(b"g", "[GALLERY] THUMBNAILS: 3 MADE, 0 KEPT FROM BEFORE, 0 NOT TO BE READ", timeout=300)
             asked(b"q", "[GALLERY] DONE")
@@ -18663,7 +19337,234 @@ def gallery_reading_check(args):
         assert not slow or max(waits) < max(whole / 2, 2), ("another picture waited for the large one", waits, whole)
         fsck_volume(image, start, sectors)
     print(f"PASS: gallery reads in a worker (267-APP-0336): a picture of 12 megapixels in {whole:.1f} s, each of its rows its own; "
-          + (f"left as it was read, the next one there after {max(waits):.1f} s at most; its reader killed at its full size, the picture and gallery stay" if slow else "read at once here"), flush=True)
+          + (f"left as it was read, the next one there after {max(waits):.1f} s at most; its reader killed at its full size, the picture and gallery stay; read ahead it was there after {soon:.1f} s" if slow else "read at once here"), flush=True)
+
+
+def gallery_ahead_check(args):
+    """267-APP-0397: while a picture is looked at, gallery reads the next one the way the user goes: a file of 14 MB is there at
+    once when it is come to, its own pixels, turned as it was left. While its file is read, ahead or to be shown, keys are taken:
+    another picture is shown at once. Zoomed, the picture shown has the memory and nothing is read ahead."""
+    if not raw_tools():
+        print("SKIP: gallery's reading ahead needs mkfs.fat and mtools", flush=True)
+        return
+    across, down = 2360, 2000
+    # Columns of one colour each: shrunk they are the means of theirs.
+    line = b"".join(bytes((x * 255 // across, 200, 255 - x * 255 // across)) for x in range(across))
+    big = b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + len(line) * down, 0, 54, 40, across, down, 1, 24, 0, 0, 2835, 2835, 0, 0) + line * down
+    data = ROOT / "tests/data/images"
+    files = {"a.png": ((data / "rgb.png").read_bytes(), 12), "b.bmp": (big, 11), "c.bmp": ((data / "bmp565.bmp").read_bytes(), 10)}
+    with tempfile.TemporaryDirectory(prefix="smoke-ahead-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for name, (content, hour) in files.items():
+            (photos / name).write_bytes(content)
+            seconds = calendar.timegm((2026, 12, 24, hour, 0, 0))
+            os.utime(photos / name, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen, waits = Painted(vm), {}
+            asked, before, after = screen.asked, b"\x7f", b" "
+
+            def goes(keys, name, what):
+                # The time until a picture is shown.
+                began = time.monotonic()
+                text = asked(keys, f"[GALLERY] SHOWN data/photos/{name}: ", timeout=120)
+                waits[what] = time.monotonic() - began
+                return text
+
+            def own_columns(text, turned):
+                across_shown, down_shown, x, y = map(int, re.search(r"SHOWN data/photos/b\.bmp: 2 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+                time.sleep(.3)
+                rows = screen.rows(x, y, across_shown, down_shown)
+                long = down_shown if turned else across_shown
+                got = [(rows[at] if turned else rows[0][at * 3:])[:3] for at in range(long)]
+                for at, pixel in enumerate(got):
+                    source = ((at + .5) * across / long) * 255 / across
+                    # The file has blue first; turned clockwise its left is above.
+                    assert all(abs(a - b) <= 2 for a, b in zip(pixel, (255 - source, 200, source))), (turned, at, pixel, source)
+                assert all(row == (row[:3] * across_shown if turned else rows[0]) for row in rows), "a column is not of one colour"
+
+            asked(b"gallery\n", "[GALLERY] THUMBNAILS: 3 MADE, ", timeout=120)
+            goes(b"\r", "a.png", "first")
+            # Its file is read from the disk now, unless it is read already: another one is shown at once.
+            time.sleep(.6)
+            slow = "[GALLERY] READ AHEAD: data/photos/b.bmp" not in vm.log
+            goes(before, "c.bmp", "left while the next one is read")
+            goes(b"\x1b[H", "a.png", "back")
+            vm.send_bytes(after)
+            time.sleep(.6)
+            goes(after, "c.bmp", "left while it is read itself")
+            goes(b"\x1b[H", "a.png", "back")
+            goes(after, "b.bmp", "read when it is asked for")
+            # From the first picture on the way is forward: b.bmp is read while a.png is shown.
+            goes(b"\x1b[H", "a.png", "back")
+            since = len(vm.log)
+            vm.logged("[GALLERY] READ AHEAD: data/photos/b.bmp", since, timeout=120)
+            text = goes(after, "b.bmp", "read ahead")
+            own_columns(text, False)
+            asked(b"r", "")
+            # The other way: c.bmp, and back to it, turned as it was left.
+            goes(after, "c.bmp", "on")
+            goes(before, "b.bmp", "turned, read when it is asked for")
+            goes(before, "a.png", "back")
+            since = len(vm.log)
+            goes(before, "c.bmp", "round the end")
+            vm.logged("[GALLERY] READ AHEAD: data/photos/b.bmp", since, timeout=120)
+            text = goes(before, "b.bmp", "turned, read ahead")
+            own_columns(text, True)
+            # Zoomed, nothing is read ahead; fitted again it is.
+            asked(b"1", "[GALLERY] AT 100 %: ")
+            since = len(vm.log)
+            time.sleep(1.5)
+            vm.collect()
+            assert "READ AHEAD" not in vm.log[since:], vm.log[since:]
+            asked(b"0", "[GALLERY] READ AHEAD: data/photos/a.png", timeout=60)
+            asked(b"g", "[GALLERY] THUMBNAILS: ")
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-ahead.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        quick = [waits[what] for what in ("left while the next one is read", "left while it is read itself", "read ahead", "turned, read ahead")]
+        whole = waits["read when it is asked for"]
+        assert not slow or max(quick) < max(whole / 2, 1.5), (waits, "keys waited for a file, or what was read ahead was read again")
+    print(f"PASS: gallery reads the next picture ahead (267-APP-0397): one of 14 MB, {whole:.1f} s when it is read as it is asked for, there after {waits['read ahead']:.1f} s, "
+          f"turned by hand after {waits['turned, read ahead']:.1f} s; another one shown after {max(quick[:2]):.1f} s while its file is read", flush=True)
+
+
+def gallery_sizes_check(args):
+    """267-APP-0399: on a phone's screen in wm (720 x 1650 at 200 %, QEMU's, not the phone's, MC-12.1) gallery's grid has three
+    tiles across that fill its width, each its picture's own colour; a finger opens the one it is on and makes them larger, two
+    across. That size is there after a restart on a screen of 1280 x 800, where + and - go through the three sizes and stop
+    at the ends, a press on the button goes round, and the size and the order are there when gallery is started again."""
+    if not raw_tools():
+        print("SKIP: gallery's sizes need mkfs.fat and mtools", flush=True)
+        return
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (200, 40, 200), (40, 200, 200), (240, 240, 240)]
+    bar, gap, width, height = (0x1C, 0x28, 0x34), 8, 720, 1650
+
+    def bmp(colour, across=320, down=240):
+        return b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + across * down * 3, 0, 54, 40, across, down, 1, 24, 0, 0, 2835, 2835, 0, 0) + bytes(colour[::-1]) * (across * down)
+
+    def tiled(dot, across, tile, left, chosen=0, below=800):
+        # Each picture's tile where the grid has it, as far as `below`: the thumbnail's first and last dot and its middle, and the room round it.
+        for at, colour in enumerate(colours):
+            x, y = left + at % across * (tile[0] + gap), 64 + at // across * (tile[1] + gap)
+            if y + tile[1] > below:
+                return at >= across
+            inner = (min(tile[0] - 8, 160), min(tile[1] - 8, 120))
+            x0, y0 = x + (tile[0] - inner[0]) // 2, y + (tile[1] - inner[1]) // 2
+            for px, py in ((x0 + 1, y0 + 1), (x + tile[0] // 2, y + tile[1] // 2), (x0 + inner[0] - 2, y0 + inner[1] - 2)):
+                if any(abs(a - b) > 6 for a, b in zip(dot(px, py), colour)):
+                    return False
+            if at != chosen and dot(x + 2, y + 2) != bar:
+                return False
+        return dot(left + len(colours) % across * (tile[0] + gap) + tile[0] // 2, 64 + len(colours) // across * (tile[1] + gap) + tile[1] // 2) not in (*colours, bar)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-sizes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/displays.txt": f"mode first {width}x{height}\n".encode(),
+                                                                "data/wm.conf": b"background = none; scale = 200; touch = on\n"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for at, colour in enumerate(colours):
+            (photos / f"{at}.bmp").write_bytes(bmp(colour))
+            seconds = calendar.timegm((2026, 12, 24, 20 - at, 0, 0))
+            os.utime(photos / f"{at}.bmp", (seconds, seconds))
+        disk = f"{image}@@{start * 512}"
+        subprocess.run(["mcopy", "-s", "-m", "-i", disk, str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        logs = []
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, tablet=True, snapshot=False,
+                extra=["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"])
+        try:
+            vm.send("wm gallery\n")
+            out = vm.expect("[WM] READY", timeout=180)
+            vm.logged(" MODE=NORMAL FOCUS=1 ", 0, timeout=60, line=False)
+            x, y, across, down = map(int, re.search(r'"gallery" AT (\d+),(\d+) (\d+)X(\d+)', vm.log).groups())
+            left, top, inside = width % 16 // 2 + (x + 1) * 16, height % 32 // 2 + (y + 1) * 32, ((across - 2) * 8, (down - 2) * 16)
+
+            def shown(settled, what):
+                # Waits until the window's dots are so; each is two by two of the screen's.
+                for _ in range(60):
+                    shot = vm.screenshot()
+                    vm.serial(enter=False)
+                    first = len(shot) - width * height * 3
+                    dot = lambda x, y: tuple(shot[first + ((top + 2 * y) * width + left + 2 * x) * 3:][:3])
+                    if settled(dot):
+                        return
+                    time.sleep(.5)
+                vm.keep("gallery-sizes", shot)
+                raise AssertionError(f"{what}: /tmp/mind-core-gallery-sizes.ppm")
+
+            def tap(x, y):
+                vm.tablet_at(left + 2 * x, top + 2 * y, width, height)
+                time.sleep(.2)
+                vm.tablet_click()
+                vm.tablet_at(width // 2, height - 2, width, height)
+
+            assert inside[0] == 344, inside
+            shown(lambda dot: tiled(dot, 3, (104, 80), 8), "three tiles across")
+            tap(8 + 112 + 52, 64 + 88 + 40)
+            shown(lambda dot: all(dot(x, 200 + y) == colours[4] for x in (20, 172, 324) for y in (0, 60)), "the one under the finger alone")
+            vm.send_bytes(b"g")
+            shown(lambda dot: tiled(dot, 3, (104, 80), 8, chosen=4), "the grid again")
+            tap(38, inside[1] - 128 + 2 * 32 + 16)
+            shown(lambda dot: tiled(dot, 2, (160, 122), 8, 4, inside[1] - 148), "two tiles across")
+            # The last line of buttons is above wm's icons (100005-APP-0401): the finger opens the trash there and closes the program.
+            tap(38, inside[1] - 16)
+            shown(lambda dot: dot(88, 125) == (0x10, 0x18, 0x20), "the empty trash")
+            vm.send_bytes(b"t")
+            shown(lambda dot: tiled(dot, 2, (160, 122), 8, 0, inside[1] - 148), "the pictures again")
+            since = len(vm.log)
+            tap(220, inside[1] - 16)
+            vm.logged("[WM] GONE 1", since, timeout=30)
+        finally:
+            vm.close()
+            logs.append(vm.log)
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-sizes.log").write_text("\n".join(logs))
+        subprocess.run(["mdel", "-i", disk, "::/data/displays.txt"], check=True, env=MTOOLS_ENV, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, tablet=True, snapshot=False)
+        try:
+            screen = Painted(vm)
+
+            def grid(across, tile, left, chosen=0):
+                rows = screen.rows(0, 0, 1280, 800)
+                assert tiled(lambda x, y: tuple(rows[y][x * 3:][:3]), across, tile, left, chosen), (across, tile)
+
+            def button(text):
+                for line in range(1, 4):
+                    words = screen.words(800 - line * 32 + 8)
+                    if text in words:
+                        return 8 + words.index(text) * 8 + 20, 800 - line * 32 + 16
+                raise AssertionError(text)
+
+            screen.asked(b"gallery\n", "[GALLERY] THUMBNAILS: ", timeout=120)
+            grid(9, (133, 101), 9)
+            for key, said, there in ((b"+", "168X128", (7, (168, 128), 28)), (b"+", "168X128", (7, (168, 128), 28)), (b"-", "133X101", (9, (133, 101), 9)),
+                                     (b"-", "89X68", (13, (89, 68), 13)), (b"-", "89X68", (13, (89, 68), 13))):
+                screen.asked(key, f"[GALLERY] TILES OF {said}")
+                grid(*there)
+            place, since = button("+ - size"), len(vm.log)
+            screen.click(*place)
+            vm.logged("[GALLERY] TILES OF 133X101", since, timeout=30)
+            time.sleep(.3)
+            grid(9, (133, 101), 9)
+            assert screen.words(8) == "7 pictures, by date", screen.words(8)
+            screen.asked(b"o", "")
+            assert screen.words(8) == "7 pictures, by folder", screen.words(8)
+            screen.asked(b"q", "[GALLERY] DONE")
+            screen.asked(b"gallery\n", "[GALLERY] THUMBNAILS: ", timeout=120)
+            grid(9, (133, 101), 9)
+            assert screen.words(8) == "7 pictures, by folder", screen.words(8)
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            logs.append(vm.log)
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-sizes.log").write_text("\n".join(logs))
+        fsck_volume(image, start, sectors)
+    print("PASS: gallery's tiles in three sizes (267-APP-0399): on 720 x 1650 at 200 % three across fill the window, a finger opened the one it "
+          "was on and made them larger; the size there after a restart on 1280 x 800, gone through by + and - and by a press; the order kept too", flush=True)
 
 
 def flat_jpeg(greys, across):
@@ -18690,13 +19591,18 @@ def flat_jpeg(greys, across):
             + segment(0xDA, b"\x01\x01\0\0\x3f\0") + bytes(out) + b"\xff\xd9")
 
 
-def tones_avi(seconds, fps=10, rate=22050):
+def tones_avi(seconds, fps=10, rate=22050, parts=1):
     """A video of 64 by 48 whose upper eight blocks are the frame's number, a white one a 1, with a sound of 500 + 50 k Hz
-    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it."""
+    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it. With `parts`
+    it goes on in further RIFFs, each stream's index at the end of each, as OpenDML has files of over a gigabyte."""
     def chunk(name, body):
         return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
     movi, index, phase, count = bytearray(b"movi"), bytearray(), 0.0, seconds * fps
+    lists, each = [], -(-count // parts)
     for n in range(count):
+        if n and n % each == 0:
+            lists.append((movi, index))
+            movi, index = bytearray(b"movi"), bytearray()
         frame = b"" if n % 4 == 3 else flat_jpeg([255 if n >> 7 - cell & 1 else 0 for cell in range(8)] + [64 + n % 128] * 40, 8)
         sound = bytearray()
         for i in range(rate // fps):
@@ -18707,9 +19613,174 @@ def tones_avi(seconds, fps=10, rate=22050):
             movi += chunk(name, body)
     video = chunk(b"strh", b"vidsMJPG" + struct.pack("<IIIIIIIIIHHHH", 0, 0, 0, 1, fps, 0, count, 4096, 0xFFFFFFFF, 0, 0, 64, 48)) + chunk(b"strf", struct.pack("<IiiHH4sIiiII", 40, 64, 48, 1, 24, b"MJPG", 64 * 48 * 3, 0, 0, 0, 0))
     sound = chunk(b"strh", b"auds" + struct.pack("<IIIIIIIIIIHHHH", 0, 0, 0, 0, 2, rate * 2, 0, count * (rate // fps), 4410, 0xFFFFFFFF, 2, 0, 0, 0)) + chunk(b"strf", struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16))
-    head = b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + chunk(b"LIST", b"strl" + video) + chunk(b"LIST", b"strl" + sound)
-    body = b"AVI " + chunk(b"LIST", head) + chunk(b"LIST", bytes(movi)) + chunk(b"idx1", bytes(index))
-    return b"RIFF" + struct.pack("<I", len(body)) + body
+    lists.append((movi, index))
+
+    def head(places):
+        # Each stream's list has where its indexes are, if there are any.
+        streams = b""
+        for of, (name, body) in enumerate(((b"00dc", video), (b"01wb", sound))):
+            if parts > 1:
+                body += chunk(b"indx", struct.pack("<HBBI4s12x", 4, 0, 0, parts, name) + b"".join(struct.pack("<QII", *place, each) for place in places[of]))
+            streams += chunk(b"LIST", b"strl" + body)
+        return chunk(b"LIST", b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + streams)
+    places = [[(0, 0)] * parts, [(0, 0)] * parts]
+    out = bytearray(b"RIFF\0\0\0\0AVI " + head(places))
+    for part, (movi, index) in enumerate(lists):
+        riff = 0
+        if part:
+            riff = len(out)
+            out += b"RIFF\0\0\0\0AVIX"
+        base = len(out) + 8
+        if parts > 1:
+            for of, name in enumerate((b"00dc", b"01wb")):
+                own = [struct.unpack("<II", index[at + 8:at + 16]) for at in range(0, len(index), 16) if index[at:at + 4] == name]
+                one = chunk(b"ix0%d" % of, struct.pack("<HBBI4sQ4x", 2, 0, 1, len(own), name, base) + b"".join(struct.pack("<II", at + 8, size) for at, size in own))
+                places[of][part] = (base + len(movi), len(one))
+                movi += one
+        out += chunk(b"LIST", bytes(movi)) + (b"" if part else chunk(b"idx1", bytes(index)))
+        out[riff + 4:riff + 8] = struct.pack("<I", len(out) - riff - 8)
+    start = head(places)
+    out[12:12 + len(start)] = start
+    return bytes(out)
+
+
+def gallery_marks_check(args):
+    """267-APP-0395: several pictures marked in gallery by a key, the right button and a press go into a folder of their places,
+    what `camera` told of one with it, all into the trash and back, two for good after a second word, and out of the folder again. One
+    shown alone goes into a folder and is shown on; of many that go Esc leaves the rest where they are, marked. A turn given by hand
+    goes everywhere with its picture (267-APP-0396), and is forgotten with one removed for good."""
+    if not raw_tools():
+        print("SKIP: gallery's marks need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    told = b'{"photo":"phone.jpg"}'
+    files = {"photos/one.png": ((data / "rgb.png").read_bytes(), "2026-12-24 12:00"), "photos/two.bmp": ((data / "bmp565.bmp").read_bytes(), "2026-12-24 11:00"),
+             "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-24 10:00"), "photos/phone.json": (told, "2026-12-24 10:00"),
+             "videos/clip.avi": (b"no video at all", "2026-12-23 12:00"), "photos/three.gif": ((data / "few.gif").read_bytes(), "2026-12-22 12:00")}
+    with tempfile.TemporaryDirectory(prefix="smoke-marks-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        many = Path(temp) / "data/many"
+        many.mkdir()
+        for n in range(400):
+            (many / f"{n:03}.bmp").write_bytes(files["photos/two.bmp"][0])
+            os.utime(many / f"{n:03}.bmp", (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(Path(temp) / "data" / name) for name in ("photos", "videos", "many")], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen = Painted(vm)
+            asked, words, title, foot = screen.asked, screen.words, 8, 800 - 32 - 20 + 2
+            kb = lambda *names: -(-sum(len(files[name][0]) for name in names) // 1024)
+            # The corner of a tile: the sign of a mark is there.
+            corner = lambda column, row: b"".join(screen.rows(28 + column * 176 + 4, 32 + row + 4, 2, 2))
+            sign = bytes.fromhex("80d0ff") * 4
+            def press(column, row, button):
+                since = len(vm.log)
+                vm.tablet_at(28 + column * 176 + 84, 32 + row + 64)
+                for down in (True, False):
+                    vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+                    time.sleep(.2)
+                return since
+            asked(b"gallery\n", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
+            assert words(title) == canon("4 pictures and 1 video, by date"), words(title)
+            # Two are turned by hand: the first goes everywhere below, the second for good.
+            asked(b"\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 5, 40x24 AT ")
+            asked(b"r", "")
+            asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/two.bmp: 2 OF 5, 13x7 AT ")
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 6 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ")
+            asked(b"\x1b[H", "")
+            # By a key, by the right button and, once one is marked, by a press.
+            asked(b" ", "[GALLERY] 1 OF 5 MARKED")
+            assert (corner(0, 32), corner(2, 32) == sign) == (sign, False), (corner(0, 32), corner(2, 32))
+            vm.logged("[GALLERY] 2 OF 5 MARKED", press(2, 32, "right"))
+            vm.logged("[GALLERY] 3 OF 5 MARKED", press(0, 200, "left"))
+            time.sleep(.3)
+            vm.keep("gallery-marks", vm.screenshot())
+            assert (corner(0, 32), corner(1, 32) == sign, corner(2, 32), corner(0, 200)) == (sign, False, sign, sign)
+            some = ("photos/one.png", "photos/phone.jpg", "videos/clip.avi")
+            assert words(title) == canon(f"4 pictures and 1 video, by date   3 marked, {kb(*some)} KB"), words(title)
+            # Each into a folder of its own place.
+            asked(b"m", "")
+            text = asked("Лето".encode() + b"\r", "[GALLERY] 3 OF 3 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Лето/one.png", "data/photos/Лето/phone.jpg", "data/videos/Лето/clip.avi"], text
+            assert (words(title), words(foot)) == (canon("4 pictures and 1 video, by date"), canon("in Лето: 3")), (words(title), words(foot))
+            asked(b"o", "")
+            # All into the trash, and back from it.
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"d", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("TO THE TRASH: ") == 5 and words(title) == canon("0 pictures, by folder"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 5 OF 5 MARKED")
+            text = asked(b"u", "[GALLERY] 5 OF 5 DONE")
+            assert text.count("PUT BACK: ") == 5 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # The first two for good: asked for twice, and not while the marks are others.
+            text = asked(b"\x1b[H  d", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"TRASH: data/photos/trash/\S+ (\S+)", text) == ["two.bmp", "three.gif"], text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"a", "[GALLERY] 2 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 2 for good"), words(foot)
+            asked(b" ", "[GALLERY] 1 OF 2 MARKED")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes 1 for good"), words(foot)
+            asked(b"\x1b[H ", "[GALLERY] 2 OF 2 MARKED")
+            text = asked(b"dd", "[GALLERY] 2 OF 2 DONE")
+            assert text.count("REMOVED: ") == 2 and words(title) == canon("The trash: 0 pictures"), text
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # Out of the folder again: the name is taken back from the last one.
+            asked(b"  ", "[GALLERY] 2 OF 3 MARKED")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + b"\r", "[GALLERY] 2 OF 2 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/one.png", "data/photos/phone.jpg"] and words(foot) == canon("out of its folder: 2"), text
+            # Esc takes the marks away, and the program only when there are none.
+            asked(b"a", "[GALLERY] 3 OF 3 MARKED")
+            asked(b"\x1b", "[GALLERY] 0 OF 3 MARKED")
+            # The one shown alone, and nothing else, though another is marked.
+            asked(b"\x1b[H\x1b[C ", "[GALLERY] 1 OF 3 MARKED")
+            asked(b"\x1b[H\r", "[GALLERY] SHOWN data/photos/one.png: 1 OF 3, 24x40 AT ")
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "Море".encode() + b"\r", "[GALLERY] SHOWN data/photos/Море/one.png: 2 OF 3, 24x40 AT ")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/one.png"], text
+            asked(b"g", "")
+            assert "1 marked" in words(title), words(title)
+            # The marked one after it: a folder is the same in other letters, and keeps its name.
+            asked(b"m", "")
+            text = asked(b"\x7f" * 8 + "МОРЕ".encode() + b"\r", "[GALLERY] 1 OF 1 DONE")
+            assert re.findall(r"MOVED: (\S+)", text) == ["data/photos/Море/phone.jpg"], text
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Of many Esc leaves the rest, marked.
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            asked(b"a", "[GALLERY] 400 OF 400 MARKED")
+            since = len(vm.log)
+            vm.send_bytes(b"d")
+            vm.logged("[GALLERY] TO THE TRASH: ", since)
+            text = asked(b"\x1b", " OF 400 DONE", timeout=120)
+            gone = int(re.search(r"(\d+) OF 400 DONE", text)[1])
+            assert 0 < gone < 400 and f"{400 - gone} marked" in words(title) and words(foot) == canon(f"in the trash for 30 days: {gone} of 400; stopped"), (gone, words(title), words(foot))
+            asked(b"\x1b", "[GALLERY] 0 OF ")
+            asked(b"\x1b", "[GALLERY] DONE")
+            # Another of the same name, thrown away the same day, has a name of its own in the trash.
+            assert "BYTES" in vm.command("screenshot data/many/000.bmp", timeout=60)
+            asked(b"gallery data/many\n", "[GALLERY] THUMBNAILS: ", timeout=60)
+            text = asked(b"\x1b[Hd", "[GALLERY] TO THE TRASH: ")
+            assert re.search(r"TO THE TRASH: data/many/trash/\d{4}-\d\d-\d\d 000 \(2\)\.bmp", text), text
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-marks.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        kept = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/system/own/gallery/turns"], env=MTOOLS_ENV, capture_output=True).stdout.decode()
+        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 {len(files['photos/one.png'][0])} \d+ data/photos/Море/one\.png\n", kept), kept
+        assert [read(name) for name in ("photos/Море/one.png", "photos/Море/phone.jpg", "photos/Море/phone.json", "videos/Лето/clip.avi", "photos/two.bmp")] == [files[name][0] for name in ("photos/one.png", "photos/phone.jpg", "photos/phone.json", "videos/clip.avi")] + [b""]
+    print("PASS: gallery's marks (267-APP-0395): three marked by a key, the right button and a press go into a folder of their places with what is told of them, five into the trash and back, two for good, and two out of the folder; one shown alone goes into a folder; Esc stops while many go", flush=True)
 
 
 def gallery_moving_check(args):
@@ -18794,11 +19865,84 @@ def gallery_moving_check(args):
     print(f"PASS: gallery shows moving GIFs (267-APP-0389): six pictures four times in {took:.1f} s, each dot by dot, stepped round the ends, enlarged, stopped at {stood[0]} and {stood[1]}, passed on by a slide show", flush=True)
 
 
+def gallery_webp_check(args):
+    """000-APP-0391: gallery shows WebP pictures dot by dot as libwebp makes them: a lossy one, one without loss and each picture
+    of one that moves, by its pauses and as often as its file says; one with its turn in EXIF is upright, and one cut short is
+    named as that while the next is shown."""
+    if not raw_tools():
+        print("SKIP: gallery's WebP pictures need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    # What libwebp makes of them, in rows of red, green and blue.
+    def still(name, across):
+        argb = (data / f"{name}.argb").read_bytes()
+        dots = b"".join(argb[at + 1:at + 4] for at in range(0, len(argb), 4))
+        return [dots[at:at + 3 * across] for at in range(0, len(dots), 3 * across)]
+    seen = (data / "moves.webp.rgb").read_bytes()
+    pictures = [[seen[at + 72 * row:][:72] for row in range(16)] for at in range(0, len(seen), 72 * 16)]
+    files = {"moves.webp": None, "rough.webp": None, "exact.webp": None, "exif.webp": None, "cut.webp": (data / "rough.webp").read_bytes()[:1000], "few.gif": None}
+    with tempfile.TemporaryDirectory(prefix="smoke-webp-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for hour, (name, content) in enumerate(files.items()):
+            (photos / name).write_bytes(content or (data / name).read_bytes())
+            seconds = calendar.timegm((2026, 12, 31, 20 - hour, 0, 0))
+            os.utime(photos / name, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen = Painted(vm)
+
+            def shows(want, across, name):
+                left, top = map(int, re.findall(rf"SHOWN data/photos/{re.escape(name)}: \d OF 6, {across}x{len(want)} AT (\d+),(\d+)", vm.log)[-1])
+                ground = screen.rows(left - 2, top, 1, 1)[0]
+                there = screen.rows(left, top, across, len(want))
+                # Where nothing of a moving picture is, its fixture has a colour of its own.
+                clear = lambda row: b"".join(ground if row[at:at + 3] == b"\x33\x66\x99" else row[at:at + 3] for at in range(0, len(row), 3)) if name == "moves.webp" else row
+                wrong = [row for row, (one, other) in enumerate(zip(there, want, strict=True)) if bytes(one) != clear(other)]
+                assert not wrong, ("another picture", name, wrong)
+
+            since = len(vm.log)
+            vm.send("gallery data/photos/moves.webp\n")
+            vm.logged("[GALLERY] MOVES: 5 PICTURES, 4 TIMES", since, timeout=30)
+            began = time.monotonic()
+            vm.logged("[GALLERY] ENDED", since, timeout=60)
+            took = time.monotonic() - began
+            # Four times 1.083 s, without what passed before the line that it moves was read here.
+            assert took > 3.8, took
+            time.sleep(.3)
+            vm.collect()
+            shows(pictures[4], 24, "moves.webp")
+            top = int(re.search(r"SHOWN data/photos/moves\.webp: 1 OF 6, 24x16 AT \d+,(\d+)", vm.log[since:])[1])
+            state = screen.words(2 * top + 16 + 2)  # the line below the pictures' area
+            assert state.startswith(canon("1/6   moves.webp   24×16 WEBP, picture 5 of 5   100 %")), state
+            for number in (1, 2, 3, 4):
+                screen.asked(b".", f"[GALLERY] STANDS AT PICTURE {number}")
+                shows(pictures[number - 1], 24, "moves.webp")
+            for name, across, down in (("rough.webp", 160, 96), ("exact.webp", 40, 24)):
+                text = screen.asked(b"\x1b[C", f"[GALLERY] SHOWN data/photos/{name}: ")
+                require(text, f"[GALLERY] data/photos/{name}: WEBP {across}x{down}, {across}x{down} DOTS OF IT READ IN ")
+                assert "MOVES" not in text, text
+                shows(still(name, across), across, name)
+            # Held on its side, 40 by 24.
+            screen.asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/exif.webp: 4 OF 6, 24x40 AT ")
+            screen.asked(b"\x1b[C", "[GALLERY] data/photos/cut.webp: A WEBP CUT SHORT")
+            screen.asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/few.gif: 6 OF 6, 13x7 AT ")
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-webp.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: gallery shows WebP pictures (000-APP-0391): five of a moving one four times in {took:.1f} s, a lossy one and one without loss, each dot by dot, one upright by its EXIF, and one cut short named", flush=True)
+
+
 def gallery_film_check(args):
     """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
     frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
     a pause is as long as the pictures, and goes on at the place's own tone. In the grid each video has its length; one
-    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them."""
+    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them. Turned by hand it is so in the grid
+    and the next time (267-APP-0396)."""
     if not raw_tools():
         print("SKIP: gallery's videos need mkfs.fat and mtools", flush=True)
         return
@@ -18894,6 +20038,14 @@ def gallery_film_check(args):
             vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
             time.sleep(.5)
             vm.send_bytes(b" ")
+            time.sleep(.3)
+            # Turned by hand it stands on its side in the grid, and when it is played again.
+            asked(b"r", "")
+            asked(b"g", "[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, ")
+            assert words(foot).startswith(canon("tones.avi   48×64   0:20")), words(foot)
+            text = asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            across, down = map(int, re.search(r"SHOWN data/videos/tones\.avi: 1 OF 4, (\d+)x(\d+) AT ", text).groups())
+            assert down > 600 and abs(across - down * 3 // 4) <= 1, text
             asked(b"q", "[GALLERY] DONE")
         finally:
             vm.close()
@@ -18923,6 +20075,91 @@ def gallery_film_check(args):
         assert -0.15 < heard[-1] < 0.25, ("the sound and the pictures are apart", at, to, heard)
     print(f"PASS: gallery plays videos (267-APP-0283): 20 s with its sound paused at frame {first}, the picture its own frame, stepped, 5 s on, pressed at its line, to its end ({shown} pictures, {passed} passed over, {breaks} breaks in the sound) "
           f"and again; the sound longer than the pictures by {', '.join(f'{by * 1000:.0f}' for by in heard)} ms; without a sound that is not PCM, another codec named, a slide show", flush=True)
+
+
+def gallery_speed_check(args):
+    """267-APP-0402: a video in gallery, in three parts as OpenDML has large ones (267-APP-0404), at once and a half, twice and half its speed, asked for while it stands and while it
+    plays: the frame it is paused at is as far on as the sound says, which has its own pitch at each speed; the line under
+    it says the speed, and no more than twice is given."""
+    if not raw_tools():
+        print("SKIP: gallery's speeds need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+    capture = Path(tempfile.gettempdir()) / "mind-core-gallery-speed.wav"
+    with tempfile.TemporaryDirectory(prefix="smoke-speed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "data/videos/tones.avi": tones_avi(20, parts=3)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+        try:
+            screen, parts = Painted(vm), []
+
+            def at(keys, line):
+                # The frame the program says it is at.
+                return int(re.findall(re.escape(line) + r" FRAME (\d+)", screen.asked(keys, line + " FRAME "))[-1])
+
+            def plays(seconds, speed):
+                # It goes on from where it stands for a while, and stands again.
+                begin = at(b" ", "PLAYS FROM")
+                time.sleep(seconds)
+                parts.append((begin, at(b" ", "PAUSED AT"), speed))
+
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] THUMBNAILS: 1 MADE, ", 0)
+            time.sleep(.3)
+            text = screen.asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            require(text, "[GALLERY] VIDEO data/videos/tones.avi: 64x48, 200 FRAMES AT 10/S, 0:20.000, SOUND 22050 HZ, 1 CHANNELS, 16 BITS")
+            assert "CUT" not in text, text
+            down = int(re.search(r"SHOWN data/videos/tones\.avi: 1 OF 1, \d+x(\d+) AT ", text)[1])
+            time.sleep(1.5)
+            parts.append((0, at(b" ", "PAUSED AT"), 100))
+            at(b"]", "SPEED 125 % AT")
+            assert at(b"]", "SPEED 150 % AT") == parts[-1][1], parts
+            time.sleep(.3)
+            state = screen.words(down + 16 + 2)
+            assert re.match(canon("tones.avi   0:0") + r"\d" + canon(" / 0:20   1.5x   64×48"), state[4:].lstrip()), state
+            plays(3, 150)
+            at(b"]", "SPEED 175 % AT")
+            at(b"]", "SPEED 200 % AT")
+            since = len(vm.log)
+            vm.send_bytes(b"]")
+            plays(3, 200)
+            assert "SPEED" not in vm.log[since:], vm.log[since:]
+            for speed in (175, 150, 125, 100, 75):
+                at(b"[", f"SPEED {speed} % AT")
+            # Slower still while it plays: the place it stands at then, and the sound from there on.
+            begin = at(b" ", "PLAYS FROM")
+            time.sleep(1.5)
+            middle = at(b"[", "SPEED 50 % AT")
+            time.sleep(3)
+            parts += [(begin, middle, 75), (middle, at(b" ", "PAUSED AT"), 50)]
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-speed.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    # While nothing plays the capture stands: the parts follow each other in it. The k-th second of the video has 500 + 50 k Hz,
+    # for as long as its speed makes it; a tone at another pitch would be another second's.
+    runs = [run for run in tone_runs(left, rate, 0, len(left), [500 + 50 * k for k in range(24)], step=.01) if run[0]]
+    second, whole = 0, []
+    for tone, begin, end in runs:
+        k = (tone - 500) // 50
+        assert k in (second, second + 1), (tone, second, runs)
+        second = k
+        whole.append((k, (end - begin) / rate + .04))
+    last = parts[-1][1] // 10
+    assert abs(second - last) <= 1, (second, parts, runs)
+    checked = 0
+    for begin, end, speed in parts:
+        for k in range(begin // 10 + 1, end // 10):
+            length = sum(took for of, took in whole if of == k)
+            assert abs(length - 100 / speed) < .09, (k, length, speed, parts, whole)
+            checked += 1
+        assert end - begin > 5, parts
+    assert checked >= 6, (checked, parts)
+    print(f"PASS: gallery's videos faster and slower (267-APP-0402): of 20 s in three parts (267-APP-0404), " + ", ".join(f"frames {begin} to {end} at {speed} %" for begin, end, speed in parts)
+          + f"; {checked} whole seconds of the sound each as long as its speed says, at its own pitch; no more than twice; the speed under it", flush=True)
 
 
 def camera_app_check(args):
@@ -26070,6 +27307,111 @@ def play_check(args, disk):
     print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266, 268-APP-0267): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz, Ogg Opus at 48 kHz and Apple Lossless at 44.1 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
+
+
+def play_speed_check(args):
+    """268-APP-0403: play faster and slower, on a raw disk of its own. Two files joined, their seconds one sound's, at once
+    and a half to the end of both; a third at twice and at half its speed; play alone goes on with the last list at the
+    speed it had, and another list begins at its own. Each second is heard in QEMU's capture at its own pitch, for as long as
+    the speed says from the places the program names."""
+    if not raw_tools():
+        print("SKIP: play's speeds need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+
+    def sound(first, seconds):
+        # Second k of the sound is a tone of 1000 + 50 k Hz.
+        data = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(first * 48000, (first + seconds) * 48000))
+        return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(data)) + data
+    capture = Path(tempfile.gettempdir()) / "mind-core-play-speed.wav"
+    parts = []  # from which second to which it plays, and at what speed
+    with tempfile.TemporaryDirectory(prefix="smoke-pace-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"data/a.wav": sound(0, 4), "data/b.wav": sound(4, 4), "data/c.wav": sound(8, 24)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=str(capture), audio_card="HDA")
+        try:
+            def said(since):
+                return ANSI.sub("", vm.log[since:]).replace("\r", "")
+
+            def speeds(keys, begin, was, of):
+                # A key at a time, each a step from the place it names; where the last one was.
+                for key, speed in keys:
+                    since = len(vm.log)
+                    vm.send_bytes(key)
+                    vm.logged(f"[PLAY] {speed} % OF ITS SPEED FROM ", since, timeout=15)
+                    at = of + int(re.search(r"OF ITS SPEED FROM (\d+) MS", said(since))[1]) / 1000
+                    parts.append((begin, at, was))
+                    begin, was = at, speed
+                return begin
+
+            since = len(vm.log)
+            vm.send("play data/a.wav data/b.wav\n")
+            vm.logged("[PLAY] data/a.wav: WAV", since, timeout=30)
+            time.sleep(1)
+            begin = speeds([(b"]", 125), (b"]", 150)], 0, 100, 0)
+            time.sleep(.5)
+            shown = screen_text(vm)
+            vm.serial(enter=False)
+            assert any("1.5x" in row for row in shown), shown
+            vm.logged("[PLAY] DONE", since, timeout=60)
+            require_all(said(since), "[PLAY] data/a.wav ENDED AT 0:04, 0 UNDERRUNS", "[PLAY] data/b.wav ENDED AT 0:04, 0 UNDERRUNS")
+            parts.append((begin, 8, 150))
+            vm.logged("MIND> ", since, timeout=10)
+            since = len(vm.log)
+            vm.send("play data/c.wav\n")
+            vm.logged("[PLAY] data/c.wav: WAV", since, timeout=30)
+            assert "OF ITS SPEED" not in said(since), said(since)
+            time.sleep(.5)
+            begin = speeds([(b"]", 125), (b"]", 150), (b"]", 175), (b"]", 200)], 8, 100, 8)
+            vm.send_bytes(b"]")  # no faster
+            time.sleep(3)
+            begin = speeds([(b"[", 175), (b"[", 150), (b"[", 125), (b"[", 100), (b"[", 75), (b"[", 50)], begin, 200, 8)
+            time.sleep(3)
+            speeds([(b"]", 75)], begin, 50, 8)
+            vm.send_bytes(b"q")
+            vm.logged("[PLAY] DONE", since, timeout=15)
+            second = re.search(r"data/c\.wav ENDED AT 0:(\d\d), 0 UNDERRUNS", said(since))
+            assert second, said(since)
+            vm.logged("MIND> ", since, timeout=10)
+            since = len(vm.log)
+            vm.send("play\n")
+            vm.logged(f"[PLAY] THE LAST LIST: 1 FILES, FROM FILE 1 AT 0:{second[1]}, AT 75 % OF ITS SPEED", since, timeout=15)
+            vm.logged("[PLAY] data/c.wav: WAV", since, timeout=15)
+            time.sleep(2)
+            speeds([(b"[", 50)], 8 + int(second[1]), 75, 8)
+            vm.send_bytes(b"q")
+            vm.logged("[PLAY] DONE", since, timeout=15)
+            vm.logged("MIND> ", since, timeout=10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-play-speed.log").write_text(vm.log)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    due, heard = [], []
+    def more(to, second, length):
+        if to and to[-1][0] == second:
+            to[-1][1] += length
+        else:
+            to.append([second, length])
+    for begin, end, speed in parts:
+        for second in range(int(begin), math.ceil(end)):
+            more(due, second, (min(second + 1, end) - max(second, begin)) * 100 / speed)
+    for hz, first, last in tone_runs(left, rate, 0, len(left), [1000 + 50 * k for k in range(32)], step=.01):
+        if hz:
+            more(heard, (hz - 1000) // 50, (last - first) / rate + .04)
+    at, off = 0, []
+    for second, length in due:
+        if length < .2:
+            continue
+        while at < len(heard) and heard[at][0] != second:
+            assert heard[at][1] < .3, (second, heard[at], due, heard)
+            at += 1
+        assert at < len(heard) and abs(heard[at][1] - length) < .12, (second, length, heard[at:at + 1], due, heard)
+        off.append(heard[at][1] - length)
+        at += 1
+    assert len(off) >= 12, (due, heard)
+    print(f"PASS: play faster and slower (268-APP-0403): two files joined at 150 %, one at 200 and 50 %, and on at 75 % when started again: {len(off)} seconds heard at their own pitch, "
+          f"each as long as its speed says to within {max(map(abs, off)) * 1000:.0f} ms, 0 underruns; another list begins at its own speed", flush=True)
 
 
 def play_lists_check(vm):
@@ -38286,7 +39628,7 @@ def wm_suite(vm):
               f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
-    # (BMP, PNG, GIF or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
+    # (BMP, PNG, GIF, WebP or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
     # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
     def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
@@ -39245,7 +40587,7 @@ def wm_suite(vm):
                     # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
                     # picture sets it; the picture row puts none back, through combined.
                     keys("ret", text="BROWSE=data:..")
-                    screen_has("Choose the picture (BMP, PNG, GIF, JPEG): data")
+                    screen_has("Choose the picture (BMP, PNG, GIF, WebP, JPEG): data")
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
                     # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
@@ -40709,8 +42051,8 @@ def touch_mode(vm):
     assert "[WM] STARTED fm" not in out, "a hold started fm"
     start = len(vm.log)
     touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
-    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3).
-    require(logged(vm, start, " AT 0,1 160X48", timeout=15), "\" AT 0,1 160X48")
+    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3), above the icons (100005-APP-0401).
+    require(logged(vm, start, " AT 0,1 160X43", timeout=15), "\" AT 0,1 160X43")
 
     # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
     # to 48, above the status line, 22 half keys across the 160 cells.
@@ -44449,6 +45791,7 @@ def main():
             write_paper_check(args)
             write_styles_check(args)
             write_letters_check(args)
+            write_capitals_check(args)
             write_room_check(args)
             write_close_check(args)
             write_widths_check(args)
@@ -44457,6 +45800,10 @@ def main():
             write_aside_check(args)
             write_site_check(args)
             write_pose_check(args)
+            write_figures_check(args)
+            write_charts_check(args)
+            write_metafiles_check(args)
+            write_columns_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)
@@ -44490,8 +45837,13 @@ def main():
             read_fonts_check(args)
             gallery_check(args)
             gallery_reading_check(args)
+            gallery_ahead_check(args)
             gallery_film_check(args)
             gallery_moving_check(args)
+            gallery_webp_check(args)
+            gallery_marks_check(args)
+            gallery_sizes_check(args)
+            gallery_speed_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":
@@ -44818,6 +46170,7 @@ def main():
             if suite == "audio":  # the levels across a reboot, on machines of their own first (000-APP-0076, 000-APP-0077)
                 sound_kept_check(args, disk)
                 play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
+                play_speed_check(args)  # 268-APP-0403, on another
                 rec_check(args)  # 269-APP-0270, on a raw disk of its own
                 rec_list_check(args)  # 269-APP-0271, on another
                 rec_flac_check(args)  # 269-APP-0272, on a third

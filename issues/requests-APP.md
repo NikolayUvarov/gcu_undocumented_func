@@ -597,4 +597,4 @@ Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-
 
 ## `play` underruns while it reads a large cover on a slow machine
 
-Numbered on 2026-12-31 as [268-APP-0388](268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md).
+Numbered on 2026-12-31 as [268-APP-0388](../issues-done/268-APP-0388-the-sound-goes-on-while-a-cover-is-read.done).

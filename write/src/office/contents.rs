@@ -129,7 +129,7 @@ pub fn marked(document: &mut Document, at: usize, name: &str, id: u32, to: Forma
     let files = if to == Format::Docx { alloc::vec![format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>"), format!("<w:bookmarkEnd w:id=\"{id}\"/>")] } else { alloc::vec![format!("<text:bookmark text:name=\"{name}\"/>")] };
     let mut rich = Rich::default();
     for file in files {
-        let object = document.thing(Thing::Kept(Kept { what: "place".into(), words: String::new(), file, stands: Stands::Mark }));
+        let object = document.thing(Thing::Kept(Kept { what: "place".into(), words: String::new(), file, stands: Stands::Mark, drawn: None }));
         rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() });
     }
     let paragraph = &mut document.paragraphs[at];

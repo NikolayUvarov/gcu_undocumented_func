@@ -847,6 +847,11 @@ fn an_update_staged_before_is_asked_about_once_more() {
 }
 
 #[test]
+fn a_look_that_got_no_answer_is_tried_again_soon() {
+    assert_eq!([0, 1, 2, 3, 4, 5, 6, 7, u32::MAX].map(updates::next), [30_000, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+}
+
+#[test]
 fn what_the_updater_found_is_kept_and_said() {
     use found::{mark, notice, read, said, text, Found};
     // The channel's version counts when it came from the source, holds, and is above the running one; never without a slot.

@@ -1,0 +1,54 @@
+# 000-APP-0414 — EMF and WMF pictures and the pictures of objects on the pages of `write` and in a PDF — done
+
+**Type:** task, tools (`write/`, `libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+Office files keep logos, signatures, schemes and formulas as EMF and WMF: lists of what Windows is to draw. 153 of the 1986 real `.docx` files here have 519 of them, and `write` had a grey place or words for each. 48 files have such a picture for an object of another program (a part of a workbook, a formula, a button; `w:object`), and nothing was shown of those.
+
+## Plan
+
+1. A reader of both kinds that gives outlines, lines and bitmaps with their clips, apart from `write`, so that other programs can use it.
+2. Draw them on the pages as large as they are shown, and put them into a PDF as outlines.
+3. Show the picture that an object has, where the file says.
+
+## Acceptance criteria
+
+- [x] EMF and WMF pictures in the text, in shapes and of objects are on the pages and in a PDF, sharp at any size.
+- [x] They look as in LibreOffice but for what is listed.
+- [x] An object stands as far below or above its line as the file says, and the file keeps it and its picture byte by byte.
+- [x] No picture makes `write` stop or take memory without an end, whatever it says.
+
+## Resolution
+
+**For the user:** such pictures are on the pages and in a PDF, and so are parts of workbooks, formulas and buttons that other programs put into a `.docx` file. A press selects one, Delete takes it out; an object cannot be opened here.
+
+**In the program:**
+
+- `libmind/src/metafile/` (`mind::metafile`): the records of EMF (`emf.rs`) and WMF (`wmf.rs`), bitmaps of 1 to 32 bits with their two ways of packing (`dib.rs`), words in the fonts there are (`words.rs`), and the drawing of the result as dots (`raster.rs`). It calls nothing of the system. Pens, brushes, fonts, windows, worlds, paths and clips are as in the specifications; a mask and the colours after it become one picture with clear dots; XOR turns whole dots, so that the same drawn twice is nothing.
+- `write/src/desk/pictures.rs`: one is drawn anew for the size that it is shown at. `write/src/pdf/sheets.rs`: as a form with outlines, grounds and clips in a PDF, or as dots where colours under it are turned, for which a PDF has no way.
+- `write/src/docx/figures.rs`: the picture of a `w:object` is drawn as shapes are. `Figure` has `lower`, from `w:position`, and the line of words has room for it (`write/src/pages/text.rs`).
+- `mind::outline::angle` and `mind::charset::symbol` were in `write` and in `read` before.
+- **Bounds:** 192 MiB for what a picture holds and unpacks, so much work for each dot, 64 clips within one another, 4000 places taken out of one.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 504 in all, and a new one, `tests/metafile_host.rs`, with 11: files made there of both kinds with pens, grounds, paths, turned worlds, clips and places taken out of them (dot by dot), masks with colours, dots that are seen through, words as wide as the file says, bitmaps of every kind, strips of XOR that leave nothing, and small files that ask for much. New in the others: how an object is read, how far down it stands on the page, sharp edges at three sizes, and a PDF read back and drawn by `read`'s own code.
+- **Damaged files:** the 519 real pictures cut, changed and mixed at random, 450 000 times with checks of every sum: no stop, and none took more than 4 s.
+- **Against LibreOffice 24.2.7.2:** all 519 pictures by numbers and by eye, and about 70 documents page by page. What differs is in [knowledge/78](../knowledge/78-metafiles-in-word-files.md).
+- **Real files:** 509 pictures are drawn whole. Of 1986 `.docx` files the same 1971 are read as before; objects are drawn in 33 of them (2 before) and formulas that are objects in 9 (1 before); 2 have an object without a picture. Left as they were, written anew, and changed in three places each and read again: both lists of what differs are the same as before, line by line.
+- **In QEMU** (without KVM, 4 CPUs): `write_metafiles_check`, new: each shape of a WMF and of an object's EMF dot by dot, how far the object is below the line, a press, the file's parts after a save, a PDF with outlines. `write_check`, the 37 other `write_…_check`s and the 11 of `read` pass with this program. Two of them (`write_kept_check`, `write_docx_check`) did not see a program start in time while the damaged pictures were tried beside them on the same four processors; they passed when they ran again without that.
+- `write`, `read`, `init` and `clock` are built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word and Windows.
+
+**Known limits:**
+
+- Signs that no font here has, such as ∀, ⊂ and the pieces of tall brackets, are missing, and nothing tells of it. Seven of the 519 pictures are one such sign each and are a grey place. Hatches and patterns are one colour.
+- EMF+ records are passed by; a file with nothing else is a grey place. `PLGBLT` and `MASKBLT` are not drawn. TIFF and SVG pictures are not shown.
+- Words in such a picture are outlines in a PDF and are not found there. `gallery` does not show such files.
+- `read` and web pages came to have them with [000-APP-0415](000-APP-0415-emf-and-wmf-pictures-in-read-and-in-web-pages.done).
+
+## Related
+
+[000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done), [000-APP-0413](000-APP-0413-charts-of-word-files-on-the-pages.done), [docs/write/docx.md](../docs/write/docx.md), [docs/write/pdf.md](../docs/write/pdf.md), [knowledge/78](../knowledge/78-metafiles-in-word-files.md)

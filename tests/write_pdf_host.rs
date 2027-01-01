@@ -16,6 +16,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/breaking.rs"]
 mod breaking;
 #[path = "../libmind/src/cff.rs"]
@@ -46,8 +54,14 @@ mod letters;
 mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
+#[path = "metafile_files.rs"]
+mod metafile_files;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
 #[path = "../libmind/src/package.rs"]
 mod package;
 #[path = "../libmind/src/picture.rs"]
@@ -96,6 +110,8 @@ mod styles;
 mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/editing.rs"]
@@ -128,6 +144,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -152,6 +170,7 @@ mod pdf;
 mod random;
 
 use doc::*;
+use metafile_files::{Emf, Wmf};
 use pdf::cmap::Map;
 use pdf::draw::{letters, Store};
 use pdf::pages::{Document as Pages, Spot, Target};
@@ -444,6 +463,11 @@ fn unlike(document: &Document) -> Option<String> {
     // And one letter may be larger than all the room there is, once it is chosen to be.
     let big = (0..styles::SORTS.len()).map(|sort| f32::from(document.styles.of(sort).size) / 20.0).fold(0.0, f32::max);
     let big = if big > 30.0 { big } else { 0.0 };
+    // A line that is told to be lower than its letters are has them stand out of it.
+    let low = document.paragraphs.iter().filter_map(|p| {
+        let styles::Line::Exact(high) = document.styles.manner(p).line else { return None };
+        p.rich.runs.iter().filter_map(|run| run.look.size).chain([usual::size(&document.styles, p)]).max().map(|size| f32::from(size.saturating_sub(high)) / 20.0)
+    }).fold(0.0, f32::max);
     for (nth, (page, sheet)) in told.book.pages.iter().zip(&sheets).enumerate() {
         let upper = point(if has(false) { sheet.top.min(sheet.ends[0]) } else { sheet.top });
         let lower = point(sheet.number().unwrap_or(sheet.height - sheet.bottom).max(if has(true) { sheet.height - sheet.ends[1] } else { 0 }));
@@ -454,7 +478,7 @@ fn unlike(document: &Document) -> Option<String> {
             let (left, right) = if out { (left.min(14.0), right.max(point(sheet.width) - 14.0)) } else { (left, right) };
             // A letter at a line's end stands a little nearer to the space after it than its width says; that of a mark over a
             // letter is not its own.
-            if !anywhere && !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 || y > lower + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
+            if !anywhere && !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 - low || y > lower + 0.1 + big + low) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
         }
     }
     None
@@ -631,7 +655,7 @@ fn png_in(passes: &[(usize, usize, usize, usize)], colour: u8, depth: u8, (w, h)
 #[test]
 fn pictures_are_as_they_were() {
     let mut all: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "woven1.png", "woven4.png", "woven8.png", "woven16.png", "few.gif", "clear.gif", "noise.gif", "moving.gif", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
+    for name in ["rgb.png", "rgba.png", "grey.png", "grey16.png", "palette.png", "big.png", "stored.png", "halves.png", "woven1.png", "woven4.png", "woven8.png", "woven16.png", "few.gif", "clear.gif", "noise.gif", "moving.gif", "exact.webp", "smooth.webp", "few.webp", "two.webp", "clear.webp", "moves.webp", "usual.webp", "sharp.webp", "veiled.webp", "thin.webp", "444.jpg", "big.jpg", "grey.jpg", "restart.jpg", "progressive.jpg", "halvesprog.jpg", "exif.jpg", "bmp1.bmp", "bmp4.bmp", "bmp8.bmp", "bmp8grey.bmp", "bmp24.bmp", "bmp24down.bmp", "bmp32.bmp", "bmp555.bmp", "bmp565.bmp"] {
         all.push((name.into(), std::fs::read(format!("tests/data/images/{name}")).unwrap()));
     }
     // Every way a JPEG can be turned: its EXIF says 6, a quarter to the right.
@@ -641,6 +665,21 @@ fn pictures_are_as_they_were() {
         let mut turned = exif.clone();
         for byte in &mut turned[at..at + 2] { if *byte != 0 { assert_eq!(*byte, 6); *byte = way; } }
         all.push((format!("turned{way}.jpg"), turned));
+    }
+    // A WebP's too, though it is told behind its dots; one with so much before that, that it is not among its first bytes (000-APP-0398).
+    let exif = std::fs::read("tests/data/images/exif.webp").unwrap();
+    let at = exif.windows(4).position(|part| part == b"EXIF").unwrap();
+    let way_at = at + exif[at..].windows(8).position(|part| part == [0x12, 0x01, 0x03, 0x00, 0x01, 0, 0, 0] || part == [0x01, 0x12, 0x00, 0x03, 0, 0, 0, 1]).unwrap() + 8;
+    for (way, much) in (1..=8u8).map(|way| (way, 0)).chain([(6, 600 << 10)]) {
+        let mut turned = exif.clone();
+        for byte in &mut turned[way_at..way_at + 2] { if *byte != 0 { assert_eq!(*byte, 6); *byte = way; } }
+        if much > 0 {
+            turned.splice(at..at, b"JUNK".iter().copied().chain((much as u32).to_le_bytes()).chain(vec![0; much]));
+            let size = turned.len() as u32 - 8;
+            turned[4..8].copy_from_slice(&size.to_le_bytes());
+            assert!(exif::read(&turned[..crate::pictures::HEAD]).turn == exif::Turn::default() && exif::behind(&turned[..crate::pictures::HEAD]) && exif::read(&turned).turn == exif::Turn::of(6));
+        }
+        all.push((format!("turned{way}{}.webp", if much > 0 { "far" } else { "" }), turned));
     }
     let palette: Vec<u8> = (0..16).flat_map(|n| [n * 17, 255 - n * 9, n * 5]).collect();
     let size = (37, 23);
@@ -690,6 +729,12 @@ fn pictures_are_as_they_were() {
                 let (got, want) = (layer.pixels[i] & 0xFF_FFFF, own.dots[(way.first + (i % w) as isize * way.across + (i / w) as isize * way.down) as usize]);
                 ([16, 8, 0].iter().map(|n| (got >> n & 255).abs_diff(want >> n & 255)).max().unwrap(), i, got, want)
             }).max().unwrap();
+            // A WebP that is no exact one is a JPEG here: near to it on the whole (000-APP-0391).
+            if webp::size(data).is_some() && webp::Pictures::open(data, 4096).unwrap().next().unwrap().is_some_and(|one| !one.exact()) {
+                let far: u32 = (0..w * h).map(|i| [16, 8, 0].iter().map(|n| (layer.pixels[i] >> n & 255).abs_diff(own.dots[(way.first + (i % w) as isize * way.across + (i / w) as isize * way.down) as usize] >> n & 255)).sum::<u32>()).sum();
+                assert!(far as usize <= 3 * 3 * w * h, "{name}: {}", far as f64 / (3 * w * h) as f64);
+                continue;
+            }
             assert!(worst.0 <= if data[1] == 0xD8 { 2 } else { 1 }, "{name}: {:06x}, not {:06x}, at {}, {}", worst.2, worst.3, worst.1 % w, worst.1 / w);
         }
     }
@@ -732,6 +777,164 @@ fn pictures_are_drawn_as_they_are_posed() {
     }
 }
 
+/// What a file has drawn is on the page as the file has it: its colours, how much of what is behind it is seen, its lines and their dashes;
+/// who has the page read aloud hears of it (000-APP-0406).
+#[test]
+fn figures_are_drawn_as_they_are() {
+    use figure::{Figure, Line, Part, Step, Tint, POINT};
+    const RED: [u8; 3] = [0xE0, 0x10, 0x10];
+    const BLUE: [u8; 3] = [0x10, 0x10, 0xE0];
+    let through = |points: &[(i32, i32)], closed: bool| -> Vec<Step> { points.iter().enumerate().map(|(nth, &(x, y))| { let at = [x * POINT, y * POINT]; if nth == 0 { Step::Move(at) } else { Step::Line(at) } }).chain(closed.then_some(Step::Close)).collect() };
+    let square = |x: i32| through(&[(x, 0), (x + 40, 0), (x + 40, 40), (x, 40)], true);
+    let line = Line { tint: Tint::whole(BLUE), thick: 4 * POINT, dash: 0, round: false, sharp: true };
+    // Two squares of 40 points over each other by a half, the second of which lets half through, and a line of dashes under them.
+    let parts = vec![Part { steps: square(0), ground: Some(Tint::whole(RED)), line: None }, Part { steps: square(20), ground: Some(Tint { ink: BLUE, there: 128 }), line: None }, Part { steps: through(&[(0, 60), (100, 60)], false), ground: None, line: Some(Line { dash: 2, ..line }) }, Part { steps: through(&[(70, 5), (95, 5), (95, 35), (70, 35)], true), ground: Some(Tint::whole(RED)), line: Some(line) }];
+    let own = Figure { wide: 100 * POINT, high: 64 * POINT, lower: 0, site: None, parts, inner: Vec::new(), whole: true };
+    let begun = |figure: Figure| {
+        let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
+        let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
+        document.paragraphs[0].rich = Rich::default();
+        document.paragraphs[0].rich.push(&OBJECT.to_string(), Look { object, ..Look::default() });
+        document
+    };
+    // As large as it is, and one wider than the text, which is made smaller.
+    let far = Figure { wide: 1000 * POINT, high: 640 * POINT, parts: own.parts.iter().cloned().map(|part| Part { steps: part.steps.iter().map(|step| match *step { Step::Move(p) => Step::Move(p.map(|n| n * 10)), Step::Line(p) => Step::Line(p.map(|n| n * 10)), step => step }).collect(), line: part.line.map(|line| Line { thick: line.thick * 10, ..line }), ..part }).collect(), ..own.clone() };
+    for (figure, scale) in [(own.clone(), 1.0), (far, 165.0 / 25.4 * 72.0 / 100.0)] {
+        let (out, pages, left) = made(&begun(figure), &|_, _| None);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        assert_eq!(told.elements(), "Document\n P {shapes}\n");
+        let page = told.book.pages[0].clone();
+        let (wide, high) = page.size();
+        let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+        let (layer, lacking) = pdf::draw::page(&told.book.file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+        assert!(lacking.is_empty(), "{lacking:?}");
+        // It begins where the text does, at 25 and 20 mm.
+        let dot = |x: f64, y: f64| format!("{:06x}", layer.pixels[((20.0 / 25.4 * 72.0 + y * scale) * 2.0) as usize * across as usize + ((25.0 / 25.4 * 72.0 + x * scale) * 2.0) as usize] & 0xFF_FFFF);
+        for (x, y, is) in [(10.0, 20.0, "e01010"), (-2.0, 20.0, "ffffff"), (10.0, 42.0, "ffffff"), (65.0, 20.0, "ffffff"), (80.0, 20.0, "e01010"), (71.5, 20.0, "1010e0"), (68.5, 20.0, "1010e0"), (67.0, 20.0, "ffffff"), (69.0, 4.0, "1010e0")] { assert_eq!(dot(x, y), is, "{x} {y}"); }
+        // Half of blue over white, and over red.
+        let near = |x: f64, is: [u8; 3]| { let got = u32::from_str_radix(&dot(x, 20.0), 16).unwrap().to_be_bytes(); assert!(got[1..].iter().zip(is).all(|(a, b)| a.abs_diff(b) < 4), "{got:?} {is:?}"); };
+        near(50.0, [0x87, 0x87, 0xEF]);
+        near(30.0, [0x78, 0x10, 0x78]);
+        // Dashes of 16 and gaps of 12.
+        assert_eq!([4.0, 14.0, 20.0, 26.0, 30.0, 42.0, 46.0].map(|x| dot(x, 60.0) == "1010e0"), [true, true, false, false, true, true, false]);
+        assert_eq!([57.0, 59.0, 61.0, 63.0].map(|y| dot(5.0, y) == "1010e0"), [false, true, true, false]);
+    }
+    // One that stands behind the words is drawn before them, and what is not whole is told.
+    let mut document = begun(Figure { site: Some(site::Site { across: site::Across::At(200), down: site::Down::Lower(50), wrap: site::Wrap::Behind }), whole: false, ..own });
+    document.paragraphs[0].rich.push("words", Look::default());
+    let (out, _, left) = made(&document, &|_, _| None);
+    assert_eq!(left, [("shapes".to_string(), 1)]);
+    let mut told = Told::new(out);
+    assert_eq!(told.elements(), "Document\n P {shapes}words\n");
+    let page = told.book.pages[0].clone();
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    assert!(drawn.find("f*").unwrap() < drawn.find("BT").unwrap() && drawn.contains("/T128 gs\n") && drawn.contains("[16 12] 0 d\n"), "{drawn}");
+    // 45 mm from the sheet's edge.
+    let at: Vec<f64> = drawn.lines().find(|line| line.ends_with(" cm") && line.starts_with("q 1 0 0 1 ")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
+    assert!((at[4] - 45.0 / 25.4 * 72.0).abs() < 0.2, "{at:?}");
+}
+
+/// The words and the pictures in a figure are where it has them, and turned as it says; nothing in it is told beside the figure itself
+/// (000-APP-0407).
+#[test]
+fn words_and_pictures_in_figures_are_drawn() {
+    use figure::{Figure, Inner, Inside, Part, Step, Tint, Words, POINT};
+    let (inner, _) = files::read(b"---\nwrite: 2\n---\n\nIt[^box-1]{align=right width=60mm lines=none room=1.3,2.5,1.3,2.5mm}\n\n[^box-1]: Said **in** a [shape](https://example.org/)\n").unwrap();
+    let id = inner.things.iter().position(|thing| matches!(thing, Thing::Box(_))).unwrap() as u32 + 1;
+    let (inner, blue) = (std::rc::Rc::new(inner), [0x10, 0x10, 0xE0]);
+    let steps = |x: i32, y: i32, wide: i32, high: i32| { let at = |x: i32, y: i32| [x * POINT, y * POINT]; vec![Step::Move(at(x, y)), Step::Line(at(x + wide, y)), Step::Line(at(x + wide, y + high)), Step::Line(at(x, y + high)), Step::Close] };
+    let words = |place: [i32; 4], turn: u16, ground: Option<[u8; 3]>| Inside::Words(Words { of: inner.clone(), id, place: place.map(|n| n * POINT), turn, long: false, ground });
+    let picture = |place: [i32; 4], pose: pose::Pose| Inside::Picture { from: "p.png".into(), place: place.map(|n| n * POINT), pose };
+    let figure = Figure {
+        wide: 300 * POINT, high: 200 * POINT, lower: 0, site: None, whole: true, parts: vec![Part { steps: steps(0, 0, 150, 50), ground: Some(Tint::whole(blue)), line: None }, Part { steps: steps(0, 100, 20, 20), ground: Some(Tint::whole(blue)), line: None }],
+        inner: vec![Inner { after: 1, what: words([0, 0, 150, 50], 0, Some(blue)) }, Inner { after: 1, what: picture([0, 100, 40, 20], pose::Pose::default()) }, Inner { after: 2, what: picture([200, 100, 40, 20], pose::Pose { turn: 900, ..Default::default() }) }, Inner { after: 2, what: words([200, 0, 100, 50], 900, None) }],
+    };
+    let (mut document, _) = files::read(b"---\nwrite: 2\n---\n\nx\n").unwrap();
+    let object = document.thing(Thing::Kept(Kept { what: "shapes".into(), words: "Said in a shape".into(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(std::rc::Rc::new(figure)) }));
+    document.paragraphs[0].rich = Rich::default();
+    document.paragraphs[0].rich.push(&OBJECT.to_string(), Look { object, ..Look::default() });
+    let cat = |_: &str, most: usize| Some(CAT[..CAT.len().min(most)].to_vec());
+    let (out, pages, left) = made(&document, &cat);
+    assert!(pages == 1 && left.is_empty(), "{left:?}");
+    let mut told = Told::new(out);
+    assert_eq!(told.elements(), "Document\n P {Said in a shape}\n");
+    // The upright words are read as a line, as those of the text are.
+    assert!(lines_of(&told.book, 0).iter().any(|line| line.1.contains("Said in a shape")), "{:?}", lines_of(&told.book, 0));
+    let page = told.book.pages[0].clone();
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    // What is of the figure is within its marks, and has none itself.
+    let (from, to) = (drawn.find("/Figure").unwrap(), drawn.rfind("EMC").unwrap());
+    assert!(drawn[from..to].matches("BDC").count() == 1 && !drawn[from..to].contains("BMC") && !drawn[from..to].contains("EMC") && drawn[from..to].matches(" Do").count() == 2, "{drawn}");
+    assert_eq!(drawn.matches("q ").count() + drawn.matches("q\n").count(), drawn.matches("Q\n").count(), "{drawn}");
+    let (wide, high) = page.size();
+    let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+    let (layer, lacking) = pdf::draw::page(&told.book.file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+    assert!(lacking.is_empty(), "{lacking:?}");
+    // Which of the dots in a part of the figure are so, from the least to the most, in points.
+    let spread = |[x, y, wide, high]: [i32; 4], of: &dyn Fn(u32) -> bool| {
+        let at = |x: f64, y: f64| layer.pixels[((20.0 / 25.4 * 72.0 + y) * 2.0) as usize * across as usize + ((25.0 / 25.4 * 72.0 + x) * 2.0) as usize] & 0xFF_FFFF;
+        let all: Vec<(i32, i32)> = (0..high * 2).flat_map(|b| (0..wide * 2).map(move |a| (a, b))).filter(|&(a, b)| of(at(f64::from(x) + f64::from(a) / 2.0 + 0.25, f64::from(y) + f64::from(b) / 2.0 + 0.25))).collect();
+        [all.iter().map(|at| at.0).min(), all.iter().map(|at| at.1).min(), all.iter().map(|at| at.0).max(), all.iter().map(|at| at.1).max()].map(|n| n.map_or(-1, |n| n / 2))
+    };
+    // White ones on the dark ground, in one line at the top; the link after them is blue.
+    let [left, top, right, low] = spread([1, 1, 148, 48], &|dot| dot >> 8 & 0xFF > 0x90);
+    assert!((6..10).contains(&left) && (3..10).contains(&top) && (40..55).contains(&right) && low < 22, "{left} {top} {right} {low}");
+    // The same words turned by a quarter around the middle of their place, 250 and 25: they go down from its upper end, at its right.
+    let [a, b, c, d] = spread([200, -30, 100, 110], &|dot| dot >> 8 & 0xFF < 0x70 && dot & 0xFF < 0x90);
+    assert!((d - b).abs_diff(right - left) < 3 && c - a < 12 && (60..75).contains(&c) && (8..18).contains(&b), "{a} {b} {c} {d}");
+    // The upright picture under the second part, the turned one around the same middle.
+    let picture = |place| spread(place, &|dot| dot != 0xFF_FFFF);
+    let near = |got: [i32; 4], is: [i32; 4]| assert!(got.iter().zip(is).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} {is:?}");
+    near(picture([-10, 90, 60, 40]), [10, 10, 49, 29]);
+    near(picture([190, 80, 60, 60]), [20, 10, 39, 49]);
+}
+
+/// A metafile is in the file as the outlines that it has, so that it is sharp in any size; one whose dots turn what is under them is there
+/// as dots.
+#[test]
+fn metafiles_are_outlines() {
+    let (red, green) = (0xC8_141E, 0x00_A000);
+    let mut plain = Wmf::new();
+    plain.say(0x1E, &[]).say(0x416, &[500, 2000, 0, 0]).brush(0, green).pen(1, 5, 0, 0).say(0x418, &[1000, 2000, 0, 0]).say(0x127, &[-1]).brush(2, red).say(0x41B, &[1000, 2000, 500, 1000]);
+    let mut turned = Emf::new();
+    turned.bare().brush(1, 0xFF_FFFF ^ red).say(20, &[7]).say(43, &[500, 250, 1000, 500]);
+    let mut clear = Emf::new();
+    clear.bare().dots(114, 0x01FF_0000, [500, 250, 500, 250], (2, 2), &[0xFF00_0000 | red, 0x8000_0000, 0, 0xFF00_0000 | green]);
+    for (nth, file) in [plain.file(), turned.file(), clear.file()].into_iter().enumerate() {
+        let load = |_: &str, most: usize| Some(file[..file.len().min(most)].to_vec());
+        let (out, pages, left) = made(&files::read(b"---\nwrite: 2\n---\n\n![A sign](a.wmf){width=100%}\n").unwrap().0, &load);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        assert_eq!(told.elements(), "Document\n P {A sign}\n");
+        let (page, file) = (told.book.pages[0].clone(), &told.book.file);
+        let list = file.get(page.resources.dict().unwrap(), "XObject");
+        let (_, own) = list.dict().unwrap().0.iter().next().unwrap();
+        let own = file.value(own).clone();
+        let own = own.stream().unwrap();
+        let kind = |name: &str| match file.get(&own.dict, name) { Value::Name(name) => String::from_utf8_lossy(&name).into_owned(), _ => String::new() };
+        assert_eq!(kind("Subtype"), if nth == 1 { "Image" } else { "Form" }, "{nth}");
+        if nth == 0 {
+            let drawn = String::from_utf8(file.unpacked(own, usize::MAX).data).unwrap();
+            assert!(drawn.contains(" c\n") && drawn.matches("W").count() >= 1 && drawn.contains(" rg"), "{drawn}");
+        }
+        // As our own reader of such files draws it.
+        let (wide, high) = page.size();
+        let (across, down) = ((wide * 2.0) as i32, (high * 2.0) as i32);
+        let (layer, lacking) = pdf::draw::page(file, &page, 2.0, [0, 0, across, down], &mut Store::default(), &|| true);
+        assert!(lacking.is_empty(), "{nth}: {lacking:?}");
+        let (left, top, long) = (25.0 / 25.4 * 72.0, 20.0 / 25.4 * 72.0, 165.0 / 25.4 * 72.0);
+        let at = |x: f64, y: f64| layer.pixels[((top + long / 2.0 * y) * 2.0) as usize * across as usize + ((left + long * x) * 2.0) as usize] & 0xFF_FFFF;
+        let seen = [(0.25, 0.25), (0.02, 0.05), (0.25, 0.75), (0.75, 0.25), (0.6, 0.6), (0.9, 0.6), (0.6, 0.9), (0.9, 0.9)].map(|(x, y)| at(x, y));
+        let white = 0xFF_FFFF;
+        match nth {
+            0 => assert_eq!(seen, [green, white, white, green, red, red, red, red]),
+            1 => assert_eq!(seen, [white, white, white, white, red, red, red, red]),
+            _ => { assert_eq!([seen[0], seen[4], seen[6], seen[7]], [white, red, white, green], "{seen:06x?}"); assert!((0x70..=0x90).contains(&(seen[5] & 0xFF)), "{seen:06x?}"); }
+        }
+    }
+}
+
 /// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph
 /// (000-APP-0381).
 #[test]
@@ -751,6 +954,49 @@ fn pictures_are_behind_the_words_or_over_them() {
         let matrix: Vec<f64> = drawn.lines().find(|line| line.contains(" Do")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
         assert!((matrix[4] - 45.0 / 25.4 * 72.0).abs() < 0.2 && (matrix[0] - 0.3 * 165.0 / 25.4 * 72.0).abs() < 0.2, "{matrix:?}");
     }
+}
+
+/// Words shown as capitals, or as small ones (000-APP-0410): the letters of the page are capitals, the small ones are four fifths as
+/// large, and a line under them goes on at one height.
+#[test]
+fn capitals_are_shown() {
+    let text = "---\nwrite: 2\n---\n\nA [word]{.caps} and [Straße Ann]{.smallcaps .underline}.\n";
+    let (out, _, left) = made(&files::read(text.as_bytes()).unwrap().0, &|_, _| None);
+    assert!(left.is_empty(), "{left:?}");
+    let mut told = Told::new(out);
+    let page = told.book.pages[0].clone();
+    let all = letters(&told.book.file, &page, &mut Store::default(), &|| true);
+    let sizes: Vec<(char, i32)> = all.iter().filter(|letter| !letter.c.is_whitespace()).map(|letter| (letter.c, (letter.up.1.abs() * 10.0).round() as i32)).collect();
+    let want: Vec<(char, i32)> = [("A", 110), ("WORD", 110), ("and", 110), ("S", 110), ("TRASSE", 88), ("A", 110), ("NN", 88), (".", 110)].iter().flat_map(|(words, size)| words.chars().map(|c| (c, *size))).collect();
+    assert_eq!(sizes, want);
+    assert!(all.iter().all(|letter| letter.at.1 == all[0].at.1));
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    let lines: BTreeSet<Vec<&str>> = drawn.lines().filter(|line| line.contains(" re")).map(|line| { let all: Vec<&str> = line.split(' ').collect(); vec![all[1], all[3]] }).collect();
+    assert_eq!(lines.len(), 1, "{drawn}");
+    assert_eq!(told.elements(), "Document\n P A WORD and STRASSE ANN.\n");
+}
+
+/// The same by the kind of a paragraph, whose number has it too (000-APP-0412); a picture among them is not underlined.
+#[test]
+fn capitals_of_a_kind_are_shown() {
+    let text = "---\nwrite: 2\nwrite-heading-1: small-capitals=yes underlined=yes bold=no size=10pt number=\"Part %1\"\nwrite-body: size=10pt\n---\n\n# Ab ![x](a.png)[c]{.caps}\n\n{small-capitals=no underlined=no}\n# Ab\n\nAb\n";
+    let document = files::read(text.as_bytes()).unwrap().0;
+    assert_eq!(writing::write(&document).text, text);
+    let (out, _, left) = made(&document, &|_, _| None);
+    assert!(left.iter().all(|(what, _)| what.contains("picture")), "{left:?}");
+    let told = Told::new(out);
+    let page = told.book.pages[0].clone();
+    let all = letters(&told.book.file, &page, &mut Store::default(), &|| true);
+    let line = |nth: usize| -> Vec<(char, i32)> {
+        let mut heights: Vec<i32> = all.iter().map(|letter| letter.at.1.round() as i32).collect();
+        heights.dedup();
+        all.iter().filter(|letter| letter.at.1.round() as i32 == heights[nth] && !letter.c.is_whitespace()).map(|letter| (letter.c, (letter.up.1.abs() * 10.0).round() as i32)).collect()
+    };
+    assert_eq!(line(0)[..6], [('P', 100), ('A', 80), ('R', 80), ('T', 80), ('1', 100), ('A', 100)]);
+    assert!(line(0)[6] == ('B', 80) && line(0).last() == Some(&('C', 100)), "{:?}", line(0));
+    assert_eq!((line(1), line(2)), ("Part2Ab".chars().map(|c| (c, 100)).collect(), vec![('A', 100), ('b', 100)]));
+    let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+    assert!(drawn.lines().filter(|line| line.contains(" re")).count() > 0, "{drawn}");
 }
 
 /// Makes a PDF file of MIND_FILE, or of each file named in MIND_FILES into the directory MIND_TO.

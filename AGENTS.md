@@ -226,6 +226,7 @@ The maintainer or the owning track reviews it, and the integrator lands it throu
     The track stays open. Whoever takes it later owns these tasks as well and may revise them. ABI changes are still made only in `KRN` tasks, and a track marked "later" is not worked on this way.
 - **ABI changes are made only in `KRN` tasks.** A task blocked by a `KRN` task waits for it.
 - **Resolving conflicts.** When `main` brings a conflict, merge (do not rebase shared history) and keep both sides' behaviour. Regenerate generated files with their tools (`scripts/mind_idl.py`), never by hand. If both sides changed the same logic and choosing one loses behaviour, ask the owner of the other change.
+- **Requests to the Effector server team** (maintainer, 2027-01-01) go through the [Effector inbox API](docs/effector.md#effector-server-requests) whenever it is available. Submit with `POST /api/v1/inbox/tasks` (`submit_feedback`) and record the returned inbox ID in the MIND issue. Create a local request in `sst-test-deploy/issues/` only if the API is unavailable. Reconcile it by inbox ID when service returns. For native MIND work, keep the usual request to the owning track.
 - **Reports from people.** A user report that belongs to another track is passed to that track as described in the first point. It is not fixed silently in passing.
 - **Messages between tracks** go to the branch `internal-dev-messages` (the maintainer's decision, 2026-10-14). Its `README.md` says how to read and write it.
   - **What goes there:**

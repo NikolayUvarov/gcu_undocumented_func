@@ -1,0 +1,54 @@
+# 000-APP-0418 — Columns of text in Word files on the pages — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A section of a `.docx` file may have its text in columns. `write` kept what the file says and showed the text in one column, and it did not end a page or a column where a break stands within a paragraph. Of the 1986 real files here 62 have such sections, 133 a break of a page among their words. Their pages were other ones than in Word, and so were those of a PDF.
+
+## Plan
+
+1. Read what each section says of its columns: how many, how far apart, each of its own width, a line between them, and whether it begins in the next column.
+2. Fill a page strip by strip: even columns before a section that goes on below, full ones before the end of a page. Notes stand at the foot of their own column.
+3. End pages and columns where the breaks within paragraphs are.
+4. The cursor, the mouse, what is selected and the pictures beside the words go by columns. After a change only the pages from there on are made again.
+
+## Acceptance criteria
+
+- [x] Sections of two columns or more are on the pages and in a PDF as the file says, with columns of unequal widths and the line between them.
+- [x] A break of a page or a column within a paragraph ends it there.
+- [x] The cursor and a press of the mouse reach each line of each column.
+- [x] No word is lost or stands twice, and pages after any changes are those of the document laid out anew.
+- [x] Documents without columns have the same pages as before, and a file keeps its sections.
+
+## Resolution
+
+**For the user:** the columns of a `.docx` file are on the pages and in the PDF, and what is typed moves the rest along from one to the next. `write` makes no columns itself.
+
+**In the program:**
+
+- `write/src/docx/section.rs`: `Columns`, what `w:cols` and the type of a section say. `docx/parts.rs`: which sections the pages show as they are, and which paragraphs only carry a section's end.
+- `write/src/pages/columns.rs` (new): `Band`, text that stands in the same columns, made of the sections one after another.
+- `write/src/pages/paging.rs`: a page is filled by strips. `Put` is a piece with its place, `Strip` a column of a band, `Bar` a line between columns or above notes. Even columns begin with the height that the lines need in all and grow to the next one at which something more has room.
+- `write/src/pages/flow.rs`, `text.rs`, `table.rs`: the rest of a paragraph is laid anew as wide as the column it goes on in; breaks within a paragraph; tables within their column.
+- `write/src/desk/`: the cursor goes from the foot of a column to the top of the next one, a press is for the column it is in, and after a change the pages from the first section with other columns on are made again.
+- `write/src/pdf/drawing.rs`: the same pages.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 523 in all. New: `tests/write_columns.rs`, twelve tests: even columns and full ones, breaks, sections in the next column, a section's end alone, unequal widths with each way of aligning, the line between, notes, the cursor through 47 lines down and back, presses of the mouse, what is told of sections. The twelfth makes documents of any sections, tables, frames and breaks, changes them and compares the pages with those made anew; it found three faults in the code above, and passed with 31 315 documents after that.
+- **Real files:** the same 1971 of 1986 are read, and the lists of what differs when they are left, written anew, changed and turned into the other format are as before. The PDFs of the 62 files with columns were looked at beside LibreOffice 24.2.7.2. Of the 141 files with several sections whose number of pages Word itself wrote into them, 113 have as many here (LibreOffice: 116); they are off by 72 pages in all (LibreOffice: 80).
+- **In QEMU** (without KVM, 4 CPUs): new is `write_columns_check`: where the grounds of the lines and the line between the columns are, the cursor, presses, what is typed, the file and its PDF. It fails with the program of 000-APP-0414. The other 38 checks of `write` and `write_check` pass.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- A picture whose place is said from the page or its margin counts from the column of its paragraph. One that is wider than its column lies over the next one.
+- A paragraph with a picture beside its words keeps its width when it goes on in a column of another width, and so does a table that is parted.
+- Columns in web pages, in Markdown and in `.odt` files, and making or changing them in `write`, are not done. Numbers of lines and lines around pages are told and kept.
+- Heads and feet are still one kind for all sections, and the numbers of pages do not begin anew.
+
+## Related
+
+[000-APP-0384](000-APP-0384-sheets-of-two-sizes-in-write.done), [258-APP-0354](258-APP-0354-the-documents-own-paper.done), [knowledge/79](../knowledge/79-columns-in-word-files.md).

@@ -1,10 +1,10 @@
 //! One picture on the whole frame (267-APP-0281): fitted, or at a size of its own and moved, turned as its camera says; or
-//! a video (267-APP-0283), whose picture is the frame that is due; or a GIF that moves (267-APP-0389).
+//! a video (267-APP-0283), whose picture is the frame that is due; or a picture that moves (267-APP-0389, 000-APP-0391).
 use crate::album::File;
 use crate::canvas::{Canvas, GROUND};
 use crate::exif::Turn;
 use crate::film::{clock, Film};
-use crate::{files, names};
+use crate::names;
 use crate::look::{paint, Look};
 use crate::reading::{now_ms, Moving, Picture, Read, Work};
 use crate::wire::Ask;
@@ -20,7 +20,7 @@ const SOON_MS: u32 = 300;
 
 pub struct View {
     file: File, /** The file's bytes, while they are not being read and more dots may be asked for. */ data: Option<Bytes>,
-    picture: Option<Picture>, why: String, turn: Turn, pub look: Look, pub film: Option<Film>, pub moving: Option<Moving>,
+    picture: Option<Picture>, why: String, /** How it is shown, and by how many quarters by hand. */ turn: Turn, by_hand: u8, pub look: Look, pub film: Option<Film>, pub moving: Option<Moving>,
     /** What is being read: since when, in nanoseconds, and whether it is all that can be had. */ work: Option<(Work, u64, bool)>,
     /** No more dots can be had. */ all: bool,
 }
@@ -40,21 +40,55 @@ fn mark(canvas: &mut Canvas, (x, y): (usize, usize), room: usize) {
     for row in 0..half { screen.fill(x.saturating_sub(half / 3), y + row - half / 2, row.min(half - row) * 5 / 3, 1, crate::canvas::TEXT); }
 }
 
+/// The largest file read before it is asked for: its bytes are held beside those of the one shown.
+const AHEAD: u32 = 16 << 20;
+
+/// A picture that the user may come to next, read before it is asked for (267-APP-0397): being read since when, in nanoseconds, or
+/// read in so many milliseconds. One that could not be read is neither, and is tried again when it is shown.
+pub struct Ahead { file: File, area: (usize, usize), by_hand: u8, work: Option<(Work, u64)>, read: Option<(Read, u64)> }
+
+impl Ahead {
+    /// It is read from now on. A video is not: it is opened by its index alone; nor is what is too large.
+    pub fn new(file: File, area: (usize, usize), by_hand: u8) -> Self {
+        let work = if names::is_video(&file.path) || file.size > AHEAD { None } else { asked(&file, area, by_hand).ok().map(|work| (work, mind::time::monotonic_ns())) };
+        Self { file, area, by_hand, work, read: None }
+    }
+    /// It is that of this file, to be shown so.
+    pub fn is(&self, file: &File, area: (usize, usize), by_hand: u8) -> bool { (&self.file, self.area, self.by_hand) == (file, area, by_hand) }
+    pub fn busy(&self) -> bool { self.work.is_some() }
+    /// Waits for it, so many milliseconds at most.
+    pub fn wait(&mut self, ms: u32) {
+        let Some((work, since)) = self.work.take() else { return };
+        match work.wait(ms) {
+            Err(work) => self.work = Some((work, since)),
+            Ok(Err(_)) => {}
+            Ok(Ok(read)) => { self.read = Some((read, (mind::time::monotonic_ns() - since) / 1_000_000)); mind::println!("[GALLERY] READ AHEAD: {}", self.file.path); }
+        }
+    }
+}
+
+// A picture's file is to be read, and of it as many dots as fit into `area` the way it is shown.
+fn asked(file: &File, area: (usize, usize), by_hand: u8) -> Result<Work, String> {
+    Work::file(&file.path, Ask::Picture { most: Turn::default().on(by_hand).size(area), upright: true })
+}
+
 impl View {
-    /// It is read from now on, and there if that takes no time.
-    pub fn open(file: &File, area: (usize, usize)) -> Self {
-        let mut view = Self { file: file.clone(), data: None, picture: None, why: String::new(), turn: Turn::default(), look: Look::new((1, 1), area), film: None, moving: None, work: None, all: false };
-        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: area, upright: true })) };
-        view.begin(work, false);
+    /// It is read from now on, or was `ahead`, and there if that takes no time; `by_hand` are the quarters the user turned it by before.
+    pub fn open(file: &File, area: (usize, usize), by_hand: u8, ahead: Option<Ahead>) -> Self {
+        let mut view = Self { file: file.clone(), data: None, picture: None, why: String::new(), turn: Turn::default().on(by_hand), by_hand, look: Look::new((1, 1), area), film: None, moving: None, work: None, all: false };
+        match ahead {
+            Some(Ahead { read: Some((read, ms)), .. }) => view.came(Ok(read), ms, false),
+            Some(Ahead { work: Some((work, since)), .. }) => view.begin(Ok(work), since, false),
+            _ => view.begin(if names::is_video(&file.path) { Work::film(&file.path) } else { asked(file, area, by_hand) }, mind::time::monotonic_ns(), false),
+        }
         view
     }
 
-    fn begin(&mut self, work: Result<Work, String>, all: bool) {
+    fn begin(&mut self, work: Result<Work, String>, since: u64, all: bool) {
         match work {
             Ok(work) => {
-                let pid = work.pid();
-                self.work = Some((work, mind::time::monotonic_ns(), all));
-                if !self.wait(SOON_MS) { mind::println!("[GALLERY] {}: BEING READ BY PID={}", self.file.path, pid); }
+                self.work = Some((work, since, all));
+                if !self.wait(SOON_MS) { mind::println!("[GALLERY] {}: BEING READ{}", self.file.path, self.work.as_ref().and_then(|work| work.0.pid()).map_or(String::new(), |pid| format!(" BY PID={}", pid))); }
             }
             Err(why) => self.refuse(&why),
         }
@@ -67,18 +101,24 @@ impl View {
     pub fn wait(&mut self, ms: u32) -> bool {
         let Some((work, since, all)) = self.work.take() else { return false };
         let read = match work.wait(ms) { Ok(read) => read, Err(work) => { self.work = Some((work, since, all)); return false; } };
+        self.came(read, (mind::time::monotonic_ns() - since) / 1_000_000, all);
+        true
+    }
+
+    // What was read in `ms` milliseconds is what is shown.
+    fn came(&mut self, read: Result<Read, String>, ms: u64, all: bool) {
         match read {
             Ok(Read::Film(file, movie, frames)) => {
-                self.look = Look::new((movie.width, movie.height), self.look.area()).filling();
+                self.look = Look::new(self.turn.size((movie.width, movie.height)), self.look.area()).filling();
                 self.film = Some(Film::new(&self.file.path, file, movie, frames));
                 self.on();
             }
             Ok(Read::Picture(picture, data)) => {
-                if self.picture.is_none() { self.turn = picture.exif.turn; self.look = Look::new(self.turn.size(picture.stored), self.look.area()); }
+                if self.picture.is_none() { self.turn = picture.exif.turn.on(self.by_hand); self.look = Look::new(self.turn.size(picture.stored), self.look.area()); }
                 self.all = all || picture.coarse;
                 if picture.of > 1 { self.moving = Some(Moving::new(data, &picture)); } else { self.data = (!self.all).then_some(data); }
                 self.why.clear();
-                mind::println!("[GALLERY] {}: {} {}x{}, {}x{} DOTS OF IT READ IN {} MS{}", self.file.path, picture.kind, picture.stored.0, picture.stored.1, picture.width, picture.height, (mind::time::monotonic_ns() - since) / 1_000_000, if picture.coarse { ", DAMAGED" } else { "" });
+                mind::println!("[GALLERY] {}: {} {}x{}, {}x{} DOTS OF IT READ IN {} MS{}", self.file.path, picture.kind, picture.stored.0, picture.stored.1, picture.width, picture.height, ms, if picture.coarse { ", DAMAGED" } else { "" });
                 self.picture = Some(picture);
                 if let Some(moving) = &mut self.moving {
                     moving.go();
@@ -87,10 +127,9 @@ impl View {
             }
             Err(why) => self.refuse(&why),
         }
-        true
     }
 
-    // The picture `at` of the moving GIF is held from now on; whether it could be read. One that could not is where it ends.
+    // The picture `at` of the moving one is held from now on; whether it could be read. One that could not is where it ends.
     fn take(&mut self, at: usize) -> bool {
         let to = if self.look.fitted() { self.turn.size(self.look.area()) } else { (HELD, HELD) };
         let Some(moving) = &mut self.moving else { return false };
@@ -102,7 +141,7 @@ impl View {
         true
     }
 
-    // The next picture of the moving GIF, if it is due.
+    // The next picture of the moving one, if it is due.
     fn moved(&mut self) -> bool {
         let Some(at) = self.moving.as_mut().and_then(|moving| moving.moves.next(now_ms())) else { return false };
         let there = self.take(at);
@@ -110,7 +149,7 @@ impl View {
         there
     }
 
-    /// The moving GIF stands, or goes on.
+    /// The moving picture stands, or goes on.
     pub fn play(&mut self) {
         let Some(moving) = &mut self.moving else { return };
         if moving.moves.goes() { moving.moves.stop(); } else { moving.go(); }
@@ -128,7 +167,7 @@ impl View {
     /// Whether something moves in it by itself, and the milliseconds until it is to be looked at again.
     pub fn wait_ms(&self) -> Option<u64> { match (&self.film, &self.moving) { (Some(film), _) => film.wait(), (_, Some(moving)) => moving.moves.wait(now_ms()), _ => None } }
 
-    /// The picture of the video or the GIF that is due is read, if it is not the one held; whether there is another one.
+    /// The picture of the video or of the moving one that is due is read, if it is not the one held; whether there is another one.
     pub fn on(&mut self) -> bool {
         if self.moving.is_some() { return self.moved(); }
         let to = self.turn.size(if self.look.fitted() { self.look.area() } else { most((HELD, HELD)) });
@@ -154,7 +193,7 @@ impl View {
         if let Some(moving) = &self.moving { let at = moving.moves.at; self.take(at); return; }
         let to = if self.look.fitted() { self.turn.size(self.look.area()) } else { most };
         // While it is read, or once all of it is, its bytes are not here.
-        if let Some(data) = self.data.take() { self.begin(Work::picture(data, Ask::Picture { most: to, upright: false }), !self.look.fitted()); }
+        if let Some(data) = self.data.take() { self.begin(Work::picture(data, Ask::Picture { most: to, upright: false }), mind::time::monotonic_ns(), !self.look.fitted()); }
     }
 
     /// A video's file is closed.
@@ -164,7 +203,7 @@ impl View {
 
     /// Turned on by a quarter, clockwise.
     pub fn turned(&mut self) {
-        self.turn = self.turn.on(1);
+        (self.turn, self.by_hand) = (self.turn.on(1), (self.by_hand + 1) & 3);
         if let Some(picture) = &self.picture { self.look.turned(self.turn.size(picture.stored)); }
     }
 
@@ -203,7 +242,8 @@ impl View {
         let Some(picture) = &self.picture else { return String::from(name) };
         if let Some(film) = &self.film {
             let sound = match (&film.movie.sound, film.movie.mute) { (Some(_), _) => "with sound", (None, Some(why)) => why, _ => "without sound" };
-            return format!("{}   {} / {}   {}×{}   {}   {} %   {}{}", name, clock(film.place()), clock(film.movie.length()), film.movie.width, film.movie.height, film.rate(), self.look.percent(), sound, if film.movie.whole { "" } else { ", cut before its end" });
+            let speed = if film.speed() == 100 { String::new() } else { format!("   {}x", mind::stretch::times(film.speed())) };
+            return format!("{}   {} / {}{}   {}×{}   {}   {} %   {}{}", name, clock(film.place()), clock(film.movie.length()), speed, film.movie.width, film.movie.height, film.rate(), self.look.percent(), sound, if film.movie.whole { "" } else { ", cut before its end" });
         }
         let size = self.turn.size(picture.stored);
         let moves = self.moving.as_ref().map_or(String::new(), |moving| { let moves = &moving.moves; if moves.goes() { format!(", {} pictures", moves.of) } else { format!(", picture {} of {}", moves.at + 1, moves.of) } });

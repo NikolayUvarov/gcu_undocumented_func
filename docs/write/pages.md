@@ -44,6 +44,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **A table is as wide as its columns say** (258-APP-0359): "Widths, where it stands" in the menu Table, or Alt+T. It stands at the left, in the middle or
   at the right of the text, or so far in or out. In a `.docx` or `.odt` file that is what the file says. It may stand out of the text into the
   margins, to 5 mm from the paper's edge; one that would be wider has all its columns made less wide. A table that says no widths has columns as wide as their words need.
+- **Text in columns** (000-APP-0418, `write/src/pages/columns.rs`) is shown as a `.docx` file has it, with the line between the columns, and so is a column or a page that ends within a paragraph: [docx.md](docx.md), section 2. In Markdown and in `.odt` files text has one column, and no command makes others.
 - **The cells of a table** have the lines, the ground, the room and the height that are said of them (000-APP-0378): "Lines and grounds" in the menu Table. How they are drawn:
   - A line lies with its middle on the edge between two cells. Where lines meet, the heavier goes over the lighter one. Of a table or a row that is parted between two pages each part has its lines above and below.
   - The first words of all cells of a row stand equally low, below the largest room that one of them asks for, as in Word and LibreOffice.
@@ -80,7 +81,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Changes that were recorded** (258-APP-0347): words that somebody put in have a line under them, words that were taken out one through them,
   both in the colour of who did it. The end of a paragraph that was put in or taken out is a ¶ after its words. A PDF has none of
   it: there the text is as if all was accepted. So the pages here may be others than there.
-- **What paper does not have is not seen here either:** shapes, marks, HTML, what the file says of itself. The line below the
+- **What paper does not have is not seen here either:** marks, HTML, what the file says of itself. The line below the
   page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
   silence otherwise. The text view shows them as grey words, such as `[frame: …]`.
 
@@ -103,7 +104,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - A press is told by the letter that is nearest on the line, a line by its height. A place between two letters that are drawn
   as one sign (`ffi`) is a part of that sign.
 - **Up and Down** go to the next line of the page and keep to the place across it. In a table they stay in the column of cells, and
-  go from the last row out of it. Notes come after the text of their page.
+  go from the last row out of it. In columns of text they go from the foot of one to the top of the next, and from text above or below to the nearest one. Notes come after the text of their page.
 - **A press in a head or a foot** puts the cursor there. Left and Right, and selecting all, stay within it. Down leads from a head to the text of its page, Up from a foot; Ctrl+Home and
   Ctrl+End lead to the text's beginning and end. It is one text for all pages that have it: what is typed on one of them is on the others at once.
 - What is not seen has places in the text all the same. The cursor passes them one by one, and stands where the next letter does.
@@ -111,6 +112,7 @@ A long document has thousands of pages, and a key may change where each of them 
 ## 4. Pictures
 
 - They are read from beside the document or out of its file, made as small as they are seen, and kept, 8 million dots in all.
+  - **EMF and WMF** pictures (000-APP-0414, `libmind/src/metafile/`) say what is drawn and not which dots there are. They are drawn as large as they are shown, so they are sharp at any size, and on white at night too, as their lines are made for paper. What is in them and what is not: [docx.md](docx.md), section 2.
   - Beside it is the document's directory and what is below it: the shell lends `write` nothing else (MC-3.4). For a picture in the directory above (`../pic.png`) its words are shown.
 - A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
@@ -118,6 +120,17 @@ A long document has thousands of pages, and a key may change where each of them 
   - The handles in the middles of a picture's sides make it wider or higher alone. One that is turned, or small on the screen, has only those at its corners.
   - A turned one takes the room that its corners need. At an edge of the text it is that room that stands there.
   - What is cut away stays in the file. The slanting edges of one that is turned are soft on the screen.
+- **What another program drew** (000-APP-0406, `write/src/figure.rs`, `write/src/desk/figures.rs`): shapes, lines, arrows, groups and canvases of a `.docx` file, as large and where the file has them, in the line of words or at a place of their own ([docx.md](docx.md), section 2).
+  - They are drawn, not edited: a press selects one, a key takes it out, and it is copied with the words around it. There are no handles, and nothing is asked. A press between two shapes of a group is a press on what is behind it.
+  - Edges are soft. What the file says is seen through is so.
+  - **Words in shapes** (000-APP-0407, `write/src/pages/figures.rs`): set as any words of the document are, with its styles, lists, tables and pictures, in the room that the shape has for them, and turned with it. They stand at its top, in its middle or at its foot, and are of the shape's own colour where they say none.
+    - Words that need more room than there is are made smaller in steps of a tenth, as far as half of their size, so that a font of another width does not push them out of their box. What does not fit then goes over the edges, the lower one where the words begin at the top.
+    - A shape in such words is drawn as well, up to four within one another.
+    - They are shown, not edited: no cursor goes there, and neither "Find", the count of words nor the spelling looks at them. They have the looks that the styles had when the file was opened.
+  - **Pictures in groups** stand between the shapes in the order of the file, cut, mirrored and turned as it says.
+  - **Charts** of a `.docx` file (000-APP-0413) are drawn and treated as shapes are ([docx.md](docx.md), section 2).
+  - **Objects of other programs** in a `.docx` file (000-APP-0414), such as a part of a workbook, a formula or a button, are the pictures that the file has of them. One in the line of words stands as far below or above it as the file says (`w:position`), as formulas do.
+  - What of one is not drawn, such as WordArt or a picture of a kind that `write` does not know (TIFF, SVG), the line below names when the file is opened as it does for all that is not shown; before a PDF is made, too.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
 - **Its caption** (258-APP-0372) is put below it, or above a table, by "Caption with a number" in the menu "Insert": the word, its number, and what is typed.
   - A picture stays on the page with the caption after it, and a caption with the picture or the table after it, if they have room on one page. Of two that it could belong to, it belongs to the picture before it.
@@ -176,7 +189,7 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
-- **Parts with heads and feet of their own,** in columns, or with page numbers that begin anew: a `.docx` or `.odt` file keeps what it has of them, and is shown with one kind of heads and in one column.
+- **Parts with heads and feet of their own,** or with page numbers that begin anew: a `.docx` or `.odt` file keeps what it has of them, and is shown with one kind of heads. An `.odt` file's columns are kept and shown as one.
 - **Text boxes in the line of words,** in groups or turned, and those in heads and feet: a `.docx` or `.odt` file keeps them, and the pages do not show their words.
 - **What else a file does to a picture:** a line around it, round corners, a shadow, other colours. The file keeps it, and the pages do not show it.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
@@ -195,6 +208,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - pictures are stretched, cut, mirrored and turned as they say, dot by dot on the screen (`the_screen_shows_it_so`), with room for them on the page (`a_page_has_room_for_it`), and in a PDF file (`pictures_are_drawn_as_they_are_posed`);
   - a page with one of each thing there is, `tests/data/write/page.md`, is its picture `page.png` dot by dot (`a_page_is_as_its_picture`; where a change is meant, `page_drawn_anew` makes the picture again, and it is looked at);
   - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
+  - text in columns stands in them once and whole, whatever the sections say and whatever is changed (`tests/write_columns.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
   a press, a picture made larger, a long document counted, and the page of `page.md` as its picture, dot by dot. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
@@ -203,6 +217,8 @@ A long document has thousands of pages, and a key may change where each of them 
   `write_aside_check`: a picture at an edge. `write_site_check`: one at a place of its own by the dialog, carried by the mouse, over the words and behind them, and at the same dots from a `.docx` and an `.odt` file.
   `write_pose_check`: one drawn higher by the middle of its side, and cut, mirrored and turned by the menu, at the same dots from both kinds of files, and what the files have of it.
   `write_box_check`: a text box by the dialog, typed in, carried by its edge, and at the same dots from a `.docx` and an `.odt` file.
+  `write_figures_check`: a group with a shape that is half seen through and an arrow, a turned triangle in the line of words and a line across half of the text, from a `.docx` file, dot by dot; the words of an upright and of a turned box and a turned picture in a second group; one taken by a press and taken out by a key; the file after a change, and its PDF.
+  `write_metafiles_check`: a WMF picture and the EMF one of an object from a `.docx` file, the places and the colours of their shapes, how far the object is below the line, both taken by a press, and what the file and a PDF have of them.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
   `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.

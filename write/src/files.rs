@@ -195,6 +195,11 @@ fn named(kept: &Kept, format: Format) -> Option<&'static str> {
     })
 }
 
+/// What of a thing kept is not seen where it is drawn, if it is; its words are in the text, if they are of it.
+pub fn unseen(kept: &Kept, format: Format) -> Option<&'static str> {
+    if kept.stands == Stands::Words || kept.drawn.as_ref().is_some_and(|figure| figure.whole) { None } else { named(kept, format) }
+}
+
 /// What of a document its pages have not.
 pub fn unshown(document: &Document) -> Left {
     let mut left = if document.source.format != Format::Markdown { document.source.beside.clone() } else { Left::new() };
@@ -204,7 +209,10 @@ pub fn unshown(document: &Document) -> Left {
         for run in &paragraph.rich.runs {
             let what = match document.get(run.look.object) {
                 Some(Thing::Tag(tag)) if does(tag).is_none() && !tag.starts_with("<!--") => "tags of HTML",
-                Some(Thing::Kept(kept)) if kept.stands != Stands::Words => match named(kept, document.source.format) { Some(what) => what, None => continue },
+                // Pages and columns end where these are.
+                Some(Thing::Kept(kept)) if matches!(&*kept.what, "page break" | "column break") && !paragraph.within.iter().any(Frame::cages) => continue,
+                Some(Thing::Kept(kept)) if kept.what == "section" && document.source.format == Format::Docx && docx::parts::shown(&kept.file) => continue,
+                Some(Thing::Kept(kept)) => match unseen(kept, document.source.format) { Some(what) => what, None => continue },
                 _ => continue,
             };
             leave(&mut left, what);

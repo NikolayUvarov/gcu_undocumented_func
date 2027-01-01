@@ -12,6 +12,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -24,6 +32,18 @@ mod mime;
 mod picture;
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/css.rs"]
@@ -38,6 +58,12 @@ mod inflate;
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[path = "../libmind/src/shape.rs"]
@@ -78,6 +104,8 @@ mod styles;
 mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/docx/mod.rs"]
@@ -118,6 +146,8 @@ mod tables;
 mod web;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -134,7 +164,7 @@ use random::*;
 
 fn read(page: &str) -> Document { web::read(page).unwrap() }
 fn body(document: &Document) -> String { let body = Html::new(document, false).body(); if body.lines().count() == 1 && body.ends_with(">&nbsp;</p>\n") { String::new() } else { body } }
-fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into(), &|_| None).text }
+fn page(document: &Document) -> String { hypertext::page(document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text }
 
 /// Takes paragraphs away; one that is all of an item or a cell becomes an empty one.
 fn goes(all: &mut Vec<Paragraph>, which: impl Fn(&Paragraph) -> bool) {
@@ -269,6 +299,7 @@ fn words_and_their_looks() {
         ("<p><font color=red>a</font> <font color=\"00ff00\" face=\"Courier New\">b</font> <mark>c</mark> <big>d</big> <tt>e</tt>", "[a]{color=#ff0000} [`b`]{color=#00ff00} [c]{background=#ffff00} d `e`"),
         ("<p><span style='font-weight:700;font-style:italic;color:rgb(0,0,255)'>a</span><span style=\"text-decoration:line-through\">b</span><span style='vertical-align:super'>c</span>", "[***a***]{color=#0000ff}~~b~~[c]{.super}"),
         ("<p><b>a <span style='font-weight:normal'>b</span></b> <i style='font-style:normal'>c</i>", "**a** b c"),
+        ("<p><span style='text-transform:uppercase'>a<i style='text-transform:none'>b</i><i style='font-variant:small-caps'>c</i></span> <span style='font-variant-caps:small-caps'>d<b style='text-transform:uppercase'>e</b></span>", "[a]{.caps}*b[c]{.caps .smallcaps}* [&#100;**[e]{.caps}**]{.smallcaps}"),
         // Nothing of the page's design, and nothing that would not be seen on paper.
         ("<body style='color:#333;background:#eee'><p style='font-size:9pt'><span style='color:#fff'>a</span> <a href=x style='color:red;text-decoration:none'>b</a>", "a [b](x)"),
         ("<h1>a <small>b</small></h1><h2 style='font-weight:normal'>c</h2><h7>d</h7>", "# a b\n\n## c\n\nd"),
@@ -542,7 +573,7 @@ fn turned() {
     if path.ends_with(".md") {
         let document = blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap();
         let size = |from: &str| crate::pictures::size(&std::fs::read(std::path::Path::new(&path).parent()?.join(from)).ok()?);
-        return std::fs::write(std::env::var("MIND_TO").unwrap(), hypertext::page(&document, "a", &|from| from.into(), &size).text).unwrap();
+        return std::fs::write(std::env::var("MIND_TO").unwrap(), hypertext::page(&document, "a", &|from| from.into(), &size, hypertext::BARE).text).unwrap();
     }
     let document = read(&web::text(&bytes).0);
     println!("{}\n\n{}\n{:?} {:?}", all(&document).join("\n"), text(&document), document.source.beside, document.source.album.keys());

@@ -2,11 +2,15 @@
 //! nearer together or farther apart than they were, each where its waveform best goes on from the one before, and faded
 //! into it (WSOLA: Verhelst and Hermans, "Waveform similarity overlap-add", ICASSP 1993). Integers only; no system calls:
 //! tests/stretch_host.rs.
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The speeds taken, in per cent.
 pub const SLOWEST: u32 = 50;
 pub const FASTEST: u32 = 200;
+/// What a key goes faster or slower by.
+const STEP: u32 = 25;
 /// Milliseconds of a piece, of the fade between two, and of the search for the best place of the next: a period of the
 /// lowest voice (70 Hz) fits the search.
 const PIECE_MS: usize = 40;
@@ -95,10 +99,13 @@ impl Stretch {
         if self.tail.is_empty() || last <= from || self.base + from as u64 == self.follows { return from; }
         let like = |at: usize, step: usize| -> i64 {
             let (mut both, mut own) = (0i64, 1i64);
-            for i in (0..self.fade).step_by(step) {
-                let (t, s) = (self.tail[i * 2] as i64 + self.tail[i * 2 + 1] as i64, self.held[(at + i) * 2] as i64 + self.held[(at + i) * 2 + 1] as i64);
-                both += t * s;
-                own += s * s;
+            // Each side by itself: in their sum what is opposite in them would be lost.
+            for (tail, held) in self.tail.chunks_exact(2).zip(self.held[at * 2..].chunks_exact(2)).step_by(step) {
+                for side in 0..2 {
+                    let (t, s) = (tail[side] as i64, held[side] as i64);
+                    both += t * s;
+                    own += s * s;
+                }
             }
             // The correlation by the loudness there, so that a louder place is not taken for a likelier one.
             (both as i128 * 256 / root(own as u64) as i128) as i64
@@ -107,6 +114,15 @@ impl Stretch {
         let near = pick(&mut (from..=last).step_by(COARSE), COARSE);
         pick(&mut (near.saturating_sub(COARSE).max(from)..=(near + COARSE).min(last)), 1)
     }
+}
+
+/// The next speed a key asks for, in per cent.
+pub fn step(percent: u32, faster: bool) -> u32 { if faster { percent + STEP } else { percent.saturating_sub(STEP) }.clamp(SLOWEST, FASTEST) }
+
+/// Per cent as times: `1`, `1.25`, `0.5`.
+pub fn times(percent: u32) -> String {
+    let text = format!("{}.{:02}", percent / 100, percent % 100);
+    String::from(text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 fn root(n: u64) -> u64 { let mut x = n.max(1); let mut y = x.div_ceil(2); while y < x { x = y; y = (x + n / x) / 2; } x }

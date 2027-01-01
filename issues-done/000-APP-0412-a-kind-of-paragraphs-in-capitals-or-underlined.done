@@ -1,0 +1,54 @@
+# 000-APP-0412 — A kind of paragraphs in capitals, small capitals or underlined in `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+With [000-APP-0410](000-APP-0410-capitals-and-small-capitals-in-write.done) words can be in capitals, and since [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done) they can be underlined. In Word and LibreOffice these looks are mostly said once, by the style of a heading, a title or a caption. `write` showed such headings in small letters and without their line. Of the 1986 real `.docx` files here 22 have capitals, 4 small capitals and 13 underlining in a style of paragraphs that their text uses, or in one that it is based on. Nor could all headings of a document be given such a look in one place.
+
+## Plan
+
+1. Three more properties of a kind of paragraphs, beside bold and slanted, with a "no" that a paragraph's words can say against them.
+2. Read from the styles of `.docx` and `.odt` files and written there; in the style sheet of a web page; in `write`'s own texts.
+3. In the dialog "How each kind looks".
+
+## Acceptance criteria
+
+- [x] Headings, titles, captions and the text of `.docx` and `.odt` files are in capitals, in small ones or underlined where their styles say so, on the pages and in a PDF, and their letters stay as the file has them.
+- [x] The looks are chosen for a kind in the dialog, undone in one step, and come back from each kind of file that is saved.
+- [x] A file nobody changed stays as it is; one whose kinds alone are changed keeps its text.
+
+## Resolution
+
+**For the user:** the dialog "How each kind looks" (Shift+F2) has two more rows, "Underlined" and "Capitals" (None, All, Small). In `write`'s own texts a kind has the words `underlined=yes`, `capitals=yes` and `small-capitals=yes`, and words that are not so in spite of their kind `underlined=no` and so on before them, as there was `bold=no`. In the view of lines a heading in capitals is shown in capitals.
+
+**In the program:**
+
+- `write/src/doc.rs`: `GIVEN` is what a kind can give its words, a group at a time; `cased` says that all capitals win over small ones. What words look like is their own marks together with those of their kind.
+- `write/src/styles.rs`: the three properties, in `Says` and `Manner`, with their words. `lacks` is what a paragraph says "no" to.
+- `write/src/office/own.rs`: whether words of a file look as they are to, beside what their kind gives them, is reckoned for all of `GIVEN` in one way; it was for bold and slanted alone. In `.docx` `w:caps` and `w:smallCaps` are two switches, each taken back by itself. In `.odt` `fo:text-transform` and `fo:font-variant` are said together, and one takes the place of the other.
+- `write/src/office/fitting.rs`: small capitals of words are left out where their kind is in capitals, for nobody sees them there, and Word and LibreOffice do not agree on them.
+- `write/src/pages/`, `write/src/pdf/`, `write/src/rows.rs`: words, the number of a heading and the text of references have the looks of the kind. Pictures and boxes have no line under them.
+- `write/src/hypertext.rs`: `text-transform`, `font-variant` and `text-decoration` in the style sheet of a page.
+- The form of documents kept from crashes and sent to the worker has another number (`packed::FORM` 29): one of a version before is refused.
+- **Mended by the way:** the title of a list of contents lost its boldness when the text of the document, bold by its kind, was made not bold (`write/src/office/looks.rs`). Its style followed the text, not the headings. The random documents met it at seed 626; the version before fails there too.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 489 in all. New ones: `a_kind_has_them` and `a_kind_is_written_with_them` for each of `.docx` and `.odt`, `a_kind_is_underlined_and_in_capitals`, `capitals_of_a_kind_are_shown` (in a PDF), `the_title_of_the_contents_stays_a_heading`. The random looks of kinds and of paragraphs have the three properties as well. Besides the usual numbers of rounds: 4000 random looks of kinds, each given to a file and changed there, and 5000 random documents for `.docx` and 4000 for `.odt`, none with a loss.
+- **A check was made looser:** `any_looks_are_kept` asks for an unchanged text only where nothing in it has to change. Words in small capitals whose kind is now in capitals are such a change. So a quarter of the rounds at least must come to that comparison, where it was a third.
+- **Real files:** the same 1971 of 1986 `.docx` files are read. Left as they were, written anew, and changed in three places each and read again: both lists of what differs are the same as before, line by line. They are switched to `.odt` without a loss. The same three for 362 `.odt` files pass too.
+- **Against LibreOffice 24.2.7.2:** the pages of 16 files with such styles, of which 11 have words in capitals there. In nine of these they are the same words as often; in 0140, where the version before had fewer, 92 in both. In 0450 LibreOffice has more, in the heads of other sections. 0065 differs in its lists of contents, tables and figures: theirs is as the file was saved and in the styles' capitals, ours is made from the headings. Headings with a line under them (0448, 0998, 1798) have it in both, looked at side by side.
+- **In QEMU** (without KVM, 4 CPUs): `write_check` and the 36 `write_…_check`s pass with this program. `write_styles_check` has a heading in capitals and an underlined quote now: chosen in the dialog, saved and opened again in `.docx` and `.odt`, and in a web page. It measures the headings on the screen by their colour and height; that they are in capitals there was looked at in the picture it keeps. It and `write_close_check` go through that dialog by its rows, of which there are two more; both were mended and run again.
+- `write` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- The entries of a list of contents look as `write` has them, also where the file's own styles for them are in capitals (0065).
+- A kind cannot be struck out: one real file has a style of paragraphs that is, and there it is the words' own look.
+
+## Related
+
+[258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [000-APP-0410](000-APP-0410-capitals-and-small-capitals-in-write.done), [docs/write/format.md](../docs/write/format.md)

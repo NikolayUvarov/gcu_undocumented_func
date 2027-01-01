@@ -18,7 +18,7 @@ use mind::xml::{local, Event, Reader, Tag};
 /// The fonts of a new file for each sort of letters: every system has them, or others of the same widths.
 pub const FONTS: [&str; 3] = ["Times New Roman", "Arial", "Courier New"];
 /// What is so where the file says nothing (ECMA-376-1, 17.7.5).
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
 /// The room that a program chooses itself (`w:beforeAutospacing`), as Word does.
 const ITSELF: u16 = 280;
 
@@ -168,6 +168,9 @@ pub fn own(block: &str, words: &str) -> Own {
             "w:sz" => says.size = size(&tag),
             "w:b" => says.bold = Some(on(&tag)),
             "w:i" => says.italic = Some(on(&tag)),
+            "w:u" => says.underlined = Some(on(&tag) && said(&tag, "val").is_some()),
+            "w:caps" => says.capitals = Some(on(&tag)),
+            "w:smallCaps" => says.small = Some(on(&tag)),
             "w:color" => says.colour = Some(crate::office::colour(&format!("#{}", said(&tag, "val").unwrap_or(""))).unwrap_or([0; 3])),
             _ => {}
         }
@@ -207,6 +210,8 @@ fn styled(whole: &str, more: &Put) -> String {
     if let Some(place) = more.place { placed(&mut block, place); }
     if let Some(bold) = says.bold { for name in ["w:b", "w:bCs"] { switch(&mut words, &WORDS, name, bold); } }
     if let Some(italic) = says.italic { for name in ["w:i", "w:iCs"] { switch(&mut words, &WORDS, name, italic); } }
+    if let Some(on) = says.underlined { put(&mut words, "w:u", &WORDS, format!("<w:u w:val=\"{}\"/>", if on { "single" } else { "none" })); }
+    for (on, name) in [(says.capitals, "w:caps"), (says.small, "w:smallCaps")] { if let Some(on) = on { switch(&mut words, &WORDS, name, on); } }
     if says.font.is_some() {
         let whole = otherwise(&words, "w:rFonts", |own| named(own, &more.typeface));
         put(&mut words, "w:rFonts", &WORDS, whole);

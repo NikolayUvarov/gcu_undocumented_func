@@ -35,6 +35,13 @@ const KEPT: usize = 64 << 20;
 /// What is said when there is no memory for a file.
 pub const ROOMLESS: &str = "there is no memory to write it; end other programs, and try again";
 
+/// The first bytes of a picture that is beside the document, or all of a WebP that says behind its dots how its camera was held.
+pub fn head(load: &dyn Fn(usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let head = load(HEAD)?;
+    if head.len() < HEAD || !exif::behind(&head) { return Some(head); }
+    load(LARGEST + 1).or(Some(head))
+}
+
 /// What a picture is, by its first bytes. `packed`: it gets smaller when it is packed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind { pub end: &'static str, pub media: &'static str, packed: bool }
@@ -56,8 +63,8 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(Kind { end, media, packed })
 }
 impl Kind {
-    /// Whether programs that open such a file show it there.
-    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => !matches!(self.end, "svg" | "webp"), Format::Markdown => true } }
+    /// Whether programs that open such a file show it there, a WebP in a `.docx` as the kind it is made there.
+    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => self.end != "svg", Format::Markdown => true } }
     /// Whether browsers show it.
     fn on_a_page(&self) -> bool { !matches!(self.end, "tif" | "wmf" | "emf") }
 }
@@ -78,15 +85,6 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
     if let Some((_, (w, h))) = picture::size(head) { return known(w as u32, h as u32); }
     let short = |at: usize| Some(u32::from(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?)));
     match kind(head)?.end {
-        "webp" => {
-            let bits = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
-            match head.get(12..16)? {
-                b"VP8X" => known((bits(24)? & 0xFF_FFFF) + 1, (bits(26)? >> 8) + 1),
-                b"VP8L" => known((bits(21)? & 0x3FFF) + 1, (bits(21)? >> 14 & 0x3FFF) + 1),
-                b"VP8 " => known(short(26)? & 0x3FFF, short(28)? & 0x3FFF),
-                _ => None,
-            }
-        }
         // The first list of what is said of it.
         "tif" => {
             let large = head[0] == b'M';
@@ -400,11 +398,19 @@ impl Pictures {
                 None if away(from) => None,
                 None => load(from, HEAD).filter(|head| kind(head).is_some_and(|kind| kind.fits(to))).and_then(|_| load(from, LARGEST + 1)).map(Rc::new),
             };
+            let fresh = !inside && known.is_none();
+            // Word knows no WebP (000-APP-0394), and no office program looks at how the camera of one was held (000-APP-0398).
+            got = got.and_then(|bytes| {
+                if kind(&bytes).is_none_or(|kind| kind.end != "webp") || bytes.len() > LARGEST { return Some(bytes); }
+                let turn = if fresh { exif::read(&bytes).turn } else { Turn::default() };
+                if to != Format::Docx && turn == Turn::default() { return Some(bytes); }
+                crate::dots::usual(&bytes, turn).map(Rc::new).or_else(|| (to != Format::Docx).then_some(bytes))
+            });
             let Some(kind) = got.as_ref().and_then(|bytes| kind(bytes)).filter(|kind| kind.fits(to) && got.as_ref().is_some_and(|bytes| bytes.len() <= LARGEST.min(room))) else {
                 if inside || known.is_some_and(|taken| taken.brought) { out.lost += 1; } else if !away(from) { out.outside += 1; }
                 continue;
             };
-            if !inside && known.is_none() { got = got.map(|bytes| turned(&bytes).map_or(bytes, Rc::new)); }
+            if fresh { got = got.map(|bytes| turned(&bytes).map_or(bytes, Rc::new)); }
             let Some(bytes) = got else { continue };
             room = room.saturating_sub(bytes.len());
             let name = named(from, folder, kind.end, &mut taken);
@@ -442,12 +448,7 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
     if turn == Turn::default() { return None; }
     let (_, stored) = picture::size(bytes)?;
     let whole = picture::Picture::decode(bytes, 0, stored, &mut || {}).ok().filter(|whole| (whole.width, whole.height) == stored && !whole.coarse)?;
-    let (wide, high) = turn.size(stored);
-    let way = turn.way(stored);
-    let mut dots = Vec::new();
-    dots.try_reserve_exact(wide * high).ok()?;
-    for y in 0..high as isize { dots.extend((0..wide as isize).map(|x| whole.dots[(way.first + x * way.across + y * way.down) as usize])); }
-    drop(whole);
+    let (dots, (wide, high)) = crate::dots::upright(whole.dots, stored, turn)?;
     let mut out = Vec::new();
     // A photo is some five times smaller than that.
     out.try_reserve(wide * high * 3).ok()?;
@@ -456,8 +457,11 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A picture that the document has with it as an address that holds all of it, for a web page.
-pub fn within(source: &Source, from: &str) -> Option<Result<String, &'static str>> {
+/// A picture that the document has with it as an address that holds all of it, for a web page, and how wide it is there if its dots do not
+/// say that: what browsers do not draw is drawn for them.
+pub fn within(source: &Source, from: &str) -> Option<Result<(String, Option<usize>), &'static str>> {
     let bytes = source.picture(from, usize::MAX)?;
-    Some(match kind(&bytes).filter(Kind::on_a_page) { Some(kind) => Ok(format!("data:{};base64,{}", kind.media, mind::mime::base64_encode(&bytes))), None => Err("pictures of a kind that browsers do not show, whose words stay") })
+    let held = |media: &str, bytes: &[u8]| format!("data:{media};base64,{}", mind::mime::base64_encode(bytes));
+    if let Some(dots) = crate::dots::drawn(&bytes) { return Some(Ok((held("image/png", &dots), mind::metafile::dots(&bytes).map(|own| own.0)))); }
+    Some(match kind(&bytes).filter(Kind::on_a_page) { Some(kind) => Ok((held(kind.media, &bytes), None)), None => Err("pictures of a kind that browsers do not show, whose words stay") })
 }

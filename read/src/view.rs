@@ -367,7 +367,9 @@ impl View {
             let one = Drawn { area: Area { x: (width - w) / 2, y: (room - h) / 2, w, h }, rows: 0..h, link };
             let kind = self.pictures.get(link, (w, h)).and_then(|read| read.as_ref().ok()).map_or("picture", |picture| picture.kind);
             self.canvas.pixels().fill(theme.panel.bg);
-            self.canvas.text(CELL.0, (height / CELL.1).saturating_sub(1) * CELL.1, width.saturating_sub(2 * CELL.0), &format!("{}, {} × {} pixels; any key closes it", kind, size.0, size.1), theme.accent.fg);
+            // One that is drawn is as large as the screen.
+            let words = if matches!(kind, "EMF" | "WMF") { format!("{}, drawn; any key closes it", kind) } else { format!("{}, {} × {} pixels; any key closes it", kind, size.0, size.1) };
+            self.canvas.text(CELL.0, (height / CELL.1).saturating_sub(1) * CELL.1, width.saturating_sub(2 * CELL.0), &words, theme.accent.fg);
             self.shown = Painted { drawn: alloc::vec![one], ..Painted::default() };
             self.pictures_in(theme.dim.fg);
             return;

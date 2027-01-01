@@ -1,0 +1,49 @@
+# 267-APP-0396 — A turn given by hand is kept in `gallery` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+A part of what [267](../issues/267-camera-and-gallery.md) has left of the gallery.
+
+## Problem
+
+- R turned a picture only until another one was shown. A photo without EXIF, a scan or a video taken upright had to be turned each time.
+- Its thumbnail in the grid lay on its side all the same.
+
+## Plan
+
+- The turn is kept for each file in the program's own directory, not in the picture: `gallery` writes no picture, and a JPEG written anew would lose some of its quality.
+- It counts only while the file has the same path, size and time, as a thumbnail does. It goes along when `gallery` gives the file another name, puts it into a folder or into the trash, or takes it back.
+- The thumbnail is made anew with the turn. A video's too.
+
+## Acceptance criteria
+
+- [x] A picture and a video turned by hand are shown so the next time, alone and in the grid.
+- [x] The turn goes with the file to another name, into a folder, into the trash and back, and is gone with it.
+- [x] The file itself is not changed; one written anew is shown as it says itself.
+- [x] A damaged list of turns costs only the lines that are damaged.
+
+## Resolution
+
+**For the user:** R turns a picture or a video, and it stays so. The guide is [docs/tools](../docs/tools/README.md), section 4.21.
+
+**In the program:**
+- `gallery/src/turns.rs`, new: a line for each file turned, with the quarters, the file's size and time, and its path. The one turned last is at the end; past 4000 lines or 512 KB the first ones go. No system calls.
+- They are written when another picture is shown, at the grid, when a file goes elsewhere and at the end, and only if they changed.
+- `gallery/src/view.rs` and `gallery/src/thumbs.rs` add the turn to what EXIF says.
+
+**Tested here** (2026-12-31, x86-64):
+- `gallery_host`: 19 tests pass, `turns_given_by_hand_are_kept` is new: read again, moved, gone, damaged lines, a file written anew, too many.
+- In QEMU (TCG, 4 CPUs), all pass: `gallery_check` (a turn goes with a new name, is in the thumbnail and there at the next start; turned round, nothing is kept; the same picture opened from `fm`), `gallery_marks_check` (into a folder, into the trash, back and out of the folder; one removed for good is forgotten), `gallery_film_check` (a video, in the grid and played again), `gallery_moving_check`, `gallery_reading_check` and `gallery_webp_check`.
+- Mended after the first commit: the thumbnail of a picture larger than its tile was higher than the tile once turned, and was not drawn. `gallery_check` has such a picture now; it failed with the program before and passes with this one, as `gallery_film_check` and `gallery_marks_check` do. The other three were not run again.
+- `gallery` builds for x86-64 and AArch64 without warnings.
+
+**Not run:** AArch64 in QEMU; a real machine.
+
+**Known limits:**
+- Only `gallery` knows the turn: `view`, `read`, `write`, `wm` and another system show the picture as its file says.
+- A file that another program gives a new name or another place has its turn no more.
+- A picture is turned, not mirrored.
+
+## Related
+
+- [267](../issues/267-camera-and-gallery.md), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), [267-APP-0395](267-APP-0395-several-pictures-at-once-in-gallery.done)

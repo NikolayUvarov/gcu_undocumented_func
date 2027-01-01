@@ -35,30 +35,49 @@ impl Picture {
 impl core::ops::Deref for Picture { type Target = Seen; fn deref(&self) -> &Seen { &self.seen } }
 
 /// Something being read: a picture, whose file is held whole, or a video's index, for which the file is asked for pieces.
-pub struct Work { reader: Reader, data: Bytes, film: Option<File> }
+pub struct Work { by: By, data: Bytes, film: Option<File> }
+/// A picture's file is read first, so much of it is there, and then a worker is asked.
+enum By { File { file: File, got: usize, ask: Ask }, Worker(Reader) }
 
 /// What was read: a picture, and its file's bytes; or a video, with the worker that goes on to its frames.
 pub enum Read { Picture(Picture, Bytes), Film(File, Movie, Frames) }
 
 impl Work {
-    pub fn picture(data: Bytes, ask: Ask) -> Result<Self, String> { Ok(Self { reader: Reader::start(&data, ask.word()).map_err(why)?, data, film: None }) }
+    pub fn picture(data: Bytes, ask: Ask) -> Result<Self, String> { Ok(Self { by: By::Worker(Reader::start(&data, ask.word()).map_err(why)?), data, film: None }) }
+    /// The picture of a file, which is read while it is waited for.
+    pub fn file(path: &str, ask: Ask) -> Result<Self, String> { let (file, data) = files::whole(path)?; Ok(Self { by: By::File { file, got: 0, ask }, data, film: None }) }
     pub fn film(path: &str) -> Result<Self, String> {
         let (file, data) = (files::open(path)?, Bytes::new(0).ok_or("not enough memory")?);
-        Ok(Self { reader: Reader::start(&data, Ask::Index { length: file.size() }.word()).map_err(why)?, data, film: Some(file) })
+        Ok(Self { by: By::Worker(Reader::start(&data, Ask::Index { length: file.size() }.word()).map_err(why)?), data, film: Some(file) })
     }
 
-    pub fn pid(&self) -> u64 { self.reader.pid() }
+    /// The worker that reads it, once it has the file.
+    pub fn pid(&self) -> Option<u64> { if let By::Worker(reader) = &self.by { Some(reader.pid()) } else { None } }
+
+    // The file is read for so many milliseconds; whether a worker has it.
+    fn load(&mut self, ms: u32) -> Result<bool, String> {
+        let until = now_ms() + ms as u64;
+        while let By::File { file, got, ask } = &mut self.by {
+            if *got < self.data.as_slice().len() { *got = files::piece(file, &mut self.data, *got)?; }
+            if *got == self.data.as_slice().len() { self.by = By::Worker(Reader::start(&self.data, ask.word()).map_err(why)?); } else if now_ms() >= until { return Ok(false); }
+        }
+        Ok(true)
+    }
 
     /// Waits for what comes of it, so many milliseconds at most; it itself: it still reads.
     pub fn wait(mut self, ms: u32) -> Result<Result<Read, String>, Self> {
-        let mut failed = None;
+        let began = now_ms();
+        match self.load(ms) { Ok(true) => {} Ok(false) => return Err(self), Err(why) => return Ok(Err(why)) }
+        let By::Worker(reader) = &mut self.by else { return Err(self) };
+        // None left is one: a worker asked to be waited for no time is waited for to its end.
+        let (mut failed, ms) = (None, ms.saturating_sub((now_ms() - began) as u32).max(1));
         let answer = match &self.film {
-            Some(file) => self.reader.wait_with(ms, &mut |at, buffer| file.read_at(at, buffer).unwrap_or_else(|error| { failed = Some(error); 0 })),
-            None => self.reader.wait(ms),
+            Some(file) => reader.wait_with(ms, &mut |at, buffer| file.read_at(at, buffer).unwrap_or_else(|error| { failed = Some(error); 0 })),
+            None => reader.wait(ms),
         };
         let Some(answer) = answer else { return Err(self) };
         if let Some(error) = failed { return Ok(Err(format!("{:?}", error))); }
-        let Self { reader, data, film } = self;
+        let Self { by: By::Worker(reader), data, film } = self else { return Err(self) };
         Ok(answer.map_err(why).and_then(|answer| match film {
             Some(file) => Ok(Read::Film(file, wire::index(answer.as_slice())?, Frames { reader: Some(reader), data: Some(data), spare: None })),
             None => { drop(reader); Ok(Read::Picture(Picture::of(answer)?, data)) }
@@ -100,7 +119,7 @@ fn read(kept: &mut Option<Reader>, data: &Bytes, ask: Ask, spare: Option<Bytes>)
     Picture::of(answer)
 }
 
-/// A moving GIF (267-APP-0389): its file's bytes, and the worker that keeps what its pictures are drawn on.
+/// A moving GIF or WebP (267-APP-0389, 000-APP-0391): its file's bytes, and the worker that keeps what its pictures are drawn on.
 pub struct Moving { data: Bytes, reader: Option<Reader>, spare: Option<Bytes>, pub moves: Moves, /** How long the picture held is shown. */ pause: u32 }
 
 impl Moving {

@@ -30,9 +30,15 @@ pub fn shaped(all: &[(u16, usize, &str)]) -> Vec<u8> {
 pub fn shape(id: usize, says: &[u8]) -> Vec<u8> { record(15, 0xF004, &[&record(2, 0xF00A, &[word(id), word(0)].concat())[..], says].concat()) }
 /// A picture's file as a drawing has it.
 pub fn blip(bytes: &[u8]) -> Vec<u8> { record(0x6E00, 0xF01E, &[&[7u8; 17][..], bytes].concat()) }
+/// An EMF or a WMF as Office keeps it: `packed` by zlib or not, and its size in parts of 1/914400 inch.
+pub fn drawn(emf: bool, packed: &[u8], is: bool, [wide, high]: [usize; 2]) -> Vec<u8> {
+    let head = [&word(0)[..], &[0; 16], &word(wide), &word(high), &word(packed.len()), &[if is { 0 } else { 0xFE }, 0xFE]].concat();
+    record(if emf { 0x3D40 } else { 0x2170 }, if emf { 0xF01A } else { 0xF01B }, &[&[7u8; 32][if emf { 16 } else { 0 }..], &head, packed].concat())
+}
 /// A picture that stands in the text, as the stream of data has it.
-pub fn inline(says: &[u8], file: &[u8]) -> Vec<u8> {
-    let inner = [shape(1, says), if file.is_empty() { Vec::new() } else { record(2, 0xF007, &[&[0u8; 36][..], &blip(file)].concat()) }].concat();
+pub fn inline(says: &[u8], file: &[u8]) -> Vec<u8> { within(says, if file.is_empty() { Vec::new() } else { blip(file) }) }
+pub fn within(says: &[u8], blip: Vec<u8>) -> Vec<u8> {
+    let inner = [shape(1, says), if blip.is_empty() { Vec::new() } else { record(2, 0xF007, &[&[0u8; 36][..], &blip].concat()) }].concat();
     [&word(68 + inner.len())[..], &half(68), &half(0x64), &[0; 60], &inner].concat()
 }
 /// What a field of a form is: its sort and what it is set to, and what may be chosen.

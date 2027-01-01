@@ -3,6 +3,7 @@ use crate::office::xml::{attributes, children, first, put, text, value};
 use crate::paper::Paper;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use mind::package::said;
 use mind::xml::Tag;
 
@@ -90,6 +91,28 @@ fn said_anew(size: &[(String, String)], margins: &[(String, String)], old: Optio
     for (nth, name) in ["w:header", "w:footer"].into_iter().enumerate() { if value(&margins, name).is_none() || old.is_none_or(|old| old.ends[nth] != now.ends[nth]) { put(&mut margins, name, &format!("{}", twips(now.ends[nth]))); } }
     format!("<w:pgSz{}/><w:pgMar{}/>", text(&size), text(&margins))
 }
+
+/// The columns that the text of a section stands in (ECMA-376-1, 17.6.4), in 20ths of a point: of their own widths, each with the room
+/// after it, or so many that are alike with so much room between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Columns { pub count: usize, pub gap: i32, pub own: Vec<[i32; 2]>, /** A line stands between them. */ pub line: bool, /** It begins in the column after that where the one before it ends. */ pub next: bool }
+impl Default for Columns { fn default() -> Self { Self { count: 1, gap: 720, own: Vec::new(), line: false, next: false } } }
+impl Columns {
+    /// Of a section, which may have something around it.
+    pub fn of(raw: &str) -> Self {
+        let all = children(raw).into_iter().find(|(name, _)| *name == "w:sectPr").map_or("", |(_, section)| inside(section));
+        let next = children(all).into_iter().find(|(name, _)| *name == "w:type").and_then(|(_, whole)| first(whole)).is_some_and(|tag| said(&tag, "val") == Some("nextColumn"));
+        let Some((whole, tag)) = children(all).into_iter().find(|(name, _)| *name == "w:cols").and_then(|(_, whole)| Some((whole, first(whole)?))) else { return Self { next, ..Self::default() } };
+        let far = |tag: &Tag, name: &str| inches(tag, name).map(|far| (far * 1440.0 + 0.5).clamp(0.0, 31_680.0) as i32);
+        let gap = far(&tag, "space").unwrap_or(720);
+        let own: Vec<[i32; 2]> = if said(&tag, "equalWidth").and_then(switch) == Some(true) { Vec::new() } else { children(inside(whole)).into_iter().filter(|(name, _)| *name == "w:col").filter_map(|(_, whole)| first(whole)).filter_map(|tag| Some([far(&tag, "w").filter(|&wide| wide > 0)?, far(&tag, "space").unwrap_or(0)])).take(MOST).collect() };
+        let count = if own.is_empty() { said(&tag, "num").and_then(|many| many.trim().parse().ok()).unwrap_or(1).clamp(1, MOST) } else { own.len() };
+        Self { count, gap, own: if count > 1 { own } else { Vec::new() }, line: count > 1 && said(&tag, "sep").and_then(switch) == Some(true), next }
+    }
+}
+/// As many columns as Word has at the most.
+const MOST: usize = 45;
+fn switch(value: &str) -> Option<bool> { match value { "1" | "true" | "on" => Some(true), "0" | "false" | "off" => Some(false), _ => None } }
 
 /// Whether words stand in columns anywhere in a text.
 pub fn columns(text: &str) -> bool { text.match_indices("<w:cols").any(|(at, _)| first(&text[at..]).is_some_and(|tag| said(&tag, "num").and_then(|many| many.trim().parse::<u32>().ok()).is_some_and(|many| many > 1))) }

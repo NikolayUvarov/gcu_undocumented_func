@@ -1,0 +1,26 @@
+# 000-APP-0408 — `read`'s checks wait for the whole line of its log — done
+
+**Type:** task, tests (`tests/qemu_smoke.py`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-12.1
+
+## Problem
+
+KRN saw `read_sheets_check` fail on `un-i9` in the gate's group with the editor and the readers: `AttributeError: 'NoneType' object has no attribute 'group'` at the press in the middle of the bar (message `APP/2026-12-31T2310Z-KRN-read-sheets-check-reads-half-a-line.md`). The check waits for `[READ] AT ` and then reads the page and the per cent out of the log, though the rest of that line may still be on its way. It can fail in any gate. `read_page_check` has the same step.
+
+## Plan
+
+`click` of both checks waits until the line is whole, as `vm.logged(…, line=True)` does.
+
+## Acceptance criteria
+
+- [x] No step of the two checks reads a number out of a line that has not ended.
+- [x] Both checks pass.
+
+## Resolution
+
+`click` in `read_page_check` and in `read_sheets_check` waits for the end of the line. The other places that read numbers after `[READ] AT ` were looked at: they wait for the per cent sign, or collect the log before they read it.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM, 4 CPUs): both checks pass, side by side with a third one. The failure itself was not brought about here: it is a matter of when the bytes of a line arrive.
+
+## Related
+
+[266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done), [266-APP-0331](266-APP-0331-read-shows-pdf-files.done)

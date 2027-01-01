@@ -1,0 +1,54 @@
+# 000-APP-0413 — Charts of `.docx` files on the pages of `write` and in a PDF — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2027-01-01) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+After the shapes of `.docx` files ([000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done)) and their words ([000-APP-0407](000-APP-0407-words-and-pictures-in-shapes.done)) a chart is what such files most often have and `write` does not show: 117 of the 1986 real files here have 147 of them. On the pages and in a PDF there was an empty room as large as the chart, and a line that told of it.
+
+## Plan
+
+1. A model of a chart and its drawing, apart from any kind of file, which gives outlines and words.
+2. Read it from the chart's own part: the numbers, names and formats that the file keeps there.
+3. Draw it as the shapes are drawn, and tell what is not drawn.
+
+## Acceptance criteria
+
+- [x] Bars, lines, areas, pies, rings, points, bubbles, webs and prices of stocks of `.docx` files are on the pages and in a PDF, with their titles, axes, numbers and legend.
+- [x] They look as in LibreOffice but for what is listed, and what of one is not drawn is told.
+- [x] The file keeps its charts byte by byte.
+- [x] No file makes `write` stop, whatever its charts say.
+
+## Resolution
+
+**For the user:** the charts of a `.docx` file are on the pages and in a PDF. A press selects one, Delete takes it out; they cannot be changed here. What is missing in one is told when the file is opened and before a PDF is made.
+
+**In the program:**
+
+- `write/src/office/charts/`: the model (`mod.rs`), numbers in the formats of workbooks (`amounts.rs`), the ends and steps of axes and places that are days (`axes.rs`), signs, words, legend and how names stand under an axis (`marks.rs`), pies, rings and webs (`rings.rs`), and all that has axes, with the table under it (`rows.rs`). It knows no file.
+- `write/src/docx/charts.rs`: the chart's part as that model, with the colours of the theme and of `c:style`.
+- `write/src/docx/figures.rs`: a chart becomes the same parts and words that a group of shapes has, and the shapes that were drawn over it are put there. So the pages, the PDF, a press and what is kept for a crash needed nothing new.
+- `calc`'s own charts are not used: they are drawn from cells, in one look.
+- **Mended by the way,** in `write/src/docx/boxes.rs`, for shapes as well: a part of a colour that is said in percent (`lumMod val="15%"`, the strict way) was read as next to nothing, which is black; and a file without a theme had black for the colours of one.
+
+**Tested here** (2027-01-01, x86-64):
+
+- **On the host:** the nine tests of `write`, 500 in all. New are the 11 of `tests/write_docx_charts.rs`: bars, lines and areas, points and bubbles, pies and rings, webs, the scales of axes, formats of numbers (with 3000 random ones), words with the legend and the table, shapes over a chart and what is told, a file that stays as it was, and charts that say anything (1500 random ones each time, and 15 000 once).
+- **What these tests found:** two searches without an end, for the least power of a scale that has no number above nothing and for the sum of numbers of 1e308; day numbers and digits out of their range; halves that were rounded down; and a `%` within quotes taken for hundredths.
+- **Against LibreOffice 24.2.7.2:** the pages with charts of all 117 files side by side as pictures. What differs is in [knowledge/77](../knowledge/77-charts-in-word-files.md), with what the file says.
+- **Real files:** every chart is drawn, five of them but for a part. Of 1986 files the same 1971 are read as before. Left as they were, written anew, and changed in three places each and read again: both lists of what differs are the same as before, line by line.
+- **In QEMU** (without KVM, 4 CPUs): `write_charts_check`, new, dot by dot: bars as high as their numbers in the colours of their series, a title, names and numbers at the axes, a shape over the chart; a press; the file's parts after a save; a PDF. `write_check` and the 36 other `write_…_check`s pass with this program.
+- `write` is built for x86-64 and aarch64 without warnings.
+
+**Not run:** the suites on aarch64; a real machine; Word itself.
+
+**Known limits:**
+
+- Solid charts are drawn flat. Surfaces, trend lines, ranges of error, the second pie beside a pie, and pictures as grounds are not drawn, which is told. Leader lines of numbers beside lines are not drawn and not told; grounds of several colours or with a pattern are one colour, as in shapes.
+- Names in groups stand under each other, without lines between the groups.
+- An axis that says nothing of its steps may have fewer than another program gives it. Words that the file puts at places of their own can stand on others (0040).
+- The charts of `.odt` files are not drawn, as their shapes are not.
+
+## Related
+
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done), [000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done), [259-APP-0301](259-APP-0301-charts-in-workbooks.done), [docs/write/docx.md](../docs/write/docx.md), [knowledge/77](../knowledge/77-charts-in-word-files.md)

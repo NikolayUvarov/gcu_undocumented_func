@@ -1,6 +1,6 @@
-//! What a camera wrote beside a JPEG's picture (EXIF 2.3, a TIFF directory in the APP1 segment): how it was held, when it
-//! was taken and which one it is (267-APP-0281). A damaged one says nothing. For `gallery` and `write`. No system calls:
-//! tests/gallery_host.rs.
+//! What a camera wrote beside a JPEG's picture (EXIF 2.3, a TIFF directory in the APP1 segment) or a WebP's (000-APP-0391: in
+//! a chunk of its own, mostly after the picture): how it was held, when it was taken and which one it is (267-APP-0281). A
+//! damaged one says nothing. For `gallery` and `write`. No system calls: tests/gallery_host.rs.
 use alloc::string::String;
 
 /// The day (year, month, day) and the time (hour, minute, second).
@@ -47,8 +47,21 @@ pub fn moment(day: (u32, u32, u32), time: (u32, u32, u32)) -> Option<When> {
     ((1..=9999).contains(&day.0) && (1..=12).contains(&day.1) && (1..=31).contains(&day.2) && time.0 < 24 && time.1 < 60 && time.2 < 61).then_some((day, time))
 }
 
-/// What `data`, a JPEG or its beginning, says of itself.
+// What a WebP's file has of it.
+fn chunk(mut data: &[u8]) -> Option<&[u8]> {
+    loop {
+        let length = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
+        if data.starts_with(b"EXIF") { return data[8..].get(..length); }
+        data = data[8..].get(length.checked_add(length % 2)?..)?;
+    }
+}
+
+/// Whether `head`, the beginning of a WebP, says that its file has this too, behind what is here.
+pub fn behind(head: &[u8]) -> bool { head.starts_with(b"RIFF") && head.get(8..16) == Some(b"WEBPVP8X") && head.get(20).is_some_and(|has| has & 8 != 0) && chunk(&head[12..]).is_none() }
+
+/// What `data`, a JPEG or its beginning or a whole WebP, says of itself.
 pub fn read(data: &[u8]) -> Exif {
+    if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") { return chunk(&data[12..]).and_then(|tiff| parse(tiff.strip_prefix(b"Exif\0\0").unwrap_or(tiff))).unwrap_or_default(); }
     let mut at = 2;
     if !data.starts_with(&[0xFF, 0xD8]) { return Exif::default(); }
     while let Some(&[0xFF, marker, high, low]) = data.get(at..at + 4) {

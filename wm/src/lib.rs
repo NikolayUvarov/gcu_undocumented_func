@@ -3,7 +3,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, bmp, gif, jpegdec, keys, png, tui, window};
+pub use mind::{abi, bmp, gif, jpegdec, keys, png, tui, webp, window};
 
 pub mod aquarium;
 pub mod background;

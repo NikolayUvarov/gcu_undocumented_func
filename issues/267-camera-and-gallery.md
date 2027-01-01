@@ -64,18 +64,23 @@
 **Progress.**
 - **Step 1 is done** ([267-APP-0281](../issues-done/267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), 2026-12-24): `gallery` with the grid, the viewer, a slide show, names and the trash. Its thumbnails are in the program's own directory, `system/own/gallery/`, and not under `data/apps/`.
 - **GIF pictures** came with [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done), and those that move with [267-APP-0389](../issues-done/267-APP-0389-moving-gifs-in-gallery.done) (2026-12-31).
-- **Left of the gallery, besides WebP:**
-  - a turn given by hand kept for the next time;
-  - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
+- **WebP pictures**, those that move too, came with [000-APP-0391](../issues-done/000-APP-0391-webp-pictures.done) (2026-12-31).
+- **Left of the gallery:**
+  - copying to another disk (the program has only the directory of the pictures), opening with another program;
   - a trackpad's pinch;
-  - the next picture decoded ahead;
-  - tiles and buttons of a size for a finger on a phone's screen.
+  - buttons as high as `wm`'s own targets on a phone's screen (they take 64 pixels at 200 %, `wm`'s 72).
+- **The tiles have three sizes** ([267-APP-0399](../issues-done/267-APP-0399-tiles-of-three-sizes-in-gallery.done), 2026-12-31): on a screen of a phone's size three stand side by side, where there was one.
 - **Step 2 is done** ([267-APP-0282](../issues-done/267-APP-0282-camera-takes-photos-and-videos.done), 2026-12-24): `camera` without a file is an application with photo and video modes, a shutter, a timer, JPEG photos with EXIF and videos with the microphone's sound, each with a `.json` beside it, on the synthetic source. `gallery` finds its photos in the QEMU check. The microphone's sound, a part of step 5, came with it.
 - **Step 3 is done** ([267-APP-0283](../issues-done/267-APP-0283-gallery-plays-videos.done), 2026-12-24): `gallery` lists and plays Motion JPEG videos in AVI with their sound, those of `camera` and `record` and of other writers.
 - **JPEGs are decoded twice as fast or more** ([267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done), 2026-12-24), pixel for pixel as before: a video of 1920 × 1080 at 30 frames a second is now within reach of one core of a 2.1 GHz Xeon.
 - **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass.
 - **Files are read in a worker** ([267-APP-0336](../issues-done/267-APP-0336-gallery-reads-files-in-a-worker.done), 2026-12-25): pictures and videos are decoded by a copy of `gallery` that has the bytes of one file and nothing else, and the next picture is shown while one is read.
-- **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
+- **Several pictures at once, and folders** ([267-APP-0395](../issues-done/267-APP-0395-several-pictures-at-once-in-gallery.done), 2026-12-31): marked by a key, the right button or a press, they go into the trash, back, away for good or into a folder together.
+- **A turn given by hand is kept** ([267-APP-0396](../issues-done/267-APP-0396-turns-given-by-hand-kept-in-gallery.done), 2026-12-31), of a picture and of a video, for the next time and wherever `gallery` puts the file; the file stays as it was.
+- **The next picture is read ahead** ([267-APP-0397](../issues-done/267-APP-0397-the-next-picture-read-ahead-in-gallery.done), 2026-12-31), and no key waits for a large file.
+- **A video goes faster and slower** ([267-APP-0402](../issues-done/267-APP-0402-videos-faster-and-slower-in-gallery.done), 2026-12-31), from half its speed to twice, its sound at its own pitch.
+- **A video of over a gigabyte is played to its end** ([267-APP-0404](../issues-done/267-APP-0404-large-videos-played-to-their-end.done), 2026-12-31): the further parts of an OpenDML file.
+- **Left of the player:** other codecs.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.

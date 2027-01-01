@@ -4,6 +4,7 @@ use crate::boxes::Boxed;
 use crate::doc::*;
 use crate::editing::Place;
 use crate::ends::ENDS;
+use crate::figure::{self, Figure, Inner, Inside, Part, Step, Tint, Words, DASHES, FAR};
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
 use crate::pose::Pose;
@@ -12,11 +13,14 @@ use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls};
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 25;
+pub const FORM: u32 = 30;
+/// So deep words may stand in figures of words in figures.
+pub const DEEP: usize = 4;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -39,7 +43,7 @@ pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) {
 fn spoken(out: &mut Vec<u8>, says: &Says) {
     let signed = |n: i16| (i32::from(n) + 32_768) as u32;
     let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
-    let all: [Option<u32>; 15] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from), says.close.map(u32::from)];
+    let all: [Option<u32>; 18] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from), says.close.map(u32::from), says.underlined.map(u32::from), says.capitals.map(u32::from), says.small.map(u32::from)];
     number(out, all.iter().enumerate().fold(0, |there, (nth, one)| there | u64::from(one.is_some()) << nth));
     for one in all.into_iter().flatten() { number(out, u64::from(one)); }
 }
@@ -62,6 +66,48 @@ fn posed(out: &mut Vec<u8>, pose: &Pose) {
     for n in [pose.high, pose.turn] { number(out, n.into()); }
 }
 
+// What is drawn of something kept, 0: nothing.
+// The documents that words in figures are of, each once.
+fn within(document: &Document) -> Vec<&Rc<Document>> {
+    let mut all: Vec<&Rc<Document>> = Vec::new();
+    for figure in document.things.iter().filter_map(|thing| if let Thing::Kept(kept) = thing { kept.drawn.as_ref() } else { None }) {
+        for one in figure.documents() { if !all.iter().any(|other| Rc::ptr_eq(other, one)) { all.push(one); } }
+    }
+    all
+}
+fn figured(out: &mut Vec<u8>, figure: Option<&Figure>, within: &[&Rc<Document>]) {
+    let Some(figure) = figure else { out.push(0); return };
+    out.push(1 + u8::from(figure.whole));
+    let signed = |out: &mut Vec<u8>, n: i32| number(out, ((n << 1) ^ (n >> 31)) as u32 as u64);
+    let tinted = |out: &mut Vec<u8>, tint: &Tint| { out.extend(tint.ink); out.push(tint.there); };
+    for n in [figure.wide, figure.high, figure.lower] { signed(out, n); }
+    sited(out, figure.site.as_ref());
+    number(out, figure.parts.len() as u64);
+    for part in &figure.parts {
+        out.push(u8::from(part.ground.is_some()) + 2 * u8::from(part.line.is_some()));
+        if let Some(ground) = &part.ground { tinted(out, ground); }
+        if let Some(line) = &part.line { tinted(out, &line.tint); signed(out, line.thick); out.push(4 * line.dash + 2 * u8::from(line.round) + u8::from(line.sharp)); }
+        number(out, part.steps.len() as u64);
+        // Each point is told from the one before it.
+        let mut at = [0; 2];
+        let mut points = |out: &mut Vec<u8>, sign: u8, all: &[i32]| { out.push(sign); for two in all.chunks_exact(2) { for side in 0..2 { signed(out, two[side].wrapping_sub(at[side])); at[side] = two[side]; } } };
+        for step in &part.steps { match step { Step::Move(p) => points(out, 0, p), Step::Line(p) => points(out, 1, p), Step::Curve(p) => points(out, 2, p), Step::Close => out.push(3) } }
+    }
+    number(out, figure.inner.len() as u64);
+    for one in &figure.inner {
+        number(out, one.after as u64);
+        match &one.what {
+            Inside::Words(words) => {
+                out.push(u8::from(words.long) + 2 * u8::from(words.ground.is_some()));
+                for n in [within.iter().position(|other| Rc::ptr_eq(other, &words.of)).unwrap_or(0) as u64, words.id.into(), words.turn.into()] { number(out, n); }
+                for n in words.place { signed(out, n); }
+                out.extend(words.ground.into_iter().flatten());
+            }
+            Inside::Picture { from, place, pose } => { out.push(4); text(out, from); for n in place { signed(out, *n); } posed(out, pose); }
+        }
+    }
+}
+
 fn walled(out: &mut Vec<u8>, walls: &Walls) {
     for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
     match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
@@ -78,6 +124,9 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     papered(&mut out, &document.paper);
     styled(&mut out, &document.styles);
     for n in [document.last as usize, cursor.paragraph, cursor.at, document.things.len()] { number(&mut out, n as u64); }
+    let within = within(document);
+    number(&mut out, within.len() as u64);
+    for one in &within { let bytes = pack(one, Place::default()); number(&mut out, bytes.len() as u64); out.extend(bytes); }
     for thing in &document.things {
         match thing {
             Thing::Link { to, title } => { out.push(0); text(&mut out, to); text(&mut out, title); }
@@ -95,7 +144,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Refer { to, by, is } => { out.extend([15, *by as u8]); text(&mut out, to); text(&mut out, is); }
-            Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
+            Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } figured(&mut out, kept.drawn.as_deref(), &within); }
         }
     }
     for map in [&document.containers, &document.originals] {
@@ -145,7 +194,8 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             number(&mut out, *len as u64);
             // What few words have is said by one bit more.
             let more = look.font.is_some() || look.size.is_some();
-            out.extend([look.marks, u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
+            out.extend(look.marks.to_le_bytes());
+            out.extend([u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
             if more { out.push(look.font.map_or(0, |font| font as u8 + 1)); number(&mut out, look.size.unwrap_or(0).into()); }
             for id in [look.link, look.object, look.face, look.said, look.change] { if id != 0 { number(&mut out, u64::from(id)); } }
@@ -184,15 +234,15 @@ impl<'a> Reader<'a> {
         stops::sound(all.clone()).filter(|sound| **sound == all)
     }
     fn says(&mut self) -> Option<Says> {
-        let there = self.number().filter(|there| there >> 15 == 0)?;
-        let mut all = [None; 15];
+        let there = self.number().filter(|there| there >> 18 == 0)?;
+        let mut all = [None; 18];
         for (nth, one) in all.iter_mut().enumerate() { if there >> nth & 1 > 0 { *one = Some(self.small::<u32>()?); } }
         fn put<T>(one: Option<u32>, made: impl Fn(u32) -> Option<T>) -> Option<Option<T>> { Some(match one { Some(n) => Some(made(n)?), None => None }) }
         let (yes, short) = (|n: u32| (n < 2).then_some(n == 1), |n: u32| u16::try_from(n).ok());
         let signed = |n: u32| i16::try_from(i64::from(n) - 32_768).ok();
         let line = |n: u32| { let high = short(n / 3)?; Some([Line::Part(high), Line::Least(high), Line::Exact(high)][n as usize % 3]) };
-        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered, close] = all;
-        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, close: put(close, yes)?, page: put(page, yes)?, number: put(numbered, yes)? })
+        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered, close, underlined, capitals, small] = all;
+        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, underlined: put(underlined, yes)?, capitals: put(capitals, yes)?, small: put(small, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, close: put(close, yes)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
     fn walls(&mut self) -> Option<Walls> {
         let ink = |from: &mut Self| Some([from.byte()?, from.byte()?, from.byte()?]);
@@ -206,6 +256,37 @@ impl<'a> Reader<'a> {
         Some(walls).filter(|walls| walls.sound() == *walls)
     }
     // In its one form.
+    fn figure(&mut self, within: &[Rc<Document>]) -> Option<Option<Figure>> {
+        let whole = match self.byte()? { 0 => return Some(None), 1 => false, 2 => true, _ => return None };
+        let signed = |from: &mut Self| { let n = from.small::<u32>()?; Some((n >> 1) as i32 ^ -((n & 1) as i32)) };
+        let length = |from: &mut Self| signed(from).filter(|n| (0..=FAR).contains(n));
+        let tint = |from: &mut Self| Some(Tint { ink: [from.byte()?, from.byte()?, from.byte()?], there: from.byte()? });
+        let (wide, high) = (length(self)?, length(self)?);
+        let (lower, site) = (signed(self).filter(|lower| lower.abs() <= high)?, self.site()?);
+        let count = self.count(2)?;
+        let parts = (0..count).map(|_| {
+            let there = self.byte().filter(|there| *there < 4)?;
+            let ground = if there & 1 > 0 { Some(tint(self)?) } else { None };
+            let line = if there & 2 > 0 { let (tint, thick, how) = (tint(self)?, length(self)?, self.byte()?); Some(figure::Line { tint, thick, dash: Some(how >> 2).filter(|dash| usize::from(*dash) < DASHES.len())?, round: how & 2 > 0, sharp: how & 1 > 0 }) } else { None };
+            let (count, mut at) = (self.count(1)?, [0i32; 2]);
+            let mut point = |from: &mut Self| { for side in &mut at { *side = side.checked_add(signed(from)?).filter(|n| (-FAR..=FAR).contains(n))?; } Some(at) };
+            let steps = (0..count).map(|_| Some(match self.byte()? { 0 => Step::Move(point(self)?), 1 => Step::Line(point(self)?), 2 => { let ([a, b], [c, d], [x, y]) = (point(self)?, point(self)?, point(self)?); Step::Curve([a, b, c, d, x, y]) } 3 => Step::Close, _ => return None })).collect::<Option<Vec<Step>>>()?;
+            Some(Part { steps, ground, line })
+        }).collect::<Option<Vec<Part>>>()?;
+        let count = self.count(8)?;
+        let mut last = 0;
+        let inner = (0..count).map(|_| {
+            let after = self.small().filter(|after| (last..=parts.len()).contains(after))?;
+            last = after;
+            let how = self.byte().filter(|how| *how < 5)?;
+            if how == 4 { return Some(Inner { after, what: Inside::Picture { from: self.text()?, place: [signed(self)?, signed(self)?, length(self)?, length(self)?], pose: self.pose()? } }); }
+            let (of, id, turn) = (within.get(self.small::<usize>()?)?.clone(), self.small()?, self.small().filter(|turn| *turn < 3600)?);
+            let place = [signed(self)?, signed(self)?, length(self)?, length(self)?];
+            let ground = if how & 2 > 0 { Some([self.byte()?, self.byte()?, self.byte()?]) } else { None };
+            Some(Inner { after, what: Inside::Words(Words { of, id, place, turn, long: how & 1 > 0, ground }) })
+        }).collect::<Option<Vec<Inner>>>()?;
+        Some(Some(Figure { wide, high, lower, site, parts, inner, whole }))
+    }
     fn site(&mut self) -> Option<Option<Site>> {
         let Some(how) = self.byte()?.checked_sub(1) else { return Some(None) };
         let far = |from: &mut Self| i16::try_from(from.small::<u32>()? as i64 - 32_768).ok();
@@ -231,12 +312,19 @@ impl<'a> Reader<'a> {
 }
 
 /// What `pack` made of a document; none if it is anything else.
-pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
+pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> { unpacked(bytes, 0) }
+fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
     let mut from = Reader { bytes };
     let first = from.byte().filter(|&first| first < 4)?;
     let (own, recording) = (first & 1 > 0, first & 2 > 0);
     let (paper, styles) = (from.paper()?, from.styles()?);
     let (last, cursor, count) = (from.small()?, Place { paragraph: from.small()?, at: from.small()? }, from.count(2)?);
+    let within = (0..from.count(8).filter(|&count| count == 0 || deep < DEEP)?).map(|_| {
+        let long = from.count(1)?;
+        let (own, rest) = from.bytes.split_at(long);
+        from.bytes = rest;
+        unpacked(own, deep + 1).map(|(document, _)| Rc::new(document))
+    }).collect::<Option<Vec<Rc<Document>>>>()?;
     let mut things = Vec::with_capacity(count);
     for _ in 0..count {
         things.push(match from.byte()? {
@@ -245,7 +333,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),
-            stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
+            stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5], drawn: from.figure(&within)?.map(Rc::new) }),
             9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
             10 => Thing::Spot(from.small()?),
             14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },
@@ -307,7 +395,8 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
         for _ in 0..count {
             let len: u32 = from.small().filter(|&len| len > 0)?;
             at = at.checked_add(len as usize).filter(|&at| text.is_char_boundary(at))?;
-            let (marks, flags) = (from.byte()?, from.byte()?);
+            let (marks, flags) = (Marks::from_le_bytes([from.byte()?, from.byte()?]), from.byte()?);
+            if marks >= SMALL << 1 { return None; }
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
             let (font, size) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }) } else { (None, None) };
             let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });

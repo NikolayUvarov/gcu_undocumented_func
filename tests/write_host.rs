@@ -16,6 +16,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -30,6 +38,21 @@ mod package;
 mod picture;
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[allow(dead_code)]
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[allow(dead_code)]
+#[path = "../libmind/src/metafile/mod.rs"]
+mod metafile;
 #[path = "../libmind/src/xml.rs"]
 mod xml;
 #[path = "../libmind/src/zip.rs"]
@@ -40,6 +63,12 @@ mod html;
 mod inflate;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[path = "../libmind/src/shape.rs"]
@@ -76,6 +105,11 @@ mod series;
 mod ends;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[allow(dead_code)]
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[path = "../write/src/dots.rs"]
+mod dots;
 #[path = "../write/src/pictures.rs"]
 mod pictures;
 #[path = "../write/src/editing.rs"]
@@ -108,6 +142,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/figure.rs"]
+mod figure;
 #[path = "../write/src/sheets.rs"]
 mod sheets;
 #[path = "../write/src/walls.rs"]
@@ -248,6 +284,26 @@ fn a_file_of_our_own_says_more() {
     assert!(!plain.own && plain.paragraphs[0].text() == "{.title}\nReport" && plain.paragraphs[1].text().contains("[middle]{.underline color=#c00000}"));
 }
 
+/// Words shown as capitals, or as small ones (000-APP-0410): the letters stay as they were written.
+#[test]
+fn capitals_are_a_look() {
+    let text = "---\nwrite: 2\n---\n\nA [word]{.caps}, [Another **one**]{.smallcaps color=#c00000} and [x]{.underline .caps}.\n";
+    let document = read(text);
+    let p = &document.paragraphs[0];
+    assert_eq!(p.text(), "A word, Another one and x.");
+    let look = |word: &str| p.rich.look(p.text().find(word).unwrap()).marks;
+    assert_eq!((look("word"), look("Another"), look("one"), look("x.")), (CAPITALS, SMALL, SMALL | STRONG, CAPITALS | UNDERLINE));
+    assert_eq!(writing::write(&document).text, text);
+    let mut other = document.clone();
+    other.paragraphs[0].origin = None;
+    other.source = Source::default();
+    assert_eq!(writing::write(&other).text, text);
+    let page = Html::new(&document, false).body();
+    for part in ["<span style=\"text-transform:uppercase\">word</span>", "<span style=\"font-variant:small-caps\">", "Another <strong>one</strong>"] { assert!(page.contains(part), "{part}: {page}"); }
+    // In a text of others the same signs are words.
+    assert_eq!(read("[word]{.caps}\n").paragraphs[0].text(), "[word]{.caps}");
+}
+
 #[test]
 fn another_version_is_refused_by_its_number() {
     for version in [1, 3] { assert_eq!(blocks::read(&format!("---\nwrite: {version}\n---\n\na\n")).err(), Some(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT 2"))); }
@@ -319,7 +375,7 @@ fn what_was_not_changed_stays_byte_for_byte() {
 #[test]
 fn a_page_brings_no_programs() {
     let document = read("# A <script>alert(1)</script> & co\n\n<script>bad()</script>\n\n[go](javascript:bad()) [well](JaVa\u{200B}Script:x) ![p](\"onerror=x) `<i>`\n");
-    let page = hypertext::page(&document, "file.md", &|from| from.into(), &|_| None).text;
+    let page = hypertext::page(&document, "file.md", &|from| from.into(), &|_| None, hypertext::BARE).text;
     assert!(page.contains("<title>A alert(1) &amp; co</title>"), "{page}");
     assert!(!page.contains("<script") && !page.contains("javascript:") && page.contains("<a href=\"\">go</a>") && page.contains("src=\"%22onerror=x\"") && page.contains("&lt;i&gt;"), "{page}");
 }
@@ -518,6 +574,8 @@ fn looks_are_put_on_and_off() {
     turns("‹One\n\n*tw¦o*", |e| e.mark(EMPHASIS), "‹*One*\n\n*tw¦o*");
     turns("One¦", |e| { e.mark(STRONG)?; types(e, "x")?; e.mark(STRONG)?; types(e, "y") }, "One**x**y¦");
     turns("H‹2¦O", |e| { e.mark(RAISED)?; e.mark(LOWERED) }, "H‹[2]{.sub}¦O");
+    turns("One ‹two¦", |e| { e.mark(CAPITALS)?; e.mark(SMALL) }, "One ‹[two]{.smallcaps}¦");
+    turns("One ‹[two]{.smallcaps}¦", |e| { e.mark(CAPITALS)?; e.mark(CAPITALS) }, "One ‹two¦");
     turns("One ‹two¦", |e| e.set_link("/u", "t"), "One ‹[two](/u \"t\")¦");
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
@@ -770,7 +828,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
         document.source = Source::default();
         let written = writing::write(&document);
-        let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None).text;
+        let page = hypertext::page(&document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
         // One paragraph changed in the middle of the file.
         let mut document = blocks::read(text).unwrap();
         let middle = document.paragraphs.len() / 2;

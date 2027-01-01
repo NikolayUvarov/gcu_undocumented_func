@@ -72,12 +72,12 @@ fn breaks_out(name: &str) -> bool { matches!(role(name), Role::Block | Role::Hea
 
 /// How words look where the page is now.
 #[derive(Clone, Copy)]
-struct Style { marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, `TITLE` and the levels of a list of contents, `CAPTION`, or 0. */ head: u8, white: White, hidden: bool }
+struct Style { marks: Marks, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, `TITLE` and the levels of a list of contents, `CAPTION`, or 0. */ head: u8, white: White, hidden: bool }
 const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, size: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32, /** The lines around it, and its ground. */ walls: Id }
+struct Own { on: Marks, off: Marks, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32, /** The lines around it, and its ground. */ walls: Id }
 impl Own {
     fn over(&self, outer: Style) -> Style {
         Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
@@ -660,6 +660,7 @@ impl<'a> Walk<'a> {
         if let Some(on) = shaped.slanted { if on { it.on |= EMPHASIS; } else { it.on &= !EMPHASIS; it.off |= EMPHASIS; } }
         for (mark, says) in [(UNDERLINE, says.underlined), (STRUCK, says.struck)] { match says { Some(true) if name != "a" && (line || matches!(role, Role::Paragraph)) => it.on |= mark, Some(false) => it.on &= !mark, _ => {} } }
         if line {
+            for (mark, says) in [(CAPITALS, says.capitals), (SMALL, says.small)] { match says { Some(true) => it.on |= mark, Some(false) => it.off |= mark, None => {} } }
             match says.raised { Some(Raised::Up) => it.on |= RAISED, Some(Raised::Down) => it.on |= LOWERED, _ => {} }
             if says.family.is_some_and(|names| names.iter().any(|name| *name != 0 && self.mono.contains(name))) { it.on |= CODE; }
         }
@@ -809,7 +810,7 @@ impl<'a> Walk<'a> {
         let own = tag.get(STANDS).filter(|_| self.exact).and_then(|words| crate::attributes::read(&alloc::format!("{{{words}}}"))).map(|(said, _)| said).unwrap_or_default();
         let stands = own.site.site(own.align).flatten();
         if own.pose != Pose::default() { return self.object(Thing::Image { from, words, title, width: own.width, site: stands, pose: own.pose }); }
-        let site = stands.or(site);
+        let (site, wide) = (stands.or(site), if own.width > 0 { Some(Wide::Part(own.width)) } else { wide });
         self.object(Thing::Image { from, words, title, width: if let Some(Wide::Part(part)) = wide { part } else { 0 }, site, pose: Pose::default() });
         // As wide as it is high, where only that is said.
         let high = if let Some(Wide::Of(high)) = high { high } else { 0.0 };

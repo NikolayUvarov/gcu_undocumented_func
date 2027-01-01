@@ -190,7 +190,7 @@ fn files_keep_it() {
             for (nth, want) in want.iter().enumerate() { let own = editor.spread(nth + 1).unwrap().0; assert!(own.near(want), "{path}: {own:?} of {want:?}"); }
             s.saved(Ok(1));
         }
-        let html = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
+        let html = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None, hypertext::BARE).text;
         assert!(html.contains(page), "{html}");
         let again = Editor::new(web::read(&html).unwrap());
         assert_eq!((1..7).map(|nth| again.spread(nth).unwrap().0).collect::<Vec<_>>(), want);

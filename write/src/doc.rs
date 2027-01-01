@@ -2,12 +2,14 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::ends::End;
+use crate::figure::Figure;
 use crate::paper::Paper;
 use crate::stops::{self, Stops};
 use crate::styles::{Font, Says, Styles, SORTS};
 use crate::usual;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -15,13 +17,29 @@ use core::ops::Range;
 /// The number of a container or of a thing; 0 is none.
 pub type Id = u32;
 
-pub const STRONG: u8 = 1;
-pub const EMPHASIS: u8 = 2;
-pub const CODE: u8 = 4;
-pub const STRUCK: u8 = 8;
-pub const UNDERLINE: u8 = 16;
-pub const RAISED: u8 = 32;
-pub const LOWERED: u8 = 64;
+/// What is said of words with no more than yes or no, a bit each.
+pub type Marks = u16;
+pub const STRONG: Marks = 1;
+pub const EMPHASIS: Marks = 2;
+pub const CODE: Marks = 4;
+pub const STRUCK: Marks = 8;
+pub const UNDERLINE: Marks = 16;
+pub const RAISED: Marks = 32;
+pub const LOWERED: Marks = 64;
+/// All letters are shown as capitals; the words stay as they were written.
+pub const CAPITALS: Marks = 128;
+/// Small letters are shown as capitals that are smaller than the others.
+pub const SMALL: Marks = 256;
+/// Those that Markdown has no signs for.
+pub const TOLD: Marks = UNDERLINE | RAISED | LOWERED | CAPITALS | SMALL;
+/// What a kind of paragraphs can give all its words (000-APP-0412), one thing after another.
+pub const GIVEN: [Marks; 4] = [STRONG, EMPHASIS, UNDERLINE, CAPITALS | SMALL];
+/// Marks as they are shown: words that are in capitals and in small ones are in capitals.
+pub const fn cased(marks: Marks) -> Marks { if marks & CAPITALS != 0 { marks & !SMALL } else { marks } }
+/// The one that words cannot have with this one.
+pub fn opposite(mark: Marks) -> Marks { match mark { RAISED => LOWERED, LOWERED => RAISED, CAPITALS => SMALL, SMALL => CAPITALS, _ => 0 } }
+/// How a letter is shown among capitals: itself if it has no capital of one letter.
+pub fn capital(c: char) -> char { let mut all = c.to_uppercase(); match (all.next(), all.next()) { (Some(one), None) => one, _ => c } }
 
 /// A line's end in the file that is no more than a space to the reader.
 pub const SOFT: char = '\n';
@@ -32,7 +50,7 @@ pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
+pub struct Look { pub marks: Marks, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: u32, pub look: Look }
@@ -120,9 +138,12 @@ pub struct Comment { pub said: Vec<Remark>, pub done: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands { /** A field: its words are the text's. */ Words, /** A place, such as a bookmark's, with nothing to see. */ Mark, /** Beside the words: a shape, a comment. */ Object, /** Alone, between paragraphs: a table of contents, where a section begins. */ Block }
 
-/// `what`: a word for it; `words`: those in it; `file`: how the file has it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Kept { pub what: String, pub words: String, pub file: String, pub stands: Stands }
+/// `what`: a word for it; `words`: those in it; `file`: how the file has it; `drawn`: what is drawn of it, if anything is.
+#[derive(Clone, Debug)]
+pub struct Kept { pub what: String, pub words: String, pub file: String, pub stands: Stands, pub drawn: Option<Rc<Figure>> }
+/// What is drawn of it is told by what the file has.
+impl PartialEq for Kept { fn eq(&self, other: &Self) -> bool { (&self.what, &self.words, &self.file, self.stands) == (&other.what, &other.words, &other.file, other.stands) } }
+impl Eq for Kept {}
 
 /// Text with its looks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -347,7 +368,7 @@ pub fn shared(a: &[Frame], b: &[Frame]) -> usize { a.iter().zip(b).take_while(|(
 
 /// What a tag of HTML does to the words after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Does { /** Ends the line. */ Break, /** Gives them a look. */ Begins(u8), Ends(u8) }
+pub enum Does { /** Ends the line. */ Break, /** Gives them a look. */ Begins(Marks), Ends(Marks) }
 
 /// What a tag does, if it is one of those that a page shows.
 pub fn does(tag: &str) -> Option<Does> {
@@ -386,6 +407,8 @@ impl Document {
     pub fn spread(&self, id: Id) -> Option<&Spread> { match self.get(id) { Some(Thing::Spread(spread)) if id != 0 => Some(spread), _ => None } }
     /// How a cell looks that has this number.
     /// What is said of the lines around a paragraph and of what is behind it.
+    /// What is drawn of something kept.
+    pub fn figure(&self, id: Id) -> Option<&Rc<Figure>> { if let Some(Thing::Kept(kept)) = self.get(id) { kept.drawn.as_ref() } else { None } }
     pub fn said_box(&self, paragraph: &Paragraph) -> crate::walls::Told { crate::walls::Told::between(&crate::walls::PLAIN, &self.boxed(if crate::walls::takes(paragraph) { paragraph.walls } else { 0 })) }
     /// The lines around a paragraph, and what is behind it.
     pub fn boxed(&self, id: Id) -> crate::walls::Walls { if id == 0 { crate::walls::PLAIN } else { self.walls(id) } }
@@ -476,8 +499,8 @@ impl Document {
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..b } && (a.walls == 0 && b.walls == 0 || self.walls(a.walls) == other.walls(b.walls)) && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
         });
-        // Whether a kind's words are bold counts if one of the two says that its own are not.
-        let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
+        // Whether a kind's words are bold and the like counts if one of the two says that its own are not.
+        let whole = a.own.lacks() != b.own.lacks();
         frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text, &a.name) == (b.kind, &b.info, &b.rich.text, &b.name) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b) && (a.walls == 0 && b.walls == 0 || self.boxed(a.walls) == other.boxed(b.walls))
             && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
@@ -508,10 +531,10 @@ impl Document {
         let (rich, usual) = (&paragraph.rich, usual::Usual::of(&self.styles, paragraph));
         rich.spans().flat_map(move |(range, look)| {
             let mut look = usual.beside(look);
-            if whole && look.object == 0 { look.marks |= usual.marks; }
+            if whole && look.object == 0 { look.marks = cased(look.marks | usual.marks); }
             let things = [self.get(look.link), self.get(look.object).map(spotless), self.get(look.change)];
             rich.text[range].chars().map(move |c| {
-                let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };
+                let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS | CAPITALS | SMALL } else { 0 };
                 (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, said: 0, change: 0, ..look }, things)
             })
         })

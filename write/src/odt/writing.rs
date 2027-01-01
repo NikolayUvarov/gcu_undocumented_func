@@ -102,7 +102,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
     if !lifted.is_empty() { named = ranks::lifted(&named, &lifted); styles = known(&named, &Puts::new()); styles.lifted = lifted.clone(); }
     let book = styles.book();
     let mut used = used(document, |face| styles.of(bare(face)));
-    for name in ["Standard", "Table_20_Contents", "Table_20_Heading", "Footnote", "Endnote", "Header_20_and_20_Footer", "Header", "Footer", "Frame_20_contents"] { used.entry(name.into()).or_insert(Stands::Aside); }
+    for name in ["Standard", "Table_20_Contents", "Table_20_Heading", "Footnote", "Endnote", "Header_20_and_20_Footer", "Header", "Footer", "Frame_20_contents"] { used.entry(name.into()).or_insert((Stands::Aside, false)); }
     let was = book.table(&names);
     let puts = book.plan(&names, &used, &was, &document.styles);
     if !puts.is_empty() {
@@ -187,7 +187,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
             now.held(&again.source.text);
             ranks::read(&mut again, &now, Some(ranks.rules.map(|rule| rule.is_some())));
             let there = stands_there(&again, &again.paragraphs);
-            single(&mut again, &there, (&book, &names), |face| now.stood(face), |face, words| now.words(bare(face), words));
+            single(&mut again, &there, (&book, &names), &Default::default(), |face| now.stood(face), |face, words| now.words(bare(face), words));
             again
         });
         // What cannot even be read is written anew whole.
@@ -332,7 +332,7 @@ struct Writer<'a> {
     book: &'a Book,
     /// How styles look, and the words of their paragraphs by their kinds.
     shown: BTreeMap<(String, bool), Rc<Shown>>,
-    grounds: BTreeMap<(String, usize, bool, u8), Rc<Grounds>>,
+    grounds: BTreeMap<(String, usize, bool, Marks), Rc<Grounds>>,
     source: &'a Source,
     recording: bool,
     /// Heads or feet of pages are written: the names of styles that only the text knows, which stands in another part of the file.
@@ -1108,10 +1108,10 @@ impl<'a> Writer<'a> {
         let of = &all[nth];
         let named = self.bases.get(name).cloned().unwrap_or_else(|| self.styles.of(name).0);
         let (sort, own, quote) = (sort(of), allowed(of, of.own), matches!(of.within.last(), Some(Frame::Quote(_))));
-        let key = (named, sort, usual::noted(of), u8::from(own.bold.is_some()) | u8::from(own.italic.is_some()) << 1);
+        let key = (named, sort, usual::noted(of), own.lacks());
         if let Some(known) = self.grounds.get(&key) { return known.clone(); }
         let (shown, typeface) = (self.shown(&key.0, quote), self.book.typeface(&self.names[sort]));
-        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, &shown, typeface.as_ref())));
+        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, &shown, typeface.as_ref(), None)));
         self.grounds.insert(key, found.clone());
         found
     }
@@ -1147,7 +1147,7 @@ impl<'a> Writer<'a> {
         let key = (names.clone(), Look { link: 0, object: 0, face: 0, said: 0, change: 0, ..*look }, base, ground.nth * 2 + usize::from(look.object != 0), self.way == Way::Strict);
         if let Some(known) = self.words.get(&key) { return known.clone(); }
         let known: Vec<String> = names.split(' ').filter(|name| !name.is_empty() && self.styles.has(Family::Text, name)).map(String::from).collect();
-        let ground = ground.of(look);
+        let ground = ground.of(look, false);
         let mut found = self.dressed(look, base, known.clone(), ground).or_else(|| self.dressed(look, base, Vec::new(), ground)).unwrap_or_default();
         for name in &mut found {
             if !self.foreign(name) { continue; }
@@ -1172,8 +1172,8 @@ impl<'a> Writer<'a> {
             if right(outer.with(parent(parts)).with(styles.own(parts))) { return; }
             for (name, value) in own { put(&mut parts.words, name, value); }
         };
-        let mark = |mark: u8| look.marks & mark != 0;
-        let is = |of: u8| move |says: Says| ground.marked(&says, look, of);
+        let mark = |mark: Marks| look.marks & mark != 0;
+        let is = |of: Marks| move |says: Says| ground.marked(&says, look, of);
         let lettered = |parts: &Parts| ground.letters(&outer.with(styles.said(parts)), look);
         if !lettered(&parts) {
             drop(&mut parts.words, &FONTS);
@@ -1184,15 +1184,16 @@ impl<'a> Writer<'a> {
         let size = points(ground.size(look)) + "pt";
         let sizes = ["fo:font-size", "style:font-size-asian", "style:font-size-complex"].map(|name| (name, size.as_str()));
         says(&mut parts, &LARGE, &|says| ground.large(&says, look), &sizes);
-        let weight = if ground.bold(look, STRONG) { "bold" } else { "normal" };
+        let weight = if ground.wants(look, STRONG) != 0 { "bold" } else { "normal" };
         says(&mut parts, &["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"], &is(STRONG), &[("fo:font-weight", weight), ("style:font-weight-asian", weight), ("style:font-weight-complex", weight)]);
-        let slant = if ground.bold(look, EMPHASIS) { "italic" } else { "normal" };
+        let slant = if ground.wants(look, EMPHASIS) != 0 { "italic" } else { "normal" };
         says(&mut parts, &["fo:font-style", "style:font-style-asian", "style:font-style-complex"], &is(EMPHASIS), &[("fo:font-style", slant), ("style:font-style-asian", slant), ("style:font-style-complex", slant)]);
-        let line = if mark(UNDERLINE) { &[("style:text-underline-style", "solid"), ("style:text-underline-width", "auto"), ("style:text-underline-color", "font-color")][..] } else { &[("style:text-underline-style", "none")][..] };
-        says(&mut parts, &["style:text-underline-style", "style:text-underline-type", "style:text-underline-width", "style:text-underline-color", "style:text-underline-mode"], &is(UNDERLINE), line);
+        says(&mut parts, &looks::UNDER, &is(UNDERLINE), looks::under(ground.wants(look, UNDERLINE) != 0));
         let line = if mark(STRUCK) { &[("style:text-line-through-style", "solid"), ("style:text-line-through-type", "single")][..] } else { &[("style:text-line-through-style", "none"), ("style:text-line-through-type", "none")][..] };
         says(&mut parts, &["style:text-line-through-style", "style:text-line-through-type", "style:text-line-through-width", "style:text-line-through-color", "style:text-line-through-mode", "style:text-line-through-text"], &is(STRUCK), line);
         says(&mut parts, &["style:text-position"], &is(RAISED | LOWERED), &[("style:text-position", if mark(RAISED) { "super 58%" } else if mark(LOWERED) { "sub 58%" } else { "0% 100%" })]);
+        let wants = ground.wants(look, CAPITALS | SMALL);
+        says(&mut parts, &["fo:text-transform", "fo:font-variant"], &is(CAPITALS | SMALL), &[("fo:font-variant", if wants & SMALL != 0 { "small-caps" } else { "normal" }), ("fo:text-transform", if wants & CAPITALS != 0 { "uppercase" } else { "none" })]);
         let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
         let ink = ground.ink(look).map_or(("style:use-window-font-color", "true".to_string()), |ink| ("fo:color", hex(ink)));
         if !ground.inked(&outer.with(styles.said(&parts)), look) { parts.within.clear(); }

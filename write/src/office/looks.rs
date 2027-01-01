@@ -2,7 +2,7 @@
 //! kinds to look otherwise. Both sorts of files give their styles here as a `Book`, and are told what to put where.
 use super::mono;
 use crate::doc::*;
-use crate::styles::{sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, CODE, FIRST, FONTS, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
+use crate::styles::{sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, CODE, FIRST, FONTS, HEADING, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
@@ -38,7 +38,7 @@ pub struct Book { pub all: BTreeMap<String, One>, pub ground: Own, pub letters: 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stands { Aside, Listed, Text }
 /// By the styles' names.
-pub type Used = BTreeMap<String, Stands>;
+pub type Used = BTreeMap<String, (Stands, bool)>;
 
 /// What is to be said in a style: that, and the font of that sort; `place`: the list its headings are of, and the level, or none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,12 +69,12 @@ impl Look {
 }
 
 /// Does something with each of what may be said.
-macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
+macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold); $does!(italic); $does!(underlined); $does!(capitals); $does!(small); $does!(align); $does!(above); $does!(below); $does!(line); $does!(left); $does!(right); $does!(first); $does!(close); $does!(page); } }
 
 /// All of how a kind looks, as a style says it.
 fn whole(manner: &Manner, sort: usize) -> Says {
-    let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, close, page } = *manner;
-    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
+    let Manner { font, size, bold, italic, underlined, capitals, small, colour, align, above, below, line, left, right, first, close, page } = *manner;
+    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), underlined: Some(underlined), capitals: Some(capitals), small: Some(small), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), close: Some(close), page: Some(page), number: None }
 }
 
 /// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.
@@ -151,7 +151,7 @@ impl Book {
             each!(differs);
             differs!(colour);
             if sort == CODE && self.lines { (changed.above, changed.below) = (None, None); }
-            for (name, stands) in used.iter().filter(|(name, _)| **name != names[sort] && self.all.get(*name).is_some_and(|one| one.sort == Some(sort))) {
+            for (name, (stands, _)) in used.iter().filter(|(name, (_, title))| **name != names[sort] && self.all.get(*name).is_some_and(|one| if *title && !names.contains(*name) { sort == HEADING } else { one.sort == Some(sort) })) {
                 let Look { says: look, typeface } = self.look(name);
                 let mut says = changed;
                 macro_rules! same { ($what:ident) => { if look.$what != olds[sort].says.$what { says.$what = None; } } }
@@ -218,18 +218,19 @@ pub fn named(document: &Document, mut style: impl FnMut(&str) -> (String, Option
     }
     names
 }
-/// The styles that paragraphs have, and where those stand.
+/// The styles that paragraphs have, where those stand, and whether all of them are titles of lists of contents, which look as headings do.
 pub fn used(document: &Document, mut style: impl FnMut(&str) -> (String, Option<usize>)) -> Used {
-    let mut faces: BTreeMap<Id, Stands> = BTreeMap::new();
+    let mut faces: BTreeMap<Id, (Stands, bool)> = BTreeMap::new();
     for paragraph in &document.paragraphs {
         let has = |of: fn(&Frame) -> bool| paragraph.within.iter().any(of);
         let stands = if has(|frame| frame.cages()) { Stands::Aside } else if has(|frame| matches!(frame, Frame::Item(_))) { Stands::Listed } else { Stands::Text };
-        faces.entry(paragraph.face).and_modify(|old| *old = stands.max(*old)).or_insert(stands);
+        let title = matches!(paragraph.kind, Kind::Contents(_));
+        faces.entry(paragraph.face).and_modify(|old| *old = (stands.max(old.0), title && old.1)).or_insert((stands, title));
     }
     let mut used = Used::new();
-    for (face, stands) in faces {
+    for (face, (stands, title)) in faces {
         let (name, _) = style(match document.get(face) { Some(Thing::Style(raw)) => raw, _ => "" });
-        if !name.is_empty() { used.entry(name).and_modify(|old| *old = stands.max(*old)).or_insert(stands); }
+        if !name.is_empty() { used.entry(name).and_modify(|old| *old = (stands.max(old.0), title && old.1)).or_insert((stands, title)); }
     }
     used
 }

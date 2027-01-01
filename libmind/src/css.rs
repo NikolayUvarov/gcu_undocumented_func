@@ -27,7 +27,7 @@ pub type Paint = Option<[u8; 3]>;
 
 /// The properties that are said, by one rule or by all that an element has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Says { pub slanted: Option<bool>, pub bold: Option<bool>, pub struck: Option<bool>, pub underlined: Option<bool>, pub colour: Option<Paint>, pub behind: Option<Paint>, /** A page begins with it, or after it. */ pub page: Option<bool>, pub page_after: Option<bool>, pub white: Option<White>, pub align: Option<Align>, pub hidden: Option<bool>, pub raised: Option<Raised>, /** A list without its marks. */ pub unmarked: Option<bool>, /** The names of the fonts wanted, the first before the others. */ pub family: Option<[u32; NAMES]>, /** An item that is none of a list's. */ pub plain: Option<bool> }
+pub struct Says { /** All letters are shown as capitals. */ pub capitals: Option<bool>, /** Small letters are shown as small capitals. */ pub small: Option<bool>, pub slanted: Option<bool>, pub bold: Option<bool>, pub struck: Option<bool>, pub underlined: Option<bool>, pub colour: Option<Paint>, pub behind: Option<Paint>, /** A page begins with it, or after it. */ pub page: Option<bool>, pub page_after: Option<bool>, pub white: Option<White>, pub align: Option<Align>, pub hidden: Option<bool>, pub raised: Option<Raised>, /** A list without its marks. */ pub unmarked: Option<bool>, /** The names of the fonts wanted, the first before the others. */ pub family: Option<[u32; NAMES]>, /** An item that is none of a list's. */ pub plain: Option<bool> }
 
 impl Says {
     /// What declarations say: those of a rule or of a `style` attribute.
@@ -55,6 +55,8 @@ impl Says {
             else if named("white-space") { says.white = if is("pre") || is("pre-wrap") || is("break-spaces") { Some(White::Kept) } else if is("pre-line") { Some(White::Lines) } else { Some(White::Folded) }; }
             else if named("display") { says.hidden = Some(is("none")); says.plain = Some(!is("list-item")); }
             else if named("visibility") { if is("hidden") || is("collapse") { says.hidden = Some(true); } }
+            else if named("text-transform") { says.capitals = Some(is("uppercase")); }
+            else if named("font-variant") || named("font-variant-caps") { says.small = Some(has("small-caps") || has("all-small-caps")); }
             else if named("vertical-align") { says.raised = Some(raised(value)); }
             else if named("list-style-type") || named("list-style") { says.unmarked = Some(has("none")); }
         }
@@ -63,7 +65,7 @@ impl Says {
 
     /// These, and those of `other` where it says anything.
     pub fn then(self, other: Self) -> Self {
-        Self { slanted: other.slanted.or(self.slanted), bold: other.bold.or(self.bold), struck: other.struck.or(self.struck), underlined: other.underlined.or(self.underlined), colour: other.colour.or(self.colour), behind: other.behind.or(self.behind), page: other.page.or(self.page), page_after: other.page_after.or(self.page_after), white: other.white.or(self.white), align: other.align.or(self.align), hidden: other.hidden.or(self.hidden), raised: other.raised.or(self.raised), unmarked: other.unmarked.or(self.unmarked), plain: other.plain.or(self.plain), family: other.family.or(self.family) }
+        Self { capitals: other.capitals.or(self.capitals), small: other.small.or(self.small), slanted: other.slanted.or(self.slanted), bold: other.bold.or(self.bold), struck: other.struck.or(self.struck), underlined: other.underlined.or(self.underlined), colour: other.colour.or(self.colour), behind: other.behind.or(self.behind), page: other.page.or(self.page), page_after: other.page_after.or(self.page_after), white: other.white.or(self.white), align: other.align.or(self.align), hidden: other.hidden.or(self.hidden), raised: other.raised.or(self.raised), unmarked: other.unmarked.or(self.unmarked), plain: other.plain.or(self.plain), family: other.family.or(self.family) }
     }
 }
 

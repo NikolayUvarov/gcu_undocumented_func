@@ -5,7 +5,7 @@ use super::file::File;
 use super::function::{numbers, Function};
 use super::layer::Layer;
 use super::pages::four;
-use super::shape::{ceil, floor, Matrix};
+use mind::outline::{ceil, floor, Matrix};
 use super::value::{Dict, Value};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -85,7 +85,7 @@ impl Shade {
                     // The way along the line goes by even steps.
                     let long = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
                     if long <= 0.0 { continue; }
-                    let fixed = |n: f64| super::shape::fixed(n, 16_777_216.0);
+                    let fixed = |n: f64| mind::outline::fixed(n, 16_777_216.0);
                     let (mut t, step) = (fixed(((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / long), fixed((dx * (x1 - x0) + dy * (y1 - y0)) / long));
                     for dot in row {
                         if (t >= 0 || self.extend[0]) && (t <= 1 << 24 || self.extend[1]) { *dot = self.table[((t.clamp(0, 1 << 24) * (STEPS as i64 - 1) + (1 << 23)) >> 24) as usize]; }

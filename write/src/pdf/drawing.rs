@@ -6,13 +6,16 @@ use super::letters::{width, Letters, CELL};
 use super::pictures::Picture;
 use super::tree::Tree;
 use crate::doc::*;
+use crate::figure::{Figure, Inside, Words};
 use crate::hypertext::{harmless, plain};
 use crate::pages::around::{joined, Reach, Rounds};
+use crate::pages::figures::Laid;
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Dress, Line, Shown, Text};
 use crate::pages::{lead, readable, Setting, Style, BAR, INK, NUMBER, POINT};
+use crate::pose::Pose;
 use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -28,8 +31,8 @@ const THIN: i64 = 50;
 fn points(n: i32) -> String { decimal((n as i64 * 100 + POINT as i64 / 2).div_euclid(POINT as i64), 2) }
 
 /// A colour to fill with, and one to draw lines with.
-fn fill(colour: u32) -> String { ink(colour, ["g", "rg"]) }
-fn stroke(colour: u32) -> String { ink(colour, ["G", "RG"]) }
+pub(super) fn fill(colour: u32) -> String { ink(colour, ["g", "rg"]) }
+pub(super) fn stroke(colour: u32) -> String { ink(colour, ["G", "RG"]) }
 fn ink(colour: u32, [grey, own]: [&str; 2]) -> String {
     let [_, r, g, b] = colour.to_be_bytes().map(|c| decimal((c as i64 * 1000 + 127) / 255, 3));
     if r == g && g == b { format!("{g} {grey}\n") } else { format!("{r} {g} {b} {own}\n") }
@@ -53,10 +56,10 @@ enum Font { Own(u8, bool), Cells { nth: usize, wide: i32, joins: bool } }
 struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far it reached, in thousandths. */ pen: i64, end: i32, shown: String, open: bool }
 
 /// A page as it is being drawn; `y` goes down from its top.
-struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
+struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32>, /** How much of what is behind them figures cover that do not cover all. */ clear: BTreeSet<u8>, /** It is a part of a figure, whose marks are around all of it. */ held: bool }
 
 impl Canvas {
-    fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() } }
+    fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new(), clear: BTreeSet::new(), held: false } }
     /// A line of a table.
     fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         if line.thick == 0 { return; }
@@ -90,10 +93,10 @@ impl Canvas {
         if self.texts { self.over.push_str("ET\n"); }
         let mut own = None;
         if !same {
-            if self.mark.is_some() { self.over.push_str("EMC\n"); }
+            if self.mark.is_some() && !self.held { self.over.push_str("EMC\n"); }
             match element {
                 Some((tag, number)) => { let id = self.elements.len() as u32; self.over.push_str(&format!("/{tag}<</MCID {id}>>BDC\n")); self.elements.push(number); own = Some(id); }
-                None => self.over.push_str("/Artifact BMC\n"),
+                None => if !self.held { self.over.push_str("/Artifact BMC\n"); },
             }
             self.mark = Some(of);
         }
@@ -111,7 +114,7 @@ impl Canvas {
         let (boxes, lines, rules, leads) = (core::mem::take(&mut self.boxes), core::mem::take(&mut self.lines), core::mem::take(&mut self.rules), core::mem::take(&mut self.leads));
         let mut under = String::new();
         if boxes.is_empty() && lines.is_empty() && rules.is_empty() && leads.is_empty() { return under; }
-        under.push_str("/Artifact BMC\n");
+        if !self.held { under.push_str("/Artifact BMC\n"); }
         let mut colour = None;
         for (x, y, wide, high, own) in &boxes {
             if colour != Some(own) { under.push_str(&fill(*own)); colour = Some(own); }
@@ -121,14 +124,14 @@ impl Canvas {
         if !rules.is_empty() { under.push_str(&rules); under.push_str("[] 0 d 0 J\n"); }
         under.push_str(&leads);
         if !leads.is_empty() { under.push_str("[] 0 d\n"); }
-        under.push_str("EMC\n");
+        if !self.held { under.push_str("EMC\n"); }
         under
     }
-    fn ends(&mut self) { if self.texts { self.over.push_str("ET\n"); } if self.mark.is_some() { self.over.push_str("EMC\n"); } (self.mark, self.texts) = (None, false); }
+    fn ends(&mut self) { if self.texts { self.over.push_str("ET\n"); } if self.mark.is_some() && !self.held { self.over.push_str("EMC\n"); } (self.mark, self.texts) = (None, false); }
 }
 
 // The lines around paragraphs and what is behind these.
-fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>) {
+fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = ([i32; 2], &'p Piece)>) {
     let all = Rounds::of(pieces);
     for ([x, y, wide, high], ground) in all.grounds { to.fill(left + x, top + y, wide, high, ground); }
     for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { to.rule([left + x0, top + y0, left + x1, top + y1], line, ends); }
@@ -145,10 +148,11 @@ impl<'a, 'f> Drawing<'a, 'f> {
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = page.sheet;
         let mut to = Canvas::new(self.file.number(), sheet.height);
-        for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
-        for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
-        if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
-        for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, page.top + y, piece, false)?; }
+        for part in [&page.pieces, &page.notes] { rounds(&mut to, sheet.left, page.top, part.iter().map(|put| ([put.x, put.y], &put.piece))); }
+        rounds(&mut to, sheet.left, 0, page.ends.iter().map(|(y, piece)| ([0, *y], piece)));
+        for put in &page.pieces { self.piece(&mut to, sheet.left + put.x, page.top + put.y, &put.piece, put.again)?; }
+        for bar in &page.bars { to.fill(sheet.left + bar.x, page.top + bar.y, bar.wide, bar.high, bar.ink); }
+        for put in &page.notes { self.piece(&mut to, sheet.left + put.x, page.top + put.y, &put.piece, false)?; }
         // What stands in the margins is no part of the text that is read out.
         for (y, piece) in &page.ends { self.piece(&mut to, sheet.left, *y, piece, true)?; }
         if let Some(down) = sheet.number().filter(|_| self.numbered && page.counted(self.set)) {
@@ -164,6 +168,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         self.file.stream(contents, "", &[to.behind.as_bytes(), under.as_bytes(), to.over.as_bytes(), to.front.as_bytes()])?;
         let mut more = String::new();
         if !to.shown.is_empty() { more.push_str("/XObject<<"); for number in &to.shown { more.push_str(&format!("/P{number} {number} 0 R")); } more.push_str(">>"); }
+        if !to.clear.is_empty() { more.push_str("/ExtGState<<"); for part in &to.clear { let there = decimal(i64::from(*part) * 1000 / 255, 3); more.push_str(&format!("/T{part}<</ca {there}/CA {there}>>")); } more.push_str(">>"); }
         let mut entries = String::new();
         if !to.notes.is_empty() { entries.push_str("/Annots["); for number in &to.notes { entries.push_str(&format!("{number} 0 R ")); } entries.push_str("]/Tabs/S"); }
         if !to.elements.is_empty() {
@@ -184,7 +189,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => Style::body(self.set.document).up };
         for sign in &piece.signs { self.sign(to, left, y + line, sign, again); }
         match &piece.what {
-            What::Space | What::Edge(_) | What::Page => {}
+            What::Space | What::Edge(_) | What::Page | What::Column => {}
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, up: to.high - (y - POINT * 6).max(0) }); }
@@ -209,7 +214,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 if band.lines.is_none() { to.lines.push_str(&format!("{} {} {} {} re\n", points(left + cell.x), points(to.high - y - down - high), points(cell.wide), points(high))); }
                 let around = to.ground;
                 to.ground = cell.behind.or(around);
-                rounds(to, left, y + down, cell.placed());
+                rounds(to, left, y + down, cell.placed().map(|(y, piece)| ([0, y], piece)));
                 for (own, piece) in cell.placed() { self.piece(to, left, y + down + own, piece, again)?; }
                 to.ground = around;
               }
@@ -220,7 +225,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     // A picture that is none of the words, or a box with its own: what is behind these comes after all that was drawn before.
     fn float(&mut self, to: &mut Canvas, text: &Text, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
-        let Some(piece) = text.inside(picture) else { return self.picture(to, text.paragraph, picture, (x, y + picture.high), again) };
+        let Some(piece) = text.inside(picture) else { return self.picture(to, text, picture, (x, y + picture.high), again) };
         to.ends();
         let mut own = Canvas { over: core::mem::take(&mut to.over), boxes: core::mem::take(&mut to.boxes), lines: core::mem::take(&mut to.lines), rules: core::mem::take(&mut to.rules), leads: core::mem::take(&mut to.leads), ground: to.ground.take(), ..Canvas::new(to.number, to.high) };
         (to.ink, to.font) = (None, None);
@@ -252,7 +257,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     // Some words by themselves.
     fn words(&mut self, to: &mut Canvas, chars: &[char], (way, ink): (Way, u32), x: i32, y: i32, element: Option<(&str, u32)>) {
         let sets = self.fonts.set(chars, &|_| way).0;
-        let dress = Dress { way, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
+        let dress = Dress { way, full: way.size, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
         to.marked(element, true);
         let mut run = None;
         for (nth, set) in sets.iter().enumerate() {
@@ -274,7 +279,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 (Font::Cells { nth, wide: if fixed { set.advance } else { 0 }, joins: fixed && matches!(ch, '\u{2500}'..='\u{259F}') }, format!("{code:02X}"), CELL)
             }
         };
-        let dress = Dress { way: Way { size: set.size, ..dress.way }, ..dress };
+        let dress = Dress { way: Way { size: set.size, ..dress.way }, full: if dress.full == dress.way.size { set.size } else { dress.full }, ..dress };
         if run.as_ref().is_none_or(|run| (run.font, run.dress, run.up) != (font, dress, set.up)) {
             let old = run.replace(Run { font, dress, size: set.size, up: set.up, x: x + set.x, pen: 0, end: 0, shown: String::new(), open: false });
             self.shows(to, old, y, tall);
@@ -320,12 +325,13 @@ impl<'a, 'f> Drawing<'a, 'f> {
         // What is behind the letters and under them, or through them.
         let (up, below) = if dress.tall[0] > tall.0 { tall } else { lead(self.of_line(dress)) };
         if let Some(colour) = dress.behind { to.fill(run.x, y - up, run.end - run.x, up + below, colour); }
+        let em = dress.full as i64 * PIXEL as i64;
         let thick = (em / 16) as i32;
         if dress.under { to.fill(run.x, stands + (em / 9) as i32, run.end - run.x, thick, dress.ink); }
         if dress.struck { to.fill(run.x, stands - (em * 27 / 100) as i32, run.end - run.x, thick, dress.ink); }
     }
     // The size of the letters beside small ones, which what is behind them is as high as.
-    fn of_line(&self, dress: Dress) -> u16 { if dress.up != 0 { dress.way.size * 8 / 5 } else { dress.way.size } }
+    fn of_line(&self, dress: Dress) -> u16 { if dress.up != 0 { dress.full * 8 / 5 } else { dress.full } }
 
     fn line(&mut self, to: &mut Canvas, text: &Text, line: &Line, x: i32, y: i32, again: bool) -> Result<(), String> {
         let (chars, sets) = text.glyphs(line, &mut self.fonts);
@@ -352,7 +358,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             } else if let Some(picture) = picture {
                 if picture.aside() { continue; }
                 self.shows(to, run.take(), y, tall);
-                self.picture(to, text.paragraph, picture, (x + set.x, y), again)?;
+                self.picture(to, text, picture, (x + set.x, y + picture.y), again)?;
             } else {
                 self.of(to, of, dress.link);
                 let end = sets[nth + 1..].iter().find(|next| next.at > set.at).map_or(chars.len(), |next| next.at);
@@ -379,7 +385,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     }
     // A line of a list of contents leads to its heading.
     fn leading(&mut self, to: &mut Canvas, (paragraph, head): (usize, usize), [left, foot, right, top]: [i32; 4], again: bool) -> Result<(), String> {
-        let Some(one) = self.set.contents.heads.get(head) else { return Ok(()) };
+        let Some(one) = self.set.contents.heads.get(head).filter(|_| !to.held) else { return Ok(()) };
         let number = self.file.number();
         let parent = if again { String::new() } else { format!("/StructParent {}", self.tree.leads_entry(paragraph, head, to.number, number, &mut self.file)) };
         self.file.object(number, &format!("<</Type/Annot/Subtype/Link/F 4/Rect[{} {} {} {}]/Border[0 0 0]/Contents{}/Dest(p{}){parent}>>", points(left), points(to.high - foot), points(right), points(to.high - top), words(&one.line()), one.paragraph))?;
@@ -418,6 +424,8 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     // A part of a line that leads somewhere.
     fn linked(&mut self, to: &mut Canvas, paragraph: usize, (link, from, end): (Id, i32, i32), y: i32, tall: (i32, i32), again: bool) -> Result<(), String> {
+        // Where words of a figure are on the page, nothing here says.
+        if to.held { return Ok(()); }
         let document = self.set.document;
         let (address, title, place) = match document.get(link) {
             Some(Thing::Link { to, title }) => (to, title.clone(), to.strip_prefix('#').map(|name| self.tree.places.get(name))),
@@ -439,11 +447,74 @@ impl<'a, 'f> Drawing<'a, 'f> {
         Ok(())
     }
 
-    fn picture(&mut self, to: &mut Canvas, paragraph: usize, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
-        let (document, id, wide, high) = (self.set.document, picture.thing, picture.wide, picture.high);
+    // What is drawn next is a figure with these words, or is none of the text.
+    fn figure(&mut self, to: &mut Canvas, paragraph: usize, words: &str, [x, foot, wide, high]: [i32; 4], again: bool) {
+        if again { to.marked(None, false); return; }
+        let place = [x, foot, x + wide, foot + high].map(points).join(" ");
+        let element = self.tree.figure(paragraph, words, &place, &mut self.file);
+        if let Some(id) = to.marked(Some(("Figure", element)), false) { self.tree.marks_figure(element, to.number, id); }
+    }
+
+    fn picture(&mut self, to: &mut Canvas, text: &Text, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
+        let set: &'a Setting<'a> = self.set;
+        let (document, id, wide, high) = (set.document, picture.thing, picture.wide, picture.high);
+        if let Some(Thing::Kept(Kept { what, words, drawn: Some(figure), .. })) = document.get(id) {
+            self.figure(to, text.paragraph, if words.is_empty() { what } else { words }, [x, to.high - y, wide, high], again);
+            return self.drawn(to, text, picture, figure, (x, to.high - y + high));
+        }
         let Some(Thing::Image { from, words, pose, .. }) = document.get(id) else { return Ok(()) };
-        let Some(&known) = self.pictures.known.get(from.as_str()) else { return Ok(()) };
-        let number = match self.placed.get(from.as_str()) {
+        if !self.pictures.known.contains_key(from.as_str()) { return Ok(()); }
+        self.figure(to, text.paragraph, words, [x, to.high - y, wide, high], again);
+        self.shown(to, from, pose, [x, to.high - y, wide, high], picture.own)
+    }
+
+    // Its outlines, and the words and the pictures between them; `x` and `top`: its upper left corner, told from the page's lower one.
+    fn drawn(&mut self, to: &mut Canvas, text: &Text, picture: &Shown, figure: &'a Figure, (x, top): (i32, i32)) -> Result<(), String> {
+        let scale = figure.scale((picture.wide, picture.high));
+        let mut done = 0;
+        for (nth, one) in figure.inner.iter().map(Some).chain([None]).enumerate() {
+            let until = one.map_or(figure.parts.len(), |one| one.after);
+            if until > done { to.over.push_str(&format!("q 1 0 0 1 {} {} cm\n{}Q\n", points(x), points(top), super::figures::drawn(&figure.parts[done..until], scale, &mut to.clear))); }
+            done = until;
+            let long = |n: i32| (f64::from(n) * scale) as i32;
+            match one.map(|one| &one.what) {
+                Some(Inside::Words(words)) => if let Some(laid) = text.laid(picture, nth) { self.worded(to, words, laid, (x, top), scale)?; },
+                Some(Inside::Picture { from, place, pose }) => {
+                    let [left, down, wide, high] = place.map(long);
+                    let (w, h) = pose.around((wide as f32, high as f32));
+                    let (w, h) = (w as i32, h as i32);
+                    self.shown(to, from, pose, [x + left + (wide - w) / 2, top - down - (high + h) / 2, w, h], [wide, high])?;
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+    // Words in a figure are drawn by themselves, from the corner of their place on, and that is put where it belongs.
+    fn worded(&mut self, to: &mut Canvas, words: &'a Words, laid: &Laid, (x, top): (i32, i32), scale: f64) -> Result<(), String> {
+        let set: &'a Setting<'a> = self.set;
+        let Some(inner) = set.inner(&words.of) else { return Ok(()) };
+        let mut own = Canvas { held: true, ground: words.ground.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), ..Canvas::new(to.number, 0) };
+        self.set = inner;
+        let done = self.piece(&mut own, laid.x, laid.y, &laid.piece, true);
+        self.set = set;
+        done?;
+        own.ends();
+        let under = own.under();
+        let ((sin, cos), [left, down, wide, high]) = (Pose { turn: words.turn, ..Pose::default() }.sines(), words.place.map(|n| f64::from(n) * scale));
+        let (sin, cos) = (f64::from(sin), f64::from(cos));
+        let (across, up) = (f64::from(x) + left + (wide - wide * cos + high * sin) / 2.0, f64::from(top) - down - (high - wide * sin - high * cos) / 2.0);
+        let part = |n: f64| decimal(mind::outline::floor(n * scale * f64::from(laid.part) * 1e4 + 0.5) as i64, 6);
+        to.over.push_str(&format!("q {} {} {} {} {} {} cm\n{}{under}{}{}Q\n", part(cos), part(-sin), part(sin), part(cos), points(across as i32), points(up as i32), own.behind, own.over, own.front));
+        to.shown.append(&mut own.shown);
+        to.clear.append(&mut own.clear);
+        Ok(())
+    }
+
+    // A picture of the document in a box, `own`: how wide and how high it is before it is turned.
+    fn shown(&mut self, to: &mut Canvas, from: &'a str, pose: &Pose, [x, foot, wide, high]: [i32; 4], own: [i32; 2]) -> Result<(), String> {
+        let Some(&known) = self.pictures.known.get(from) else { return Ok(()) };
+        let number = match self.placed.get(from) {
             Some(&number) => number,
             None => {
                 let number = self.file.number();
@@ -453,20 +524,14 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 number
             }
         };
-        let foot = to.high - y;
-        if again { to.marked(None, false); } else {
-            let place = [x, foot, x + wide, foot + high].map(points).join(" ");
-            let element = self.tree.figure(paragraph, words, &place, &mut self.file);
-            if let Some(id) = to.marked(Some(("Figure", element)), false) { self.tree.marks_figure(element, to.number, id); }
-        }
         // One that is cut, mirrored or turned is told from its middle on, as it is itself; no more is seen of it than is left.
-        let (mut own, (mut x, mut foot, mut wide, mut high)) = (String::new(), (x, foot, wide, high));
+        let (mut before, (mut x, mut foot, mut wide, mut high)) = (String::new(), (x, foot, wide, high));
         if !pose.plain() {
-            let ((sin, cos), (across, down), [w, h]) = (pose.sines(), pose.left(), picture.own);
+            let ((sin, cos), (across, down), [w, h]) = (pose.sines(), pose.left(), own);
             let part = |n: f32| decimal((n * 1e6) as i64, 6);
             let (a, b) = if pose.mirrored { (-cos, sin) } else { (cos, -sin) };
-            own = format!("{} {} {} {} {} {} cm ", part(a), part(b), part(sin), part(cos), points(x + wide / 2), points(foot + high / 2));
-            if pose.cut != [0; 4] { own.push_str(&format!("{} {} {} {} re W n ", points(-w / 2), points(-h / 2), points(w), points(h))); }
+            before = format!("{} {} {} {} {} {} cm ", part(a), part(b), part(sin), part(cos), points(x + wide / 2), points(foot + high / 2));
+            if pose.cut != [0; 4] { before.push_str(&format!("{} {} {} {} re W n ", points(-w / 2), points(-h / 2), points(w), points(h))); }
             (wide, high) = ((w as f32 / across) as i32, (h as f32 / down) as i32);
             let away = |side: usize, of: i32| (i64::from(of) * i64::from(pose.cut[side]) / 1000) as i32;
             (x, foot) = (-w / 2 - away(3, wide), -h / 2 - away(2, high));
@@ -482,7 +547,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             (false, 2) => format!("{} 0 0 {} {right} {top}", less(&w), less(&h)), (true, 2) => format!("{w} 0 0 {} {x} {top}", less(&h)),
             (false, _) => format!("0 {h} {} 0 {right} {y}", less(&w)), (true, _) => format!("0 {} {} 0 {right} {top}", less(&h), less(&w)),
         };
-        to.over.push_str(&format!("q {own}{matrix} cm /P{number} Do Q\n"));
+        to.over.push_str(&format!("q {before}{matrix} cm /P{number} Do Q\n"));
         to.shown.insert(number);
         Ok(())
     }

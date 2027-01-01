@@ -1,7 +1,7 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::cells::{given, One};
-use super::{boxes, captions, contents, refers};
+use super::{boxes, captions, contents, figures, refers};
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
@@ -238,7 +238,8 @@ impl<'a> Reader<'a> {
             (self.page, self.code, self.coded, self.sign) = (None, false, false, None);
             self.lists.clear();
             self.waiting.clear();
-            let (first, mut at) = (self.document.paragraphs.len(), self.text.len());
+            // One that no part is named for stands where its part would: the blocks follow one another.
+            let (first, mut at) = (self.document.paragraphs.len(), range.start.max(parts[0].end));
             if !range.is_empty() {
                 self.fields = fields::find(self.text, range.clone());
                 self.jump(range.start);
@@ -258,7 +259,7 @@ impl<'a> Reader<'a> {
         let (ends, known) = (tag.name == b"w:commentRangeEnd", self.around.comments.contains(&owned(&tag, "id")));
         let bytes = self.skip(tag)?;
         if !known { return Ok(false); }
-        let object = self.document.thing(Thing::Kept(Kept { what: COMMENT.into(), words: String::new(), file: self.text[bytes].into(), stands: Stands::Mark }));
+        let object = self.document.thing(Thing::Kept(Kept { what: COMMENT.into(), words: String::new(), file: self.text[bytes].into(), stands: Stands::Mark, drawn: None }));
         self.waiting.push(object);
         Ok(ends && self.stay(first))
     }
@@ -362,7 +363,7 @@ impl<'a> Reader<'a> {
         self.unpage();
         self.lists.clear();
         self.code = false;
-        let id = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file, stands: Stands::Block }));
+        let id = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file, stands: Stands::Block, drawn: None }));
         let mut rich = Rich::default();
         rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: id, ..Look::default() });
         let within = self.within.clone();
@@ -518,7 +519,7 @@ impl<'a> Reader<'a> {
         // A page that ends with it begins with the next one.
         let mut ends = None;
         if self.within.is_empty() { if let Some((at, _)) = ending(&self.document, &rich) { (rich, ends) = (without(&rich, at), Some(rich.look(at))); } }
-        if let (OBJECT, 3) = (rich.text.chars().next().unwrap_or(' '), rich.text.len()) { if matches!(self.document.get(rich.look(0).object), Some(Thing::Kept(kept)) if kept.what == "line") { (kind, rich) = (Kind::Rule, Rich::default()); } }
+        if let (OBJECT, 3) = (rich.text.chars().next().unwrap_or(' '), rich.text.len()) { if matches!(self.document.get(rich.look(0).object), Some(Thing::Kept(kept)) if kept.what == "line" && figures::whole(&kept.file)) { (kind, rich) = (Kind::Rule, Rich::default()); } }
         if kind == Kind::Rule && !rich.text.is_empty() { kind = Kind::Body; }
         if kind == Kind::Body && rich.text.is_empty() && dress.ruled && dress.list.is_none() { kind = Kind::Rule; }
         let mut within = self.within.clone();
@@ -776,7 +777,7 @@ impl<'a> Reader<'a> {
         };
         self.strange |= words.odd;
         let link = if pen.link != 0 { pen.link } else { self.linked.last().map_or(0, |(_, id)| *id) };
-        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), font: words.says.font, size: words.says.size, link, object: 0, face, said: 0, change: pen.change }, hidden)
+        (Look { marks: cased(words.says.on), colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), font: words.says.font, size: words.says.size, link, object: 0, face, said: 0, change: pen.change }, hidden)
     }
     // Where something leads to is said by the part it is in.
     fn led(&mut self, object: Id, file: &str) { if self.part != 0 && file.contains(" r:") { self.document.originals.insert(object, format!("{}", self.part)); } }
@@ -784,7 +785,7 @@ impl<'a> Reader<'a> {
     fn object(&mut self, what: &str, words: String, file: &str, stands: Stands, pen: &Pen) {
         let undone = if self.document.gone(pen.change) { undeleted(file) } else { String::new() };
         let file = if undone.is_empty() { file } else { &undone };
-        let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }));
+        let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands, drawn: None }));
         self.led(object, file);
         let (look, _) = self.looked("", pen);
         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, link: look.link, face: look.face, change: look.change, ..Look::default() });
@@ -875,7 +876,7 @@ impl<'a> Reader<'a> {
             b"w:sdt" => {
                 let whole = self.skip(tag)?;
                 let raw = &self.text[whole.clone()];
-                let begins = opening(raw).filter(|&to| !["<w:date", "<w:dropDownList", "<w:comboBox", "checkbox", "<w:citation", "<w:bibliography", "<w:dataBinding", "<w:showingPlcHdr", "<w:docPartList", "<w:docPartObj", "<w:picture"].iter().any(|one| raw[..to].contains(one)));
+                let begins = opening(raw).filter(|&to| self.around.seen || !["<w:date", "<w:dropDownList", "<w:comboBox", "checkbox", "<w:citation", "<w:bibliography", "<w:dataBinding", "<w:showingPlcHdr", "<w:docPartList", "<w:docPartObj", "<w:picture"].iter().any(|one| raw[..to].contains(one)));
                 let words = plain(raw, usize::MAX);
                 let Some(to) = begins.filter(|_| !words.is_empty()) else { let stands = if words.is_empty() { Stands::Mark } else { Stands::Words }; self.object("control", words, raw, stands, pen); return Ok(()); };
                 self.jump(from + to);
@@ -933,6 +934,7 @@ impl<'a> Reader<'a> {
 
     // The runs of a paragraph, each until its end.
     fn run(&mut self, pen: &Pen) -> Done {
+        let (strange, begins) = (self.strange, self.rich.text.len());
         let mut raw = "";
         let (mut look, mut hidden) = self.looked("", pen);
         loop {
@@ -1002,6 +1004,8 @@ impl<'a> Reader<'a> {
                     if known { let raw = &self.text[bytes]; self.kept(COMMENT, String::new(), raw, Stands::Mark, look); }
                 }
                 b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" => {
+                    // How far down an object stands is seen, and it has no letters that could look otherwise.
+                    if tag.name == b"w:object" && self.rich.text.len() == begins { self.strange = strange; }
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
                     let image = image(raw, &self.around.relations[self.part]);
@@ -1040,7 +1044,7 @@ impl<'a> Reader<'a> {
         let stands = if stands == Stands::Words && words.is_empty() { Stands::Mark } else { stands };
         let undone = if self.document.gone(look.change) { undeleted(file) } else { String::new() };
         let file = if undone.is_empty() { file } else { &undone };
-        let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }));
+        let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands, drawn: None }));
         self.led(object, file);
         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
     }
@@ -1168,6 +1172,9 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
             // Before its name it is said where it stands, which can be told in two ways.
             b"wp:anchor" => placed = true,
             b"mc:AlternateContent" if placed => {}
+            // One that is not to be shown is none of the document's own.
+            b"wp:docPr" if boxes::yes(said(&tag, "hidden")) => return None,
+            b"v:shape" | b"v:rect" if super::figures::unseen(&owned(&tag, "style")) => return None,
             b"wp:docPr" => { placed = false; (words, title) = (owned(&tag, "descr"), owned(&tag, "title")); }
             b"pic:pic" => pictures += 1,
             b"a:blip" => from = from.or_else(|| related("embed")).or_else(|| related("link")),
@@ -1211,6 +1218,8 @@ pub fn posed(raw: &str) -> Pose {
         // The older way: `45`, or the 65536th parts of a degree, `2949120fd`; what is cut in such parts of a side.
         turn = told(&style, "rotation").and_then(|turn| match turn.strip_suffix("fd") { Some(parts) => parts.trim().parse::<f32>().ok().map(|parts| parts / 65_536.0), None => turn.parse().ok() }).unwrap_or(0.0);
         if let Some(flip) = told(&style, "flip") { mirrored = [flip.contains('x'), flip.contains('y')]; }
+        // The turn of one that is mirrored is told the other way round.
+        if mirrored[0] != mirrored[1] { turn = -turn; }
         if let Some(tag) = find(raw, "v:imagedata").and_then(|found| first(&raw[found.tag])) {
             pose.cut = cut(["croptop", "cropright", "cropbottom", "cropleft"].map(|side| { let side = said(&tag, side)?.trim(); match side.strip_suffix('f') { Some(parts) => parts.parse::<f32>().ok().map(|parts| parts / 65_536.0), None => side.parse().ok() } }));
         }
@@ -1253,16 +1262,22 @@ pub fn site(raw: &str, paper: &Paper, pose: &Pose) -> Option<Site> {
         };
         return Site { across, down, wrap }.sound();
     }
-    let style = styled(raw).map(|(_, style)| style).filter(|style| told(style, "position") == Some("absolute"))?;
-    let (more, (wide, high)) = (over(pose, sides(&style)), pose.around(sides(&style)));
-    let at = |side: &str, margin: &str, more: f32| match told(&style, side) { Some("left" | "inside" | "top") => At::First, Some("center") => At::Middle, Some("right" | "outside" | "bottom") => At::Last, _ => At::Of(told(&style, margin).map_or(0.0, length) - more) };
-    let across = lies(match told(&style, "mso-position-horizontal-relative") { Some("page") => From::Sheet, Some("left-margin-area" | "inner-margin-area") => From::Before, Some("right-margin-area" | "outer-margin-area") => From::After, _ => From::Text }, at("mso-position-horizontal", "margin-left", more.0), wide, paper);
-    let down = falls(match told(&style, "mso-position-vertical-relative") { Some("page") => Some(From::Sheet), Some("margin") => None, Some("top-margin-area" | "inner-margin-area") => Some(From::Before), Some("bottom-margin-area" | "outer-margin-area") => Some(From::After), _ => Some(From::Text) }, at("mso-position-vertical", "margin-top", more.1), high, paper);
+    let style = styled(raw)?.1;
+    stands(raw, &style, sides(&style), paper, pose)
+}
+/// Where something of the older way of drawing stands, so large and of this style.
+pub fn stands(raw: &str, style: &str, sides: (f32, f32), paper: &Paper, pose: &Pose) -> Option<Site> {
+    let part = |name: &str| find(raw, name).map(|found| &raw[found.whole]);
+    if told(style, "position") != Some("absolute") { return None; }
+    let (more, (wide, high)) = (over(pose, sides), pose.around(sides));
+    let at = |side: &str, margin: &str, more: f32| match told(style, side) { Some("left" | "inside" | "top") => At::First, Some("center") => At::Middle, Some("right" | "outside" | "bottom") => At::Last, _ => At::Of(told(style, margin).map_or(0.0, length) - more) };
+    let across = lies(match told(style, "mso-position-horizontal-relative") { Some("page") => From::Sheet, Some("left-margin-area" | "inner-margin-area") => From::Before, Some("right-margin-area" | "outer-margin-area") => From::After, _ => From::Text }, at("mso-position-horizontal", "margin-left", more.0), wide, paper);
+    let down = falls(match told(style, "mso-position-vertical-relative") { Some("page") => Some(From::Sheet), Some("margin") => None, Some("top-margin-area" | "inner-margin-area") => Some(From::Before), Some("bottom-margin-area" | "outer-margin-area") => Some(From::After), _ => Some(From::Text) }, at("mso-position-vertical", "margin-top", more.1), high, paper);
     let wrap = part("w10:wrap").and_then(first);
     let wrap = match wrap.as_ref().and_then(|wrap| said(wrap, "type")) {
         Some("square" | "tight" | "through") => sided(wrap.as_ref().and_then(|wrap| said(wrap, "side")).unwrap_or(""), across, wide, paper),
         Some("topAndBottom") => Wrap::Apart,
-        _ if told(&style, "z-index").is_some_and(|depth| depth.starts_with('-')) => Wrap::Behind,
+        _ if told(style, "z-index").is_some_and(|depth| depth.starts_with('-')) => Wrap::Behind,
         _ => Wrap::Over,
     };
     Site { across, down, wrap }.sound()
@@ -1293,7 +1308,7 @@ pub fn length(text: &str) -> f32 {
 /// A word for something drawn.
 fn shape(raw: &str) -> &'static str {
     let has = |one: &str| raw.contains(one);
-    if has("o:hr=\"t\"") && !has("<w:t") { "line" } else if has("<c:chart") { "chart" } else if has("Equation.") { "formula" } else if has("<w:object") || has("<o:OLEObject") { "object" } else if has("<wpg:wgp") || has("<wpc:wpc") || has("<dgm:relIds") || has("<v:group") { "shapes" } else if has("<w:txbxContent") { "frame" } else { "shape" }
+    if has("o:hr=\"t\"") && !has("<w:t") { "line" } else if has("<c:chart") { "chart" } else if has("Equation.") { "formula" } else if has("<w:object") || has("<o:OLEObject") { "object" } else if has("<wpg:wgp") || has("lockedCanvas>") || has("<wpc:wpc") || has("<dgm:relIds") || has("<v:group") { "shapes" } else if has("<w:txbxContent") { "frame" } else { "shape" }
 }
 
 /// What a character of a font of small pictures says.
@@ -1314,7 +1329,7 @@ pub fn plain(raw: &str, most: usize) -> String {
         match event {
             Event::Start(tag) => match tag.name {
                 b"mc:Fallback" | b"w:del" | b"w:moveFrom" | b"w:instrText" if !tag.empty => past(&mut reader, tag.name),
-                b"w:t" | b"m:t" => inside = !tag.empty,
+                b"w:t" | b"m:t" | b"a:t" => inside = !tag.empty,
                 b"w:tab" | b"w:br" | b"w:cr" => if !gap { out.push(' '); gap = true; },
                 b"w:p" | b"w:tc" => if !gap { out.push(' '); gap = true; },
                 b"w:noBreakHyphen" => { out.push('\u{2011}'); gap = false; }
@@ -1322,7 +1337,7 @@ pub fn plain(raw: &str, most: usize) -> String {
                 b"w:fldChar" => match said(&tag, "fldCharType") { Some("begin") => fields.push(true), Some("separate") => if let Some(last) = fields.last_mut() { *last = false; }, Some("end") => { fields.pop(); } _ => {} },
                 _ => {}
             },
-            Event::End(b"w:t" | b"m:t") => inside = false,
+            Event::End(b"w:t" | b"m:t" | b"a:t") => inside = false,
             Event::Text(text) | Event::Data(text) if inside && !fields.contains(&true) => {
                 let mut said = String::new();
                 unescape(core::str::from_utf8(text).unwrap_or(""), &mut said);

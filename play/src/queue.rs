@@ -4,6 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use mind::stretch::{FASTEST, SLOWEST};
 
 /// What starts again: nothing, the whole list, or the file playing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,12 +139,12 @@ impl Kept {
 }
 
 /// The place in a list as its own small text, written often: the file's number and the second in it.
-pub fn place_text(index: usize, second: u64) -> String { alloc::format!("{},{}\n", index, second) }
+pub fn place_text(index: usize, second: u64, speed: u32) -> String { alloc::format!("{},{},{}\n", index, second, speed) }
 
-/// The place a text gives in a list of `files`; the start for one that gives none.
-pub fn place_read(text: &[u8], files: usize) -> (usize, u64) {
-    let place = core::str::from_utf8(text).ok().and_then(|text| text.trim().split_once(',')).and_then(|(index, second)| Some((index.parse().ok()?, second.parse().ok()?)));
-    place.filter(|&(index, _)| index < files).unwrap_or((0, 0))
+/// The place a text gives in a list of `files`, and the speed; the start at its own speed for one that gives none.
+pub fn place_read(text: &[u8], files: usize) -> (usize, u64, u32) {
+    let place = |text: &str| { let mut parts = text.trim().split(','); let place = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?); parts.next().is_none().then_some(place) };
+    core::str::from_utf8(text).ok().and_then(place).filter(|(index, _, speed)| *index < files && (SLOWEST..=FASTEST).contains(speed)).unwrap_or((0, 0, 100))
 }
 
 /// The name of the file a list is kept in, for what the user calls it: 1 to 40 characters a file name takes; None for

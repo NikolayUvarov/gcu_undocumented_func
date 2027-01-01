@@ -19,6 +19,9 @@ mod sha256;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[allow(dead_code)]
+#[path = "../libmind/src/outline.rs"]
+mod outline;
+#[allow(dead_code)]
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[allow(dead_code)]

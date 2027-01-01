@@ -45,7 +45,9 @@ What the rules are is in [docs/write/pages.md](../docs/write/pages.md), section 
 - **QEMU:** `write_site_check` is new in the `edit` suite: 60 mm from the left and 10 mm lower by the dialog, carried by the mouse and given up by a key, over the words and behind them by counting dots, and the same place out of a `.docx` and an `.odt` file. It passes, and so do all 30 checks of `write`. `write_aside_check` chose the right edge as the last of the dialog's three places; there are five now, so it takes one step.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
-**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+**Since then:** the whole suite `edit`, with every check of `write` and `read`, passes on the image of 0685d8c1cd (2026-12-31, x86-64, QEMU TCG, 4 CPUs). So do the host tests of `write` at 3224c5967d.
+
+**Not run:** a real machine; Word.
 
 **Known limits:**
 

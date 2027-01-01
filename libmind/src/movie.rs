@@ -1,13 +1,17 @@
 //! A video as a player reads it (267-APP-0283): Motion JPEG frames in an AVI file, and PCM sound beside them, as `camera`,
 //! `record` and many cameras write them. The streams are found by the header's lists, whatever else is in it; the frames and
-//! the sound by the index at the file's end or, in one cut before it, chunk by chunk. The header and the index alone are
+//! the sound by the index at the file's end or, in one cut before it, chunk by chunk. A file of more than a gigabyte goes on
+//! in further parts, with indexes of their own (OpenDML, 267-APP-0404). The header and the indexes alone are
 //! read, through a function: a frame is then read by where it is. `mind::avi` writes such files, and reads its own to
 //! repair them. No system calls: tests/movie_host.rs.
 use alloc::vec::Vec;
+use core::ops::Range;
 
 /// The largest header and the most chunks taken: two million are nine hours at 30 frames a second with their sound.
 const HEADER: usize = 1 << 20;
 const MOST: usize = 1 << 21;
+/// The most parts of a file: four gigabytes, as many as it can have, are four of the usual size.
+const PARTS: usize = 256;
 /// Entries of the index read at a time.
 const ENTRIES: usize = 4096;
 /// Why a sound is not played.
@@ -87,7 +91,10 @@ fn chunks(mut list: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Of { Frame, Sound, Other }
 
-struct Streams { video: usize, sound: Option<usize> }
+struct Streams { video: usize, sound: Option<usize>, /** Where the indexes of each are that OpenDML has among the chunks. */ indexes: [Vec<(usize, usize)>; 2] }
+
+/// A list of chunks: where its name is, and where its header says that it ends.
+struct Part { movi: usize, end: usize }
 
 impl Streams {
     fn of(&self, name: &[u8]) -> Of {
@@ -106,11 +113,11 @@ impl Movie {
         let mut head = [0; 12];
         if read(0, &mut head) < 12 || head[..4] != *b"RIFF" || head[8..] != *b"AVI " { return Err("not an AVI file"); }
         let len = len.min(u32::MAX as usize);
-        let (mut at, mut found, mut movi) = (12, None, None);
+        let (mut at, mut found, mut parts) = (12, None, Vec::new());
         let mut index = None;
         // The file's own lists; what comes after the frames may be cut away.
-        while at + 8 <= len {
-            let got = read(at, &mut head);
+        for _ in 0..MOST {
+            let got = if at + 8 <= len { read(at, &mut head) } else { 0 };
             if got < 8 { break; }
             let size = word(&head, 4) as usize;
             match (&head[..4], &head[8..got]) {
@@ -121,15 +128,28 @@ impl Movie {
                     list.truncate(got);
                     found = Some(Self::header(&list)?);
                 }
-                (b"LIST", b"movi") if movi.is_none() => movi = Some(at + 8),
-                (b"idx1", _) if movi.is_some() => { index = Some((at + 8, size.min(len - at - 8))); break; }
-                _ => {}
+                (b"LIST", b"movi") => {
+                    parts.push(Part { movi: at + 8, end: if size < 4 { usize::MAX } else { at.saturating_add(8 + size) } });
+                    if size < 4 || parts.len() == PARTS { break; }
+                }
+                // One cut short says less than the chunks do.
+                (b"idx1", _) if parts.len() == 1 => if size <= len - at - 8 { index = Some((at + 8, size)); },
+                (b"RIFF", b"AVIX") if !parts.is_empty() => { at += 12; continue; }
+                (b"LIST" | b"JUNK", _) => {}
+                // Its writer did not come to say how long the list is.
+                ([b'0'..=b'9', b'0'..=b'9', ..], _) if !parts.is_empty() => break,
+                _ => if index.is_some() { break; }
             }
             at = at.saturating_add(8 + size + (size & 1));
         }
-        let (Some((mut movie, streams)), Some(movi)) = (found, movi) else { return Err("an AVI file with no video in it") };
-        movie.whole = index.is_some_and(|index| movie.indexed(&streams, movi, index, len, read));
-        if !movie.whole { movie.scan(&streams, movi + 4, len, read); }
+        let (Some((mut movie, streams)), false) = (found, parts.is_empty()) else { return Err("an AVI file with no video in it") };
+        movie.whole = streams.indexes.iter().flatten().all(|&(at, size)| at.saturating_add(size) <= len);
+        for (n, part) in parts.iter().enumerate() {
+            let next = parts.get(n + 1).map_or(len, |next| next.movi);
+            if n == 0 && index.is_some_and(|index| movie.indexed(&streams, part.movi, index, len, read)) || movie.listed(&streams, part.movi..next, len, read) { continue; }
+            let end = movie.scan(&streams, part.movi + 4, next, read);
+            movie.whole &= n > 0 && end >= part.end;
+        }
         if movie.frames.iter().all(|frame| frame.len == 0) { return Err("a video without a picture"); }
         Ok(movie)
     }
@@ -137,18 +157,18 @@ impl Movie {
     // What the header's lists say of the streams: the first Motion JPEG one, and the first of sound.
     fn header(list: &[u8]) -> Result<(Self, Streams), &'static str> {
         let (mut video, mut sound, mut mute, mut other, mut number) = (None, None, None, false, 0);
-        let mut micros = 0;
+        let (mut micros, mut indexes) = (0, [Vec::new(), Vec::new()]);
         for (name, bytes) in chunks(list) {
             if name == b"avih" { micros = word(bytes, 0); }
             if name != b"LIST" || !bytes.starts_with(b"strl") { continue; }
-            let (mut head, mut format) = (&[][..], &[][..]);
-            for (name, bytes) in chunks(&bytes[4..]) { match name { b"strh" => head = bytes, b"strf" => format = bytes, _ => {} } }
+            let (mut head, mut format, mut index) = (&[][..], &[][..], &[][..]);
+            for (name, bytes) in chunks(&bytes[4..]) { match name { b"strh" => head = bytes, b"strf" => format = bytes, b"indx" => index = bytes, _ => {} } }
             match head.get(..4) {
                 Some(b"vids") if video.is_none() => {
                     let jpeg = |code: Option<&[u8]>| code.is_some_and(|code| code.eq_ignore_ascii_case(b"MJPG") || code.eq_ignore_ascii_case(b"JPEG"));
-                    if jpeg(format.get(16..20)) || jpeg(head.get(4..8)) { video = Some((number, head, format)); } else { other = true; }
+                    if jpeg(format.get(16..20)) || jpeg(head.get(4..8)) { video = Some((number, head, format)); indexes[0] = Self::indexes(index); } else { other = true; }
                 }
-                Some(b"auds") if sound.is_none() && mute.is_none() => match Self::track(format) { Ok(track) => sound = Some((number, track)), Err(why) => mute = Some(why) },
+                Some(b"auds") if sound.is_none() && mute.is_none() => match Self::track(format) { Ok(track) => { sound = Some((number, track)); indexes[1] = Self::indexes(index); } Err(why) => mute = Some(why) },
                 _ => {}
             }
             number += 1;
@@ -157,7 +177,14 @@ impl Movie {
         let (width, height) = (word(format, 4) as usize, (word(format, 8) as i32).unsigned_abs() as usize);
         let (scale, rate) = match (word(head, 20), word(head, 24)) { (0, _) | (_, 0) => (micros, 1_000_000), stated => stated };
         let (sound, track) = match sound { Some((number, track)) => (Some(number), Some(track)), None => (None, None) };
-        Ok((Self { sound: track, mute, ..Self::new((width, height), rate, scale)? }, Streams { video, sound }))
+        Ok((Self { sound: track, mute, ..Self::new((width, height), rate, scale)? }, Streams { video, sound, indexes }))
+    }
+
+    // The indexes that an `indx` chunk names: four words for each, its place in two, its length and its time.
+    fn indexes(index: &[u8]) -> Vec<(usize, usize)> {
+        if index.get(..4) != Some(&[4, 0, 0, 0]) { return Vec::new(); }
+        let place = |entry: &[u8]| usize::try_from(word(entry, 0) as u64 | (word(entry, 4) as u64) << 32).unwrap_or(usize::MAX);
+        index.get(24..).unwrap_or(&[]).chunks_exact(16).take(word(index, 4) as usize).map(|entry| (place(entry), word(entry, 8) as usize)).collect()
     }
 
     fn new((width, height): (usize, usize), rate: u32, scale: u32) -> Result<Self, &'static str> {
@@ -226,21 +253,61 @@ impl Movie {
                     base = [movi, 0].into_iter().find(|base| read(base + place, &mut name) == 8 && name[..4] == entry[..4] && word(&name, 4) == bytes);
                 }
                 let Some(from) = base.map(|base| base + place + 8) else { return false };
-                if from + bytes as usize > len { self.forget(); return false; }
+                if from + bytes as usize > len { self.forget((0, 0)); return false; }
                 self.add(of, Piece { at: from as u32, len: bytes });
             }
         }
+        if self.frames.is_empty() { self.forget((0, 0)); }
         !self.frames.is_empty()
     }
 
-    fn forget(&mut self) { self.frames.clear(); if let Some(sound) = &mut self.sound { (sound.samples, sound.pieces, sound.starts) = (0, Vec::new(), Vec::new()); } }
+    // The chunks of the part of the file within `part` by the indexes that OpenDML has there. False: they are not all
+    // there or not this file's, and nothing is taken.
+    fn listed(&mut self, streams: &Streams, part: Range<usize>, len: usize, read: Read) -> bool {
+        let had = self.had();
+        let mut entries = alloc::vec![0; ENTRIES * 8];
+        for (of, indexes) in [Of::Frame, Of::Sound].into_iter().zip(&streams.indexes) {
+            if of == Of::Sound && self.sound.is_none() { continue; }
+            let mut some = false;
+            for &(at, _) in indexes.iter().filter(|(at, _)| part.contains(at)) {
+                // Its name and length, two words an entry of the kind for chunks, how many, whose, and where they count from.
+                let mut head = [0; 32];
+                let good = read(at, &mut head) == 32 && head[8..12] == [2, 0, 0, 1] && streams.of(&head[16..20]) == of;
+                let (count, base) = (word(&head, 12) as usize, word(&head, 20) as u64 | (word(&head, 24) as u64) << 32);
+                if !good || count > MOST - self.had().0 - self.had().1 { self.forget(had); return false; }
+                for first in (0..count).step_by(ENTRIES) {
+                    let entries = &mut entries[..(count - first).min(ENTRIES) * 8];
+                    if read(at + 32 + first * 8, entries) < entries.len() { self.forget(had); return false; }
+                    for (n, entry) in entries.chunks_exact(8).enumerate() {
+                        // The highest bit of its length says that it is not a key frame.
+                        let (from, bytes, mut name) = (base.saturating_add(word(entry, 0) as u64), word(entry, 4) & 0x7FFF_FFFF, [0; 8]);
+                        let inside = from >= 8 && from.saturating_add(bytes as u64) <= len as u64;
+                        if !inside || first + n == 0 && !(read(from as usize - 8, &mut name) == 8 && streams.of(&name[..4]) == of && word(&name, 4) == bytes) { self.forget(had); return false; }
+                        self.add(of, Piece { at: from as u32, len: bytes });
+                    }
+                }
+                some = true;
+            }
+            if !some { self.forget(had); return false; }
+        }
+        true
+    }
 
-    // Every whole chunk from `at` on, up to the first that is cut short or is something else.
-    fn scan(&mut self, streams: &Streams, mut at: usize, len: usize, read: Read) {
-        self.forget();
+    // How many frames and pieces of sound there are; and to have no more than so many.
+    fn had(&self) -> (usize, usize) { (self.frames.len(), self.sound.as_ref().map_or(0, |sound| sound.pieces.len())) }
+    fn forget(&mut self, (frames, pieces): (usize, usize)) {
+        self.frames.truncate(frames);
+        let Some(sound) = &mut self.sound else { return };
+        if let Some(&start) = sound.starts.get(pieces) { sound.samples = start; }
+        sound.starts.truncate(pieces);
+        sound.pieces.truncate(pieces);
+    }
+
+    // Every whole chunk from `at` on, up to the first that is cut short or is something else: where that is.
+    fn scan(&mut self, streams: &Streams, mut at: usize, len: usize, read: Read) -> usize {
         let mut head = [0; 12];
-        for _ in 0..MOST {
-            if at + 8 > len || read(at, &mut head) < 8 { return; }
+        for _ in 0..MOST - self.had().0 - self.had().1 {
+            if at + 8 > len || read(at, &mut head) < 8 { return at; }
             let bytes = word(&head, 4);
             match &head[..4] {
                 // A group of chunks to be read together.
@@ -248,13 +315,14 @@ impl Movie {
                 // OpenDML writes its indexes among the chunks.
                 b"JUNK" | b"LIST" | [b'i', b'x', ..] => {}
                 [b'0'..=b'9', b'0'..=b'9', ..] => {
-                    if at + 8 + bytes as usize > len { return; }
+                    if at + 8 + bytes as usize > len { return at; }
                     self.add(streams.of(&head[..4]), Piece { at: at as u32 + 8, len: bytes });
                 }
-                _ => return,
+                _ => return at,
             }
             at = at.saturating_add(8 + bytes as usize + (bytes & 1) as usize);
         }
+        at
     }
 
     /// When frame `n` is shown, in microseconds from the start; after the last one, the video's length.

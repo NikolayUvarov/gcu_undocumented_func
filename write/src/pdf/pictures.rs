@@ -1,19 +1,18 @@
-//! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, and all
-//! others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
-use super::file::{File, Packer};
+//! Pictures within a PDF file: a JPEG as it is, a PNG whose rows are in order and without transparency as it is too, a WebP
+//! that is no exact one as a JPEG, an EMF or WMF as the outlines that it has, and all others packed anew. No system calls: tested on the host by tests/write_pdf_host.rs.
+use super::file::File;
+use crate::dots::{laid, Rows, LIMIT, QUALITY};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::exif::{self, Turn};
 use mind::gif::{Gif, CLEAR};
+use mind::jpeg::Encoder;
 use mind::png::Png;
-use mind::{bmp, gif, jpegdec, png};
-
-/// The widest and the highest one, in dots.
-const LIMIT: usize = 16_384;
+use mind::{bmp, gif, jpegdec, metafile, png, webp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Jpeg(Jpeg), Png, Gif, Bmp }
+enum Kind { Jpeg(Jpeg), Png, Gif, Webp, Bmp, /** A list of what is to be drawn, EMF or WMF. */ Drawn }
 
 /// What a JPEG says of its colours: how many there are, and whether Adobe's programs wrote it, which turn four of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +43,13 @@ impl Picture {
         let (kind, stored, turn) = if let Some(size) = png::size(head) { (Kind::Png, size, Turn::default()) }
         else if let Some(size) = jpegdec::size(head) { (Kind::Jpeg(jpeg(head)?), size, exif::read(head).turn) }
         else if let Some(size) = gif::size(head) { (Kind::Gif, size, Turn::default()) }
-        else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) } else { return Err("of a kind that is not known here") };
+        else if let Some(size) = webp::size(head) { (Kind::Webp, size, exif::read(head).turn) }
+        else if let Some(size) = bmp::size(head) { (Kind::Bmp, size, Turn::default()) }
+        else if let Some(size) = metafile::size(head) {
+            // In dots of which an inch has 96, as such a picture is told to be elsewhere.
+            let own = crate::pictures::size(head).map_or((size.0 * 4.0 / 3.0, size.1 * 4.0 / 3.0), |(wide, high)| (f64::from(wide), f64::from(high)));
+            (Kind::Drawn, ((own.0 as usize).max(1), (own.1 as usize).max(1)), Turn::default())
+        } else { return Err("of a kind that is not known here") };
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })
     }
@@ -52,6 +57,15 @@ impl Picture {
     pub fn lying(self) -> Self { Self { turn: Turn::default(), ..self } }
     /// How large it is shown.
     pub fn size(&self) -> (u32, u32) { let (w, h) = self.turn.size(self.stored); (w as u32, h as u32) }
+
+    /// How many dots of it can be told from one another: no end of them in one that is drawn, of which so many are enough.
+    pub fn fine(&self, most: usize) -> (u32, u32) {
+        let (wide, high) = self.size();
+        if self.kind != Kind::Drawn { return (wide, high); }
+        let more = mind::voice::math::sqrt(most as f64 / (f64::from(wide) * f64::from(high))).max(1.0);
+        ((f64::from(wide) * more) as u32, (f64::from(high) * more) as u32)
+    }
+    pub fn is_drawn(&self) -> bool { self.kind == Kind::Drawn }
 
     /// Writes it. What of it is damaged is white.
     pub fn write(&self, data: &[u8], number: u32, file: &mut File) -> Result<(), String> {
@@ -65,6 +79,8 @@ impl Picture {
             }
             Kind::Png => match Png::open(data, LIMIT) { Ok(png) => as_png(&png, &about, number, file), Err(_) => white((w, h), &about, number, file) },
             Kind::Gif => match Gif::open(data, LIMIT) { Ok(gif) => as_gif(&gif, &about, number, file), Err(_) => white((w, h), &about, number, file) },
+            Kind::Webp => match webp::Pictures::open(data, LIMIT).and_then(|mut all| all.next()) { Ok(Some(one)) => as_webp(&one, (w, h), &about, number, file), _ => white((w, h), &about, number, file) },
+            Kind::Drawn => match metafile::open(data) { Some(sheet) => super::sheets::write(&sheet, number, file), None => white((w, h), &about, number, file) },
             Kind::Bmp => {
                 let mut rows = Rows::new(3 * w, 3, false);
                 let mut line = Vec::with_capacity(3 * w);
@@ -112,6 +128,37 @@ fn as_gif(gif: &Gif, about: &dyn Fn(String) -> String, number: u32, file: &mut F
     rows.write(h, &about(format!("/ColorSpace{}{more}", indexed(gif.palette, 256))), number, file)
 }
 
+/// The first picture of a WebP: one that is not exact is written as a JPEG, if there is the memory for it, as it would be ten
+/// times as large packed. What is clear in it, or missing because it is damaged, is not drawn.
+fn as_webp(one: &webp::Frame, (w, h): (usize, usize), about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
+    let mut whole = Vec::new();
+    let photo = !one.exact() && whole.try_reserve_exact(w * h).is_ok();
+    let (mut rows, mut mask) = (Rows::new(3 * w, 3, false), Rows::new(w, 1, false));
+    let (mut line, mut shown, mut clear) = (alloc::vec![0u32; w], Vec::with_capacity(3 * w), false);
+    let mut push = |line: &[u32]| {
+        shown.clear();
+        shown.extend(line.iter().map(|dot| (dot >> 24) as u8));
+        clear |= shown.iter().any(|&one| one < 255);
+        mask.push(&shown);
+        if photo { whole.extend_from_slice(line); return; }
+        shown.clear();
+        shown.extend(line.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]));
+        rows.push(&shown);
+    };
+    laid(one, h, &mut line, &mut push);
+    let mut more = String::new();
+    if clear {
+        let mask_number = file.number();
+        mask.write(h, &about(String::from("/ColorSpace/DeviceGray")), mask_number, file)?;
+        more = format!("/SMask {mask_number} 0 R");
+    }
+    let about = about(format!("/ColorSpace/DeviceRGB{more}"));
+    if !photo { return rows.write(h, &about, number, file); }
+    let mut jpeg = Vec::new();
+    Encoder::new(QUALITY).encode(&whole, w, h, w, &mut jpeg);
+    file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/DCTDecode"), &[&jpeg])
+}
+
 fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut File) -> Result<(), String> {
     let (w, h) = (png.width, png.height);
     let clear = match png.colour { 3 => png.alpha.iter().any(|&alpha| alpha < 255), 4 | 6 => true, _ => false };
@@ -147,39 +194,10 @@ fn as_png(png: &Png, about: &dyn Fn(String) -> String, number: u32, file: &mut F
     file.packed(number, &about, &[&rows.packed(h)])
 }
 
-/// Rows of a picture packed, each less what is beside it or above it, whichever leaves the least; `step` bytes are a dot. Those of
-/// `numbers`, of a palette or several dots a byte, are packed as they are, which is less.
-struct Rows { step: usize, numbers: bool, before: Vec<u8>, made: Vec<u8>, best: Vec<u8>, count: usize, packer: Packer }
-
 impl Rows {
-    fn new(stride: usize, step: usize, numbers: bool) -> Self { Self { step, numbers, before: alloc::vec![0; stride], made: Vec::new(), best: Vec::new(), count: 0, packer: Packer::new() } }
-    fn push(&mut self, row: &[u8]) {
-        let mut least = u64::MAX;
-        for kind in if self.numbers { &[0u8][..] } else { &[0, 1, 2, 4] }.iter().copied() {
-            self.made.clear();
-            self.made.push(kind);
-            let mut sum = 0;
-            for (i, &byte) in row.iter().enumerate() {
-                let (left, up, corner) = if i >= self.step { (row[i - self.step], self.before[i], self.before[i - self.step]) } else { (0, self.before[i], 0) };
-                let less = byte.wrapping_sub(match kind { 0 => 0, 1 => left, 2 => up, _ => png::paeth(left, up, corner) });
-                sum += (less as i8).unsigned_abs() as u64;
-                self.made.push(less);
-            }
-            if sum < least { least = sum; core::mem::swap(&mut self.made, &mut self.best); }
-        }
-        self.packer.write(&self.best);
-        self.before.copy_from_slice(row);
-        self.count += 1;
-    }
-    /// All of them; those that are missing are white.
-    fn packed(mut self, h: usize) -> Vec<u8> {
-        let white = alloc::vec![0xFF; self.before.len()];
-        while self.count < h { self.push(&white); }
-        self.packer.finish()
-    }
     /// Writes them as a picture of 8 bits a colour.
-    fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
-        let (step, wide) = (self.step, self.before.len() / self.step);
+    pub(super) fn write(self, h: usize, about: &str, number: u32, file: &mut File) -> Result<(), String> {
+        let (step, wide) = (self.step, self.wide());
         file.packed(number, &format!("{about}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {step}/Columns {wide}>>"), &[&self.packed(h)])
     }
 }
