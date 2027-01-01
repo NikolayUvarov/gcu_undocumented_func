@@ -644,6 +644,15 @@ fn mappings_check(mode: &str) {
     );
 }
 
+// Seconds of work without a pause, from a second after the start on, then a sleep that lasts (000-KRN-0490: a budget spent and slept over).
+fn burn(seconds: u64) {
+    mind::time::sleep(1000);
+    let end = mind::time::monotonic_ns() + seconds * 1_000_000_000;
+    while mind::time::monotonic_ns() < end { core::hint::spin_loop(); }
+    mind::println!("[MEMTEST] BURNT {} S", seconds);
+    loop { mind::time::sleep(600_000); }
+}
+
 // Sleeps of 10 ms for `ms` (0: until killed), and the longest so far once a second: while another CPU zeroes a large
 // block, the boot CPU's tick still ends them (262-KRN-0165).
 fn naps(ms: u64) {
@@ -843,6 +852,7 @@ fn main(_info: &'static BootInfo) {
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),
+        "burn" => burn(mib as u64),
         "tls" => tls_check(),
         "tls-peer-ipc" => tls_peer_ipc(),
         "threads" => threads_check(mib, words.next().unwrap_or("")),

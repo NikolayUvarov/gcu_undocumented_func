@@ -4164,6 +4164,26 @@ def avx_expected(vm, fixture=None):
         assert (int(state[3]) >= 11 * 1024) == padded, (state[0], padded)
 
 
+def spent_budget_check(vm):
+    """000-KRN-0490: a budget is refilled for the task that runs next, so what `stat` says of one that waits is reckoned at
+    the moment it is asked. A program works for 2 s with a budget of 5 ms in 100 ms and is THROTTLED most of the time. Then
+    it sleeps: once its period is over it is not shown as throttled any more."""
+    pid = int(re.search(r"PID=(\d+) NAME=memtest BACKGROUND", vm.command("run memtest burn 2 &"))[1])
+    require(vm.command(f"budget {pid} 5 100"), f"BUDGET PID={pid} 5 MS PER 100 MS")
+    looks, spent, out, deadline = 0, 0, "", time.monotonic() + 60
+    while not (spent and "STATE=SLEEP" in out):  # it sleeps for a second at its start too, before it was ever throttled
+        assert time.monotonic() < deadline, f"throttled in {spent} of {looks} looks, no sleep after it: {out}"
+        out = vm.command(f"stat {pid}")
+        looks, spent = looks + 1, spent + (" THROTTLED" in out)
+    time.sleep(.5)
+    for _ in range(5):
+        out = vm.command(f"stat {pid}")
+        assert "STATE=SLEEP" in out and " THROTTLED" not in out, "a sleeping task is shown as throttled after its period: " + out
+        time.sleep(.1)
+    require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+    print(f"PASS: a budget of 5 ms in 100 ms (000-KRN-0490): throttled in {spent} of {looks} looks while the program worked, in none once it slept past its period", flush=True)
+
+
 def smp_suite(vm):
     baseline = heap_used(vm)
     cpus = vm.command("cpus")
@@ -4198,6 +4218,7 @@ def smp_suite(vm):
     assert heap_used(vm) == baseline
     workers_check(vm)
     lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
+    spent_budget_check(vm)
     runtime_refusals_check(vm)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")

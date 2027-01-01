@@ -420,9 +420,15 @@ fn pixels_reach_every_framebuffer_format() {
     assert_eq!(pixel_to_device(0x00FF_FFFF, PIXEL_BITMASK, [0xF800, 0x07E0, 0x001F]), 0xFFFF);
 }
 
+fn picked(mine: &[usize], current: usize, ready: &impl Fn(usize) -> bool) -> usize {
+    let mut pick = task_state::Pick::after(current);
+    for &slot in mine { if ready(slot) { pick.offer(slot); } }
+    pick.slot()
+}
+
 #[test]
 fn round_robin_over_a_cpus_slots_picks_as_over_the_whole_table() {
-    // 171-KRN-0009: select picks among one CPU's sorted slots (next_in) what the pass over every slot picked (next_by).
+    // 171-KRN-0009: select picks among one CPU's sorted slots (Pick) what the pass over every slot picked (next_by).
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
     for _ in 0..2000 {
@@ -433,9 +439,9 @@ fn round_robin_over_a_cpus_slots_picks_as_over_the_whole_table() {
         let mine: Vec<usize> = (1..len).filter(|&slot| cpu_of[slot] == cpu).collect();
         let current = (random() % len as u64) as usize;
         let on_cpu = |slot: usize| slot < len && cpu_of[slot] == cpu && ready[slot];
-        assert_eq!(task_state::next_in(&mine, current, on_cpu), task_state::next_by(len, current, on_cpu), "{len} {current}");
+        assert_eq!(picked(&mine, current, &on_cpu), task_state::next_by(len, current, on_cpu), "{len} {current}");
         // A cursor past the table (it shrank since) starts from the first slot.
-        assert_eq!(task_state::next_in(&mine, len + 5, on_cpu), mine.iter().copied().find(|&slot| on_cpu(slot)).unwrap_or(0));
+        assert_eq!(picked(&mine, len + 5, &on_cpu), mine.iter().copied().find(|&slot| on_cpu(slot)).unwrap_or(0));
     }
 }
 

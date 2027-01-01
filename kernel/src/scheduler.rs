@@ -360,18 +360,18 @@ impl Scheduler {
         }
         any
     }
-    // Whether `leader` and every live payer above it have CPU budget left at `now` (0: without refilling expired periods).
-    fn has_budget(&self, leader: usize, now: u64) -> bool {
+    // Whether `leader` and every live payer above it have CPU budget left now; one whose period ended has it whole again.
+    fn has_budget(&self, leader: usize) -> bool {
         let (mut at, mut depth) = (Some(leader), 0);
         while let Some(s) = at.filter(|_| depth < 8) {
             let lt = self.tasks[s].as_ref().unwrap();
-            if lt.budget_ns != 0 && lt.consumed >= lt.budget_ns && now < lt.period_start + lt.period_ns { return false; }
+            if lt.budget_ns != 0 && lt.consumed >= lt.budget_ns && crate::clock::now_ns() < lt.period_start + lt.period_ns { return false; }
             at = self.payer_of(s); depth += 1;
         }
         true
     }
-    fn refill_payers(&mut self, slot: usize, now: u64) {
-        let (mut at, mut depth) = (Some(self.leader(slot)), 0);
+    fn refill_payers(&mut self, slot: usize) {
+        let (mut at, mut depth, now) = (Some(self.leader(slot)), 0, crate::clock::now_ns());
         while let Some(s) = at.filter(|_| depth < 8) {
             let lt = self.tasks[s].as_mut().unwrap();
             if lt.budget_ns != 0 && now >= lt.period_start + lt.period_ns { lt.period_start = now - (now - lt.period_start) % lt.period_ns; lt.consumed = 0; }
@@ -382,10 +382,10 @@ impl Scheduler {
     // a CPU still passes through idle (and CPU 0 through reaping) when only applications run.
     fn ready(&self, slot: usize, cpu: usize, band: u8) -> bool {
         if slot == 0 { return band == BAND_APPLICATION as u8; }
+        // Most tasks wait: their own state is looked at first, and the leader and its payers only of one that is ready.
+        if !self.tasks[slot].as_ref().is_some_and(|t| t.state == State::Ready && !t.thread_exited && t.cpu == cpu) { return false; }
         let leader = self.leader(slot);
-        let Some(lt) = self.tasks[leader].as_ref() else { return false };
-        self.tasks[slot].as_ref().is_some_and(|t| !t.thread_exited && t.cpu == cpu && lt.band == band && self.has_budget(leader, 0) && t.state == State::Ready
-            && !self.held.is_some_and(|(held, pid, _, _)| held == leader && pid == lt.pid))
+        self.tasks[leader].as_ref().is_some_and(|lt| lt.band == band && self.has_budget(leader) && !self.held.is_some_and(|(held, pid, _, _)| held == leader && pid == lt.pid))
     }
     // The task held for the compositor's copy may run again: its CPU is looked at by the next wake_idle (000-KRN-0086).
     fn release_held(&mut self) {
@@ -424,20 +424,23 @@ impl Scheduler {
         if let Some(home) = self.tasks[current].as_ref().filter(|t| current != 0 && t.cpu != t.home && (t.thread_exited || !matches!(t.state, State::Ready | State::Exited))).map(|t| t.home) {
             self.relist(current, cpu, home);
         }
-        // Only this CPU's tasks: three passes over every task of every CPU held the lock long with many (171-KRN-0009).
-        let mut mine = core::mem::take(&mut self.on_cpu[cpu]);
-        mine.retain(|&slot| slot < self.tasks.len() && self.tasks[slot].as_ref().is_some_and(|t| t.cpu == cpu));
-        // A budget is refilled at the start of each of its periods, along each task's payer chain (264-KRN-0358).
-        for &slot in &mine { self.refill_payers(slot, now); }
-        let [system, application] = self.cursor[cpu];
+        // Only this CPU's tasks, in one pass: three over every task of every CPU held the lock long with many (171-KRN-0009).
+        // Most of them wait and are passed by (000-KRN-0490).
+        let (mut mine, mut picks) = (core::mem::take(&mut self.on_cpu[cpu]), self.cursor[cpu].map(task_state::Pick::after));
+        mine.retain(|&slot| {
+            let here = slot < self.tasks.len() && self.tasks[slot].as_ref().is_some_and(|t| t.cpu == cpu);
+            if here && self.tasks[slot].as_ref().is_some_and(|t| t.state == State::Ready) {
+                for (pick, band) in picks.iter_mut().zip([BAND_SYSTEM, BAND_APPLICATION]) { if self.ready(slot, cpu, band as u8) { pick.offer(slot); } }
+            }
+            here
+        });
         // CPU 0's idle loop alone reaps: a pass long due goes before a ready task, so that a program that never waits keeps
         // neither a dead task's memory nor what it lent (000-KRN-0440).
-        let next = if cpu == 0 && reap_late() { 0 } else { match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
-            0 => { let next = task_state::next_in(&mine, application, |i| self.ready(i, cpu, BAND_APPLICATION as u8)); self.cursor[cpu][1] = next; next }
-            next => { self.cursor[cpu][0] = next; next }
-        } };
+        let next = if cpu == 0 && reap_late() { 0 } else { let band = (picks[0].slot() == 0) as usize; self.cursor[cpu][band] = picks[band].slot(); picks[band].slot() };
         self.on_cpu[cpu] = mine;
         self.current[cpu] = next;
+        // Budgets of ended periods are refilled along the payer chain of the task that runs, before it does (264-KRN-0358).
+        if next != 0 { self.refill_payers(next); }
         let next_leader = if next == 0 { 0 } else { self.leader(next) };
         if next != 0 { self.note_late(next, cpu, current, woken); }
         if next != 0 && self.tasks[next_leader].as_ref().is_some_and(|t| t.band == BAND_SYSTEM as u8) { self.readied.mark(cpu); }
@@ -527,10 +530,9 @@ impl Scheduler {
         let mut ready = core::mem::replace(&mut self.readied, Cpus::NONE);
         if every {
             // A task out of budget counts once its period ends: select refills it, and an idle CPU has no tick to.
-            let now = crate::clock::now_ns();
             for s in 1..self.tasks.len() {
                 let Some(t) = self.tasks[s].as_ref() else { continue };
-                if !t.thread_exited && t.state == State::Ready && t.cpu < count && self.has_budget(self.leader(s), now) { ready.mark(t.cpu); }
+                if !t.thread_exited && t.state == State::Ready && t.cpu < count && self.has_budget(self.leader(s)) { ready.mark(t.cpu); }
             }
         }
         if ready.is_empty() { return; }
