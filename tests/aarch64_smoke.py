@@ -22,21 +22,22 @@ BUILD = ROOT / "aarch64_root"
 sys.path.insert(0, str(ROOT / "scripts"))
 import sign_manifest  # noqa: E402
 import boot_slots_check  # noqa: E402
+FIRMWARE_WAIT, FIRMWARE_STARTS = 45, 4  # s and starts, as in qemu_smoke.py: AAVMF names what it boots within 6 to 15 s, or has stopped
 # What each fault-test variant does and the exception class (ESR_EL1.EC) the kernel reports for it.
 CASES = {"kernel_read": 0x24, "text_write": 0x24, "stack_exec": 0x20, "undefined": 0x00}
 
 
 def boot(args, disk, until, timeout=90, decoy=None, raw=False, reboot=False):
     """Boots QEMU on `disk` and returns the console output once `until` appears, or every line of a tuple (or the
-    timeout passes). AAVMF under TCG now and then stalls before it loads the bootloader; a boot that shows no kernel
-    line is tried once more. `decoy`: a directory served as another FAT disk ahead of `disk` (211-KRN-0012). `raw`:
+    timeout passes). AAVMF under TCG now and then stops before it names what it boots; such a machine is started again,
+    FIRMWARE_STARTS times in all, as the QEMU suites do (000-KRN-0479, 000-KRN-0493). `decoy`: a directory served as another FAT disk ahead of `disk` (211-KRN-0012). `raw`:
     `disk` is a disk image, as every boot volume here is (000-KRN-0067). `reboot`: a restart boots again instead of
     ending QEMU."""
-    output = boot_once(args, disk, until, timeout, decoy, raw, reboot)
-    if "MIND CORE KERNEL" not in output and "BdsDxe: starting" not in output:
-        print("NOTE: the firmware stalled before loading the bootloader; booting again", flush=True)
+    for start in range(1, FIRMWARE_STARTS + 1):
         output = boot_once(args, disk, until, timeout, decoy, raw, reboot)
-    return output
+        if "BdsDxe" in output or "MIND CORE KERNEL" in output or start == FIRMWARE_STARTS:
+            return output
+        print(f"NOTE: the firmware stopped before loading the bootloader; start {start + 1} of {FIRMWARE_STARTS}", flush=True)
 
 
 def boot_once(args, disk, until, timeout, decoy=None, raw=False, reboot=False):
@@ -48,7 +49,8 @@ def boot_once(args, disk, until, timeout, decoy=None, raw=False, reboot=False):
          *(["-drive", f"format=raw,file=fat:{decoy},readonly=on"] if decoy else []),
          "-drive", f"format=raw,file={disk}" if raw else f"format=raw,file=fat:rw:{disk}", "-device", "ramfb", "-nic", "none"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    output, deadline = b"", time.monotonic() + timeout
+    output, start = b"", time.monotonic()
+    deadline = start + timeout
     try:
         import os, select
         os.set_blocking(process.stdout.fileno(), False)
@@ -57,6 +59,8 @@ def boot_once(args, disk, until, timeout, decoy=None, raw=False, reboot=False):
             ready, _, _ = select.select([process.stdout], [], [], 0.2)
             if ready:
                 output += process.stdout.read() or b""
+            if time.monotonic() > start + FIRMWARE_WAIT and b"BdsDxe" not in output and b"MIND CORE" not in output:
+                break  # the firmware has stopped
             if settle is None and all(line.encode() in output for line in ((until,) if isinstance(until, str) else until)):
                 settle = time.monotonic() + 1
     finally:
