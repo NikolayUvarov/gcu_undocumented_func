@@ -5,7 +5,8 @@ pub const WINDOW_MS: u64 = 5000;
 pub const LOOK_MS: u64 = 1000;
 // With less than this left of a card's time no call to it is begun: a driver answers in some ms, and what it did not answer in time is a frame lost.
 pub const CALL_MS: u32 = 20;
-// A card over its share gets a visit of this length at most in a turn for which nobody waits (205-NET-0155)...
+// A card over its share gets a visit of this length at most in a turn for which nobody waits (205-NET-0155), and beside clients that
+// ask without a pause once they have had as long as its last such visit took (000-NET-0156)...
 pub const SPARE_MS: u32 = 50;
 // ... while it moves frames: the last of them no longer ago than this. A card that fell silent keeps its hard limit.
 pub const MOVING_MS: u64 = 100;
@@ -52,15 +53,19 @@ pub struct Turn<const CARDS: usize> {
     last_ms: u64, clock_failed: bool,
     // When each card last moved a frame; the cards this turn passed over, and whether one of them had the turn's spare visit.
     frame_ms: [Option<u64>; CARDS], over: [bool; CARDS], spared: bool, spare_next: usize,
-    /// Visits each card was passed over for, its CARD_MS in WINDOW_MS spent (801-NET-0093), and its spare visits (205-NET-0155).
+    // When clients that ask have had their time back for the last spare visit of any card.
+    even_ms: u64,
+    /// Visits each card was passed over for, its CARD_MS in WINDOW_MS spent (801-NET-0093), its spare visits (205-NET-0155), and those of
+    /// them in a turn for which a client had asked (000-NET-0156).
     pub passed: [u64; CARDS],
     pub spares: [u64; CARDS],
+    pub beside: [u64; CARDS],
     pub charged_ms: [u64; CARDS],
 }
 impl<const CARDS: usize> Turn<CARDS> {
     pub const fn new() -> Self {
         Self { next: 0, left: 0, end_ms: 0, active: None, accounts: [Account::new(); CARDS], last_ms: 0, clock_failed: false,
-               frame_ms: [None; CARDS], over: [false; CARDS], spared: false, spare_next: 0, passed: [0; CARDS], spares: [0; CARDS], charged_ms: [0; CARDS] }
+               frame_ms: [None; CARDS], over: [false; CARDS], spared: false, spare_next: 0, even_ms: 0, passed: [0; CARDS], spares: [0; CARDS], beside: [0; CARDS], charged_ms: [0; CARDS] }
     }
     pub fn begin(&mut self, now_ms: u64) {
         if !self.advance(now_ms) { return; }
@@ -76,6 +81,7 @@ impl<const CARDS: usize> Turn<CARDS> {
             let charged = self.accounts[visit.index].charge(visit.started_ms, now_ms);
             let total = &mut self.charged_ms[visit.index];
             *total = total.saturating_add(charged as u64);
+            if self.spared { self.even_ms = now_ms.saturating_add(charged as u64); }
         }
     }
 
@@ -103,7 +109,7 @@ impl<const CARDS: usize> Turn<CARDS> {
         None
     }
 
-    /// A frame went through card `index`, in or out.
+    /// A frame went through card `index`, in or out, or its driver said that one waits.
     pub fn moved(&mut self, index: usize, now_ms: u64) { self.frame_ms[index] = Some(now_ms); }
 
     fn spare_due(&self, index: usize, now_ms: u64) -> bool {
@@ -113,13 +119,15 @@ impl<const CARDS: usize> Turn<CARDS> {
     /// Whether this turn passed over a card that frames go through: the client receive is then short.
     pub fn owes(&self, now_ms: u64) -> bool { !self.clock_failed && (0..CARDS).any(|index| self.spare_due(index, now_ms)) }
 
-    /// The turn's one visit for a card over its share, asked for when no client's request came before the turn: after every
-    /// card with time left had its own, for SPARE_MS at most, and charged as any other.
-    pub fn spare(&mut self, now_ms: u64) -> Option<Visit> {
+    /// The turn's one visit for a card over its share: after every card with time left had its own, for SPARE_MS at most, and
+    /// charged as any other. `asked`: a client's request came before the turn; then clients keep half of the time at least.
+    pub fn spare(&mut self, now_ms: u64, asked: bool) -> Option<Visit> {
         if !self.advance(now_ms) || self.active.is_some() || self.left != 0 || self.spared { return None; }
+        if asked && now_ms < self.even_ms { return None; }
         let index = (0..CARDS).map(|step| (self.spare_next + step) % CARDS).find(|&index| self.spare_due(index, now_ms))?;
         (self.spared, self.spare_next) = (true, (index + 1) % CARDS);
         self.spares[index] += 1;
+        self.beside[index] += asked as u64;
         let visit = Visit { index, started_ms: now_ms, remaining_ms: SPARE_MS };
         self.active = Some(visit);
         Some(visit)
