@@ -180,7 +180,7 @@ class CaptureStick(Device):
             self.packets += 1
 
 
-CAMERA_ENDPOINT, CAMERA_PACKET, CAMERA_STREAMING = 0x81, 1024, 1
+CAMERA_ENDPOINT, CAMERA_PACKETS, CAMERA_STREAMING = 0x81, (0, 128, 1024), 1  # the packets of its settings
 
 
 def plain_jpeg(width, height, colour, blocks=None):
@@ -204,30 +204,31 @@ def plain_jpeg(width, height, colour, blocks=None):
 
 
 def camera_configuration(width, height, rate):
-    """A camera of UVC 1.0 with one format, Motion JPEG, of one size and rate, and one isochronous setting: 1024 bytes a millisecond."""
+    """A camera of UVC 1.0 with one format, Motion JPEG, of one size and rate, and two isochronous settings: 128 and 1024 bytes a millisecond."""
     interface = lambda number, setting, endpoints, subclass: bytes([9, 4, number, setting, endpoints, 0x0E, subclass, 0, 0])
     interval = 10_000_000 // rate
     frame = struct.pack("<BBBBBHHIIIIBI", 30, 0x24, 7, 1, 0, width, height, 1_000_000, 8_000_000, width * height * 2, interval, 1, interval)
     formats = bytes([11, 0x24, 6, 1, 1, 1, 1, 0, 0, 0, 0]) + frame
     header = bytes([14, 0x24, 1, 1]) + struct.pack("<H", 14 + len(formats)) + bytes([CAMERA_ENDPOINT, 0, 2, 0, 0, 0, 1, 0])
     body = (bytes([8, 0x0B, 0, 2, 0x0E, 3, 0, 0]) + interface(0, 0, 0, 1) + bytes([13, 0x24, 1, 0, 1, 13, 0, 0x80, 0x8D, 0x5B, 0, 1, CAMERA_STREAMING])
-            + interface(CAMERA_STREAMING, 0, 0, 2) + header + formats + interface(CAMERA_STREAMING, 1, 1, 2)
-            + bytes([7, 5, CAMERA_ENDPOINT, 5]) + struct.pack("<HB", CAMERA_PACKET, 4))
+            + interface(CAMERA_STREAMING, 0, 0, 2) + header + formats
+            + b"".join(interface(CAMERA_STREAMING, n, 1, 2) + bytes([7, 5, CAMERA_ENDPOINT, 5]) + struct.pack("<HB", size, 4) for n, size in enumerate(CAMERA_PACKETS) if n))
     return struct.pack("<BBHBBBBB", 9, 2, 9 + len(body), 2, 1, 0, 0x80, 250) + body
 
 
 class MotionCamera(Device):
-    """A camera of the USB video class that sends `frames`, JPEG files, in turn at `rate` a second (158-DRV-0203)."""
+    """A camera of the USB video class that sends `frames`, JPEG files, in turn at `rate` a second (158-DRV-0203). `odd`: as two
+    cameras of the A733's board do, it commits to payloads of 0 bytes and sends a frame of 4 bytes after each picture (158-DRV-0204)."""
     HELLO_NAME = b"MIND's Motion JPEG camera"
     CONNECTED = struct.pack("<BBBBHHH", HIGH, 0xEF, 2, 1, 0x1209, 0x0001, 0x0100)
     DEVICE = bytes([18, 1, 0, 2, 0xEF, 2, 1, 64]) + struct.pack("<HHH", 0x1209, 0x0001, 0x0100) + bytes([0, 2, 0, 1])
 
-    def __init__(self, path, name, frames, width, height, rate):
+    def __init__(self, path, name, frames, width, height, rate, odd=False):
         super().__init__(path)
-        self.frames, self.rate, self.configuration = frames, rate, camera_configuration(width, height, rate)
+        self.frames, self.rate, self.odd, self.configuration = frames, rate, odd, camera_configuration(width, height, rate)
         self.strings = {0: bytes([4, 3, 9, 4]), 2: bytes([2 + 2 * len(name), 3]) + name.encode("utf-16-le")}
         # What the probe and the commit answer: the one format, the largest frame and a packet's bytes.
-        self.probe = struct.pack("<HBBIHHHHHII", 1, 1, 1, 10_000_000 // rate, 0, 0, 0, 0, 0, max(map(len, frames)), CAMERA_PACKET)
+        self.probe = struct.pack("<HBBIHHHHHII", 1, 1, 1, 10_000_000 // rate, 0, 0, 0, 0, 0, max(map(len, frames)), 0 if odd else CAMERA_PACKETS[-1])
         self.alt, self.streaming, self.sent, self.pictures = 0, False, 0, 0
 
     def describe(self):
@@ -236,7 +237,7 @@ class MotionCamera(Device):
         size[0] = size[16] = 64
         if self.alt:
             at = 16 + (CAMERA_ENDPOINT & 15)
-            kind[at], interval[at], interface[at], size[at] = 1, 8, CAMERA_STREAMING, CAMERA_PACKET
+            kind[at], interval[at], interface[at], size[at] = 1, 8, CAMERA_STREAMING, CAMERA_PACKETS[self.alt]
         self.send(EP_INFO, struct.pack("<32B32B32B32H", *kind, *interval, *interface, *size))
         self.send(INTERFACE_INFO, struct.pack("<I32B32B32B32B", 2, *([0, CAMERA_STREAMING] + [0] * 30), *([14, 14] + [0] * 30), *([1, 2] + [0] * 30), *[0] * 32))
 
@@ -261,7 +262,7 @@ class MotionCamera(Device):
                 self.describe()
             self.send(ALT_STATUS, bytes([SUCCESS, body[0], self.alt if body[0] == CAMERA_STREAMING else 0]), ident)
         elif kind == START_ISO:
-            self.streaming, self.began, self.sent, self.due, self.left, self.id = True, time.monotonic(), 0, 0, b"", 0
+            self.streaming, self.began, self.sent, self.due, self.left, self.id, self.empty = True, time.monotonic(), 0, 0, b"", 0, False
             self.send(ISO_STATUS, bytes([SUCCESS, body[0]]), ident)
         elif kind == STOP_ISO:
             self.streaming = False
@@ -271,11 +272,14 @@ class MotionCamera(Device):
 
     # The packets due by now, one a millisecond: a header of two bytes and a piece of the picture, or the header alone.
     def stream(self):
+        room = CAMERA_PACKETS[self.alt] - 2
         while self.streaming and self.sent < (time.monotonic() - self.began) * 1000:
-            if not self.left and self.sent >= self.due:
-                self.left, self.id = self.frames[self.pictures % len(self.frames)], self.id ^ 1
+            if not self.left and self.empty:
+                self.left, self.id, self.empty = b"\xFF\xD8\xFF\xD9", self.id ^ 1, False
+            elif not self.left and self.sent >= self.due:
+                self.left, self.id, self.empty = self.frames[self.pictures % len(self.frames)], self.id ^ 1, self.odd
                 self.pictures, self.due = self.pictures + 1, self.due + 1000 / self.rate
-            piece, self.left = self.left[:CAMERA_PACKET - 2], self.left[CAMERA_PACKET - 2:]
+            piece, self.left = self.left[:room], self.left[room:]
             packet = bytes([2, 0x80 | self.id | (2 if piece and not self.left else 0)]) + piece
             self.send(ISO, struct.pack("<BBH", CAMERA_ENDPOINT, SUCCESS, len(packet)) + packet, self.sent)
             self.sent += 1

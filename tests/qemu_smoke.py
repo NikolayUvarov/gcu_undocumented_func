@@ -11128,7 +11128,9 @@ def motion_cameras_check(args):
     """158-DRV-0203: two cameras of Motion JPEG (tests/usbredir_stub.py, over QEMU's usb-redir), whose pictures have one
     colour each, another every time, one camera's red and the other's blue; each ninth of the second is cut short. Both are read
     at once: every picture given is whole, of its own camera, and was decoded by a thread, none in the gateway's loop. A
-    program killed while its picture is decoded leaves the other's stream alone, and its camera opens again."""
+    program killed while its picture is decoded leaves the other's stream alone, and its camera opens again. 158-DRV-0204: the
+    blue camera commits to payloads of 0 bytes, and its larger setting is taken, which its pictures need; it sends a frame of four
+    bytes after each picture, which takes no picture's place."""
     import usbredir_stub
     args = with_usb_redir(args)
     width, height, rate = 640, 480, 15
@@ -11138,7 +11140,7 @@ def motion_cameras_check(args):
         image, _, _ = raw_fat_image(Path(temp), extra={"videostub.elf": Path(args.video_elf).read_bytes()})
         extra, cameras = ["-device", "qemu-xhci,id=mxhci"], []
         for name, frames in (("red", red), ("blue", blue)):
-            cameras.append(usbredir_stub.MotionCamera(Path(short) / name, f"{name} camera", frames, width, height, rate))
+            cameras.append(usbredir_stub.MotionCamera(Path(short) / name, f"{name} camera", frames, width, height, rate, odd=name == "blue"))
             cameras[-1].start()
             extra += ["-chardev", f"socket,id={name},path={Path(short) / name}", "-device", f"usb-redir,chardev={name},bus=mxhci.0,id={name}"]
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
@@ -11188,13 +11190,17 @@ def motion_cameras_check(args):
             assert len(decoded) == 5 and "IN THE GATEWAY'S LOOP" not in log, log
             dropped = sum(int(d[3]) for d in decoded)
             assert dropped and re.search(r'\[VIDEO\] "blue camera": A FRAME DROPPED: ', log), log
+            # The blue camera's pictures are those cut short, one of nine, and its frames of four bytes are none (158-DRV-0204).
+            assert dropped * 5 < sum(int(d[0]) for d in decoded), (decoded, log)
+            assert set(re.findall(r'"(?:red|blue) camera" \(ITS 640X480 MJPEG, SETTING (\d)\)', log)) == {"2"}, log
             assert not [c.error for c in cameras if c.error and vm.process.poll() is None], [c.error for c in cameras]
         finally:
             vm.close()
             for camera in cameras:
                 camera.close()
     print(f"PASS: cameras of Motion JPEG: two read at once, {alone[1]} and {beside[1]} pictures of 640x480, each whole and of its own camera, decoded by threads beside the gateway's loop "
-          f"({'/'.join(d[1] for d in decoded)} ms each), {dropped} cut frames dropped; a program killed in a read left the other's stream going, and its camera opened again (158-DRV-0203)", flush=True)
+          f"({'/'.join(d[1] for d in decoded)} ms each), {dropped} cut frames dropped; a program killed in a read left the other's stream going, and its camera opened again (158-DRV-0203); "
+          f"the camera that commits to payloads of 0 bytes had its larger setting, and its frames of 4 bytes took no picture's place (158-DRV-0204)", flush=True)
 
 
 def cameras_modes_check(vm):
@@ -11214,7 +11220,7 @@ def cameras_modes_check(vm):
                         rf"{width}X{height}, THE COUNTER {30 * int(rate)} AHEAD\n", text)
         assert got and int(got[1]) >= 2 * int(rate) * 7 // 10, (index, text)  # a loaded machine draws 640x480 at 30 slower
         frames.append(f"{width}x{height}: {got[1]}")
-    require(text, "VIDEO STUB: CAMERA 1: 3 OFFERED MODES OPENED, 0 REFUSED")
+    require(text, "VIDEO STUB: CAMERA 1: 3 OFFERED MODES OPENED, 0 REFUSED, 0 ENDED BY A READ")
     # A size none of the modes has: the pattern draws it, and `opened` names no mode.
     require(vm.command("videostub 1 1 256x192 10", timeout=30).replace("\r", ""), 'VIDEO STUB: OPENED CAMERA 1 "test pattern 2" 256X192 AT 10/S: MODE 65535, SYNTHETIC 256X192 AT 10/S\n')
     return ", ".join(frames)

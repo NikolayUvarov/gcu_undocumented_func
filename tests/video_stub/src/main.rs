@@ -66,10 +66,10 @@ fn buffer(bytes: usize) -> Buffer {
     Buffer { pages, cap }
 }
 
-// Camera `camera` opened at `width` × `height` and `rate`, read for `seconds` into `into` and closed. Err: the open's
-// refusal.
+// Camera `camera` opened at `width` × `height` and `rate`, read for `seconds` into `into` and closed: what came, and the
+// refusal that ended the reads sooner. Err: the open's refusal.
 #[allow(clippy::too_many_arguments)]
-fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, look: Look, name: &str, into: &Buffer) -> Result<Got, idl::Error> {
+fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, look: Look, name: &str, into: &Buffer) -> Result<(Got, Option<idl::Error>), idl::Error> {
     let started = mind::time::monotonic_ns();
     match idl::open(CAMERA, camera, width, height, rate) {
         Ok(Ok(())) => {}
@@ -82,10 +82,9 @@ fn stream(camera: u8, seconds: u32, width: u16, height: u16, rate: u8, look: Loo
         other => mind::println!("VIDEO STUB: OPENED CAMERA {} \"{}\" {}X{} AT {}/S; OPENED: {:?}", camera, name, width, height, rate, other),
     }
     let (mut got, ended) = frames(started, seconds, width, height, look, into);
-    if let Some(why) = ended { let _ = idl::close(CAMERA); fail(format_args!("READ AFTER {} FRAMES: {:?}", got.frames, why)) }
     let _ = idl::close(CAMERA);
     got.elapsed_ms = (mind::time::monotonic_ns() - started) / 1_000_000;
-    Ok(got)
+    Ok((got, ended))
 }
 
 // The program's stream, or the one it follows, read into `into` until `seconds` after `started`: what came, and the
@@ -180,17 +179,22 @@ fn main(_info: &'static BootInfo) {
         Some("step") => {
             let (Some(camera), Some(seconds)) = (words.next().and_then(|w| w.parse::<u8>().ok()), words.next().and_then(|w| w.parse::<u32>().ok())) else { fail(format_args!("{}", USAGE)) };
             let listed = cameras.as_slice().get(camera as usize).copied().unwrap_or_default();
-            let (mut opened, mut refused) = (0, 0);
+            let (mut opened, mut refused, mut cut) = (0, 0, 0);
             let list = modes(camera);
             let largest = list.as_slice().iter().filter(|m| m.offered).map(|m| m.width as usize * m.height as usize * 4).max().unwrap_or(0);
             let into = buffer(largest.max(4096));
             for (i, m) in list.as_slice().iter().enumerate().filter(|(_, m)| m.offered) {
                 match stream(camera, seconds, m.width, m.height, m.rate, look(listed.synthetic), listed.name.as_str(), &into) {
-                    Ok(got) => { opened += 1; mind::println!("VIDEO STUB: MODE {}: {}X{} AT {}/S", i, m.width, m.height, m.rate); said(camera, m.width, m.height, &got) }
+                    Ok((got, ended)) => {
+                        opened += 1;
+                        mind::println!("VIDEO STUB: MODE {}: {}X{} AT {}/S", i, m.width, m.height, m.rate);
+                        said(camera, m.width, m.height, &got);
+                        if let Some(why) = ended { cut += 1; mind::println!("VIDEO STUB: MODE {} ENDED AFTER {} FRAMES: {:?}", i, got.frames, why) }
+                    }
                     Err(e) => { refused += 1; mind::println!("VIDEO STUB: MODE {}: {}X{} AT {}/S REFUSED: {:?}", i, m.width, m.height, m.rate, e) }
                 }
             }
-            mind::println!("VIDEO STUB: CAMERA {}: {} OFFERED MODES OPENED, {} REFUSED", camera, opened, refused);
+            mind::println!("VIDEO STUB: CAMERA {}: {} OFFERED MODES OPENED, {} REFUSED, {} ENDED BY A READ", camera, opened, refused, cut);
         }
         _ => {
             let (plain, args) = match args.trim_start().strip_prefix("plain ") { Some(rest) => (true, rest), None => (false, args) };
@@ -199,7 +203,8 @@ fn main(_info: &'static BootInfo) {
             let name = listed.map(|c| c.name).unwrap_or_default();
             let into = buffer(width as usize * height as usize * 4);
             match stream(camera, seconds, width, height, rate, if plain { Look::Plain } else { look(listed.is_some_and(|c| c.synthetic)) }, name.as_str(), &into) {
-                Ok(got) => said(camera, width, height, &got),
+                Ok((got, None)) => said(camera, width, height, &got),
+                Ok((got, Some(why))) => fail(format_args!("READ AFTER {} FRAMES: {:?}", got.frames, why)),
                 Err(e) => fail(format_args!("OPEN CAMERA {} {}X{} AT {}/S: {:?} ({} CAMERAS LISTED)", camera, width, height, rate, e, cameras.len())),
             }
         }

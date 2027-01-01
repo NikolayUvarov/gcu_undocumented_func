@@ -57,8 +57,8 @@ const BULK_ROUND_NS: u64 = 20_000_000; // a bulk camera's transfers are taken th
 // A UVC camera (its control interface stays claimed): the streaming interface's handle, what its descriptors say, its
 // name, what `cameras` says it gives, and its modes as `modes` lists them (158-DRV-0083), each with the probe's indexes.
 // `settle`: a bulk camera's stop after its stream closed, and its settling (158-DRV-0082); `halt_ms`: its last clear-halt's
-// time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again).
-struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
+// time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again). `speed`: usb_host's.
+struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32, speed: u8 }
 
 // A camera's open stream: the camera (its streaming handle), the frame size it sends, the frames assembled from its
 // packets (or bulk transfers), and counts for the log.
@@ -265,8 +265,8 @@ fn leave(s: &mut Stream, r: usize, how: &str) {
 // are said a line each, since a log record holds 200 bytes (158-DRV-0082); the frames' counts are given.
 fn report(live: &Live) -> String {
     let c = live.assembler.causes;
-    mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE; ENDED BY EOF {}, BY FID {}",
-        c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.by_eof, c.by_fid);
+    mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE, {} EMPTY; ENDED BY EOF {}, BY FID {}",
+        c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.empty, c.by_eof, c.by_fid);
     mind::println!("[VIDEO]   {} PACKETS OF {} BYTES, {} DAMAGED, FIRST HEADER {:02X?}", live.packets, live.bytes, live.damaged, &live.header[..live.header_len]);
     if live.bits.0 != 0 { mind::println!("[VIDEO]   ITS HEADERS' BITS: {:02X} IN ANY, {:02X} IN ALL", live.bits.0, live.bits.1); }
     let asked: u32 = live.codes.iter().sum();
@@ -314,7 +314,7 @@ impl Usb {
             log_formats(&described);
             let modes = camera_modes(&described, info.speed);
             log_modes(&modes);
-            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
+            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches(), speed: info.speed });
             self.cameras.sort_by_key(|c| c.streaming);
             let order: Vec<String> = self.cameras.iter().enumerate().map(|(n, c)| format!("{} \"{}\"", n, c.name)).collect();
             mind::println!("[VIDEO] CAMERAS: {}", order.join(", "));
@@ -504,7 +504,8 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         Err(e) => { mind::println!("[VIDEO] \"{}\": NOT KEPT POLLED BY USB_HOST ({:?}): READ BY WAITING TRANSFERS, A CAMERA BESIDE IT MAY STARVE", camera.name, e); false }
     };
     let (endpoint, setting, bulk) = if info.bulk { (info.endpoint, 0, Some(uvc::Bulk::new(answer.max_payload()))) } else {
-        let Some(alternate) = info.alternate(answer.max_payload()) else { mind::println!("[VIDEO] \"{}\": NO ISOCHRONOUS SETTING", camera.name); return Err(idl::Error::Invalid) };
+        let needed = if exact { bytes as u64 * 10_000_000 / answer.interval().max(1) as u64 } else { 0 };
+        let Some(alternate) = info.setting(answer.max_payload(), needed, camera.speed) else { mind::println!("[VIDEO] \"{}\": NO ISOCHRONOUS SETTING", camera.name); return Err(idl::Error::Invalid) };
         host.select(camera.streaming, alternate.setting).map_err(|e| failed("SETTING", e))?;
         (alternate.endpoint, alternate.setting, None)
     };
