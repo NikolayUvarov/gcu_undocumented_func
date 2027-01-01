@@ -30,13 +30,36 @@ impl Budget {
     pub const fn new() -> Budget { Budget { left: Self::LINES, since_ms: 0, unsaid: 0 } }
     /// Whether a line may be said at `now_ms`: Some with how many lines before it were not, or None (counted as unsaid).
     pub fn take(&mut self, now_ms: usize) -> Option<u32> {
+        self.refill(now_ms);
+        if self.left == 0 { self.unsaid = self.unsaid.saturating_add(1); return None; }
+        self.left -= 1;
+        Some(core::mem::take(&mut self.unsaid))
+    }
+    /// The same for a line held back before, which counted as unsaid then and does not again.
+    pub fn late(&mut self, now_ms: usize) -> Option<u32> {
+        self.refill(now_ms);
+        if self.left == 0 { return None; }
+        self.left -= 1;
+        Some(core::mem::take(&mut self.unsaid).saturating_sub(1))
+    }
+    fn refill(&mut self, now_ms: usize) {
         let refills = now_ms.saturating_sub(self.since_ms) / Self::REFILL_MS;
         if refills > 0 {
             self.left = (self.left as usize + refills).min(Self::LINES as usize) as u32;
             self.since_ms += refills * Self::REFILL_MS;
         }
-        if self.left == 0 { self.unsaid = self.unsaid.saturating_add(1); return None; }
-        self.left -= 1;
-        Some(core::mem::take(&mut self.unsaid))
+    }
+}
+
+/// What the log was told last of something with states (000-KRN-0493). A change is told while the budget has a line; the state
+/// that stands is told as soon as it has one again, so the log's last word is never an old one for longer than a minute.
+pub struct Told<S> { last: S }
+impl<S: Copy + PartialEq> Told<S> {
+    pub const fn new(first: S) -> Self { Told { last: first } }
+    /// Asked at each pass and at each change. Some: `state` is to be told now, with how many lines before it were not.
+    pub fn now(&mut self, state: S, changed: bool, budget: &mut Budget, now_ms: usize) -> Option<u32> {
+        let unsaid = if changed { budget.take(now_ms) } else if state != self.last { budget.late(now_ms) } else { None };
+        if unsaid.is_some() { self.last = state; }
+        unsaid
     }
 }
