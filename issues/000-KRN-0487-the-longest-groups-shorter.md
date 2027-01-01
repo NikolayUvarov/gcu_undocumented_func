@@ -33,13 +33,13 @@ What a group spends on each of its suites was not known: the logs had no times.
 
 **The reproducible build** became the longest group once the others were split: 3307 s on acc-2 in round 264, as it is two clean builds one after the other. On x32-128 it took 748 s (0308d91da3, 2027-01-01, beside the other lane's suites), so acc-1, acc-2 and the slower machines leave it alone.
 
-**The update from the previous release** builds `main` as it was before, in a tree of its own. That tree was named after its commit, so every commit to `main`, one of text too, had it built from nothing again: 3068 of the group's 3472 s on acc-2 (aa171671aa, 2027-01-01, beside other tracks' work, load 30). One tree for each architecture is moved on to the new commit now, and its build goes on from the last one. Tried on a stand-in repository: a first run, `main` moved, files changed by hand, a directory that is no worktree, a clone made anew. What it saves on a machine is still to be measured.
+**The update from the previous release** builds `main` as it was before, in a tree of its own. That tree was named after its commit, so every commit to `main`, one of text too, had it built from nothing again: 3068 of the group's 3472 s on acc-2 (aa171671aa, 2027-01-01, beside other tracks' work, load 30). One tree for each architecture is moved on to the new commit now, and its build goes on from the last one. Tried on a stand-in repository: a first run, `main` moved, files changed by hand, a directory that is no worktree, a clone made anew. From nothing the group took 1415 s on acc-1 and 414 s on x32-128, both quiet (50786aadef and 16bc576146, 2027-01-01). What a build that goes on saves there is still to be measured.
 
 ## Acceptance criteria
 
 - [x] The suites' times of the two x86-64 groups, measured on one machine (`un-i9`, 2026-12-31, above).
 - [x] `host tests` passes the new way on x32-128, the only machine of the gate that runs it: 588 s, where round 264's gate took 1179 s (0308d91da3, a trial tree of the next round, 2027-01-01).
-- [ ] The split groups pass, and every suite is still run (`tests/gate_suites_test.py`). On trial trees, 2027-01-01: "x86: network" 1467 s and "x86: TLS and Effector" 1634 s on acc-1, "x86: files and block writes" 1449 s and "x86: the editor, tables and readers" 1003 s on x32-128 (0308d91da3); "aarch64: network" 1073 s (0308d91da3) and "aarch64: TLS and Effector" 1471 s (aa171671aa) on acc-2. "x86: the documents of write" passed on `un-i9` alone so far.
+- [x] The split groups pass, and every suite is still run (`tests/gate_suites_test.py`). On trial trees, 2027-01-01: "x86: network" 1467 s and "x86: TLS and Effector" 1634 s on acc-1, "x86: files and block writes" 1449 s and "x86: the editor, tables and readers" 1003 s on x32-128 (0308d91da3); "aarch64: network" 1073 s (0308d91da3) and "aarch64: TLS and Effector" 1471 s (aa171671aa) on acc-2. "x86: the documents of write" 1215 s on x32-128 (4f4d9284d1).
 - [ ] A gate with them, and its longest group.
 
 ## Related
