@@ -457,8 +457,11 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A picture that the document has with it as an address that holds all of it, for a web page.
-pub fn within(source: &Source, from: &str) -> Option<Result<String, &'static str>> {
+/// A picture that the document has with it as an address that holds all of it, for a web page, and how wide it is there if its dots do not
+/// say that: what browsers do not draw is drawn for them.
+pub fn within(source: &Source, from: &str) -> Option<Result<(String, Option<usize>), &'static str>> {
     let bytes = source.picture(from, usize::MAX)?;
-    Some(match kind(&bytes).filter(Kind::on_a_page) { Some(kind) => Ok(format!("data:{};base64,{}", kind.media, mind::mime::base64_encode(&bytes))), None => Err("pictures of a kind that browsers do not show, whose words stay") })
+    let held = |media: &str, bytes: &[u8]| format!("data:{media};base64,{}", mind::mime::base64_encode(bytes));
+    if let Some(dots) = crate::dots::drawn(&bytes) { return Some(Ok((held("image/png", &dots), mind::metafile::dots(&bytes).map(|own| own.0)))); }
+    Some(match kind(&bytes).filter(Kind::on_a_page) { Some(kind) => Ok((held(kind.media, &bytes), None)), None => Err("pictures of a kind that browsers do not show, whose words stay") })
 }

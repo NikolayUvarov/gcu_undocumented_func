@@ -1,11 +1,12 @@
-//! Dots of pictures packed as PDF and PNG files have them, and a WebP as a kind that every program shows (000-APP-0394). No
+//! Dots of pictures packed as PDF and PNG files have them, a WebP as a kind that every program shows (000-APP-0394), and an EMF
+//! or WMF as the dots that browsers know (000-APP-0415). No
 //! system calls: tested on the host by tests/write_pdf_host.rs and tests/write_pictured.rs.
 use alloc::vec::Vec;
 use mind::deflate::Deflate;
 use mind::exif::Turn;
 use mind::jpeg::Encoder;
 use mind::zip::crc32_update;
-use mind::{png, webp};
+use mind::{metafile, png, webp};
 
 /// The widest and the highest picture, in dots.
 pub const LIMIT: usize = 16_384;
@@ -97,7 +98,28 @@ pub fn usual(data: &[u8], turn: Turn) -> Option<Vec<u8>> {
     let clear = whole.iter().any(|dot| dot >> 24 < 255);
     let mut out = Vec::new();
     if !clear && !one.exact() { Encoder::new(QUALITY).encode(&whole, w, h, w, &mut out); return Some(out); }
-    let step = if clear { 4 } else { 3 };
+    png_of(&whole, w, clear, &mut out);
+    Some(out)
+}
+
+/// What an EMF or WMF draws, on white, as a PNG of some 200 dots an inch. None: it cannot be read, or there is no memory for it.
+pub fn drawn(data: &[u8]) -> Option<Vec<u8>> {
+    let (w, h) = metafile::dots(data)?;
+    // Twice what an inch of a page has, but more of a small one and no more than 4 million of a large one.
+    let by = (600.0 / w.max(h) as f64).max(2.0).min(mind::voice::math::sqrt(4e6 / (w * h) as f64)).min(LIMIT as f64 / w.max(h) as f64);
+    let side = |n: usize| ((n as f64 * by) as usize).max(1);
+    let (w, h, sheet) = (side(w), side(h), metafile::open(data)?);
+    let (mut whole, mut out) = (Vec::new(), Vec::new());
+    whole.try_reserve_exact(w * h).ok()?;
+    whole.resize(w * h, 0xFF_FFFF);
+    metafile::draw(&sheet, &mut whole, w, h);
+    png_of(&whole, w, false, &mut out);
+    Some(out)
+}
+
+// A PNG of dots, `w` in a row; `clear`: with how much of each is seen.
+fn png_of(whole: &[u32], w: usize, clear: bool, out: &mut Vec<u8>) {
+    let (h, step) = (whole.len() / w, if clear { 4 } else { 3 });
     let (mut rows, mut row) = (Rows::new(step * w, step, false), Vec::with_capacity(step * w));
     for line in whole.chunks_exact(w) {
         row.clear();
@@ -114,5 +136,4 @@ pub fn usual(data: &[u8], turn: Turn) -> Option<Vec<u8>> {
         out.extend_from_slice(body);
         out.extend_from_slice(&crc32_update(crc32_update(0, name), body).to_be_bytes());
     }
-    Some(out)
 }

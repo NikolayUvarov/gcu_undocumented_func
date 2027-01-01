@@ -100,7 +100,7 @@ The rules are those of `.odt` files:
 - **What is only near to it:** hatches and patterns are one colour, the mean of them; a ground that goes from one colour to another does so in 64 steps.
 - **What is not drawn:** records that only the newer way has (EMF+; most such files have the older way too), and signs that no font here has, such as ∀, ⊂ and the pieces of tall brackets. Nothing tells of them yet. A picture of which nothing can be drawn is a grey place on the pages and an empty one in a PDF.
 - **A file that asks for too much** is drawn as far as it was read: 192 MiB for what it holds, and so much work for each dot.
-- **In a web page** they are their words, as browsers do not show them.
+- **In a web page** they are PNG pictures, as browsers do not show them (000-APP-0415): about 200 dots an inch, more for a small one, on white, and as wide on the page as in the document. One of which nothing can be drawn is its words there.
 
 **Charts** (000-APP-0413, `write/src/docx/charts.rs`, `write/src/office/charts/`): drawn from the numbers, names and formats that the file keeps in the chart's own part, at the size and the place the text has for it. The part, its workbook and its styles stay in the file byte by byte.
 

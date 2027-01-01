@@ -81,18 +81,18 @@ pub fn play(data: &[u8], play: &mut Play) -> Option<()> {
     play.screen = [Bytes(data).number(72)?.max(1.0), Bytes(data).number(76)?.max(1.0)];
     let mut at = 0usize;
     // GDI+ said that its records are all there is.
-    let mut alone = false;
+    let (mut alone, mut ended) = (false, false);
     while let (Some(kind), Some(long)) = (Bytes(data).u32(at), Bytes(data).u32(at + 4)) {
         let long = long as usize;
-        let Some(record) = (if long >= 8 { Bytes(data).part(at, long) } else { None }) else { play.whole = false; break };
-        if kind == 14 { break; }
-        if play.room < 0 { play.whole = false; break; }
+        let Some(record) = (if long >= 8 { Bytes(data).part(at, long) } else { None }) else { break };
+        if kind == 14 { ended = true; break; }
+        if play.room < 0 { break; }
         if kind == 70 && record.get(12..16) == Some(b"EMF+") { alone |= Bytes(record).u16(16) == Some(0x4001) && Bytes(record).u16(18).is_some_and(|flags| flags & 1 == 0); }
         // One that is too short is passed by.
         else if one(kind, Bytes(record), play).is_none() { play.whole = false; }
         at += long;
     }
-    play.whole &= !alone;
+    play.whole &= ended && !alone;
     Some(())
 }
 
