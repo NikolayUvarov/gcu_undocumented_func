@@ -27,9 +27,9 @@ def choose(vm):
 
 
 def prompt(vm):
-    if vm.first_of(("MIND> ", smoke.BOOT_PASSPHRASE), timeout=150) == smoke.BOOT_PASSPHRASE:
+    if vm.first_of(("\nMIND> ", smoke.BOOT_PASSPHRASE), timeout=150) == smoke.BOOT_PASSPHRASE:
         vm.send_bytes(b"\x1b")
-        vm.expect("MIND> ", timeout=60)
+        vm.expect("\nMIND> ", timeout=60)
 
 
 def install(args, source, bus, target):
