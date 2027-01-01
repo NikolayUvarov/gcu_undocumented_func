@@ -75,6 +75,11 @@ impl Mapping {
         let raw = syscall(SYSCALL_MEM_MAP, cap_slot, MEM_MAP_PRIVATE, [0; 4]);
         check(raw.result).map(|address| Self { address, length: raw.arg2 })
     }
+    /// A DMA region mapped cached (`MEM_MAP_CACHED`, 205-KRN-0476): `dev::Dma::map_cached` has the calls that go with it.
+    pub fn new_cached(cap_slot: usize) -> Result<Self> {
+        let raw = syscall(SYSCALL_MEM_MAP, cap_slot, MEM_MAP_CACHED, [0; 4]);
+        check(raw.result).map(|address| Self { address, length: raw.arg2 })
+    }
     pub fn address(&self) -> usize { self.address }
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }
