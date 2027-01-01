@@ -13,6 +13,7 @@ import cmath
 import codecs
 import collections
 import datetime
+import functools
 import hashlib
 import io
 import json
@@ -36,6 +37,7 @@ import textwrap
 import threading
 import time
 import wave
+import urllib.request
 import zipfile
 import zlib
 
@@ -46,6 +48,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import sign_manifest  # noqa: E402
 import boot_slots_check  # noqa: E402
 import boot_slots  # noqa: E402
+import power_loss  # noqa: E402
 import serve_httpd  # noqa: E402
 import serve_release  # noqa: E402
 import http_api_stub  # noqa: E402
@@ -56,14 +59,17 @@ import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
 from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
-ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
+# What is not the guest's text: terminal sequences, and the line QEMU's own audio prints into it after a stall of the host.
+ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\)\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
+FIRMWARE_WAIT = 45  # s: AAVMF names what it boots within 6 to 15 s, or has stopped (000-KRN-0479)
+FIRMWARE_STARTS = 4  # on an overloaded host it stopped twice in a row
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -122,10 +128,18 @@ def task_states_text(page):
     return "\n".join(lines)
 
 
+@functools.lru_cache
+def has_i8042_switch(qemu):
+    """Whether this QEMU can leave the PS/2 controller out (7.0 on). Ubuntu 22.04's 6.2 cannot, and it is the one with
+    usb-redir on the gate's machines (000-DRV-0188): there the guest has a PS/2 keyboard too, but `sendkey` goes to the
+    keyboard made last, the USB one."""
+    return "i8042=" in subprocess.run([qemu, "-machine", "pc,help"], capture_output=True, text=True, timeout=30).stdout
+
+
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, writes=None, other=None):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -136,12 +150,17 @@ class VM:
         # Esc answers it (later) unless `passphrase`, which leaves the question to the test.
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
+        # `writes`: with `raw`, a file every write and flush of the boot disk goes into, in order (tests/power_loss.py).
+        # `other`: with `usb` or `ahci`, a raw image on the port before the boot disk's (000-DRV-0179).
         # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
         self.qmp_file = None
         self.temporary = []
         self.monitor_used, self.monitor_cpu = False, None
+        # AAVMF under TCG now and then stops before it loads anything (000-KRN-0479): the machine is started again then,
+        # unless a socket of the test's (a TPM, a pty) was for this start alone.
+        again = getattr(args, "arch", "x86_64") == "aarch64" and not getattr(args, "uboot", None) and serial == "mon:stdio" and not any("socket," in str(x) for x in extra)
         extra = (*extra, "-qmp", f"unix:{self.qmp_path},server=on,wait=off", *(["-D", str(trace[0])] if trace else []))
         if tablet:
             extra = (*extra, "-device", "virtio-tablet-pci")
@@ -154,12 +173,19 @@ class VM:
         self.cpus, self.args = args.cpus, args
         filename = disk.replace(",", ",,")
         source = (f"format=raw,file={filename}" if usb or raw else f"format=raw,file=fat:{filename}") + drive
+        if writes:
+            source = f"driver=raw,file.driver=blklogwrites,file.file.driver=file,file.file.filename={filename},file.log.driver=file,file.log.filename={writes}"
         storage = (["-drive", f"{source},if=none,id=usbdisk",
                     "-device", "qemu-xhci", "-device", "usb-storage,drive=usbdisk,bootindex=1,id=usbstick"]
                    if usb else ["-drive", f"{source},if=none,id=sata",
                                 "-device", "ahci,id=ahci", "-device", "ide-hd,drive=sata,bus=ahci.0"]
                    if ahci or getattr(args, "disk", None) == "ahci" else ["-drive", f"{source},if=none,id=nvm", "-device", "nvme,serial=mind,drive=nvm"]
                    if getattr(args, "disk", None) == "nvme" else ["-drive", source])
+        if other:
+            device = "usb-storage,drive=other,bus=boot.0,port=1" if usb else "ide-hd,drive=other,bus=ahci.0"
+            storage = ["-drive", f"format=raw,file={other.replace(',', ',,')},if=none,id=other", *storage[:3],
+                       *(["qemu-xhci,id=boot", "-device", device, "-device", "usb-storage,drive=usbdisk,bus=boot.0,port=2,bootindex=1,id=usbstick"] if usb
+                         else ["ahci,id=ahci", "-device", device, "-device", "ide-hd,drive=sata,bus=ahci.1,bootindex=1"])]
         if decoy:
             storage = ["-drive", f"format=raw,file=fat:{decoy.replace(',', ',,')}", *storage]
         self.arch = getattr(args, "arch", "x86_64")  # usb_image_smoke.py passes no architecture
@@ -180,7 +206,7 @@ class VM:
                        *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input or not virtio_input else ["-device", "virtio-keyboard-pci"]),
                        *([] if "virtio-tablet-pci" in extra or usb_input or not virtio_input else ["-device", "virtio-tablet-pci"])]
         else:
-            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
+            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input and has_i8042_switch(args.qemu) else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
         self.process = subprocess.Popen(
             [args.qemu, *machine, *storage,
              *(["-snapshot"] if snapshot else []), "-m", getattr(args, "memory", None) or "512", "-smp", f"{args.cpus},sockets=1,cores={args.cpus},threads=1",
@@ -190,10 +216,16 @@ class VM:
                 *(["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"] if audio_card == "HDA" else ["-device", "AC97,audiodev=snd0"])] if audio else [])],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        self.queue = queue.Queue()
-        self.output = ""
-        self.log = ""
-        threading.Thread(target=self._read, daemon=True).start()
+        self.listen()
+        for start in range(2, FIRMWARE_STARTS + 1) if again else ():
+            if self.firmware_done():
+                break
+            self.stuck("the firmware to name what it boots", self.output)
+            print(f"NOTE: the firmware stopped before it loaded anything; the machine is started again, start {start} (000-KRN-0479)", flush=True)
+            self.end()
+            shutil.copyfile(args.aavmf_vars, variables)
+            self.process = subprocess.Popen(self.process.args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.listen()
         if not prompt:
             return
         try:
@@ -212,6 +244,32 @@ class VM:
         except BaseException:
             self.close()
             raise
+
+    def listen(self):
+        self.queue = queue.Queue()
+        self.output = ""
+        self.log = ""
+        threading.Thread(target=self._read, args=(self.process, self.queue), daemon=True).start()
+
+    def end(self):
+        if self.qmp_file is not None:
+            self.qmp_file.close()
+            self.qmp_file = None
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+
+    def firmware_done(self):
+        """000-KRN-0479: whether the firmware has named what it boots (`BdsDxe: loading …`), waited for FIRMWARE_WAIT s. What it
+        printed stays in the output. A QEMU that ended is the caller's to report."""
+        deadline = time.monotonic() + FIRMWARE_WAIT
+        while time.monotonic() < deadline:
+            ended = self.process.poll() is not None
+            self.collect()
+            if ended or "BdsDxe" in self.output:
+                return True
+            time.sleep(.05)
+        return False
 
     def qmp(self, command, **arguments):
         # One QMP command (the tablet's events: input-send-event); the reply.
@@ -299,12 +357,13 @@ class VM:
             time.sleep(.25)
         return text
 
-    def _read(self):
+    @staticmethod
+    def _read(process, output):
         # The UART carries UTF-8 (Cyrillic in program output).
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        while data := self.process.stdout.read(1):
+        while data := process.stdout.read(1):
             if text := decoder.decode(data):
-                self.queue.put(text)
+                output.put(text)
 
     def collect(self):
         while True:
@@ -498,11 +557,7 @@ class VM:
         (Path(tempfile.gettempdir()) / f"mind-core-{name}.ppm").write_bytes(shot)
 
     def close(self):
-        if self.qmp_file is not None:
-            self.qmp_file.close()
-        if self.process.poll() is None:
-            self.process.terminate()
-            self.process.wait(timeout=10)
+        self.end()
         shutil.rmtree(self.qmp_path.parent, ignore_errors=True)
         for path in self.temporary:
             shutil.rmtree(path, ignore_errors=True)
@@ -1671,6 +1726,9 @@ def normal_suite(vm):
     assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
     require(log, "[INIT] msgd NOT STARTED: NO data/msgd/config.json")
+    # 100006-KRN-0417: no table names GDIX1002 (aarch64 never looks), so i2c_hid is not started.
+    assert "i2c_hid" not in services, services
+    require(log, "[INIT] i2c_hid NOT STARTED: NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -2819,7 +2877,7 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "text input: to its end", "text input: rights", "text input: writer gone", "launch: every slot",
                "launch: stop and notice", "a tool's console closes", "kernel memory unreadable",
                "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read", "a removed file's handle",
-               "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
+               "ram: consistent", "programs on the disk", "its own directory", "a long file of its own", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
 
@@ -3046,12 +3104,15 @@ def monitors_check(vm):
     vm.send_bytes(b"\x1b")
     vm.expect("DETAILS=0")
     # init's details list every capability it holds (171-APP-0007; 51 here, pages past 64 are host-tested).
-    vm.send_bytes(b"\x1b[H")
-    vm.expect("SELECTED=1 ")
-    vm.send("\n")
-    listed = int(re.search(r"LISTED=(\d+)", status_line(vm, "DETAILS=1 "))[1])
-    vm.send_bytes(b"\x1b")
-    vm.expect("DETAILS=0")
+    def listed_of_init():
+        vm.send_bytes(b"\x1b[H")
+        vm.expect("SELECTED=1 ")
+        vm.send("\n")
+        listed = int(re.search(r"LISTED=(\d+)", status_line(vm, "DETAILS=1 "))[1])
+        vm.send_bytes(b"\x1b")
+        vm.expect("DETAILS=0")
+        return listed
+    listed = listed_of_init()
     vm.send("S")
     assert "ROWS=2" in status_line(vm, "HIDE=1"), "only clock and top are applications"
     time.sleep(.3)
@@ -3067,7 +3128,20 @@ def monitors_check(vm):
     vm.send("q")
     require(vm.expect("EXITED. SHELL RESUMED."), "[TOP] DONE")
     time.sleep(.1); vm.collect(); vm.output = ""
-    total = int(re.search(r"STAT CAPS VERSION=\d+ COUNT=\d+ TOTAL=(\d+)", vm.command("stat caps 1", raw=True))[1])
+    held = lambda: int(re.search(r"STAT CAPS VERSION=\d+ COUNT=\d+ TOTAL=(\d+)", vm.command("stat caps 1", raw=True))[1])
+    total = held()
+    # init may hold one more for a moment, as at a call it answers: both counts taken again then, once (000-KRN-0482).
+    if listed != total:
+        print(f"NOTE: top listed {listed} capabilities of init, stat {total}: counted again", flush=True)
+        vm.send("top\n")
+        vm.expect("[TOP] READY")
+        vm.send("N")
+        vm.expect("[TOP] SORT=PID")
+        listed = listed_of_init()
+        vm.send("q")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[TOP] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+        total = held()
     assert listed == total, (listed, total)
     # memmap: physical map, kernel arena, the known layout of clock's address space, quotas.
     vm.send("memmap\n")
@@ -4951,6 +5025,78 @@ def memory_beyond_the_arena(vm):
     print("PASS: 128 MiB of heap beyond the arena within the requested quota (one block more refused); a 64 MiB sealed object mapped by two tasks; frames returned", flush=True)
 
 
+def syscalls_suite(vm):
+    """500-ASR-0002: system calls of random numbers and arguments from ring 3 (tests/syscall_fuzz_app.rs): by one thread
+    without a capability to a service, by four that share memory and capabilities, by as many programs at once as there are
+    CPUs, and by one that keeps the capabilities the shell gives. Each run ends by itself with its own memory as it was, the
+    clock beside it goes on, and the kernel's memory is back where it was. MIND_FUZZ_SEED and MIND_FUZZ_ITERATIONS change
+    the first seed and the calls of a thread, a quarter of them where several programs run."""
+    seed, rounds = int(os.environ.get("MIND_FUZZ_SEED", "5002")), int(os.environ.get("MIND_FUZZ_ITERATIONS", "20000"))
+    # A quarter of the calls for each of several programs bounds the run's time.
+    wait, several = 60 + rounds // 100, max(rounds // 4, 1)
+    heap = heap_used(vm)
+    require(vm.command("run clock &"), "PID=1")
+    clock_heap, frames = heap_used(vm), frames_free(vm)
+
+    def load():
+        vm.send("run app2\n")
+        return int(re.search(r"\[PID (\d+)\] FUZZ READY", vm.expect("FUZZ READY"))[1])
+
+    def start(mode, seed):
+        pid = load()
+        vm.send(f"{mode} {seed} {rounds}\n")
+        return pid
+
+    def ended(pid, seed):
+        output = vm.expect(f"PID={pid} EXITED. SHELL RESUMED.", timeout=wait)
+        done = re.search(fr"FUZZ DONE: SEED {seed}, (\d+) CALLS, (\d+) ANSWERED", output)
+        assert done and "FUZZ FAILED" not in output, output[-3000:]
+        time.sleep(.1); vm.collect(); vm.output = ""
+        return int(done[1]), int(done[2])
+
+    def as_before(what):
+        rows = task_rows_reaped(vm)
+        assert set(rows) == {1}, f"{what}: {rows}"
+        assert (heap_used(vm), frames_free(vm)) == (clock_heap, frames), f"{what}: arena {heap_used(vm)} (was {clock_heap}), frames {frames_free(vm)} (was {frames})"
+
+    for mode, threads in (("k", 1), ("t", 4), ("s", 1)):
+        began = time.monotonic()
+        calls, answered = ended(start(mode, seed), seed)
+        assert calls == threads * rounds and answered > calls // 50, (mode, calls, answered)
+        print(f"  {mode}: {calls} calls, {answered} answered, {time.monotonic() - began:.0f} s", flush=True)
+        as_before(f"mode {mode}")
+    ran = int(task_rows(vm)[1][4])
+    # All are loaded before the first begins: a load through the disk driver takes long beside them.
+    pids, began = [], time.monotonic()
+    for _ in range(vm.cpus):
+        pids.append(load())
+        vm.background(pids[-1])
+    for i, pid in enumerate(pids):
+        vm.send(f"fg {pid}\n")
+        vm.expect(f"FOREGROUND PID={pid}", timeout=wait)
+        vm.send(f"w {seed + 1 + i} {several}\n")
+        vm.expect("FUZZ BEGINS", timeout=wait)
+        vm.background(pid)
+    for i, pid in enumerate(pids):
+        # What a program prints behind the console is in its log alone.
+        until, came = time.monotonic() + wait, ""
+        while "FUZZ WAITS" not in came:
+            assert time.monotonic() < until and "FUZZ FAILED" not in came, f"PID {pid}: {came[-2000:]}"
+            time.sleep(.5)
+            came += vm.command(f"logs {pid}")
+        vm.send(f"fg {pid}\n")
+        vm.expect(f"FOREGROUND PID={pid}", timeout=wait)
+        vm.send("\n")
+        calls, answered = ended(pid, seed + 1 + i)
+        assert calls == 4 * several and answered > calls // 50, (pid, calls, answered)
+    print(f"  {vm.cpus} programs at once: {4 * several * vm.cpus} calls, {time.monotonic() - began:.0f} s", flush=True)
+    as_before("several at once")
+    assert int(task_rows(vm)[1][4]) > ran, "the clock stood still"
+    require(vm.command("kill 1"), "KILLED")
+    assert heap_used(vm) == heap, "the arena's use after the clock"
+    print(f"PASS: 500-ASR-0002: {(1 + 4 + 1) * rounds + 4 * several * vm.cpus} system calls of random numbers and arguments from ring 3, from seed {seed}: the kernel and the programs beside it went on, and memory is back", flush=True)
+
+
 def heap_suite(vm):
     baseline = heap_used(vm)
     require(vm.command("run clock &"), "PID=1")
@@ -5557,6 +5703,41 @@ def files_check(vm, pid):
     return output
 
 
+def installer_disks_check(args, temp, iso, cdrom):
+    """352-KRN-0473: on a live boot the installer holds every disk a driver serves. From the CD-ROM five blank disks of
+    five sizes, one on each kind of controller, more than the three places for whole disks; from a USB stick a PC with
+    a SATA controller and no disk on it, whose one disk is NVMe's."""
+    x86 = args.arch == "x86_64"
+    blanks = {}
+    for n, kind in enumerate(("first", "ahci", "nvme", "usb", "virtio")):
+        blanks[kind] = (path := temp / f"blank-{kind}.img", 513 + n)
+        with path.open("wb") as f:
+            f.truncate((513 + n) << 20)
+    file = lambda kind: blanks[kind][0].relative_to(ROOT).as_posix().replace(",", ",,")
+    devices = {"ahci": ("ahci,id=blanks", "ide-hd,drive=ahci,bus=blanks.0"), "nvme": ("nvme,serial=mind,drive=nvme",),
+               "usb": ("qemu-xhci,id=blankx", "usb-storage,drive=usb,bus=blankx.0"), "virtio": ("virtio-blk-pci,drive=virtio",)}
+    extra = lambda *kinds: [word for kind in kinds for word in ("-drive", f"file={file(kind)},format=raw,if=none,id={kind}", *(w for device in devices[kind] for w in ("-device", device)))]
+    names = {"first": "ATA" if x86 else "VIRTIO", "ahci": "AHCI", "nvme": "NVME", "usb": "USB", "virtio": "VIRTIO"}
+    machines = {
+        "five blank disks beside the CD-ROM": (dict(disk=file("first"), raw=True, extra=(*cdrom, *extra("ahci", "nvme", "usb", "virtio"))), list(blanks)),
+        "an NVMe disk beside a SATA controller with none": (dict(disk=iso.relative_to(ROOT).as_posix(), usb=True, extra=("-device", "ahci,id=empty", *extra("nvme"))), ["nvme"]),
+    }
+    for what, (options, kinds) in machines.items():
+        vm = VM(args, options.pop("disk"), **options)
+        try:
+            held = vm.service_logs("vfs_server", "[VFS] NO UPDATE ZONE: A LIVE BOOT")
+            found = sorted((bus, int(mib)) for bus, mib in re.findall(r"\[VFS\] INSTALLER: DISK \d+: (\w+) (\d+) EMPTY, None", held))
+            assert found == sorted((names[kind], blanks[kind][1]) for kind in kinds), (what, found, held[-3000:])
+            listed = vm.command("install", raw=True)
+            assert all(re.search(rf"\b{blanks[kind][1]} MIB  EMPTY", listed) for kind in kinds), (what, listed)
+            assert "NO PLACE LEFT IN VFS_SERVER" not in vm.service_logs("init"), what
+        finally:
+            vm.close()
+    for path, _ in blanks.values():
+        path.unlink()
+    print(f"PASS: the installer lists every disk a driver serves on a live boot (352-KRN-0473): {'; '.join(machines)}", flush=True)
+
+
 def iso_suite(args):
     """352-UPD-0047, 352-KRN-0268: the hybrid ISO make_iso.py makes of this build, booted as a CD-ROM (IDE on x86, SCSI
     on aarch64's virt) and, the same file, as a USB disk. The firmware (OVMF, AAVMF) starts the loader from the El Torito
@@ -5638,6 +5819,7 @@ def iso_suite(args):
                     live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
+        drive_models_check(args, temp, cdrom)
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
         # x86 it is moved to AHCI, as a PC's disk: init looks for the store on no legacy IDE disk (STORE_DRIVERS).
         vm = VM(args, blank.relative_to(ROOT).as_posix(), raw=True, ahci=args.arch == "x86_64")
@@ -5652,6 +5834,7 @@ def iso_suite(args):
             vm.close()
         with iso.open("rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == digest, "the ISO changed"
+        installer_disks_check(args, temp, iso, cdrom)
         # 205-KRN-0353: a separate maintenance image exercises init and both badges without a server or a token.
         payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
         payloads["data/mode.conf"] = b"maintenance\n"
@@ -5806,6 +5989,32 @@ def iso_suite(args):
           "typed back, and it then boots alone, the store on its partition 3; the ISO unchanged", flush=True)
 
 
+def drive_models_check(args, temp, cdrom):
+    """352-DRV-0118: the live system with two blank disks of one size: the PC's IDE one (aarch64: virtio_blk, which names no
+    model) and one on AHCI, NVMe or USB in turn; `install` lists each under the model it names itself by, which tells them
+    apart. Two at a time: vfs_server is given three whole disks, the live volume in memory one of them (BLOCK_DEVICES)."""
+    legacy = "ATA QEMU HARDDISK" if args.arch == "x86_64" else "VIRTIO"
+    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model,bus=models.0,model=MIND TEST SATA DISK"),
+              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model"),
+              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=models", "-device", "usb-storage,drive=model,bus=models.0")}
+    first, second = temp / "model1.img", temp / "model2.img"
+    for path in (first, second):
+        with path.open("wb") as f:
+            f.truncate(512 << 20)
+    drive = ("-drive", f"file={second.relative_to(ROOT).as_posix().replace(',', ',,')},format=raw,if=none,id=model")
+    for name, device in others.items():
+        vm = VM(args, first.relative_to(ROOT).as_posix(), raw=True, extra=(*cdrom, *drive, *device))
+        try:
+            listed = vm.command("install")
+            found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
+            assert sorted(found) == sorted([legacy, name]), (found, listed)  # which comes first is the drivers' order, another on each architecture
+        finally:
+            vm.close()
+    for path in (first, second):
+        path.unlink()
+    print(f"PASS: install lists two blank disks of one size by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
+
+
 def install_check(vm, args):
     """352-UPD-0048 with APP's 352-APP-0157: the shell's `install` lists the blank disk, takes its words typed back at the
     console, and writes MIND Core onto it from the live volume; the ESP's entry last, at 1 MiB."""
@@ -5823,7 +6032,12 @@ def ahci_suite(vm):
     services = vm.services()
     assert "ahci" in services and "usb_storage" not in services, services
     require(vm.service_logs("ata", "[ATA] NO DISK"), "[ATA] NO DISK")
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    def chosen():
+        # 000-DRV-0179: another disk of the same layout is on port 0; the driver goes by the partition the loader read from.
+        log = vm.service_logs("ahci", "[AHCI] PORT 1: ")
+        found = re.search(r"\[AHCI\] PORT 0: (\d+) SECTORS, NOT THE DISK THE SYSTEM WAS STARTED FROM\n.*\[AHCI\] PORT 1: (\d+) SECTORS, THE DISK THE SYSTEM WAS STARTED FROM\n", log.replace("\r", ""), re.S)
+        assert found and found[1] == found[2], log
+    chosen()
     require(vm.service_logs("vfs_server", "[VFS] MOUNTED FAT16 FROM AHCI"), "[VFS] MOUNTED FAT16 FROM AHCI")
     require(vm.command("run files &"), "PID=1 NAME=files BACKGROUND")
     files_check(vm, 1)
@@ -5834,11 +6048,12 @@ def ahci_suite(vm):
     require(vm.command(f"kill {services['ahci']}", raw=True), "KILLED PID=")
     log = vm.service_logs("init", "ahci RESTARTED")
     assert log.index("ahci DEVICE QUIESCED") < log.index("ahci RESTARTED"), log
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    chosen()
     files = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])  # the restart took a PID
     files_check(vm, files)
     vm.command(f"kill {files}")
-    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce", flush=True)
+    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce; "
+          "of two disks of one layout it serves the one the system was started from, on the later port, before and after the restart (000-DRV-0179)", flush=True)
 
 
 def reader_badges_check(vm):
@@ -8598,10 +8813,14 @@ def dmesg_check(vm):
     require(output, f"loader({pids['loader']}) [LOADER] READY")
     assert re.search(r"^\[\s*\d+\.\d{3}\] ", output, re.M), output
     # The text may claim any source; logd records the sender.
-    require(vm.command(f"logger vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"), "LOGGED")
-    # -n 3: the last three records when dmesg starts, then those sent while it reads (clipboard naming dmesg in front).
-    last = vm.command("dmesg -n 3", raw=True)
     forged = f"shell({pids['shell']}) vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"
+    for _ in range(3):
+        require(vm.command(f"logger vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"), "LOGGED")
+        # -n 3: the last three records when dmesg starts, then those sent while it reads (clipboard naming dmesg in front).
+        # On a loaded machine the kernel's lines of the minute may come between the two (000-KRN-0482): then once more.
+        last = vm.command("dmesg -n 3", raw=True)
+        if forged in last:
+            break
     require(last, forged)
     records = re.findall(r"^\[\s*\d+\.\d{3}\] (.*)$", last, re.M)
     at = max(i for i, record in enumerate(records) if record.startswith(forged)) + 1
@@ -8816,7 +9035,7 @@ def link_suite(args):
     the system log read, a name outside data/link/ refused. 800-LNK-0010: a tree made, filled, moved and removed, `ls`
     showing each step, names that climb out refused. 800-LNK-0009: a program put into a directory of data/link/ started
     with arguments, its output, its end and its exit code read (800-KRN-0138), one stopped, a path the loader cannot take
-    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
+    refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0011: effector485's batch over the same line. 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
     grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
@@ -8955,6 +9174,17 @@ def link_suite(args):
             for bad in ("../x", "a/../../x", "/x"):
                 require(link(port, "mkdir", bad, ok=False), "not allowed")
 
+            # 351-LNK-0013: a tree in one command: each file there whole; put again, nothing is sent.
+            tree = Path(temp) / "tree"
+            for name, size in (("top.bin", 300), ("one/a.bin", 5000), ("one/two/b.bin", 40000), ("one/two/empty", 0)):
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_bytes(os.urandom(size))
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 4 of them sent, 45300 bytes")
+            for name in ("top.bin", "one/a.bin", "one/two/b.bin", "one/two/empty"):
+                require(link(port, "stat", f"trees/t/{name}"), hashlib.sha256((tree / name).read_bytes()).hexdigest())
+            require(link(port, "put", "-r", str(tree), "trees/t"), "3 directories, 4 files, 0 of them sent, 0 bytes")
+            link(port, "rmdir", "trees", "-r")
+
             # 800-LNK-0027 (init's 800-KRN-0173): with `dev`, `firmware/` is data/firmware/. A put lands there, `ls` names
             # the place, and a move between the two places, or of the place itself, is refused.
             link(port, "mkdir", "firmware/test")
@@ -9003,6 +9233,9 @@ def link_suite(args):
             assert re.search(r"\[LINK\] RUN \d+: ARGUMENTS --help", logged), "the arguments are logged"
             require(logged, f"[LINK] RUN {held} STOPPED: data/link/t/mt.elf")
             assert re.search(r"\[LINK\] RUN \d+ ENDED: data/link/t/ck.elf \(PID \d+, EXIT 3,", logged), logged[-2000:]
+            effector485_batch(mindlink, port, program, Path(temp))
+            logged = vm.command("dmesg -s link", raw=True)
+            assert len(re.findall(r"\[LINK\] RUN \d+: STARTED data/link/batch/apps/mt.elf", logged)) == 2, logged[-3000:]
 
             # 800-LNK-0012, the developer mode: built-in programs by name, and what init grants link with `dev` lent on;
             # link itself asks no word (801-LNK-0044) and says what it holds.
@@ -9264,6 +9497,7 @@ def link_suite(args):
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, prompt=False, serial="pty")
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "serial0")
+            effector485_over_a_uart(mindlink, port, Path(temp))
             # No prompt to wait for: the first hello is asked again until the boot has started link.
             deadline = time.monotonic() + 180
             while '"MIND Core link"' not in (out := link(port, "hello", ok=None)):
@@ -9619,6 +9853,12 @@ def remote_update_check(args):
                     # The last mode turned off takes the permission with it: a mode turned on again does not bring it back.
                     require(vm.command("mode development off", raw=True), "MODE: NORMAL")
                     require(vm.command("dmesg -s init", raw=True), "[INIT] REMOTE-UPDATE OFF WITH THE LAST MODE")
+                    # It stops both Effector services, and with the gateway goes its client of the updater (751-ASR-0013).
+                    for _ in range(60):
+                        if not {"effector", "effector_gw"} & set(vm.services()):
+                            break
+                        time.sleep(1)
+                    assert not {"effector", "effector_gw"} & set(vm.services()), vm.services()
                     assert "remote-update" not in vm.command("cat data/mode.conf", raw=True), vm.command("cat data/mode.conf", raw=True)
                 else:
                     require(log, "[INIT] MODE: NORMAL (data/mode.conf)")
@@ -9670,7 +9910,7 @@ def remote_update_check(args):
                 (Path(tempfile.gettempdir()) / f"mind-core-remote-link-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: remote-update (751-KRN-0185): counted with the development mode, left out without a mode, its link switch "
           "left out without the link's console, the test keys' warning, the gateway's updater client badged 1 in slot 35, "
-          "dropped with the last mode; the shell's mode remote-update off at once and on after the operator agrees, its notice, "
+          "dropped with the last mode, which stops both Effector services; the shell's mode remote-update off at once and on after the operator agrees, its notice, "
           "refused without a mode, link-remote-update refused without the link's console; the link's console switched "
           "remote-update with the owner's link-remote-update and not without it, and never the other words (801-APP-0139)", flush=True)
 
@@ -11263,6 +11503,7 @@ def vfs_suite(args):
         fsck_volume(image, start, fs_sectors)
         lent_desk_shot_check(args, Path(temp))
         disks_check(args, image, Path(temp))
+        own_in_store_check(args, Path(temp))
         dirty_volume_check(args, Path(temp))
         wrong_fat_check(args, Path(temp))
         cut_rename_check(args, Path(temp))
@@ -11464,6 +11705,62 @@ def dirty_volume_check(args, temp):
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
 
 
+def own_in_store_check(args, temp):
+    """311-KRN-0237: with `own store` in store.txt a program's own directory is `own:<name>/` in the block store. `check`
+    counts its runs there and writes a file longer than the store holds back before a flush, the count goes on after a
+    restart of the machine, the shell's client is refused the volume, the store keeps the history of it, and the boot
+    volume holds no directory of check's. Without a store disk, the store being in memory, the program runs with no own
+    directory and the log says why: it is never given the boot volume's instead."""
+    temp = temp / "own"
+    temp.mkdir()
+    image, start, _ = raw_fat_image(temp, extra={"store.txt": b"# the programs' own directories\nown store\n"})
+    disk = temp / "own-store.img"
+    with disk.open("wb") as f:
+        f.truncate(8 << 20)
+    extra = ["-drive", f"if=none,id=store,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=store"]
+
+    def own_row(vm, long=True):
+        output = vm.command("check files", timeout=120)
+        rows = {name.strip(): (mark, detail.strip()) for mark, name, detail in CHECK_ROW.findall(output.replace("\r", ""))}
+        if long:
+            assert rows.get("a long file of its own", ("?",))[0] == "✓", (rows, output[-2000:])
+        return rows.get("its own directory", ("?", output[-2000:]))
+    runs = []
+    for boot in range(2):
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+        try:
+            for _ in range(60):
+                if "[BLOCKSTORE] READY" in vm.command("dmesg -s blockstore", raw=True):
+                    break
+                time.sleep(2)
+            for _ in range(2):
+                mark, detail = own_row(vm)
+                found = re.match(r"run (\d+); it holds (.*)$", detail)
+                assert mark == "✓" and found and found[2].split() == ["runs.txt"], (mark, detail, vm.command("dmesg -s loader", raw=True), vm.command("dmesg -s storefs", raw=True))
+                runs.append(int(found[1]))
+            require(vm.command("ls own:"), "DENIED")
+            history = vm.command("blocks history fs/own")
+            assert "ERROR" not in history and re.search(r"\d", history), history
+            require(vm.command("sync"), "OK")
+            assert "NO OWN DIRECTORY" not in vm.command("dmesg -s loader", raw=True), vm.log[-3000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-own-store-{args.cpus}cpu.log").write_text(vm.log)
+    assert runs == list(range(runs[0], runs[0] + 4)), runs
+    listing = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system"], env=MTOOLS_ENV, capture_output=True, text=True).stdout
+    assert "own" not in listing.lower().split("/"), listing
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        mark, detail = own_row(vm, long=False)
+        assert mark != "✓", (mark, detail)
+        require(vm.command("dmesg -s loader", raw=True), "[LOADER] check: NO OWN DIRECTORY (store.txt SAYS `own store`: THE STORE'S VOLUME own NOT OPENED)")
+        require(vm.command("dmesg -s storefs", raw=True), "[STOREFS] own: NOT OPENED FOR THE PROGRAMS: THE STORE IS IN MEMORY")
+    finally:
+        vm.close()
+    print(f"PASS: own directories in the store: check's runs {runs} go on over a restart in own:check/, the shell is refused the volume, "
+          f"its history is the store's, nothing of it on the boot volume; with no store check runs without one, logged (311-KRN-0237)", flush=True)
+
+
 def wrong_fat_check(args, temp):
     """100005-KRN-0465: a boot volume whose FATs begin with other bytes than the media byte, as a card's wrong read gave
     them on the POCO C40, is mounted, and the first change of a FAT is refused: the log names the sector and why, files
@@ -11505,7 +11802,8 @@ def wrong_fat_check(args, temp):
 
 def cut_rename_check(args, temp):
     """000-KRN-0457: a boot volume left dirty by a rename cut short, one file under two names, is not held: the mount drops
-    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat."""
+    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat.
+    000-KRN-0474: its second FAT, in which a cluster the first has free is still taken, is brought up to the first by that mount."""
     temp = temp / "renamed"
     temp.mkdir()
     image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
@@ -11514,14 +11812,20 @@ def cut_rename_check(args, temp):
         (temp / name).write_bytes(content)
         subprocess.run(["mcopy", "-i", part, str(temp / name), "::/" + name.upper()], check=True, env=MTOOLS_ENV, capture_output=True)
     with image.open("r+b") as f:
-        old, new = (fat16_root_file(f, start, name)[0] for name in ("OLD.BIN", "NEW.BIN"))
+        (old, chain), (new, _) = (fat16_root_file(f, start, name) for name in ("OLD.BIN", "NEW.BIN"))
         f.seek(old); entry = f.read(32)
         f.seek(new); f.write(b"NEW     BIN" + entry[11:])
-        for fat in fat16_layout(f, start)[0]:
+        fats = fat16_layout(f, start)[0]
+        for fat in fats:
             f.seek(fat * 512 + 2); f.write(struct.pack("<H", 0x7FFF))
+        # A remove cut between the copies, far past the last file: the firmware's driver writes each page of 32 KiB it changes to both.
+        behind = (fats[1] - fats[0]) * 256 * 7 // 8
+        f.seek(fats[0] * 512 + behind * 2); assert behind >> 14 > chain[-1] >> 14 and f.read(2) == b"\0\0", (behind, chain[-1])
+        f.seek(fats[1] * 512 + behind * 2); f.write(struct.pack("<H", 0xFFFF))
     vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
     try:
         mounted = vm.service_logs("vfs_server", "AS RAM:").lower()
+        require(mounted, f"[vfs] lba {start}: the second fat was behind the first in 1 sectors from sector {behind * 2 // 512}: brought up")
         named = re.search(r"\[vfs\] lba 2048: a rename cut short, one file under two names: (old|new)\.bin kept, (old|new)\.bin dropped", mounted)
         assert named and named[1] != named[2], mounted[-2000:]
         require(mounted, "[vfs] fat16 at lba 2048: no damage a write could spread, writable")
@@ -11533,8 +11837,11 @@ def cut_rename_check(args, temp):
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-vfs-renamed-{args.cpus}cpu.log").write_text(vm.log)
     fsck_volume(image, start, fs_sectors)
+    with image.open("rb") as f:
+        copies = [(f.seek(fat * 512), f.read((fats[1] - fats[0]) * 512))[1] for fat in fats]
+    assert copies[0] == copies[1], "the FAT copies differ after the mount"
     print(f"PASS: a boot volume left dirty by a rename cut short, one file under two names, is put right at the mount: {named[1]}.bin kept whole, "
-          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457)", flush=True)
+          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457), its second FAT brought up to the first (000-KRN-0474)", flush=True)
 
 
 def disks_check(args, boot, temp):
@@ -19785,6 +20092,8 @@ def block_suite(args, block_elf):
     print("PASS: block write: ATA, AHCI and USB drivers each give the test's vfs_server windows of the disk's two partitions and no client of the whole disk; "
           "it writes, flushes and reads back in the blank one, is refused past each window's end; the raw image holds the sectors; the file system is intact", flush=True)
     flush_check(args, block_elf)
+    late_answer_check(args, block_elf)
+    killed_in_a_command_check(args)
 
 
 # QEMU's trace events that show a flush, and a write, reach an emulated device (307-DRV-0055): IDE and AHCI commands, the
@@ -19898,6 +20207,126 @@ def flush_check(args, block_elf):
           f"caches on, each device got its flush (QEMU's trace from the kernel's start: {on}) and each driver said once it was done; caches off, "
           f"none reached a device ({off}) and each driver said once it had no cache to empty, the flush answered done; every flush failed by the host, "
           f"each driver answered it failed, never done, and said so once; the images hold the sectors (QEMU's emulated devices only)", flush=True)
+
+
+# How QEMU's trace shows a read of each driver's disk (late_answer_check). Not ahci: QEMU 8.2.2 ends with SIGSEGV when a port
+# is stopped in the middle of a held-back READ DMA EXT, which is what AHCI asks for (6.2.2). Not usb_storage: its command has
+# 30 s, and is tried again.
+# With each, the bytes QEMU reads at a time: IDE's PIO a sector.
+LATE_READS = {"ata": (r"ide_bus_exec_cmd .*; cmd 0x20\b", 512), "virtio_blk": (r"virtio_blk_handle_read ", 4096), "nvme": (r"pci_nvme_read ", 4096)}
+LATE_HELD = 14  # s a read is held back: past every driver's deadline for one, 10 s
+
+
+def late_answer_check(args, block_elf, names=tuple(LATE_READS)):
+    """000-DRV-0174: a read the host holds back past its driver's deadline (QEMU's throttling of that disk's reads, set and
+    lifted through QMP) is answered failed, and its answer, which comes later, is never taken for a later command's: every
+    read answered done after it holds the sectors that were asked for. The test's vfs_server reads a disk of each block
+    driver by turns, one disk after another; each sector holds its own number. QEMU's devices, not a machine's."""
+    import copy
+    one = copy.copy(args)
+    one.disk = "default"
+    first, count = 2048, (16 << 11) - 2048
+    with tempfile.TemporaryDirectory(prefix="smoke-late-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        boot, _, _ = raw_fat_image(temp, {"vfs_server.elf": block_elf})
+        trace, extra = temp / "trace", []
+        for name in names:
+            _, drive, devices, _ = FLUSH_DRIVERS[name]
+            with (temp / f"{name}.img").open("wb") as f:
+                mbr = bytearray(512)
+                mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", first, count)
+                mbr[510:512] = b"\x55\xaa"
+                f.write(mbr)
+                f.seek(first * 512)
+                f.write(b"MINDLATE".ljust(512, b"\0") + b"".join(struct.pack("<Q", s) * 64 for s in range(1, count)))
+            extra += ["-drive", f"format=raw,file={temp / name}.img,if=none,id={drive}", *devices]
+        # The prompt comes when the stand-in, in vfs_server's place, has read every disk: the reads are watched in QEMU's trace till then.
+        vm = VM(one, str(boot), raw=True, snapshot=False, prompt=False, drive=",if=none,id=fboot",
+                extra=["-nic", "none", "-D", str(trace), "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0", *extra])
+
+        def reads(name, bps):
+            vm.qmp("block_set_io_throttle", device=FLUSH_DRIVERS[name][1], bps=0, bps_rd=bps, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+        try:
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            for event in ("ide_bus_exec_cmd", "virtio_blk_handle_read", "pci_nvme_read"):
+                vm.qmp("trace-event-set-state", name=event, enable=True)
+            left, deadline = set(names), time.monotonic() + 60
+            while left:
+                seen = trace.read_text(errors="replace")
+                name = next((n for n in left if len(re.findall(LATE_READS[n][0], seen)) >= 200), None)
+                if name is None:
+                    assert time.monotonic() < deadline, (left, vm.output[-1500:])
+                    time.sleep(.05)
+                    continue
+                # One read in LATE_HELD: a rate, not a stop, as QEMU's IDE waits for the read it holds when it is reset.
+                reads(name, LATE_READS[name][1] // LATE_HELD)
+                time.sleep(LATE_HELD)
+                reads(name, 0)
+                left.remove(name)
+                deadline = time.monotonic() + 60
+            vm.expect("MIND> ", timeout=200)
+            output = vm.service_logs("vfs_server", "[BLOCKTEST] DONE")
+            logs = {name: vm.service_logs(name) for name in names}
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-late-{args.cpus}cpu.log").write_text(vm.log)
+        lines = re.findall(r"^\[BLOCKTEST\] LATE: KIND=(\d+) (\d+) FAILED, (\d+) RIGHT, (\d+) OF ANOTHER SECTOR, (\d+) DONE AFTER THE FIRST FAILURE$", output, re.M)
+        found = {next(name for name in names if FLUSH_DRIVERS[name][0] == int(kind)): tuple(map(int, rest)) for kind, *rest in lines}
+        assert sorted(found) == sorted(names), output[-2000:]
+        for name, (failed, right, wrong, after) in found.items():
+            assert failed >= 1 and wrong == 0 and after == 64, (name, found, logs[name][-1500:])
+    print(f"PASS: a late answer (000-DRV-0174): a read the host held back for {LATE_HELD} s was answered failed by {', '.join(names)}, and the 64 reads done after it "
+          f"each held the sectors asked for (failed, right, of another sector, after the first failure: {found}; QEMU's devices)", flush=True)
+
+
+# Requests a second for a disk held slow: `ata` moves a sector a request, the others many.
+KILLED_IN_A_COMMAND = {"ata": ("ide0-hd0", 60, ""), "nvme": ("nvm", 3, ""), "virtio_blk": ("vboot", 3, ",if=none,id=vboot")}
+
+
+def killed_in_a_command_check(args):
+    """000-DRV-0174: a disk driver killed while its disk is in the middle of a command (the disk is held slow as the
+    system's log is saved to it) finds the disk again, three times: a file written before is read back. The disk is the one
+    the system was started from. AHCI is left out: QEMU 8.2.2 itself ends when its port is stopped in a held-back read."""
+    import copy
+    with tempfile.TemporaryDirectory(prefix="smoke-killed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp))
+        # A second volume on the disk, which vfs_server keeps the system's log on.
+        log_start, log_sectors = image.stat().st_size // 512, 32 << 11
+        with image.open("r+b") as f:
+            f.truncate((log_start + log_sectors) * 512)
+            f.seek(462)
+            f.write(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0E, b"\xfe\xff\xff", log_start, log_sectors))
+        subprocess.run(["mkfs.fat", "-F", "16", "-n", "MIND LOG", "--offset", str(log_start), "-h", str(log_start), str(image), str(log_sectors // 2)], check=True, capture_output=True)
+        for driver, (drive, rate, option) in KILLED_IN_A_COMMAND.items():
+            one = copy.copy(args)
+            one.disk = "nvme" if driver == "nvme" else "default"
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, drive=option,
+                    extra=["-nic", "none", *(["-device", "virtio-blk-pci,drive=vboot,bootindex=0"] if option else [])])
+
+            def held(iops):
+                vm.qmp("block_set_io_throttle", device=drive, bps=0, bps_rd=0, bps_wr=0, iops=iops, iops_rd=0, iops_wr=0)
+            try:
+                require(vm.service_logs("vfs_server", "GOES TO LOG:"), "GOES TO LOG:")
+                require(vm.command("write log:kept.txt KEPT-ACROSS-THE-KILLS"), "WROTE")
+                require(vm.command("sync"), "OK")
+                for _ in range(3):  # init's budget for a service: 3 restarts in 60 s
+                    held(rate)
+                    require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                    time.sleep(2.5)  # the log is saved every 2 s in a boot's first two minutes
+                    require(vm.command(f"kill {vm.services()[driver]}", raw=True), "KILLED PID=")
+                    time.sleep(1)
+                    held(0)
+                    require(vm.service_logs("init", f"{driver} RESTARTED"), f"{driver} RESTARTED")
+                    for _ in range(20):  # vfs_server asks a drive that did not answer in time again after 10 s
+                        if "KEPT-ACROSS-THE-KILLS" in (read := vm.command("cat log:kept.txt", raw=True, timeout=30)):
+                            break
+                        time.sleep(1)
+                    assert "KEPT-ACROSS-THE-KILLS" in read, (driver, read, vm.service_logs(driver))
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-killed-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: {', '.join(KILLED_IN_A_COMMAND)} killed in the middle of a command, three times each: the disk the system runs from is found again and a file on it read (000-DRV-0174; QEMU's devices)", flush=True)
 
 
 def updater_suite(args, updater_elf):
@@ -20037,10 +20466,11 @@ def updater_parser_check(vm, https):
     print("PASS: update: a check's channel parsed in a helper of its own that holds only its endpoint (stat caps), gone with the check", flush=True)
 
 
-def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None, store6=None):
+def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None, agent=None, store6=None):
     """The build as release 5 and the same files signed again with other build inputs as release 6, both published into
     TEMP/server as the release tool lays a server out; application `changed`, if named, differs in release 6, and so does
-    the loader, so that slot B boots through its own (351-UPD-0010); `gateway`, if named, is both releases' effector_gw;
+    the loader, so that slot B boots through its own (351-UPD-0010); `gateway` and `agent`, if named, are both releases'
+    effector_gw and effector;
     `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036); `store6`, if given, the block
     store's layout release 6's manifest names (310-UPD-0066).
     Returns the volumes, the server, release 5's channel, release 6's and that one with its signature changed, release
@@ -20051,6 +20481,8 @@ def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, perio
         shutil.copyfile(ROOT / IMAGE / name, volume / name)
     if gateway:
         shutil.copyfile(gateway, volume / "effector_gw.elf")
+    if agent:
+        shutil.copyfile(agent, volume / "effector.elf")
     if period5 is not None:
         (volume / boot_slots.PERIOD).write_bytes(period5)
     sign_manifest.sign_volume(volume, version=5)  # the version under the boot key (351-UPD-0024)
@@ -20150,6 +20582,116 @@ def trial_confirmed(vm, since, timeout, slot="B"):
             raise AssertionError(f"QEMU exited {vm.process.returncode}: {vm.log[-3000:]}")
         time.sleep(.05)
     raise AssertionError(f"Timeout waiting for the trial boot's confirmation: {(clean or vm.log[since:])[-3000:]}")
+
+
+def stall_disk(vm, image, seconds, when):
+    """The disk with IMAGE behind it answers nothing for SECONDS from the moment WHEN() holds, as a card that went silent does
+    (100005-UPD-0070): QEMU holds its requests back, and lets them go when a driver that gave up resets the device, so what
+    a driver counts as failed may have been written. A thread and what it did, one line; no other QMP command meanwhile."""
+    said = []
+
+    def run():
+        deadline = time.monotonic() + 1500
+        while not when():
+            if time.monotonic() > deadline or vm.process.poll() is not None:
+                return said.append("never began")
+            time.sleep(.1)
+        device = next(b["device"] for b in vm.qmp("query-block") if str(image) in json.dumps(b.get("inserted") or {}))
+        limit = lambda bps: vm.qmp("block_set_io_throttle", device=device, bps=bps, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+        limit(1)
+        time.sleep(seconds)
+        limit(0)
+        said.append(f"{device} answered nothing for {seconds} s")
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, said
+
+
+def trial_confirmed_late(args, image, extra):
+    """100005-UPD-0070: slot B on trial in a copy of IMAGE, whose disk refuses the first two writes of the sector the
+    confirmation goes to (QEMU's blkdebug): the updater says so once, tries again every 12 s and confirms on the disk."""
+    copy = image.path.with_name("late.img")
+    shutil.copyfile(image.path, copy)
+    late = boot_slots.Image(copy)
+    # The loader counts the trial in the other file, so the confirmation comes back to this one. It lies far from the other:
+    # the firmware's FAT driver writes 64 KiB at a time, and would meet the refusals itself.
+    boot_slots.write_next(late, slot="B", fallback="A", tries=3)
+    file, record = boot_slots.newest(boot_slots.records(copy))
+    data, other = late.read(boot_slots.FILES[file]), late.read(boot_slots.FILES[1 - file])
+    late.remove(boot_slots.FILES[file])
+    late.write("filler.bin", b"between the two records\n" * (4 << 20 >> 4))
+    late.write(boot_slots.FILES[file], data)
+    whole = copy.read_bytes()
+    sector = whole.index(data) // 512
+    assert whole.index(data) % 512 == 0 and abs(sector - whole.index(other) // 512) > 1024 and whole.count(data, sector * 512 + 1) == 0, (file, record, sector)
+    rules = copy.with_name("late.conf")
+    rules.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{sector}"\niotype = "write"\nonce = "on"\n\n' * 2)  # without iotype a read takes a refusal
+    vm = VM(args, f"blkdebug:{rules}:{copy}", raw=True, snapshot=False, reboot=True, ahci=args.arch == "x86_64", extra=[*extra, "-nic", "none"])
+    try:
+        log = updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT", 180)
+        before, _, after = log.partition("[UPDATER] CONFIRM: REFUSED: Write")
+        require(after, "[UPDATER] SLOT B NOT CONFIRMED ON THE DISK YET: TRIED AGAIN EVERY 12 S")
+        assert log.count("NOT CONFIRMED ON THE DISK YET") == 1 and "CONFIRMED ON THE DISK: INIT" not in before, log
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-late-{args.cpus}cpu.log").write_text(vm.log)
+    chosen = boot_slots.newest(boot_slots.records(copy))[1]
+    assert chosen["slot"] == "B" and chosen["confirmed"] and chosen["sequence"] == record["sequence"] + 2, (record, chosen)
+    print("PASS: update: a trial whose confirmation the disk refused twice is confirmed on the disk by a later try (100005-UPD-0070)", flush=True)
+
+
+def restart_while_copying(args, temp, layout, server, certificates, largest, newer, staged, extra):
+    """100005-KRN-0459: the shell's `reboot` while the updater copies release 6 into slot B: its largest boot file
+    LARGEST is on the way, and the server sends half of it at most. The boot records and slot A are as before and the volume is
+    clean; the next boot, slot A again, copies the release again, whole (STAGED: names in the slot and their digests)."""
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port = https.server_address[1]
+    (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic fetch\nevery 20\n")
+    image = boot_slots.Image.create(temp / "copying.img", layout)
+    before = boot_slots.records(image.path)
+    running = {name: image.read(f"MIND/A/{name}") for name in ("MANIFEST", "CHANNEL", "kernel.elf")}
+    path, size, silence = f"/blobs/{largest[1]}", (newer / largest[0]).stat().st_size, threading.Event()
+    https.cuts[path] = size // 2
+    extra = [*extra, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    log = ""
+    try:
+        for again in (False, True):
+            vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=args.arch == "x86_64", extra=extra)
+            try:
+                if again:
+                    log = updater_log(vm, "[UPDATER] FETCH: VERSION 6 STAGED", 900)
+                    require(log, "[UPDATER] SLOT A, VERSION 5; THE NEWER RECORD: SLOT A CONFIRMED")
+                    assert "[UPDATER] RECORD" not in log and "PANIC" not in vm.log, log[-3000:]
+                    continue
+                deadline = time.monotonic() + 900
+                while (path, None) not in https.requests:
+                    assert time.monotonic() < deadline and vm.process.poll() is None, vm.log[-3000:]
+                    time.sleep(.2)
+                https.holds[path] = silence  # the rest of the file, at most 10 s
+                vm.send("reboot\n")
+                vm.process.wait(timeout=120)
+                vm.collect()
+                assert "MIND CORE KERNEL: REBOOT VIA" in vm.log and "PANIC" not in vm.log, vm.log[-3000:]
+            finally:
+                silence.set()
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-update-copying-{'again-' if again else ''}{args.cpus}cpu.log").write_text(vm.log)
+            boot_slots_check.fsck(image)
+            assert boot_slots.records(image.path) == before, (again, before, boot_slots.records(image.path))
+            assert all(image.read(f"MIND/A/{name}") == data for name, data in running.items()), again
+            if not again:
+                part = len(image.read(f"MIND/B/{largest[0]}") or b"")
+                assert part < size, (part, size, https.requests[-5:])
+    finally:
+        https.shutdown()
+    boot_slots_check.fsck(image)
+    assert boot_slots.records(image.path) == before, (before, boot_slots.records(image.path))
+    for name, digest in staged:
+        assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
+    print(f"PASS: update: a restart by the shell while the updater copied release 6, {part} of the {size} bytes of {largest[0]} in "
+          "slot B: the records and slot A as before, the volume clean, and the next boot copied the release again, whole "
+          "(100005-KRN-0459)", flush=True)
 
 
 def update_suite(args):
@@ -20279,6 +20821,10 @@ def update_suite(args):
         blob.write_bytes(original)
         cut = (newer / largest[0]).stat().st_size // 2
         https.cuts[f"/blobs/{largest[1]}"] = cut
+        # 100005-UPD-0070: once the rest of that file is asked for, the disk answers nothing for 14 s: past its driver's limit
+        # (10 s) and into the 10 s in which vfs_server does not ask it. Not on x86, whose disk here is AHCI's: QEMU 8.2.2 ends
+        # when such a port is stopped with a command held back (knowledge/67, 000-DRV-0174).
+        stall, stalled = (None, []) if arch == "x86_64" else stall_disk(vm, image.path, 14, lambda: any(path == f"/blobs/{largest[1]}" and part for path, part in https.requests))
         vm.collect(); vm.output = ""
         since = len(vm.log)
         # How long each boot file took, as the updater logs it (351-UPD-0018): evidence for a slow machine, not a check.
@@ -20300,6 +20846,15 @@ def update_suite(args):
             time.sleep(1)
         attempt = log.rpartition("[UPDATER] FETCH: VERSION 6 INTO SLOT")[2]
         fetched = re.findall(r"\[UPDATER\] FETCH: \d+ OF \d+: [^\n]*", attempt)
+        if stall:
+            stall.join(60)
+            assert stalled and stalled[0].endswith("answered nothing for 14 s"), stalled
+            # One fetch, which waited: a try given at once was not sent to the drive, and the one past the silence went through.
+            begun = log.rpartition("[UPDATER] FETCH: REFUSED: Digest")[2].count("[UPDATER] FETCH: VERSION 6 INTO SLOT")  # past the changed file's
+            assert begun == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, (begun, log[-4000:])
+            waited = re.findall(r"\[UPDATER\] [^\n]* REFUSED \(Io\) AFTER (\d+) MS: DONE AGAIN IN (\d+) MS, TRY (\d) OF 6", attempt)
+            assert waited and int(waited[0][0]) >= 1000 and ("11000", "5") in {(ms, n) for _, ms, n in waited} and " REFUSED 6 TIMES" not in attempt, (waited, attempt[-4000:])
+            print(f"PASS: update: {stalled[0]} while the slot was written: the fetch went on by itself (100005-UPD-0070; refused after, ms: {[int(w[0]) for w in waited]})", flush=True)
         # init's confirmation is a kernel line that can land inside the shell's first prompt (M…IND>): the suite waits for
         # the line, whole, then for a fresh prompt (000-KRN-0136).
         try:
@@ -20385,6 +20940,7 @@ def update_suite(args):
         assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
     assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good and image.read("MIND/B/KEYS") == (server / "keys/current").read_bytes()
     assert image.read(f"MIND/B/{boot_slots.PERIOD}") == period6  # 351-UPD-0036: staged with the slot's files
+    trial_confirmed_late(args, image, cpu)
     # Only the application release 6 changed came from the server; the others were copied from slot A.
     asked = {path for path, _ in https.requests}
     assert f"/blobs/{changed}" in asked and not asked & {f"/blobs/{digest}" for name, digest in applications if digest != changed}, asked
@@ -20434,6 +20990,7 @@ def update_suite(args):
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-update-back-{args.cpus}cpu.log").write_text(vm.log)
     boot_slots_check.fsck(image)
+    restart_while_copying(args, temp, layout, server, certificates, largest, newer, boot_files + applications, cpu)
     shutil.rmtree(temp, ignore_errors=True)
     print("PASS: update: an expired channel, a bad signature, an older version and a changed boot file are refused with no "
           "boot record written; version 6 is fetched over HTTPS with a cut resumed, checked, booted on trial through init's "
@@ -20956,6 +21513,79 @@ def update_recovery_suite(args):
           "acts, applied once (351-UPD-0030); the file system is consistent", flush=True)
 
 
+def small_store(args, temp, volume, newer, server, kept, certificates, size, cpu):
+    """351-UPD-0072 and 351-UPD-0061: a store with room for one release of SIZE bytes and not for two. It keeps release 5;
+    release 8, every file of it another, put into slot B and confirmed there with the machine off, finds no room beside it:
+    nothing of it is written, the updater says so and keeps 5, the last known good. Before the fetch of release 9 writes over
+    slot A, 8 takes 5's place, so that the store holds the release to go back to; 9 itself finds no room."""
+    arch = args.arch
+    commit, toolchain, locks = sign_manifest.build_inputs()
+    eighth, ninth = temp / "release8", temp / "release9"
+    shutil.copytree(newer, eighth)
+    for path in [*eighth.glob("*.elf"), eighth / BOOT_EFI]:  # bytes past what is loaded: another file, loaded the same
+        with open(path, "ab") as out:
+            out.write(b"release 8 of the small store\0")
+    sign_manifest.sign_volume(eighth, inputs=("release-8-of-the-small-store", toolchain, locks), version=8)
+    release_tool.publish(release_tool.stage(8, temp / "staged8", {arch: eighth}), server)
+    channel8 = (server / "channels/stable").read_bytes()
+    layout = temp / "small"
+    boot_slots.layout(volume, layout, both=True, floor=1)
+    # Slot B as an update to release 8 left it, with the channel the server had then.
+    for name in boot_slots.boot_set(eighth) + boot_slots.applications(eighth):
+        shutil.copyfile(eighth / name, layout / "MIND/B" / name)
+    for path, name in boot_slots.loaders(eighth):
+        shutil.copyfile(eighth / path, layout / "MIND/B" / name)
+    for slot, channel in (("A", kept), ("B", channel8)):
+        (layout / f"MIND/{slot}/CHANNEL").write_bytes(channel)
+        (layout / f"MIND/{slot}/KEYS").write_bytes((server / "keys/current").read_bytes())
+    shutil.copytree(eighth, ninth)
+    with open(ninth / "uptime.elf", "ab") as elf:
+        elf.write(b"release 9 of the small store\0")
+    sign_manifest.sign_volume(ninth, inputs=("release-9-of-the-small-store", toolchain, locks), version=9)
+    release_tool.publish(release_tool.stage(9, temp / "staged9", {arch: ninth}), server)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port = https.server_address[1]
+    (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic none\n")
+    image = boot_slots.Image.create(temp / "small.img", layout)
+    # An owner's pins retain three quarters of the medium at most (MC-4.11): one tree is within them, two are not.
+    store = temp / "small-store.img"
+    with store.open("wb") as f:
+        f.truncate(((size * 8 // 5) >> 20) + 1 << 20)
+    extra = [*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-drive", f"format=raw,file={store},if=none,id=store", "-device", "virtio-blk-pci,drive=store"]
+    try:
+        for step in ("5", "8"):
+            if step == "8":
+                boot_slots.write_next(image, slot="B", fallback="A", confirmed=True)
+            vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=extra)
+            try:
+                log = updater_log(vm, "[UPDATER] STORE KEEPS VERSIONS 5\n", 900, count=1)
+                if step == "5":
+                    require(log, "[UPDATER] STORE: VERSION 5 KEPT AS PIN")
+                    continue
+                for line in ("[UPDATER] SLOT B, VERSION 8", "[UPDATER] STORE: VERSION 8 NOT KEPT: THE STORE'S DISK IS SMALLER THAN IT AND WHAT IS KEPT",
+                             "[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH"):
+                    require(log, line)
+                time.sleep(65)  # the store's first minute
+                # Named, so that the shell asks nothing (351-APP-0201).
+                require(vm.command("update fetch 9", raw=True, timeout=1500), "UPDATE: VERSION 9 STAGED IN THE OTHER SLOT")
+                log = updater_log(vm, "[UPDATER] STORE KEEPS VERSIONS 8\n", 60)
+                order = [log.index(line) for line in ("[UPDATER] STORE: VERSION 5 LET GO (PIN", "[UPDATER] STORE: VERSION 8 KEPT AS PIN", "[UPDATER] FETCH: VERSION 9 INTO SLOT A",
+                                                      "[UPDATER] FETCH: VERSION 9 STAGED", "[UPDATER] STORE: VERSION 9 NOT KEPT: STORE FULL")]
+                assert order == sorted(order), log[-4000:]
+                root = re.search(r"STORE: VERSION 8 KEPT AS PIN \d+, ROOT (\S+):", log)[1]
+                require(vm.command(f"blocks check {root} tree", raw=True, timeout=600), f"CHECKED TREE {root}: ")
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-updatestore-small-{step}-{args.cpus}cpu.log").write_text(vm.log)
+    finally:
+        https.shutdown()
+    boot_slots_check.fsck(image)
+    print("PASS: updatestore: in a store with room for one release, release 8 found none beside 5 and said so; before release 9 was "
+          "fetched over slot A, 8 took 5's place, whole (351-UPD-0061, 351-UPD-0072)", flush=True)
+
+
 def update_store_suite(args):
     """351-UPD-0033 (MC-9.3): the updater keeps its releases in the block store. A raw image with release 5 in slot A,
     confirmed, a blank disk for the store, and update.txt naming the test release server, which offers release 6 (one
@@ -21083,6 +21713,11 @@ def update_store_suite(args):
         vm.send_bytes(b"y")
         vm.expect("MIND> ", timeout=600)
         require(vm.command("dmesg -s updater", raw=True), changes + "NOT APPLIED AT FIRST")
+        # Its own check, every 30 s, fails meanwhile for want of a network: `update` still says why.
+        deadline = time.monotonic() + 120
+        while "[UPDATER] CHECK: REFUSED: Network" not in vm.command("dmesg -s updater", raw=True).split(changes + "NOT APPLIED AT FIRST")[-1]:
+            assert time.monotonic() < deadline, vm.log[-3000:]
+            time.sleep(2)
         require(" ".join(vm.command("update", raw=True).split()), "again within 10 min applies it all the same")
         vm.collect(); vm.output = ""
         since = len(vm.log)
@@ -21167,6 +21802,7 @@ def update_store_suite(args):
             assert hashlib.sha256(image.read(f"MIND/A/{boot_slots.LOADERS.get(name, name)}")).hexdigest() == digest, name
     assert image.read("MIND/A/MANIFEST") == manifest5 and image.read("MIND/A/CHANNEL") == kept
     boot_slots_check.fsck(image)
+    small_store(args, temp, volume, newer, server, kept, certificates, larger, cpu)
     shutil.rmtree(temp, ignore_errors=True)
     print(f"PASS: updatestore: release 5 kept in the block store at the updater's start ({files5} files, {put5} bytes), "
           f"release 6 kept once staged with {taken6} of its {files6} files taken from release 5's tree; applied and "
@@ -21178,21 +21814,224 @@ def update_store_suite(args):
           "`automatic apply` staged it and did not apply it, and a person's apply counted the second time (310-UPD-0066)", flush=True)
 
 
+def power_loss_suite(args):
+    """Power lost at any moment of an update (351-ASR-0005, MC-9.3). A raw image with release 5 in slot A, confirmed, and
+    release 6 in the cable's directory: the updater stages it into slot B, boots it on trial and confirms it by itself,
+    while QEMU logs every write and flush of the disk (tests/power_loss.py). Then release 7 the same way over release 5,
+    in slot A. From each log:
+    - no write changes a byte the running slot, the loader at EFI/BOOT/ or the records' own place on the volume needs, in
+      any version of any sector: the running slot is whole after a cut at any moment, in whatever order the disk took its writes;
+    - each record is alone in flight: what came before it was flushed, and it is flushed before the next, so that all of
+      the new slot is on the disk before the record that boots it can be;
+    - the records as they were, as they became, and cut at each of their bytes: each leads to a slot that is whole;
+    - the disk of each listed moment boots that slot, and left alone ends with the new release confirmed on a volume with no
+      more wrong than clusters no file holds and a second allocation table behind the first."""
+    if not raw_tools():
+        print("SKIP: powerloss suite needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    temp, arch = Path(tempfile.mkdtemp(prefix="mind-powerloss-")), args.arch
+    volume, newer, server, kept, good, _, manifest6, boot_files, _ = update_releases(temp, arch, changed="uptime.elf", minimum6=6)
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())
+    shutil.copytree(server, layout / "data/link/rel")
+    # Room for both slots, both releases as put and a third.
+    disk = boot_slots.Image.create(temp / "disk.img", layout, megabytes=448).path
+    moments = ("the first file being staged", "a third of the release staged", "the same, some writes since the last flush lost",
+               "everything staged, before the trial's record", "the trial's record cut in the middle", "the trial's record written, before the restart",
+               "the count of its try cut in the middle", "the trial running, its try counted", "the confirmation cut in the middle", "the confirmation written",
+               "the floor's record cut in the middle", "everything written")
+    power_loss_update(args, temp, disk, "A", "B", 6, manifest6, moments)
+    # Release 7, each program of it another file than release 5's in slot A, which it is written over.
+    for program in [*newer.glob("*.elf"), newer / BOOT_EFI]:
+        with program.open("ab") as f:  # bytes past what is loaded, as in update_releases
+            f.write(b"release 7 of the powerloss suite\0")
+    commit, toolchain, locks = sign_manifest.build_inputs()
+    sign_manifest.sign_volume(newer, inputs=("release-7-of-the-powerloss-suite", toolchain, locks), version=7)
+    release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server, minimum=7)
+    image = boot_slots.Image(disk)
+    subprocess.run(["mcopy", "-o", "-s", "-i", image.drive, *[str(p) for p in sorted(server.iterdir())], "::data/link/rel"], check=True, env=MTOOLS_ENV, capture_output=True)
+    power_loss_update(args, temp, disk, "B", "A", 7, (newer / "MANIFEST").read_bytes(), moments[1:4] + moments[7:8])
+    shutil.rmtree(temp)
+
+
+def volume_after_cut(image):
+    """What fsck.fat finds on `image` once the update ended: nothing, or either or both of what a cut may leave for good
+    (vfs_server/src/fat.rs): clusters taken with no file holding them, which a mount never gives out, and entries of the
+    second allocation table behind the first, which alone is read. Anything else fails."""
+    with Path(image).open("rb") as f:
+        mbr = f.read(512)
+        start, sectors = struct.unpack_from("<II", mbr, 454)
+        f.seek(start * 512)
+        volume = Path(image).with_name("volume.img")
+        volume.write_bytes(f.read(sectors * 512))
+    check = subprocess.run(["fsck.fat", "-n", str(volume)], capture_output=True, text=True)
+    volume.unlink()
+    lines = [line for line in (check.stdout + check.stderr).splitlines() if line.strip()]
+    found = [line for line in lines if not re.match(r"fsck\.fat |Leaving filesystem unchanged|.*: \d+ files, \d+/\d+ clusters", line)]
+    behind = ["FATs differ but appear to be intact.", "  Using first FAT."]
+    second, found = [line for line in found if line in behind], [line for line in found if line not in behind]
+    lost = [m[1] for line in found if (m := re.fullmatch(r"Reclaimed (\d+) unused clusters? \(\d+ bytes\)\.", line))]
+    assert len(lost) == len(found) <= 1 and second in ([], behind), check.stdout + check.stderr
+    left = [f"{lost[0]} clusters no file holds"] if lost else []
+    left += [f"{power_loss.Fat(Path(image).read_bytes()).behind()} entries of the second table behind the first"] if second else []
+    return "the volume whole" + (f" but for {' and '.join(left)}" if left else "")
+
+
+def power_loss_update(args, temp, disk, running, other, version, manifest, moments):
+    """One update of power_loss_suite: `disk` runs slot `running` and holds release `version`, whose manifest is `manifest`,
+    in the cable's directory; it is left as the update left it. `moments`: those of the cut to boot."""
+    before, log, arch = temp / "before.img", temp / "writes.log", args.arch
+    shutil.copyfile(disk, before)
+    log.write_bytes(b"")
+    cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
+    # x86's boot disk is AHCI's, as the update suite's is, or `--disk nvme`'s.
+    start = lambda image, **more: VM(args, str(image), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64" and args.disk != "nvme",
+                                     extra=[*cpu, "-nic", "none"], **more)
+
+    def settled(vm, image, timeout=900):
+        # The update's end on the disk itself: the new slot confirmed and the floor raised to the release's minimum.
+        deadline = time.monotonic() + timeout
+        while (chosen := boot_slots.newest(boot_slots.records(image))) is None or [chosen[1][key] for key in ("slot", "confirmed", "floor")] != [other, True, version]:
+            assert vm.process.poll() is None and time.monotonic() < deadline, (chosen, vm.log[-3000:])
+            assert "PANIC" not in vm.log, vm.log[-3000:]
+            vm.collect()
+            time.sleep(1)
+        time.sleep(3)
+        vm.qmp("quit")
+        vm.process.wait(60)
+
+    began = time.monotonic()
+    vm = start(disk, writes=str(log))
+    try:
+        settled(vm, disk)
+    finally:
+        vm.close()
+    took = time.monotonic() - began
+    writes = power_loss.Writes(log, before)
+    fat, last = power_loss.Fat(Path(before).read_bytes()), len(writes.entries)
+    files, places = fat.files(), []
+
+    # The running slot, the loader the firmware starts and the way to both records: no write puts another byte where they
+    # need theirs.
+    needed = [f for path, f in files.items() if not f.directory and path.startswith((f"MIND/{running}/", "EFI/"))]
+    names = [name.upper() for name in boot_slots.FILES]
+    changed = writes.changed(fat, needed + [files[name] for name in names], 0, last, alike=names)
+    assert len(needed) > len(boot_slots.BOOT_FILES) and not changed, (len(needed), changed[:10])
+
+    # The records, each write of one that changes it: (entry, which file, what it held, what it holds then).
+    held = [fat.read(files[name]) for name in names]
+    now = list(held)
+    for k, write in enumerate(writes.entries):
+        for which, name in enumerate(names):
+            at = files[name].spans[0][0]
+            if write.data is not None and write.at <= at < write.at + write.size:
+                data = writes.bytes(write)[at - write.at:at - write.at + boot_slots.RECORD]
+                if data != held[which]:
+                    places.append((k, which, held[which], data))
+                    held[which] = data
+    shown = [tuple(boot_slots.parse(data)[key] for key in ("slot", "tries", "confirmed", "floor")) for _, _, _, data in places]
+    floor = boot_slots.newest([boot_slots.parse(data) for data in now])[1]["floor"]
+    assert shown == [(other, 3, False, floor), (other, 2, False, floor), (other, 0, True, floor), (other, 0, True, version)], shown
+    trial, count, confirm, raised = (k for k, _, _, _ in places)
+
+    # The new slot, as the trial's record finds it: every file as the release's manifest lists it, flushed before the
+    # record and not written after it.
+    listed = {("BOOTAA64.EFI" if arch == "aarch64" else "BOOTX64.EFI") if name == BOOT_EFI else name.upper(): digest
+              for name, _, digest in release_tool.manifest_files(manifest) if name == BOOT_EFI or "/" not in name and name.endswith(".elf")}
+
+    def slot_files(image):
+        # The new slot's files on a disk; all the manifest lists must be there, whole.
+        found = power_loss.Fat(Path(image).read_bytes())
+        there = {path[len("MIND/B/"):]: f for path, f in found.files().items() if path.startswith(f"MIND/{other}/") and not f.directory}
+        wrong = [name for name, digest in listed.items() if name not in there or hashlib.sha256(found.read(there[name])).hexdigest() != digest]
+        assert not wrong and {"MANIFEST", "MANIFEST.SIG", "KEYS", "CHANNEL"} <= set(there), wrong
+        return found, there
+
+    sure = writes.flushed(trial)
+    staged, new_slot = slot_files(writes.image(temp / "cut.img", sure))
+    touched = writes.changed(staged, new_slot.values(), sure, last)
+    assert not touched, touched[:10]
+
+    # One record in flight at a time: a flush after each, before the next is written.
+    unflushed = [k for (k, _, _, _), end in zip(places, [*[k for k, _, _, _ in places[1:]], last]) if writes.flushed(end) <= k]
+    assert not unflushed, unflushed
+
+    def slot_of(pair):
+        # The slot the bootloader starts with two records as they are (bootloader/src/slots.rs, `plan`).
+        chosen = boot_slots.newest([boot_slots.parse(data) for data in pair])
+        assert chosen, "no valid record"
+        return chosen[1]["slot"] if chosen[1]["confirmed"] or chosen[1]["tries"] else chosen[1]["fallback"]
+
+    # Every state of the records a cut can leave, each write cut at each of its bytes: the slot before it, or the one it says.
+    states = 0
+    assert slot_of(now) == running
+    for step, (_, which, old, data) in enumerate(places):
+        was = slot_of(now)
+        for cut in range(boot_slots.RECORD + 1):
+            now[which] = data[:cut] + old[cut:]
+            states += 1
+            assert slot_of(now) == (other if now[which] == data else was), (step, cut)
+    print(f"PASS: powerloss: release {version} into slot {other}, {last} writes and flushes ({took:.0f} s): none touches what the {len(needed)} files of slot "
+          f"{running} and EFI/BOOT/ need; slot {other} is whole and flushed before the record that boots it; {states} states of the records each boot a whole slot", flush=True)
+
+    # The listed moments, booted (docs/assurance/update-power-loss.md): the writes there, whether some of those after the
+    # last flush are lost, how much of the next one is there, and the slot that boots.
+    kernel = new_slot["KERNEL.ELF"].spans
+    begun = next(k for k, write in enumerate(writes.entries) if write.size and any(a <= write.at < a + n for a, n in kernel))
+    third = begun + (trial - begun) // 3
+    while writes.flushed(third) >= third - 1:  # with writes since the last flush, so that some are lost
+        third += 1
+    middle = lambda k, which: files[names[which]].spans[0][0] - writes.entries[k].at + boot_slots.RECORD // 2
+    cuts = {"the first file being staged": (begun + 3, None, None, running),
+            "a third of the release staged": (third, None, None, running),
+            "the same, some writes since the last flush lost": (third, 1, None, running),
+            "everything staged, before the trial's record": (trial, None, None, running),
+            "the trial's record cut in the middle": (trial, None, middle(trial, places[0][1]), running),
+            "the trial's record written, before the restart": (trial + 1, None, None, other),
+            "the count of its try cut in the middle": (count, None, middle(count, places[1][1]), other),
+            "the trial running, its try counted": (count + 1, None, None, other),
+            "the confirmation cut in the middle": (confirm, None, middle(confirm, places[2][1]), other),
+            "the confirmation written": (confirm + 1, None, None, other),
+            "the floor's record cut in the middle": (raised, None, middle(raised, places[3][1]), other),
+            "everything written": (last, None, None, other)}
+    for what in moments:
+        n, lost, cut, slot = cuts[what]
+        began = time.monotonic()
+        image = writes.image(temp / "cut.img", n, lost, cut)
+        vm = start(image)
+        try:
+            loaded = re.findall(r"BOOT: SLOT (\w) LOADED", vm.log)
+            assert loaded[:1] == [slot], (what, loaded, vm.log[-3000:])
+            settled(vm, image)
+        finally:
+            vm.close()
+        slot_files(image)
+        print(f"  {what}: slot {slot} boots, release {version} confirmed in the end, {volume_after_cut(image)} ({time.monotonic() - began:.0f} s)", flush=True)
+    print(f"PASS: powerloss: release {version}: {len(moments)} moments of the cut booted, each into the slot expected and on to the release confirmed", flush=True)
+
+
 def install_suite(args, stub_elf):
     """751-UPD-0032: the Effector gateway's client hands the updater a release as one bundle (update.wit 1.3). The
     updater's stand-in sits in effector_gw's place (it then holds the updater's client badged for the gateway and acts
     as the gateway) on a raw image with release 5 in slot A, confirmed, and the development mode on; the gateway's
     directory holds bundles of release 6 and the list it hands over. With the owner's remote-update off, every
     install-begin and install-commit is denied and the updater says so. With it on: a bundle with one byte of a boot file
-    changed is refused (`digest`), one whose manifest is signed by another key (`signature`), and one cut after its first
-    piece (`digest`: not the size begun); release 6's own, its second piece written twice as a resumed transfer would, is
-    staged in slot B and the bundle removed; the gateway applies it, and the machine boots slot B on trial and confirms it."""
+    changed is refused (`digest`), one whose manifest is signed by another key and one whose channel is (`signature`),
+    release 4's, whole and signed as release 6's, below the version floor 5 (`older`), one whose bytes are not the SHA-256
+    begun, one longer than its size begun, one of 1 TiB, one committed after the owner took the permission back
+    (`denied`), and one cut after its first piece (`digest`: not the size begun); release 6's own, its second piece written twice as a resumed transfer would, is
+    staged in slot B and the bundle removed; the gateway applies it, and the machine boots slot B on trial and confirms it.
+    With it off the gateway's `fetch`, `apply` and `rollback` are denied too, and in each boot the gateway's and the
+    agent's clients of init ask for every mode and permission, on and off, and are
+    denied (751-ASR-0013)."""
     if not raw_tools() or not stub_elf:
         print("SKIP: install suite needs mkfs.fat, fsck.fat, mtools and the updater's stand-in", flush=True)
         return
     temp = Path(tempfile.mkdtemp(prefix="mind-install-"))
     arch = args.arch
-    volume, _, server, kept, _, _, manifest6, boot_files, _ = update_releases(temp, arch, gateway=stub_elf)
+    volume, _, server, kept, _, forged6, manifest6, boot_files, _ = update_releases(temp, arch, gateway=stub_elf, agent=stub_elf)
     # The bundles: release 6's as release.py makes it, one with a byte of its first boot file changed, one whose
     # manifest is signed by a key that is not the boot key (no blobs: the updater stops at the signature).
     bundles = temp / "bundles"
@@ -21204,18 +22043,30 @@ def install_suite(args, stub_elf):
     signature = f"releases/6/{arch}/MANIFEST.SIG"
     other = hashlib.sha256(b"MIND Core install suite: not the boot key").digest()
     release_tool.write_bundle(bundles / "forged.zip", [(p, sign_manifest.sign(other, manifest6) if p == signature else d) for p, d in entries if not p.startswith("blobs/")])
-    size = {name: (bundles / name).stat().st_size for name in ("flipped.zip", "forged.zip", "good.zip")}
+    # Its channel's signature changed, under a true timestamp that names it, so that the channel's own check refuses it;
+    # and release 4, the same files signed by the machine's own keys as an older version.
+    channel = {"channels/stable": forged6, "timestamps/stable": test_timestamp(forged6, stamp_version(server))}
+    release_tool.write_bundle(bundles / "channel.zip", [(p, channel.get(p, d)) for p, d in entries if not p.startswith("blobs/")])
+    older = temp / "release4"
+    shutil.copytree(volume, older)
+    sign_manifest.sign_volume(older, version=4)
+    release_tool.publish(release_tool.stage(4, temp / "staged4", {arch: older}), temp / "server4")
+    release_tool.bundle(temp / "server4", bundles / "older.zip", arches=[arch])
+    size = {name: (bundles / name).stat().st_size for name in ("flipped.zip", "forged.zip", "channel.zip", "older.zip", "good.zip")}
     sha = {name: hashlib.sha256((bundles / name).read_bytes()).hexdigest() for name in size}
-    listed = ["flipped.zip", "forged.zip", "good.zip short", "good.zip apply"]
+    sha["good.zip wrong"] = hashlib.sha256(b"not the bundle's").hexdigest()
+    listed = ["flipped.zip", "forged.zip", "channel.zip", "older.zip", "good.zip wrong", "good.zip over", "good.zip huge", "forged.zip pause",
+              "good.zip short", "good.zip apply"]
+    named = {"over": 32768, "huge": 1 << 40}  # the size begun, where it is not the file's
     layout = temp / "layout"
-    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    boot_slots.layout(volume, layout, floor=5)
     (layout / "MIND/A/CHANNEL").write_bytes(kept)
     (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())  # the key file beside it (351-UPD-0026)
     gateway = layout / "system/effector_gw"
     gateway.mkdir(parents=True)
     for name in size:
         shutil.copyfile(bundles / name, gateway / name)
-    (gateway / "install.txt").write_text("".join(f"{line.split()[0]} {sha[line.split()[0]]} {' '.join(line.split()[1:])}\n" for line in listed))
+    (gateway / "install.txt").write_text("".join(f"{line.split()[0]} {sha.get(line, sha[line.split()[0]])} {' '.join(line.split()[1:])}\n" for line in listed))
     # No server for the agent: the trial is not held for its word (801-KRN-0242); the gateway's stand-in is what is tested.
     for name, data in {**MODES_EFFECTOR_FILES, "data/mode.conf": b"development\n"}.items():
         if name == "data/effector/effector.conf":
@@ -21223,7 +22074,7 @@ def install_suite(args, stub_elf):
         (layout / name).parent.mkdir(parents=True, exist_ok=True)
         (layout / name).write_bytes(data)
     # Room for both slots, the bundles and the one being staged.
-    image = boot_slots.Image.create(temp / "install.img", layout, megabytes=256)
+    image = boot_slots.Image.create(temp / "install.img", layout, megabytes=384)
     cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
 
     def logged(vm, name, line, timeout):
@@ -21241,16 +22092,34 @@ def install_suite(args, stub_elf):
             time.sleep(2)
         raise AssertionError((name, line, log[-3000:]))
 
+    def switches_refused(vm):
+        # Every mode and permission is the owner's: init answers `denied` to the gateway's and the agent's clients (MC-12.6).
+        names = ("DEVELOPMENT", "MAINTENANCE", "REMOTE-UPDATE", "LINK-REMOTE-UPDATE")
+        for service, who in (("effector_gw", "GATEWAY"), ("effector", "AGENT")):
+            log = logged(vm, service, f"[{who}-STUB] SET-MODE {names[-1]}:", 120)
+            for name in names:
+                require(log, f"[{who}-STUB] SET-MODE {name}: ON Ok(Err(Denied)), OFF Ok(Err(Denied))")
+        log = vm.command("dmesg -s init", raw=True)
+        for badge in (6, 7):  # BADGE_NAMED, the gateway's, and BADGE_NOTICE, the agent's
+            for name in names:
+                for to in ("ON", "OFF"):
+                    assert re.search(rf"\[INIT\] MODE CHANGE REFUSED: PID \d+ \(BADGE {badge}\) MAY NOT TURN {name} {to} \(MC-12.6\)", log), (badge, name, to, log[-3000:])
+
     vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none"])
     try:
         log = logged(vm, "effector_gw", "[GATEWAY-STUB] DONE", 300)
         for line in listed:
-            name = line.split()[0]
-            require(log, f"[GATEWAY-STUB] {name}: {size[name]} BYTES, BEGIN Ok(Err(Denied)), WRITTEN Ok(0), COMMIT Ok(Err(Denied))")
+            name, word = (line + " -").split()[:2]
+            require(log, f"[GATEWAY-STUB] {name}: {named.get(word, size[name])} BYTES, BEGIN Ok(Err(Denied)), WRITTEN Ok(0), COMMIT Ok(Err(Denied))")
+        require(log, "[GATEWAY-STUB] FETCH Ok(Err(Denied)), APPLY Ok(Err(Denied)), ROLLBACK Ok(Err(Denied))")
         log = vm.command("dmesg -s updater", raw=True)
+        for call in ("FETCH", "APPLY", "ROLLBACK"):
+            assert re.search(rf"\[UPDATER\] {call} REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): REMOTE-UPDATE IS OFF \(MC-12.6\)", log), (call, log[-3000:])
         for call in ("INSTALL-BEGIN", "INSTALL-COMMIT"):
             assert len(re.findall(rf"\[UPDATER\] {call} REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): REMOTE-UPDATE IS OFF \(MC-12.6\)", log)) == len(listed), log[-3000:]
         assert "[UPDATER] INSTALL:" not in log, log[-3000:]
+        switches_refused(vm)
+        require(vm.command("mode", raw=True), "REMOTE UPDATE: OFF")
         assert "PANIC" not in vm.log, vm.log[-2000:]
     finally:
         vm.close()
@@ -21258,20 +22127,36 @@ def install_suite(args, stub_elf):
     image.write("data/mode.conf", b"development\nremote-update\n")
     vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none"])
     try:
+        # The owner takes the permission back while a bundle comes: its commit is refused; given again, the next one is taken.
+        logged(vm, "effector_gw", "[GATEWAY-STUB] forged.zip: COMMIT WAITS FOR data/off", 1200)
+        require(vm.command("mode remote-update off during a transfer", raw=True, timeout=WRITE_WAIT), "MODE REMOTE-UPDATE OFF")
+        require(vm.command("mkdir data/off"), "OK")
+        logged(vm, "effector_gw", f"[GATEWAY-STUB] forged.zip: {size['forged.zip']} BYTES, BEGIN Ok(Ok(7)), WRITTEN Ok({size['forged.zip']}), COMMIT Ok(Err(Denied))", 120)
+        vm.send("mode remote-update on again\n")
+        vm.expect("(Y/N)", timeout=30)
+        vm.send_bytes(b"y")
+        require(vm.expect("MIND> ", timeout=60), "REMOTE UPDATE: ON (")
+        require(vm.command("mkdir data/on"), "OK")
         log = logged(vm, "effector_gw", "[GATEWAY-STUB] good.zip: APPLY WAITS FOR data/apply", 1200)
-        for name, committed in (("flipped.zip", "Ok(Err(Digest))"), ("forged.zip", "Ok(Err(Signature))"), ("good.zip", "Ok(Ok(6))")):
+        for name, committed in (("flipped.zip", "Ok(Err(Digest))"), ("forged.zip", "Ok(Err(Signature))"), ("channel.zip", "Ok(Err(Signature))"),
+                                ("older.zip", "Ok(Err(Older))"), ("good.zip", "Ok(Err(Digest))"), ("good.zip", "Ok(Ok(6))")):
             assert re.search(rf"\[GATEWAY-STUB\] {re.escape(name)}: {size[name]} BYTES, BEGIN Ok\(Ok\(\d+\)\), WRITTEN Ok\(\d+\), COMMIT {re.escape(committed)}", log), (name, log[-3000:])
-        require(log, f"[GATEWAY-STUB] good.zip: {size['good.zip']} BYTES, BEGIN Ok(Ok(3)), WRITTEN Ok(32768), COMMIT Ok(Err(Digest))")
+        require(log, f"[GATEWAY-STUB] good.zip: {size['good.zip']} BYTES, BEGIN Ok(Ok(8)), WRITTEN Ok(32768), COMMIT Ok(Err(Digest))")
+        require(log, "[GATEWAY-STUB] good.zip: 32768 BYTES, BEGIN Ok(Ok(6)), WRITTEN Err(Malformed), COMMIT Ok(Err(Digest))")
+        require(log, f"[GATEWAY-STUB] good.zip: {1 << 40} BYTES, BEGIN Ok(Err(Malformed)), WRITTEN Ok(0), COMMIT Ok(Err(Malformed))")
         log = vm.command("dmesg -s updater", raw=True)
         for line in (f"[UPDATER] INSTALL: A BUNDLE OF {size['flipped.zip']} BYTES, SHA-256 {sha['flipped.zip'][:16]}, FOR THE GATEWAY'S COMMAND test-1: HANDLE 1",
                      f"[UPDATER] INSTALL: {boot_files[0][0]} IS NOT AS THE MANIFEST LISTS IT", "[UPDATER] INSTALL: REFUSED: Digest",
                      "[UPDATER] INSTALL: REFUSED: Signature",
-                     f"[UPDATER] INSTALL: COMMAND test-3: 32768 OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-5: {size['good.zip']} OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-9: 32768 OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
                      f"[UPDATER] INSTALL: WRITTEN AGAIN FROM BYTE 32768 OF {size['good.zip']}",
-                     f"[UPDATER] INSTALL: COMMAND test-4: {size['good.zip']} OF {size['good.zip']} BYTES, SHA-256 AS BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-10: {size['good.zip']} OF {size['good.zip']} BYTES, SHA-256 AS BEGUN",
                      "FROM THE GATEWAY'S BUNDLE", "[UPDATER] INSTALL: VERSION 6 STAGED IN SLOT B"):
             require(log, line)
-        assert "REFUSED TO THE EFFECTOR GATEWAY" not in log, log[-3000:]
+        assert re.findall(r"\[UPDATER\] ([A-Z-]+) REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): (.*?) \(MC-12.6\)", log) == [("INSTALL-COMMIT", "REMOTE-UPDATE IS OFF")], log[-3000:]
+        switches_refused(vm)
+        require(vm.command("mode", raw=True), "REMOTE UPDATE: ON")
         vm.collect(); vm.output = ""
         since = len(vm.log)
         require(vm.command("mkdir data/apply"), "OK")
@@ -21296,8 +22181,9 @@ def install_suite(args, stub_elf):
     shutil.rmtree(temp, ignore_errors=True)
     print("PASS: install (751-UPD-0032): with remote-update off every install-begin and install-commit of the gateway's "
           "client is denied and logged; with it on, a bundle with a changed boot file (digest), one with a manifest signed "
-          "by another key (signature) and one cut short (digest) are refused, and release 6's bundle, a piece written "
-          "again, is staged in slot B and removed; the gateway applies it, and slot B boots on trial and is confirmed", flush=True)
+          "by another key and one whose channel is (signature), release 4 under a floor of 5 (older), one of another SHA-256, "
+          "one past its size, one of 1 TiB, one cut short and one committed after remote-update went off are refused; the gateway's and the agent's clients of init switch no mode and no "
+          "permission (751-ASR-0013); release 6's bundle, a piece written again, is staged in slot B and removed; the gateway applies it, and slot B boots on trial and is confirmed", flush=True)
 
 
 def mindlink_tool():
@@ -21391,6 +22277,16 @@ def previous_suite(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
+def put_tree(link, server, files, tree):
+    """The files `files` of the release tree at `server` put into data/link/rel/ by one `mindlink put -r` (351-LNK-0013), from
+    a copy of them alone at `tree`."""
+    for path in files:
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(server / path, tree / path)
+    said = link.run("put", "-r", str(tree), link_update.DIR, timeout=2400).stdout
+    require(said, f" {len(files)} files, {len(files)} of them sent, {sum((tree / p).stat().st_size for p in files)} bytes")
+
+
 def linkupdate_suite(args):
     """An update through the link (351-KRN-0141): the update suite's image (release 5 in slot A, confirmed, its channel
     kept there) with an empty link.conf at the root, so link serves at 460800 bit/s (801-LNK-0044), and update.txt naming
@@ -21428,8 +22324,7 @@ def linkupdate_suite(args):
         granted = {int(slot) for slot, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .* EP=(\d+)", caps, re.M) if servers.get(int(ep)) != pids["link"]}
         assert {2, 3, 7, 10, 11, 12, 15, 19, 20, 28, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 20, 28, 30, 33}, caps
         started = time.monotonic()
-        for path in files:
-            link.put(server / path, path)
+        put_tree(link, server, files, temp / "tree")
         print(f"TIME: {len(files)} files, {sum((server / p).stat().st_size for p in files)} bytes, put through the link in "
               f"{time.monotonic() - started:.0f} s", flush=True)
         # 000-KRN-0212: link's put ends in a rename, and its mkdir, mv and rm flush nothing of their own: the disk holds
@@ -21494,12 +22389,116 @@ def linkupdate_suite(args):
           "shows each step", flush=True)
 
 
+def effector485_daemon(program, port, temp):
+    """effector485 on the pseudo-terminal `port`, its state and its log in `temp`; the process and its address."""
+    daemon = subprocess.Popen([str(program), "daemon", port, "--listen", "127.0.0.1:0", "--state", str(temp / "e485"), "--tries", "10",
+                               "--timeout", "2000", "--payload", "256"], stdout=subprocess.PIPE, stderr=(temp / "e485.log").open("w"), text=True)
+    return daemon, daemon.stdout.readline().split()[3].rstrip(",")
+
+
+def effector485_batch(mindlink, port, program, temp):
+    """800-LNK-0011: the host test's batch (tools/mindlink/tests/effector485.rs) against MIND Core: a file put, moved and
+    listed, a program run to its output and exit code, the same key again, a run cancelled, a restarted daemon that keeps
+    its results. `program` is memtest's file."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+
+    def call(*command, want=0):
+        r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+        assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        return r.stdout + r.stderr
+
+    def submit(kind, key, *fields, wait=True, want=0):
+        return call("submit", kind, *fields, "--key", key, "--reason", f"the link suite: {key}", *(["--wait"] if wait else []), want=want)
+
+    try:
+        require(submit("hello", "hello"), "MIND Core link")
+        submit("put", "put", f"file={program}", "name=batch/mt.elf")
+        submit("mkdir", "mkdir", "name=batch/apps")
+        submit("move", "move", "from=batch/mt.elf", "to=batch/apps/mt.elf")
+        require(submit("list", "list", "name=batch/apps"), "mt.elf")
+        ran = submit("run", "run", "name=batch/apps/mt.elf", "args=--help")
+        require(ran, "memtest — test program of task memory")
+        require(ran, "exit code 0")
+        first = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert first["status"] == "completed", first  # the operation of that key, not a second run
+        require(submit("mkdir", "run", "name=batch/apps", want=1), "was used for a run")
+        require(submit("log", "log"), "[LINK] RECEIVED batch/mt.elf")
+        held = json.loads(submit("run", "hold", "name=batch/apps/mt.elf", "args=hold 1", wait=False))["id"]
+        for _ in range(60):
+            if "HELD 16 MiB" in call("output", held):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(call("output", held))
+        call("cancel", held, "--key", "cancel", "--reason", "the link suite: cancel")
+        require(call("wait", held, want=1), ": cancelled")
+        daemon.kill()
+        daemon.wait()
+        daemon, at = effector485_daemon(tool, port, temp)
+        again = json.loads(submit("run", "run", "name=batch/apps/mt.elf", "args=--help", wait=False))
+        assert again["id"] == first["id"] and again["status"] == "completed", (first, again)
+        submit("rmdir", "rmdir", "name=batch", "recursive=true")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
+def effector485_over_a_uart(mindlink, port, temp):
+    """100000-LNK-0038: effector485 on the console UART from the machine's start: the boot's own lines are its console's
+    text, then `link` answers on the same line, and a hello, the log and a line for the shell go through uart_serial."""
+    tool = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(tool, port, temp)
+    try:
+        def call(*command, want=0):
+            r = subprocess.run([str(tool), "--at", at, *command], capture_output=True, text=True, timeout=300)
+            assert r.returncode == want, (command, r.returncode, r.stdout[-2000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+            return r.stdout + r.stderr
+
+        deadline = time.monotonic() + 240
+        while '"online":true' not in call("endpoints"):
+            assert time.monotonic() < deadline, (temp / "e485.log").read_text()[-2000:]
+            time.sleep(1)
+        text, at_byte = "", 0
+        while True:
+            with urllib.request.urlopen(f"http://{at}/api/v1/console?agent_id=link&from={at_byte}", timeout=20) as answer:
+                piece = json.loads(answer.read())
+            if piece["next"] == at_byte:
+                break
+            text, at_byte = text + piece["text"], piece["next"]
+        require(text, "MIND CORE KERNEL: INIT STARTED")
+        require(call("submit", "hello", "--key", "u-hello", "--reason", "the link suite: a UART", "--wait"), "MIND Core link")
+        require(call("submit", "log", "--key", "u-log", "--reason", "the link suite: a UART", "--wait"), "[INIT] usb_serial NOT STARTED: LINK.CONF SAYS `uart`")
+        require(call("submit", "shell", "line=ps", "--key", "u-shell", "--reason", "the link suite: a UART", "--wait"), "uart_serial")
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
+def staged_by_effector485(mindlink, port, tree, temp):
+    """351-LNK-0013: the release's tree at `tree` put and followed to its end by one operation of effector485, `stage`.
+    Returns the updater's line that ended it."""
+    program = Path(mindlink).with_name("effector485")
+    daemon, at = effector485_daemon(program, port, temp)
+    try:
+        r = subprocess.run([str(program), "--at", at, "submit", "stage", f"dir={tree}", "timeout_seconds=1500", "--key", "stage-7", "--reason",
+                            "the cable suite: release 7", "--wait"], capture_output=True, text=True, timeout=1600)
+        assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-1000:], (temp / "e485.log").read_text()[-2000:])
+        op = next(op for op in json.loads((temp / "e485/operations.json").read_text()) if op["kind"] == "stage")
+        assert op["status"] == "completed" and [op["result"][k] for k in ("version", "slot", "trial_version")] == [7, "A", 7], op
+        return op["result"]["confirmed"]
+    finally:
+        daemon.kill()
+        daemon.wait()
+
+
 def cable_without_words_check(args):
     """801-LNK-0044's acceptance in QEMU: the update suite's image (release 5 in slot A, confirmed) with no link.conf and
     no update.txt. Over the emulated FT232, `reboot` restarts the machine, and release 6, put into data/link/rel/ as
     scripts/link_update.py puts it, is taken into slot B, booted on trial and confirmed. Each step is skipped, saying
     which request it waits for, while init starts link only with link.conf or grants it no lifecycle client without `dev`
-    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD)."""
+    (KRN), or while the updater takes nothing from data/link/rel/ without update.txt naming it (UPD).
+    Then release 7 goes into slot A by one operation of effector485, `stage`, which follows it to the same end (351-LNK-0013)."""
     if not raw_tools() or not shutil.which("openssl"):
         print("SKIP: cable without words needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
         return
@@ -21541,6 +22540,16 @@ def cable_without_words_check(args):
             return
         require(line, "[UPDATER] SLOT B CONFIRMED ON THE DISK")
         require(link.log(), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        newer, tree = temp / "release6", temp / "rel"
+        _, toolchain, locks = sign_manifest.build_inputs()
+        sign_manifest.sign_volume(newer, inputs=("release-7-of-the-cable-suite", toolchain, locks), version=7)
+        release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server)
+        manifest7 = (newer / "MANIFEST").read_bytes()
+        # What the updater reads of the release, as link_update.py puts it.
+        for path in [*link_update.release_files(manifest7, arch, 7, release_tool.key_versions(release_tool.destination(server))), "channels/stable", "timestamps/stable"]:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(server / path, tree / path)
+        require(staged_by_effector485(mindlink, port, tree, temp), "[UPDATER] SLOT A CONFIRMED ON THE DISK")
         assert "PANIC" not in vm.log, vm.log[-2000:]
         updated = True
     finally:
@@ -21550,13 +22559,14 @@ def cable_without_words_check(args):
             shutil.rmtree(temp, ignore_errors=True)
     if updated:
         records = boot_slots.records(image.path)
-        assert boot_slots.newest(records)[1]["slot"] == "B" and boot_slots.newest(records)[1]["confirmed"], records
+        assert boot_slots.newest(records)[1]["slot"] == "A" and boot_slots.newest(records)[1]["confirmed"], records
         for name, digest in boot_files:
             assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
-        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good
+        assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good and image.read("MIND/A/MANIFEST") == manifest7
         boot_slots_check.fsck(image)
         print("PASS: cable without words: with no link.conf and no update.txt, link served at 460800 bit/s, the machine restarted on "
-              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044)", flush=True)
+              "reboot over the link, and release 6 put into data/link/rel/ was taken into slot B, booted on trial and confirmed (801-LNK-0044); "
+              "then release 7 into slot A, put and followed to its confirmation by one operation of effector485 (351-LNK-0013)", flush=True)
         shutil.rmtree(temp, ignore_errors=True)
 
 
@@ -26551,10 +27561,12 @@ def usbaudio_suite(args):
     """000-DRV-0073: a USB Audio Class 1 device in audio_gw. QEMU's usb-audio (UAC1, 48 kHz stereo playback) on an xHCI
     of its own: usb_host streams its isochronous OUT endpoint, the gateway takes it in the codec's place, and beep's
     packets go out on it while beep plays; unplugged, the codec comes back. 000-DRV-0080: a second one plugged in beside
-    it is the one that plays, and the first plays again once the second is gone."""
+    it is the one that plays, and the first plays again once the second is gone. 205-KRN-0468: on aarch64, whose virt has
+    no codec, the gateway runs for the USB host controller alone, and answers without an output once the device is gone."""
+    codec = args.arch == "x86_64"
     with tempfile.TemporaryDirectory(prefix="mind-uac-") as temp:
         wav, wav2 = Path(temp) / "usb.wav", Path(temp) / "usb2.wav"
-        vm = VM(args, IMAGE, audio="none", audio_card="HDA",
+        vm = VM(args, IMAGE, **({"audio": "none", "audio_card": "HDA"} if codec else {}),
                 extra=["-audiodev", f"wav,id=usnd,path={wav}", "-audiodev", f"wav,id=usnd2,path={wav2}",
                        "-device", "qemu-xhci,id=axhci", "-device", "usb-audio,bus=axhci.0,audiodev=usnd,id=uac"])
         try:
@@ -26580,7 +27592,8 @@ def usbaudio_suite(args):
             stopped = re.search(r"\[AUDIO\] USB PLAYBACK STOPPED: INTERFACE \d+; (\d+) PACKETS SENT, (\d+) OF THEM SILENCE", log)
             assert stopped and int(stopped[1]) > 500, log
             # Its close (000-DRV-0081): SET_INTERFACE 0 before the endpoint is dropped, and no error from it on the stream's last line.
-            usb = vm.service_logs("usb_host", "STREAMS CLOSED")
+            vm.service_logs("usb_host", "STREAMS CLOSED")
+            usb = vm.command("dmesg -s usb_host", raw=True)  # the whole log: a loaded host's lines on a dry ring push the first ones out of `logs`
             require(usb, f"ENDPOINT {attached[4]} STREAMS OUT")
             closed = re.search(rf"INTERFACE {attached[3]} SETTING 0: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE DONE IN ([\d.]+) MS, ENDPOINTS DROPPED IN ([\d.]+) MS", usb)
             assert closed, usb
@@ -26616,14 +27629,26 @@ def usbaudio_suite(args):
                 if again in log:
                     break
             require(log, again)
-            # Unplugged: the gateway goes back to the codec.
+            if not codec:
+                # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
+                vm.command("svc restart usb_host", timeout=60)
+                log = ""
+                for _ in range(40):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "ATTACHED: PLAYBACK YES" in log:
+                        break
+                require(log, f"[AUDIO] USB {attached[1]}:{attached[2]} ATTACHED: PLAYBACK YES")
+                require(vm.command("beep", timeout=30), "[BEEP] DEVICE=true RATE=48000")
+            # Unplugged: the gateway goes back to the codec, or to no output where there is none.
             vm.qmp("device_del", id="uac")
-            log = ""
+            back, log = "LEVELS THE CODEC AGAIN" if codec else f"USB {attached[1]}:{attached[2]} GONE", ""
             for _ in range(20):
-                log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
-                if "THE CODEC AGAIN" in log:
+                log += vm.service_logs("audio_gw", back)
+                if back in log:
                     break
-            require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            require(log, f"[AUDIO] {back}")
+            if not codec:
+                require(vm.command("beep"), "[BEEP] DEVICE=false")
         finally:
             vm.close()
         # What the device heard: usb-audio's wav holds beep's tone. With the Isoch TRB written as type 17, QEMU ended each
@@ -26640,8 +27665,10 @@ def usbaudio_suite(args):
           f"{stopped[1]} packets ({stopped[2]} of silence) of up to {attached[5]} bytes while beep played, and the device heard "
           f"{heard[0]:.2f} s of tone; its close told the device first (SET_INTERFACE {closed[1]} ms, the endpoint dropped {closed[2]} ms after) "
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
-          f"unplugged, the codec again", flush=True)
-    audiostub_check(args)
+          f"unplugged, {'the codec again' if codec else 'no output: the machine has no codec; found again after a restart of usb_host too (205-KRN-0468)'}", flush=True)
+    if codec:
+        audiostub_check(args)
+        capture_stick_check(args)
 
 
 def audiostub_check(args):
@@ -26674,6 +27701,95 @@ def audiostub_check(args):
         finally:
             vm.close()
     print(f"PASS: audiostub duplex: no capture on QEMU's usb-audio, said; {ended[2]} frames of a 440 Hz tone played in {ended[1]} ms, and the marker line (000-DRV-0093)", flush=True)
+
+
+def with_usb_redir(args):
+    """`args` with a QEMU that has `usb-redir`, the device tests/usbredir_stub.py plugs in: the one given, else the system's.
+    One built from source without libusbredirparser has none (x32-128's in /usr/local/bin, 2026-12-31)."""
+    for qemu in (args.qemu, f"/usr/bin/qemu-system-{args.arch}"):
+        try:
+            known = subprocess.run([qemu, "-machine", "none", "-device", "help"], capture_output=True, text=True, timeout=30).stdout
+        except FileNotFoundError:
+            continue
+        if '"usb-redir"' in known:
+            return argparse.Namespace(**{**vars(args), "qemu": qemu})
+    raise AssertionError("no QEMU here has usb-redir: Ubuntu's package qemu-system-common holds it (hw-usb-redirect.so)")
+
+
+def capture_stick_check(args):
+    """205-DRV-0170: an MS2109 capture stick (tests/usbredir_stub.py, over QEMU's usb-redir) beside the codec, on an xHCI
+    and on an EHCI. It describes one channel at 96 kHz and sends two at 48: the capture has its left and right samples
+    whole though packets cut the frames. It only records, so the output stays the codec's: a tone plays there while the
+    stick records, and the volume set is the codec's still. Unplugged, the capture is the codec's again."""
+    if not args.audio_elf or not raw_tools():
+        print("SKIP: the capture stick: tests/audio_stub is not built (scripts/x86_fixtures.sh), or no mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import usbredir_stub
+    args = with_usb_redir(args)
+    said = []
+    for name, controller in (("xHCI", "qemu-xhci"), ("EHCI", "usb-ehci")):
+        with tempfile.TemporaryDirectory(prefix="smoke-stick-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-stick-") as short:
+            image, _, _ = raw_fat_image(Path(temp), extra={"audiostub.elf": Path(args.audio_elf).read_bytes()})
+            wav, path = Path(temp) / "codec.wav", Path(short) / "usb.sock"
+            stick = usbredir_stub.CaptureStick(path)
+            stick.start()
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=wav, audio_card="HDA",
+                    extra=["-device", f"{controller},id=stickhost", "-chardev", f"socket,id=stick,path={path}",
+                           "-device", "usb-redir,chardev=stick,bus=stickhost.0,id=stick"])
+            try:
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "LEVELS USB DEVICE" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 ATTACHED: PLAYBACK NO")
+                require(log, "CAPTURE YES (INTERFACE 3, 2 CHANNELS, ENDPOINT 82, 256 BYTES)")
+                # The output's range is the codec's, not the gateway's own scaling of a USB device's samples.
+                levels = re.search(r"\[AUDIO\] LEVELS USB DEVICE: VOLUME 100 % \(0\.00 DB OF \d+ SETTINGS(, SCALED)?\)", log)
+                assert levels and not levels[1], log
+                out = vm.command("audiostub capture 3", timeout=40)
+                alone = re.search(r"AUDIO STUB: CAPTURE (\d+) FRAMES IN (\d+) MS, \d+ BUFFERS, THE FIRST AFTER Some\((\d+)\) MS; PEAK LEFT (\d+) RIGHT (\d+) OF 32767; (\d+) OVERFLOWS", out)
+                assert alone, out
+                assert (int(alone[4]), int(alone[5])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole: {out}"
+                assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
+                # A packet of half a frame too few lost on the way: the stream begins again, and the channels keep their places.
+                streams, stick.lose = stick.streams, 1200
+                out = vm.command("audiostub capture 3", timeout=40)
+                lossy = re.search(r"AUDIO STUB: CAPTURE \d+ FRAMES IN \d+ MS, .*PEAK LEFT (\d+) RIGHT (\d+) OF 32767", out)
+                assert lossy and stick.lose is None and stick.streams >= streams + 2, (out, stick.lose, streams, stick.streams)
+                assert (int(lossy[1]), int(lossy[2])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole after a lost packet: {out}"
+                require(vm.service_logs("audio_gw", "PACKETS LOST"), "[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN")
+                out = vm.command("audiostub duplex 3 440", timeout=40)
+                both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ, THE QUEUE FULL \d+ TIMES; AHEAD OF THE DEVICE AFTER Some\((\d+)\) MS", out)
+                # The stub's pieces of 480 frames follow one another in the ring's buffers of 1024 (205-DRV-0171).
+                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, out
+                assert stick.streams >= 2, (stick.streams, stick.error)
+                stick.unplug()
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
+                    if "THE CODEC AGAIN" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 GONE")
+                require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            finally:
+                vm.close()
+                stick.close()
+            with wave.open(str(wav), "rb") as sound:
+                rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.readframes(sound.getnframes())
+            loud = sum(1 for (sample,) in struct.iter_unpack("<h", frames[: len(frames) & ~1]) if abs(sample) > 1000)
+            assert loud >= rate * channels, f"the codec heard {loud} loud samples of {len(frames) // 2}: the tone did not reach it"
+            # The tone's silences longer than 2 ms, 50 ms without a loud sample its end. Once the stub is
+            # 4096 frames ahead there is sound queued; before that a piece that comes late, on a loaded machine, leaves a
+            # silence of its own.
+            assert int(both[4]) < 1500, f"the stub never got ahead of the codec: {out}"
+            heard = [n // channels for n, (sample,) in enumerate(struct.iter_unpack("<h", frames[: len(frames) & ~1])) if abs(sample) > 1000]
+            steps = [(b - a, a) for a, b in zip(heard, heard[1:])]
+            gaps = [(step * 1000 // rate, at * 1000 // rate) for step, at in steps if rate // 500 < step < rate // 20]
+            late = [gap for gap in gaps if gap[1] >= int(both[4])]
+            assert not late, f"the tone has silences within it after its sound was queued ahead at {both[4]} ms (ms, at ms): {late[:20]} of {gaps[:20]}"
+            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone, queued ahead after {both[4]} ms, {len(gaps)} silences before that and none after")
+    print(f"PASS: a capture stick that only records (205-DRV-0170), on {'; on '.join(said)}; its left and right samples whole, and unplugged, the codec again", flush=True)
 
 
 def usbload_suite(args):
@@ -26747,6 +27863,62 @@ def usbload_suite(args):
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-usbload-{args.cpus}cpu.log").write_text(vm.log)
     print(f"PASS: usbload: with every bulk transfer answered from usb_host's loop, a 4 MiB file read off the USB stick 3 times whole while QEMU's usb-audio played {ended[2]} frames in {ended[1]} ms and the log came whole over MIND Link's FT232; {loop[0][6:]}; a minute's tally: {tally[1]} deferred, {tally[2]} answered, the longest {tally[7]} ms (000-DRV-0101)", flush=True)
+
+
+def usbpolls_suite(args):
+    """000-DRV-0177: a keyboard whose polled endpoint failed, though it is still plugged in, types again without a replug:
+    usb_hid gives the interface back and claims it anew, and usb_host polls the endpoint again. usb_host is built to take
+    each new endpoint for failed after its fourth report, once (QEMU loses no packet of its own). The same keyboard model on
+    QEMU's xHCI, EHCI and OHCI in turn: two keys before the failure and two after it arrive, each once and in order. Then a
+    hub on xHCI, whose own endpoint fails the same way: every keyboard plugged into it after that is still found."""
+    if not args.usb_poll_elf:
+        print("SKIP: usbpolls: usb_host's lose-a-poll build is not built (scripts/x86_fixtures.sh)", flush=True)
+        return
+    if not raw_tools():
+        print("SKIP: usbpolls needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import copy
+    pc = copy.copy(args)
+    pc.machine = "pc,i8042=off"
+    with tempfile.TemporaryDirectory(prefix="smoke-usbpolls-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), {"usb_host.elf": args.usb_poll_elf})
+        vm = VM(pc, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, virtio_input=False,
+                extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-ehci,id=ehci", "-device", "pci-ohci,id=ohci"])
+        try:
+            for bus, options in (("xhci", {}), ("ehci", {"usb_version": 2}), ("ohci", {"usb_version": 1})):
+                vm.qmp("device_add", driver="usb-kbd", bus=f"{bus}.0", id="lost", **options)
+                require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 KEYBOARD")
+                vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+                start = len(vm.log)
+                for pair in ("ab", "cd"):
+                    for key in pair:
+                        vm.hmp(f"sendkey {key}"); time.sleep(.3)
+                    time.sleep(2)  # past usb_hid's next look for interfaces
+                vm.collect()
+                got = re.findall(r"\[KEYS\] code=Char mods=- char=([a-d])", vm.log[start:])
+                vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+                hid, host = vm.service_logs("usb_hid"), vm.service_logs("usb_host")
+                assert got == ["a", "b", "c", "d"], (bus, got, hid, host)
+                require(hid.partition("[USB_HID] DEVICE GONE OR ITS ENDPOINT FAILED: GIVEN BACK")[2], "[USB_HID] 0627:0001 KEYBOARD")
+                again = re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), (\d+) TIMES SO FAR", host)
+                assert again == ["1"], (bus, host)
+                vm.qmp("device_del", id="lost")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+            vm.qmp("device_add", driver="usb-hub", bus="xhci.0", port="2", id="hub")
+            host = vm.service_logs("usb_host", " HUB")
+            for plugged in range(1, 5):
+                vm.qmp("device_add", driver="usb-kbd", bus="xhci.0", port="2.1", id="behind")
+                log = vm.service_logs("usb_hid", "LOCK LIGHTS")
+                assert "[USB_HID] 0627:0001 KEYBOARD" in log, (plugged, log, host + vm.service_logs("usb_host"))
+                vm.qmp("device_del", id="behind")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+                host += vm.service_logs("usb_host")
+            assert re.search(r"\[USB\] 0409:55AA ON PORT \d+ \(FULL SPEED\) HUB", host), host
+            assert len(re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), 1 TIMES SO FAR", host)) == 1, host
+        finally:
+            vm.close()
+    print("PASS: usbpolls: on QEMU's xHCI, EHCI and OHCI a keyboard whose polled endpoint was taken for failed was given back, claimed and polled again, "
+          "with every key once and in order; a hub on xHCI whose own endpoint failed still told of every keyboard plugged into it (000-DRV-0177)", flush=True)
 
 
 def listen_suite(vm, starts):
@@ -34065,7 +35237,8 @@ def effector_update_suite(args):
     gateway refuses it as init says the word is off: the command is answered failed (denied), nothing reaches the
     updater, nothing is downloaded or staged. With it on, the agent downloads the bundle into the gateway, which streams it to the updater; release 6 is
     staged in slot B and applied, the machine restarts and boots slot B on trial, and after init confirms it the agent
-    answers the command it kept across the restart: completed, `updated 6, slot B confirmed`."""
+    answers the command it kept across the restart: completed, `updated 6, slot B confirmed`. That command sent again gets
+    the same answer and nothing runs; the bundle under a new command is `older` (751-ASR-0013)."""
     if not raw_tools():
         print("SKIP: effector-update suite needs mkfs.fat, fsck.fat and mtools", flush=True)
         return
@@ -34182,6 +35355,18 @@ def effector_update_suite(args):
         assert len(requests) == 2, requests
         assert [(r["status"], r.get("range")) for r in requests] == [(200, None), (206, f"bytes={cut // 32768 * 32768}-")], requests
         require(logged(vm, "updater", "[UPDATER] SLOT B CONFIRMED ON THE DISK", 120), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        # The command sent again gets its saved answer and downloads nothing; the same bundle under a new command is not
+        # above the running release, so it is refused and the slots stay as they are (751-ASR-0013, MC-7.5, MC-9.4).
+        confirmed_records = boot_slots.records(image.path)
+        server.redeliver(on)
+        logged(vm, "effector", f"EFFECTOR: REPEATED {on}: THE SAVED ANSWER AGAIN", 120)
+        again = server.queue(agent, "update_agent", payload, program="MIND Core")
+        server.publish(bundle, command_id=again, bundle=True)
+        logged(vm, "effector", f"EFFECTOR: ACK {again} completed WITH ITS RESULT ACCEPTED", 900)
+        result = server.operation(again)["result"]
+        assert (result["exit_code"], result["stdout"]) == (1, "not staged: older"), result
+        assert len(downloads(on)) == 2 and server.operation(on)["result"]["stdout"] == "updated 6, slot B confirmed", (downloads(on), server.operation(on))
+        assert boot_slots.records(image.path) == confirmed_records, "a boot record was written"
         # The agent removed its kept answer last, which leaves the volume marked changed until a flush.
         require(vm.command("sync"), "OK")
         assert "PANIC" not in vm.log, vm.log[-2000:]
@@ -34200,7 +35385,9 @@ def effector_update_suite(args):
     print("PASS: effector-update with remote-update on: the agent resumes a cut bundle at its gateway-confirmed offset, then "
           "streams it to the updater; release 6 is staged in slot B and applied, the machine restarts into slot B on trial, "
           "init confirms it on the agent's accepted (its steps logged as they changed, 801-KRN-0242), and once it is confirmed the "
-          "agent answers the command it kept across the restart: completed, updated 6, slot B confirmed", flush=True)
+          "agent answers the command it kept across the restart: completed, updated 6, slot B confirmed; the command sent again "
+          "gets that answer and downloads nothing, and the same bundle under a new command is refused as older "
+          "(751-ASR-0013)", flush=True)
 
 
 def effector_packages_check(vm, server, agent, until, args):
@@ -36623,17 +37810,20 @@ def device_key_check(args, cpu):
             # 108: a change of the network policy is kept on the disk too.
             require(policy_answer(vm, "netpolicy add kept 10.0.2.2 tcp 7", "y"), "NETPOLICY: ADDED 1 LINE(S)")
             secrets_first_boot(vm)
+            own = own_keys_first_boot(vm)
             passphrase_calls_check(vm)
             volume = service_secrets_first_boot(vm)
         finally:
             vm.close()
         kept = secrets_file(part, Path(temp), "netcheck")
         service_secrets_file(part, Path(temp))
-        copies = {name: keystore_file(part, Path(temp), name) for name in ("secrets/netpeer.kept", "secrets/netcopy.kept", "services/blockstore.kept")}
+        own_keys_file(part, Path(temp))
+        copies = {name: keystore_file(part, Path(temp), name) for name in ("secrets/netpeer.kept", "secrets/netcopy.kept", "services/blockstore.kept", "ownkeys/netpeer.kept")}
         vm, log, second = boot()
         try:
             require(vm.command("netpolicy"), "kept 10.0.2.2 tcp 7")
             secrets_second_boot(vm)
+            own_keys_second_boot(vm, own)
             service_secrets_second_boot(vm, volume)
         finally:
             vm.close()
@@ -36653,7 +37843,8 @@ def device_key_check(args, cpu):
         try:
             # 308-NET-0064: every owner's file under the earlier device key set aside, and the store's new volume key kept.
             log = service_log(vm, "keystore", "OF SERVICE blockstore KEPT")
-            for owner, name in (("SERVICE blockstore", "services/blockstore"), ("netpeer", "secrets/netpeer"), ("netcopy", "secrets/netcopy")):
+            for owner, name in (("SERVICE blockstore", "services/blockstore"), ("netpeer", "secrets/netpeer"), ("netcopy", "secrets/netcopy"),
+                                ("(ITS OWN KEYS) netpeer", "ownkeys/netpeer")):
                 require(log, f"[KEYSTORE] SECRETS OF {owner} MADE UNDER AN EARLIER DEVICE KEY: SET ASIDE AS system/keystore/{name}.kept.before")
             assert re.search(r"\[KEYSTORE\] SECRET volume-[0-9a-f]{16} OF SERVICE blockstore KEPT FOR PID \d+", log), log
             assert "DO NOT OPEN UNDER THIS DEVICE KEY" not in log, log
@@ -36868,6 +38059,91 @@ def secrets_second_boot(vm):
     require(vm.service_logs("keystore", "SECRETS OF netpeer"), "[KEYSTORE] SECRETS OF netpeer DO NOT OPEN UNDER THIS DEVICE KEY AND NAME: NOT READ")
     require_all(vm.command("netcheck secret-delete:token secret-get:token secrets"), "NETCHECK secret-delete:token OK true", "NETCHECK secret-get:token Missing", "NETCHECK secrets OK (NONE)")
     assert SECRET.decode() not in vm.log, "the secret is in the log"
+
+
+# 261-NET-0143: keys whose values are published: RFC 9580's samples (A.1, A.2, A.8.2), and a pair GnuPG 2.4.4 made for the
+# host test of the `ownkeys` crate alone.
+RFC_ED25519 = ("1a8b1ff05ded48e18bf50166c664ab023ea70003d78d9e41f5758a91d850f8d2", "3f098994bdd916ed4053197934e4a87c80733a1280d62f8010992e43ee3b2406")
+RFC_DIGEST = "f6220a3f757814f4c2176ffbb68b00249cd4ccdc059c4b34ad871f30b1740280"
+RFC_SIGNATURE = "56f90cca98e2102637bd983fdb16c131dfd27ed82bf4dde5606e0d756aed3366d09c4fa11527f038e0f57f2201d82f2ea2c9033265fa6ceb489e854bae61b404"
+RFC_X25519 = ("4d600a4f794d44775c57a26e0feefed558e9afffd6ad0d582d57fb2ba2dcedb8", "8693248367f9e5015db922f8f48095dda784987f2d5985b12fbad16caf5e4435")
+RFC_EPHEMERAL, RFC_WRAP = "87cf18d5f1b53f817cce5a004cf393cc8958bddc065f25f84af509b17dd36764", "f66dadcff64592239b254539b64ff607"
+GPG_X25519 = ("78dd9b566a7bcc0c29e7cfb64276f34d80766635203884fe463d586ff5200153", "f1c6ac3bcf6484ab67c3e79d5f5810f262f8903d5093ef7ee2af5047e7d29244")
+GPG_EPHEMERAL, GPG_WRAP = "5f3966f9ffe02a199f5699263ea2c5e04ffc12d9ee755a787879aab18d77ae7e", "549416e39a7c172986afa51d8ac34599"
+GPG_PARAMETERS = "0a2b0601040197550105011203010807416e6f6e796d6f75732053656e646572202020201d3ca2c9df20775ff455592b5532c13d903cb8c1"
+
+
+def ed25519_verifies(public, message, signature):
+    """OpenSSL's word on an Ed25519 signature; the three in hex."""
+    with tempfile.TemporaryDirectory(prefix="ed25519-") as temp:
+        files = {name: Path(temp) / name for name in ("public", "message", "signature")}
+        files["public"].write_bytes(bytes.fromhex("302a300506032b6570032100" + public))  # SubjectPublicKeyInfo, RFC 8410
+        files["message"].write_bytes(bytes.fromhex(message))
+        files["signature"].write_bytes(bytes.fromhex(signature))
+        return subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", str(files["public"]), "-rawin", "-in", str(files["message"]),
+                               "-sigfile", str(files["signature"])], capture_output=True).returncode == 0
+
+
+def own_keys_first_boot(vm):
+    """261-NET-0143: netcheck has keys of its own in keystore: two brought in, whose signature and message keys are the
+    standard's and GnuPG's, and one made there, whose signature OpenSSL verifies. None is written over, none does what its
+    kind does not, no other program and no call for secrets reaches one, and a minute's signatures end. Returns the made
+    key's public part and its signature."""
+    def ask(words, *answers, program="netcheck"):
+        out = vm.command(f"{program} {words}")
+        require_all(out, *answers)
+        return out
+    ask(f"own-key-import:sign:ed25519:{RFC_ED25519[0]}", f"OK {RFC_ED25519[1]}")
+    ask(f"own-key-sign:sign:{RFC_DIGEST}", f"OK {RFC_SIGNATURE}")
+    ask(f"own-key-import:six:x25519:{RFC_X25519[0]}", f"OK {RFC_X25519[1]}")
+    ask(f"own-key-agree:six:{RFC_EPHEMERAL}", f"OK {RFC_WRAP}")
+    ask(f"own-key-import:four:x25519:{GPG_X25519[0]}", f"OK {GPG_X25519[1]}")
+    ask(f"own-key-agree:four:{GPG_EPHEMERAL}:{GPG_PARAMETERS}", f"OK {GPG_WRAP}")
+    public = re.search(r"NETCHECK own-key-create:made:ed25519 OK ([0-9a-f]{64})\s", ask("own-key-create:made:ed25519", "NETCHECK own-key-create:made:ed25519 OK"))[1]
+    signature = re.search(r"OK ([0-9a-f]{128})\s", ask(f"own-key-sign:made:{RFC_DIGEST}", "OK"))[1]
+    assert ed25519_verifies(public, RFC_DIGEST, signature) and not ed25519_verifies(RFC_ED25519[1], RFC_DIGEST, signature), (public, signature)
+    ask("own-keys", f"OWN KEY sign Ed25519 {RFC_ED25519[1]}", f"OWN KEY six X25519 {RFC_X25519[1]}", f"OWN KEY four X25519 {GPG_X25519[1]}", f"OWN KEY made Ed25519 {public}", "NETCHECK own-keys OK 4")
+    # Refused: a name in use, a key of the other kind, no digest's length, parameters of another curve, a point of low order.
+    ask("own-key-create:sign:ed25519 own-key-create:a/b:x25519", "NETCHECK own-key-create:sign:ed25519 Invalid", "NETCHECK own-key-create:a/b:x25519 Invalid")
+    ask(f"own-key-sign:six:{RFC_DIGEST} own-key-sign:sign:{RFC_DIGEST[2:]}", f"NETCHECK own-key-sign:six:{RFC_DIGEST} Invalid", f"NETCHECK own-key-sign:sign:{RFC_DIGEST[2:]} Invalid")
+    ask(f"own-key-agree:sign:{RFC_EPHEMERAL} own-key-agree:six:{'00' * 32}", f"NETCHECK own-key-agree:sign:{RFC_EPHEMERAL} Invalid", f"NETCHECK own-key-agree:six:{'00' * 32} Invalid")
+    ask(f"own-key-agree:four:{GPG_EPHEMERAL}:{GPG_PARAMETERS.replace('9755', '9756')}", "Invalid")
+    # Another program, a program run by a path, and the calls for secrets.
+    ask(f"own-keys own-key-sign:sign:{RFC_DIGEST}", "NETCHECK own-keys OK 0", f"NETCHECK own-key-sign:sign:{RFC_DIGEST} Missing", program="netpeer")
+    ask("own-keys", "NETCHECK own-keys NO SECRETS CLIENT", program="tmp/netcheck.elf")
+    ask("secret-get:sign secrets", "NETCHECK secret-get:sign Missing", "NETCHECK secrets OK token")
+    log = vm.service_logs("keystore", "NOT THE STANDARD'S PARAMETERS")  # before the lines of a minute's signatures push these out
+    require_all(log, "[KEYSTORE] KEY sign OF netcheck (Ed25519) BROUGHT IN FOR PID", "[KEYSTORE] KEY made OF netcheck (Ed25519) MADE FOR PID", "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID",
+                "[KEYSTORE] KEY four OF netcheck OPENED A MESSAGE'S KEY FOR PID", "[KEYSTORE] REFUSED KEY sign OF netcheck FOR PID", "ONE OF THE NAME IS KEPT", "A POINT OF LOW ORDER",
+                "NOT THE STANDARD'S PARAMETERS", "A KEY OF THE OTHER KIND", "NO DIGEST OF 32, 48 OR 64 BYTES", "[KEYSTORE] REFUSED THE USE OF KEY sign OF netpeer FOR PID")
+    # A minute's signatures: those above are among them, and a program started again has no more.
+    spent = int(re.search(r"NETCHECK own-key-spend:sign:80 MADE (\d+) THEN Some\(Budget\)", ask("own-key-spend:sign:80", "MADE"))[1])
+    assert 40 <= spent <= 60, spent
+    ask("own-key-spend:made:1", "MADE 0 THEN Some(Budget)")
+    log += vm.service_logs("keystore", "REFUSED A SIGNATURE BY KEY made")
+    require_all(log, "[KEYSTORE] KEY sign OF netcheck SIGNED AN OPENPGP DIGEST FOR PID", " (60 OF 60 THIS MINUTE)", "[KEYSTORE] REFUSED A SIGNATURE BY KEY made OF netcheck FOR PID")
+    for secret in (RFC_ED25519[0], RFC_X25519[0], GPG_X25519[0], RFC_WRAP, GPG_WRAP, RFC_DIGEST):
+        assert secret not in log, "a key, what was derived with one or a digest in keystore's log"
+    print("PASS: a program's own keys in keystore (261-NET-0143): RFC 9580's sample signature and message key, GnuPG's message key, a key made there whose signature OpenSSL "
+          f"verifies; no key written over, used for the other kind, read as a secret or reached by another program; {spent} more signatures and the minute's are used", flush=True)
+    return public, signature
+
+
+def own_keys_file(part, temp):
+    """The sealed file of netcheck's own keys read from the disk: no key in the clear; copied under netpeer's name."""
+    data = keystore_file(part, temp, "ownkeys/netcheck.kept")
+    assert data[:8] == b"MINDSEC1" and not any(bytes.fromhex(key[0]) in data for key in (RFC_ED25519, RFC_X25519, GPG_X25519)) and b"made" not in data, data[:64]
+    (temp / "own.kept").write_bytes(data)
+    subprocess.run(["mcopy", "-o", "-i", part, str(temp / "own.kept"), "::/system/keystore/ownkeys/netpeer.kept"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+
+def own_keys_second_boot(vm, own):
+    """After the reboot: the key made is the same; its file copied under netpeer's name does not open; one forgotten."""
+    require_all(vm.command(f"netcheck own-key-sign:made:{RFC_DIGEST} own-keys"), f"OK {own[1]}", f"OWN KEY made Ed25519 {own[0]}", "NETCHECK own-keys OK 4")
+    require(vm.command("netpeer own-keys"), "NETCHECK own-keys NoKey")
+    require(vm.service_logs("keystore", "SECRETS OF netpeer (ITS OWN KEYS)"), "[KEYSTORE] SECRETS OF netpeer (ITS OWN KEYS) DO NOT OPEN UNDER THIS DEVICE KEY AND NAME: NOT READ")
+    require_all(vm.command(f"netcheck own-key-delete:made own-key-delete:made own-key-sign:made:{RFC_DIGEST} own-keys"), "NETCHECK own-key-delete:made OK true", "NETCHECK own-key-delete:made OK false",
+                f"NETCHECK own-key-sign:made:{RFC_DIGEST} Missing", "NETCHECK own-keys OK 3")
 
 
 def tls_lending_check(vm, servers, tls, ssh):
@@ -39906,6 +41182,119 @@ def trackpad_settings(vm):
     print("PASS: usb_hid: data/input/trackpad.conf read through its read-only scope, changes applied with no restart, its write refused", flush=True)
 
 
+def refused_interface_check(args, disk):
+    """211-DRV-0008: a keyboard and mouse in one device (tests/usbredir_stub.py, over QEMU's usb-redir) whose mouse interface
+    refuses every request of its setup, and one that never answers them. On an xHCI the interface is tried again five times
+    and given up, with two lines in the log and none after; on an EHCI and an OHCI its first try alone is seen. A key of the
+    hub's keyboard, on another controller there, comes within 4 s all the while: a request without an answer is given up
+    after a second, and a try after two of them. The device's own keyboard types."""
+    import usbredir_stub
+    args = with_usb_redir(args)
+    said = []
+    for name, silent, speed in (("xHCI", False, "LOW"), ("xHCI", True, "LOW"), ("EHCI", True, "HIGH"), ("OHCI", True, "LOW")):
+        with tempfile.TemporaryDirectory(prefix="mind-half-") as short:
+            path, whole = Path(short) / "usb.sock", name == "xHCI"
+            half = usbredir_stub.HalfKeyboard(path, silent, getattr(usbredir_stub, speed))
+            half.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=half,path={path}", *([] if whole else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                hid, waits = "", []
+
+                def types(press, expected):
+                    # A key pressed while the interface fails reaches the program in front.
+                    vm.send("run keys\n")
+                    vm.expect("[KEYS] READY")
+                    time.sleep(.2)
+                    start, pressed = len(vm.log), time.monotonic()
+                    press()
+                    require(logged(vm, start, expected), expected)
+                    waits.append(time.monotonic() - pressed)
+                    vm.send_bytes(b"\x1b")
+                    vm.expect("EXITED. SHELL RESUMED.")
+                    time.sleep(.1); vm.collect(); vm.output = ""
+
+                vm.qmp("device_add", driver="usb-redir", chardev="half", id="half", **({"bus": "xhci.0", "port": "3"} if whole else {"bus": "other.0"}))
+                began = time.monotonic()
+                while half.asked == 0 and time.monotonic() < began + 20:
+                    time.sleep(.05)
+                assert half.asked, (half.error, vm.command("dmesg -s usb_host", raw=True)[-2500:])
+                types(lambda: vm.hmp("sendkey b"), "code=Char mods=- char=b")
+                hid += vm.service_logs("usb_hid", "INTERFACE 1 NOT SET UP")
+                refusal = re.search(r"\[USB_HID\] 1A81:1006 INTERFACE 1 NOT SET UP: ([^\r\n]*), TRIED AGAIN IN 5 S", hid)
+                assert refusal, hid
+                require(hid, "[USB_HID] 1A81:1006 KEYBOARD")
+                types(lambda: half.press(0x04), "code=Char mods=- char=a")
+                if whole:
+                    while "INTERFACE 1 GIVEN UP" not in hid and time.monotonic() < began + 90:
+                        types(lambda: vm.hmp("sendkey d"), "code=Char mods=- char=d")
+                        hid += vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    given_up = time.monotonic() - began
+                    require(hid, "[USB_HID] 1A81:1006 INTERFACE 1 GIVEN UP")
+                    # The first try and five more, each of three refused requests or of two without an answer. After them: not asked
+                    # again, not a line more.
+                    asked = half.asked
+                    assert asked == (12 if silent else 18), asked
+                    time.sleep(12)
+                    after = vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
+                    assert half.asked == asked and "1A81:1006" not in after, (half.asked, asked, after)
+                    lines = [line for line in hid.splitlines() if "1A81:1006 INTERFACE 1" in line]
+                    assert len(lines) == 3, lines  # claimed, not set up, given up
+                    types(lambda: half.press(0x06), "code=Char mods=- char=c")
+                assert max(waits) < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}, {'no answer' if silent else 'a stall'}: " + (f"{half.asked} requests, given up after {given_up:.0f} s, " if whole else "") + f"{len(waits)} keys, the slowest after {max(waits):.1f} s")
+            finally:
+                vm.close()
+                half.close()
+    print("PASS: an interface that cannot be set up (211-DRV-0008): " + "; ".join(said), flush=True)
+
+
+def silent_device_check(args, disk):
+    """000-DRV-0185: a device that answers nothing from the moment it is plugged in (tests/usbredir_stub.py), on an xHCI, behind
+    the hub there, on an EHCI and on an OHCI. A root port is tried three times, a hub's twice: for a second each, the last time
+    for USB's 5 s. Then it is left alone. The hub's keyboard types between the tries: one key at most waits for the last."""
+    import usbredir_stub
+    args = with_usb_redir(args)
+    said = []
+    for name, speed, tried in (("xHCI", "LOW", 3), ("xHCI's hub", "LOW", 2), ("EHCI", "HIGH", 3), ("OHCI", "LOW", 3)):
+        with tempfile.TemporaryDirectory(prefix="mind-mute-") as short:
+            path, port = Path(short) / "usb.sock", {"xHCI": "3", "xHCI's hub": "1.6"}.get(name)
+            mute = usbredir_stub.SilentKeyboard(path, True, getattr(usbredir_stub, speed))
+            mute.start()
+            vm = VM(args, disk.relative_to(ROOT).as_posix(), usb_input=True,
+                    extra=["-chardev", f"socket,id=mute,path={path}", *([] if port else ["-device", {"EHCI": "usb-ehci", "OHCI": "pci-ohci"}[name] + ",id=other"])])
+            try:
+                vm.send("run keys\n")
+                vm.expect("[KEYS] READY")
+                time.sleep(.2)
+                vm.qmp("device_add", driver="usb-redir", chardev="mute", id="mute", **({"bus": "xhci.0", "port": port} if port else {"bus": "other.0"}))
+                began, waits, last = time.monotonic(), [], None
+                # Until 8 s after the last try's request: another would come within them.
+                while time.monotonic() < (last or began + 55) + 8:
+                    start, pressed = len(vm.log), time.monotonic()
+                    vm.hmp("sendkey b")
+                    require(logged(vm, start, "char=b", timeout=60), "char=b")
+                    waits.append(time.monotonic() - pressed)
+                    if mute.asked >= tried and last is None:
+                        last = time.monotonic()
+                    time.sleep(.1)
+                assert mute.asked == tried, (mute.asked, mute.error)
+                vm.send_bytes(b"\x1b")
+                vm.expect("EXITED. SHELL RESUMED.")
+                log = vm.command("dmesg -s usb_host", raw=True)
+                tries = re.findall(r"NOT SET UP[^\r\n]*TRY (\d) OF (\d)\)", log)
+                assert tries == [(str(n + 1), str(tried)) for n in range(tried)], log[-2500:]
+                slow = sorted(waits)[-3:]
+                assert slow[-1] < 8 and slow[-2] < 4, waits
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+                said.append(f"{name}: {len(waits)} keys, the slowest after " + ", ".join(f"{wait:.1f}" for wait in reversed(slow)) + " s")
+            finally:
+                vm.close()
+                mute.close()
+    print("PASS: a device that never answers (000-DRV-0185): " + "; ".join(said), flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -41092,6 +42481,52 @@ def clock_suite(args, disk):
     print(f"PASS: the TSC measured 9% high at boot is measured again on the PM timer ({was} -> {measured} MHz); "
           f"over 30 s the guest's clock kept the host's ({ratio:.3f})", flush=True)
 
+def gdix_ssdt():
+    """An SSDT that puts GDIX1002 at 0x14 on controller \\_SB.I2C0, whose _ADR is 00:00.0 (QEMU's host bridge, no LPSS I2C
+    function), with FMCN (100006-KRN-0417). Hand-made AML: no machine's own tables."""
+    def pkg(body):
+        n = len(body) + 1
+        if n < 64:
+            return bytes([n]) + body
+        n = len(body) + 2
+        return bytes([0x40 | (n & 0xF), n >> 4]) + body
+    def device(name, body): return b"\x5B\x82" + pkg(name + body)
+    def method(name, body): return b"\x14" + pkg(name + b"\x00" + body)
+    def name(n, value): return b"\x08" + n + value
+    def buffer(data): return b"\x11" + pkg(bytes([0x0A, len(data)]) + data)
+    source = b"\\_SB.I2C0\x00"
+    i2c = bytes([0x8E]) + (12 + 6 + len(source) - 3).to_bytes(2, "little") + bytes([2, 0, 1, 2, 0, 0, 1, 6, 0]) + (400000).to_bytes(4, "little") + (0x14).to_bytes(2, "little") + source + b"\x79\x00"
+    uuid = bytes.fromhex("f7f6df3c67425545ad05b30a3d8938de")
+    dsm = method(b"_DSM", b"\xA0" + pkg(b"\x93\x68" + buffer(uuid) + b"\xA0" + pkg(b"\x93\x6A\x01\xA4\x01")))
+    fmcn = method(b"FMCN", b"\xA4\x12" + pkg(b"\x03\x0B\x64\x00\x0B\xC8\x00\x0A\x06"))
+    body = b"\x10" + pkg(b"\\_SB_" + device(b"I2C0", name(b"_ADR", b"\x00") + fmcn) + device(b"TPL1", name(b"_HID", b"\x0DGDIX1002\x00") + name(b"_CRS", buffer(i2c)) + dsm))
+    header = bytearray(b"SSDT" + (36 + len(body)).to_bytes(4, "little") + b"\x02\x00" + b"MINDCR" + b"GDIXTEST" + (1).to_bytes(4, "little") + b"MIND" + (1).to_bytes(4, "little"))
+    table = header + body
+    table[9] = (-sum(table)) & 0xFF
+    return bytes(table)
+
+
+def i2c_hid_tables_check(args, disk):
+    """100006-KRN-0417 (x86): with an SSDT that puts GDIX1002 on a controller whose _ADR is no Intel LPSS I2C function,
+    init names what the tables say and the function it found there, and does not start i2c_hid; the normal suite shows
+    the machine without such a table."""
+    if args.arch != "x86_64":
+        print("SKIP: i2c_hid's tables: x86 only", flush=True)
+        return
+    with tempfile.TemporaryDirectory() as work:
+        ssdt = Path(work) / "gdix.aml"
+        ssdt.write_bytes(gdix_ssdt())
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=("-acpitable", f"file={ssdt}"))
+        try:
+            log = vm.command("dmesg -s init", raw=True, timeout=30)
+            require(log, "[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON I2C0 (_ADR Some(0)), WHERE NO INTEL LPSS I2C FUNCTION IS (Some(12378086))")
+            require(log, "[INIT] i2c_hid NOT STARTED: ITS CONTROLLER IS NO LPSS I2C FUNCTION")
+            assert "i2c_hid" not in vm.services(), vm.services()
+            print("PASS: i2c_hid: an SSDT puts GDIX1002 on 00:00.0, QEMU's host bridge 8086:1237, no LPSS I2C function: named in the log, not started (100006-KRN-0417)", flush=True)
+        finally:
+            vm.close()
+
+
 def power_button_check(args, disk):
     """000-KRN-0216 (x86): QEMU's power button (`system_powerdown`, the chipset's fixed-feature event) shuts the machine
     down as asked, on pc (PIIX4's PM) and q35 (ICH9's): init stops the services, writes the volumes and turns it off (S5),
@@ -41806,6 +43241,18 @@ GPT_BASIC_DATA = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"  # Microsoft basic data:
 GPT_LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"  # Linux filesystem data: another system's
 
 
+def other_disk(disk, path):
+    """Another disk with the table of `disk` under another signature and nothing in its partitions, as a second stick or a
+    second system's disk is (000-DRV-0179). Returns its path."""
+    with Path(disk).open("rb") as f:
+        table = bytearray(f.read(512))
+    table[440:444] = bytes(b ^ 0x5A for b in table[440:444])
+    with Path(path).open("wb") as f:
+        f.write(table)
+        f.truncate(Path(disk).stat().st_size)
+    return Path(path)
+
+
 def partitioned_image(path, sectors, scheme, parts, seed):
     """A raw disk of `sectors` with an MBR or a GPT (primary and backup) of `parts`, each (kind, first, count): an MBR type
     byte or a GPT type GUID. Every partition holds seeded random bytes, but one of the store's type, which holds the
@@ -41897,6 +43344,8 @@ def store_partition_disk_check(args, disk):
                 require(init, f"[INIT] THE BLOCK STORE'S PARTITION: {bus} PARTITION 2 (ITS TYPE AND SUPERBLOCK), {count} SECTORS FROM {store_first}, WINDOW 1")
                 require(ready, f"/{count} ")
                 require(ready, "DURABILITY=FLUSHED")
+                # The system was started from another bus: the controller's first disk is served, and the log says so.
+                require(vm.command("dmesg -s ahci", raw=True), " SECTORS, THE FIRST: NO DISK OF THIS CONTROLLER IS THE ONE THE SYSTEM WAS STARTED FROM")
 
             try:
                 mounted()
@@ -42455,7 +43904,8 @@ def efivar_check(args, disk):
     shell once, and the boot after it is MIND Core again, with BootNext consumed by the firmware. 351-KRN-0195: the
     firmware's network boot (OVMF's PXE entry for QEMU's default card, which has a boot ROM) is marked and refused as
     BootNext and in BootOrder."""
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True)
+    # OVMF 2025.11 starts its network only with a random source, here RDRAND, so without one it lists no network boot (000-KRN-0439).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=("-cpu", "qemu64,+rdrand") if args.arch == "x86_64" else ())
 
     def efivar(line, answer):
         vm.send(line + "\n")
@@ -43205,6 +44655,7 @@ def main():
     parser.add_argument("--firmware", default="OVMF.fd")
     parser.add_argument("--busy-elf", help="test-only ELF built from tests/busy_app.rs")
     parser.add_argument("--isolation-elf", help="test-only ELF built from tests/isolation_app.rs")
+    parser.add_argument("--syscalls-elf", help="test-only ELF built from tests/syscall_fuzz_app.rs")
     parser.add_argument("--heap-elf", help="test-only ELF built from tests/heap_app.rs")
     parser.add_argument("--block-elf", help="test-only ELF built from tests/block_app.rs (stands in for vfs_server)")
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
@@ -43214,6 +44665,7 @@ def main():
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
     parser.add_argument("--usb-defer-elf", help="test-only usb_host built with defer-every-bulk (the usbload suite, 000-DRV-0101); found where the fixture scripts put it")
+    parser.add_argument("--usb-poll-elf", help="test-only usb_host built with lose-a-poll (the usbpolls suite, 000-DRV-0177); found where the fixture scripts put it")
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
@@ -43233,7 +44685,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,syscalls (500-ASR-0002),block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),i2chid (100006-KRN-0417, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -43254,6 +44706,8 @@ def main():
         args.qemu, args.cpus = args.qemu or "qemu-system-aarch64", args.cpus or 4
         fixture = ROOT / IMAGE / "fixture-busy_app.elf"
         args.busy_elf = args.busy_elf or (str(fixture) if fixture.exists() else None)
+        fixture = ROOT / IMAGE / "fixture-syscall_fuzz_app.elf"
+        args.syscalls_elf = args.syscalls_elf or (str(fixture) if fixture.exists() else None)
         fixture = ROOT / IMAGE / "fixture-updater.elf"
         args.updater_elf = args.updater_elf or (str(fixture) if fixture.exists() else None)
     args.qemu, args.cpus = args.qemu or "qemu-system-x86_64", args.cpus or 4
@@ -43281,6 +44735,9 @@ def main():
     # The usbload suite's usb_host, every bulk transfer answered from its loop (000-DRV-0101): x86, where the suite runs.
     defer = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-defer-target/x86_64-unknown-none/release/usb_host"
     args.usb_defer_elf = args.usb_defer_elf or (str(defer) if args.arch == "x86_64" and defer.exists() else None)
+    # The usbpolls suite's usb_host, a polled endpoint of which fails once (000-DRV-0177): x86, where the suite runs.
+    poll = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-poll-target/x86_64-unknown-none/release/usb_host"
+    args.usb_poll_elf = args.usb_poll_elf or (str(poll) if args.arch == "x86_64" and poll.exists() else None)
     probe = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-probe-target/x86_64-unknown-none/release/nvme"
     args.nvme_probe_elf = args.nvme_probe_elf or (str(probe) if args.arch == "x86_64" and probe.exists() else None)
     word = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-word-target/x86_64-unknown-none/release/nvme"
@@ -43347,6 +44804,9 @@ def main():
         if suite == "install":
             install_suite(args, args.updater_elf)
             continue
+        if suite == "powerloss":  # 351-ASR-0005
+            power_loss_suite(args)
+            continue
         if suite == "effector-update":
             effector_update_suite(args)
             continue
@@ -43398,6 +44858,9 @@ def main():
             continue
         if suite == "usbload":
             usbload_suite(args)
+            continue
+        if suite == "usbpolls":
+            usbpolls_suite(args)
             continue
         if suite == "cameras":
             cameras_suite(args)
@@ -43629,6 +45092,8 @@ def main():
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
+            elif suite == "syscalls":
+                shutil.copyfile(args.syscalls_elf, disk / "app2.elf")
             elif suite == "linux":
                 linux_programs(disk)
             elif suite == "memory":
@@ -43685,6 +45150,9 @@ def main():
                 continue
             if suite == "power":  # its own machine, booted three times (000-KRN-0216)
                 power_button_check(args, disk)
+                continue
+            if suite == "i2chid":  # an SSDT naming GDIX1002 on a controller that is no LPSS I2C function (100006-KRN-0417)
+                i2c_hid_tables_check(args, disk)
                 continue
             if suite == "net":
                 net_suite(args, disk)
@@ -43817,6 +45285,9 @@ def main():
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
                 packages_check(args)
+            if suite == "usb":  # seven machines of its own first (211-DRV-0008)
+                refused_interface_check(args, disk)
+                silent_device_check(args, disk)  # 000-DRV-0185
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
@@ -43844,7 +45315,9 @@ def main():
                     print("SKIP: ahci suite needs mkfs.fat and mtools", flush=True)
                     continue
                 image = Path(tempfile.mkdtemp(prefix="smoke-ahci-", dir=ROOT / IMAGE))
-            vm = VM(args, (raw_fat_image(image)[0] if image else disk).relative_to(ROOT).as_posix(), raw=image is not None,
+            boot_disk = raw_fat_image(image)[0] if image else disk
+            vm = VM(args, boot_disk.relative_to(ROOT).as_posix(), raw=image is not None,
+                    other=other_disk(boot_disk, image / "other.img").relative_to(ROOT).as_posix() if image else None,
                     rtc="2026-09-19T19:35:05" if suite == "dzen" else "localtime", audio=wav, ahci=suite == "ahci",
                     extra=["-nic", "user,model=virtio-net-pci"] if suite == "listen" else ["-gdb", f"tcp:127.0.0.1:{GDB_PORT}"] if suite == "storefaults"
                     else ["-drive", f"if=none,id=models,format=raw,readonly=on,file={models}", "-device", "virtio-blk-pci,drive=models"] if models else (),
@@ -43872,7 +45345,7 @@ def main():
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "syscalls": syscalls_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "linux": linux_suite, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()

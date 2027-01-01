@@ -61,7 +61,7 @@ impl<S: Slot> Slot for Guard<S> {
     fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
         if !allowed(command, &data) {
             self.refused += 1;
-            return Err(Fault { what: What::Refused, index: command.index, arg: command.arg, rint: 0, status: 0, response: 0, raw: 0 });
+            return Err(Fault::told(What::Refused, command.index, command.arg, 0));
         }
         self.slot.command(command, data)
     }

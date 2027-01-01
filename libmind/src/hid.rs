@@ -211,6 +211,219 @@ impl Pointer {
     }
 }
 
+/// The most contacts a touch screen's layout keeps (ten fingers).
+pub const CONTACTS: usize = 10;
+
+/// One contact as a touch screen's report gives it (HID Usage Tables, Digitizers page 0x0D): whether its tip touches,
+/// its identifier, and where it is in the layout's logical range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contact { pub tip: bool, pub id: u32, pub x: i32, pub y: i32 }
+
+/// Where one contact's values are in a report: tip switch (0x0D:0x42), contact identifier (0x0D:0x51), X and Y.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactFields { pub tip: Option<Field>, pub id: Option<Field>, pub x: Field, pub y: Field }
+
+/// An axis's physical extent as the descriptor states it: physical minimum and maximum, unit exponent (signed nibble)
+/// and unit; all zero when it states none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extent { pub min: i32, pub max: i32, pub exponent: i8, pub unit: u32 }
+
+/// A feature report's field: the report's ID, the field, and the report's length in bytes after its ID.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Feature { pub id: u8, pub field: Field, pub bytes: u16 }
+
+/// A touch screen's input report: the first Touch Screen application collection (0x0D:0x04) of a report descriptor,
+/// each Finger logical collection (0x0D:0x22) in it a contact, the contact count (0x0D:0x54) beside them; and the Device
+/// Mode feature (0x0D:0x52), where a host asks for multi-touch reports (2) rather than a mouse's. Push and Pop are not
+/// followed. Only the usages' facts are taken from the HID Usage Tables 1.4 and Microsoft's touch screen descriptor guide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    pub id: u8,
+    pub contacts: [ContactFields; CONTACTS],
+    pub count: usize,
+    pub contact_count: Option<Field>,
+    pub x_extent: Extent,
+    pub y_extent: Extent,
+    pub mode: Option<Feature>,
+}
+
+const PAGE_DIGITIZER: u32 = 0x000D_0000;
+const TOUCH_SCREEN: u32 = PAGE_DIGITIZER | 0x04;
+const FINGER: u32 = PAGE_DIGITIZER | 0x22;
+const TIP_SWITCH: u32 = PAGE_DIGITIZER | 0x42;
+const CONTACT_ID: u32 = PAGE_DIGITIZER | 0x51;
+const CONTACT_COUNT: u32 = PAGE_DIGITIZER | 0x54;
+const DEVICE_MODE: u32 = PAGE_DIGITIZER | 0x52;
+const DESKTOP_X: u32 = 0x0001_0030;
+const DESKTOP_Y: u32 = 0x0001_0031;
+const NESTING: usize = 8;
+
+impl Touch {
+    /// The touch screen in a report descriptor; None if it has no Touch Screen collection with a contact's X and Y.
+    /// An item cut short ends the descriptor.
+    pub fn parse(descriptor: &[u8]) -> Option<Self> {
+        let (mut page, mut min, mut max, mut size, mut count, mut id) = (0u32, 0i32, 0i32, 0u32, 0u32, 0u8);
+        let (mut physical_min, mut physical_max, mut exponent, mut unit) = (0i32, 0i32, 0i8, 0u32);
+        let (mut usages, mut used, mut range) = ([0u32; 16], 0usize, None::<(u32, u32)>);
+        let (mut inputs, mut features) = ([0u32; 256], [0u32; 256]); // bit offsets per report ID
+        let (mut stack, mut depth) = ([0u32; NESTING], 0usize);
+        let mut touch = Touch::default();
+        let (mut found, mut finger, mut mode, mut touch_id) = (false, None::<usize>, None::<(u8, Field)>, None::<u8>);
+        let mut at = 0;
+        while at < descriptor.len() {
+            let prefix = descriptor[at];
+            if prefix == 0xFE { at += 3 + *descriptor.get(at + 1)? as usize; continue; } // a long item
+            let length = [0, 1, 2, 4][(prefix & 3) as usize];
+            let Some(bytes) = descriptor.get(at + 1..at + 1 + length) else { break };
+            let data = bytes.iter().rev().fold(0u32, |v, &b| v << 8 | b as u32);
+            let signed = match length { 1 => data as u8 as i8 as i32, 2 => data as u16 as i16 as i32, _ => data as i32 };
+            at += 1 + length;
+            let full = |usage: u32| if length == 4 { usage } else { page << 16 | usage };
+            match (prefix >> 2) & 3 {
+                1 => match prefix >> 4 { // global
+                    0 => page = data, 1 => min = signed, 2 => max = if min < 0 { signed } else { data as i32 },
+                    3 => physical_min = signed, 4 => physical_max = if physical_min < 0 { signed } else { data as i32 },
+                    5 => exponent = ((data as u8) << 4) as i8 >> 4, 6 => unit = data,
+                    7 => size = data, 8 => id = data as u8, 9 => count = data, _ => {}
+                },
+                2 => match prefix >> 4 { // local
+                    0 => if used < usages.len() { usages[used] = full(data); used += 1; },
+                    1 => range = Some((full(data), range.map_or(0, |r| r.1))),
+                    2 => range = Some((range.map_or(0, |r| r.0), full(data))),
+                    _ => {}
+                },
+                0 => {
+                    let in_touch = stack[..depth.min(NESTING)].contains(&TOUCH_SCREEN);
+                    match prefix >> 4 {
+                        0xA => { // Collection
+                            let usage = if used > 0 { usages[0] } else { 0 };
+                            if depth < NESTING { stack[depth] = usage; }
+                            depth += 1;
+                            if usage == FINGER && !found && in_touch && touch.count < CONTACTS { touch.contacts[touch.count] = ContactFields::default(); finger = Some(touch.count); }
+                        }
+                        0xC => { // End Collection
+                            depth = depth.saturating_sub(1);
+                            if depth < NESTING && stack[depth] == FINGER {
+                                if let Some(n) = finger.take() { if touch.contacts[n].x.size > 0 && touch.contacts[n].y.size > 0 { touch.count = n + 1; } }
+                            }
+                            if depth < NESTING && stack[depth] == TOUCH_SCREEN && touch.count > 0 { found = true; }
+                        }
+                        0x8 | 0xB => { // Input, Feature
+                            let input = prefix >> 4 == 0x8;
+                            let constant = data & 1 != 0; let variable = data & 2 != 0;
+                            let offsets = if input { &mut inputs } else { &mut features };
+                            for n in 0..count {
+                                let usage = if constant || !variable { 0 } else if used > 0 { usages[(n as usize).min(used - 1)] } else { range.map_or(0, |(low, high)| (low + n).min(high)) };
+                                let field = Field { offset: offsets[id as usize] as u16, size: size as u8, signed: min < 0, min, max };
+                                offsets[id as usize] += size;
+                                if !input { if usage == DEVICE_MODE && mode.is_none() { mode = Some((id, field)); } continue; }
+                                if found || !in_touch || *touch_id.get_or_insert(id) != id { continue; }
+                                touch.id = id;
+                                let extent = Extent { min: physical_min, max: physical_max, exponent, unit };
+                                match (finger, usage) {
+                                    (Some(f), TIP_SWITCH) => touch.contacts[f].tip = Some(field),
+                                    (Some(f), CONTACT_ID) => touch.contacts[f].id = Some(field),
+                                    (Some(f), DESKTOP_X) => { touch.contacts[f].x = field; if f == 0 { touch.x_extent = extent; } }
+                                    (Some(f), DESKTOP_Y) => { touch.contacts[f].y = field; if f == 0 { touch.y_extent = extent; } }
+                                    (None, CONTACT_COUNT) => touch.contact_count = Some(field),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    used = 0; range = None; // local items end at every main item
+                }
+                _ => {}
+            }
+        }
+        if touch.count == 0 { return None; }
+        touch.mode = mode.map(|(id, field)| Feature { id, field, bytes: features[id as usize].div_ceil(8) as u16 });
+        Some(touch)
+    }
+
+    /// The contacts of one report (its ID first when the layout has one) into `out`, and the report's contact count
+    /// (None without the field); None for a report with another ID. A contact whose X or Y is cut off is not given.
+    pub fn contacts(&self, report: &[u8], out: &mut [Contact; CONTACTS]) -> Option<(usize, Option<u32>)> {
+        let report = if self.id != 0 { match report.split_first() { Some((&id, rest)) if id == self.id => rest, _ => return None } } else { report };
+        let mut n = 0;
+        for fields in &self.contacts[..self.count] {
+            let (Some(x), Some(y)) = (fields.x.read(report), fields.y.read(report)) else { continue };
+            let tip = fields.tip.and_then(|f| f.read(report)).is_some_and(|v| v != 0);
+            let id = fields.id.and_then(|f| f.read(report)).map_or(n as u32, |v| v as u32);
+            out[n] = Contact { tip, id, x, y };
+            n += 1;
+        }
+        Some((n, self.contact_count.and_then(|f| f.read(report)).map(|v| v as u32)))
+    }
+
+    /// The Device Mode feature report with the mode set to `value` and every other bit zero: its ID and its bytes in `out`.
+    pub fn mode_report(&self, value: u32, out: &mut [u8]) -> Option<(u8, usize)> {
+        let mode = self.mode?;
+        let bytes = mode.bytes as usize;
+        if bytes > out.len() || mode.field.size == 0 || mode.field.size > 32 { return None; }
+        out[..bytes].fill(0);
+        for bit in 0..mode.field.size as usize {
+            let at = mode.field.offset as usize + bit;
+            if value >> bit & 1 != 0 { *out.get_mut(at / 8)? |= 1 << (at % 8); }
+        }
+        Some((mode.id, bytes))
+    }
+}
+
+/// How a touch screen's axes lie on the screen: X and Y swapped first, then each of the screen's axes mirrored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Orientation { pub swap: bool, pub flip_x: bool, pub flip_y: bool }
+
+/// A touch screen as the pointer (100006-DRV-0159): the first contact down moves it as a tablet's absolute pointer
+/// does, with the left button held, and lets go where its tip left the screen. A contact a report does not carry (a
+/// hybrid report's other part) is neither moved nor lifted.
+#[derive(Clone, Copy, Debug)]
+pub struct TouchPointer { x: (i32, i32), y: (i32, i32), orientation: Orientation, held: Option<u32>, at: (usize, usize) }
+
+impl TouchPointer {
+    /// The pointer over `touch`'s first contact's logical ranges.
+    pub fn new(touch: &Touch, orientation: Orientation) -> Self {
+        let c = touch.contacts[0];
+        TouchPointer { x: (c.x.min, c.x.max), y: (c.y.min, c.y.max), orientation, held: None, at: (0, 0) }
+    }
+
+    /// Whether a contact holds the pointer.
+    pub fn down(&self) -> bool { self.held.is_some() }
+
+    /// Where a contact is, as a share of the screen (0 to POINTER_SCALE - 1 on each axis).
+    pub fn share(&self, contact: &Contact) -> (usize, usize) {
+        let scale = |v: i32, (low, high): (i32, i32)| { let span = (high as i64 - low as i64).max(1); ((v as i64 - low as i64).clamp(0, span) * (POINTER_SCALE as i64 - 1) / span) as usize };
+        let (mut x, mut y) = (scale(contact.x, self.x), scale(contact.y, self.y));
+        if self.orientation.swap { core::mem::swap(&mut x, &mut y); }
+        if self.orientation.flip_x { x = POINTER_SCALE - 1 - x; }
+        if self.orientation.flip_y { y = POINTER_SCALE - 1 - y; }
+        (x, y)
+    }
+
+    /// One report's contacts; `out` gets a pointer event when the followed contact came down, moved or was lifted.
+    pub fn feed(&mut self, contacts: &[Contact], out: &mut impl FnMut(usize)) {
+        match self.held {
+            Some(id) => {
+                let Some(c) = contacts.iter().find(|c| c.id == id) else { return };
+                if !c.tip { self.release(out); return; }
+                let at = self.share(c);
+                if at != self.at { self.at = at; out(pointer_absolute(POINTER_LEFT, at.0, at.1, 0)); }
+            }
+            None => if let Some(c) = contacts.iter().find(|c| c.tip) {
+                self.held = Some(c.id);
+                self.at = self.share(c);
+                out(pointer_absolute(POINTER_LEFT, self.at.0, self.at.1, 0));
+            }
+        }
+    }
+
+    /// The followed contact let go where it last was (its lift report lost, or the device gone quiet).
+    pub fn release(&mut self, out: &mut impl FnMut(usize)) {
+        if self.held.take().is_some() { out(pointer_absolute(0, self.at.0, self.at.1, 0)); }
+    }
+}
+
 /// The length of interface `number`'s report descriptor: the HID descriptor (type 0x21) after its interface descriptor
 /// (alternate setting 0) in a configuration descriptor names it. Windows and Linux ask for that many bytes, and a
 /// mouse whose firmware reads only wLength's low byte answered a request for 1024 (0x400) with nothing (211-DRV-0008).

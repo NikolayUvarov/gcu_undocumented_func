@@ -259,6 +259,7 @@ function what(o) {
     case "run": return [p.name, p.args].filter(Boolean).join(" ");
     case "replace": return p.back ? `${p.unit} ← boot image` : `${p.unit} ← ${p.file || p.name}`;
     case "put": case "install": return [p.file, p.name].filter(Boolean).join(" → ");
+    case "stage": return `${p.dir} → ${p.name || "rel"}`;
     case "get": return `${p.name} → ${p.file}`;
     case "move": return `${p.from} → ${p.to}`;
     case "log": return p.from !== undefined ? `from ${p.from}` : "";

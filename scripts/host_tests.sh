@@ -53,6 +53,7 @@ cargo test --quiet --manifest-path a64/Cargo.toml --target-dir "$OUT/a64-target"
 cargo test --quiet --manifest-path wasm_machine/Cargo.toml --target-dir "$OUT/wasm-machine-target" # the page's devices for the browser's kernel: PCI configuration, the PL031, virtio-input's events into a driver's buffers (215-PRT-0017)
 cargo test --quiet --manifest-path marain/Cargo.toml --target-dir "$OUT/marain-target" # Marain M0-M2 host bench: parser, checker, canonical CodeID and reference evaluator (400-MRN-0002 to 0004)
 cargo test --quiet --manifest-path passlock/Cargo.toml --target-dir "$OUT/wpa-target" # the device key under a passphrase, Argon2id against RFC 9106 (308-NET-0055)
+cargo test --quiet --manifest-path ownkeys/Cargo.toml --target-dir "$OUT/wpa-target" # a program's own keys: RFC 9580's samples and GnuPG's (261-NET-0143)
 cargo test --quiet --manifest-path nnpkg/Cargo.toml --target-dir "$OUT/nnpkg-target" # nnd's package checks and clients on NRL's pinned model (262-APP-0112)
 cargo test --quiet --manifest-path tests/network_budget/Cargo.toml --target-dir "$OUT/network-budget-target" # the deadlines (550-NET-0031) and a listening port's backlog (110-NET-0052, tests/listen_host.rs)
 cargo test --quiet --manifest-path tests/tls_exporter/Cargo.toml --target-dir "$OUT/tls-exporter-target" # the TLS service's exporter against OpenSSL's (111-NET-0073)
@@ -112,6 +113,7 @@ python3 tests/boot_slots_test.py # the suites' images with slots hold their file
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
 python3 tests/mcopy_test.py # every mcopy out of an image passes -n, so none asks on a terminal (000-KRN-0384)
 python3 tests/qemu_stuck_test.py # a wait that ran out keeps the CPUs' registers (000-KRN-0214)
+python3 tests/qemu_firmware_test.py # an aarch64 machine whose firmware stopped is started once more (000-KRN-0479)
 python3 tests/app_package_test.py
 python3 tests/test_usb_writer.py
 python3 tests/boot_switch_test.py
@@ -120,6 +122,7 @@ python3 tests/build_and_write_args_test.py # the writer's --mode= refusals (751-
 bash tests/build_and_write_keep_test.sh # a damaged old disk never erases what the writer kept (800-LNK-0036)
 bash tests/build_and_write_machines_test.sh # each machine's settings kept by its identity, put on any new disk (801-LNK-0046), a board's own kind (100004-LNK-0057)
 python3 tests/gate_test.py
+python3 tests/gate_suites_test.py # every QEMU suite is run by a group, or named with the reason why not (000-ASR-0018)
 python3 tests/build_jobs_test.py
 python3 tests/mirror_test.py
 python3 tests/usb_image_test.py

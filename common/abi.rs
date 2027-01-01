@@ -3,11 +3,11 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 71;
+pub const BOOT_IMAGES: usize = 72;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "i2c_hid.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 // sunxi_mmc#1: the H5's eMMC, always read-only, in no list of the system's disks (100004-KRN-0379).
@@ -172,7 +172,10 @@ pub const ABI_VERSION: u32 = 59;
 // Handoff 56: `aic8800`, the A733's Wi-Fi on SDC1, after `a733_npu` and last before the shell (205-DRV-0141,
 // 205-KRN-0400), adds one image (first written as 52 on the A733 bench branch; renumbered above those landed since).
 // Handoff 57: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
-pub const BOOT_HANDOFF_VERSION: u32 = 57;
+// Handoff 63: `i2c_hid`, a HID-over-I2C touch screen on an Intel LPSS I2C function (UN-F9B's Goodix GDIX1002), after
+// `aic8800` and last before the shell (100006-KRN-0417, for DRV's 100006-DRV-0159), adds an image (first written as 53). 61
+// and 62 are the POCO C40's bench branches', so that no loader of theirs passes for this one.
+pub const BOOT_HANDOFF_VERSION: u32 = 63;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -426,7 +429,7 @@ pub const ERR_BUSY: usize = usize::MAX - 6; // e.g. the service is already runni
 pub const ERR_LIMIT: usize = usize::MAX - 7; // task limit reached
 pub const ERR_TIMEOUT: usize = usize::MAX - 8; // an IPC deadline passed; the operation left no trace
 pub const ERR_FOCUS: usize = usize::MAX - 9; // SPAWN_FOREGROUND from a task that does not have the focus (issue 160)
-pub const ERR_IO: usize = usize::MAX - 10; // services only: a drive did not answer or a medium could not be read (211-KRN-0050)
+pub const ERR_IO: usize = usize::MAX - 10; // services only: a drive did not answer or a medium could not be read (211-KRN-0050); init: a service's device did not stop, so it was not started (000-KRN-0482)
 pub const ERR_REVOKING: usize = usize::MAX - 11; // a copy, mint or transfer of a capability a revocation in progress covers (000-KRN-0104)
 pub const ERR_FIRST: usize = usize::MAX - 15;
 pub const RTC_UNAVAILABLE: usize = usize::MAX;
@@ -469,7 +472,8 @@ pub const BLOCK_DEVICES: usize = 3;
 pub const SLOT_RAMDISK: usize = 5;
 pub const SLOT_VFS_RTC: usize = 6;
 // For vfs_server, slots 16..21: on a disk with a partition table, a window of each partition it may mount, in place of
-// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows).
+// the whole disk (307-KRN-0229); its arguments say where each lies (`parts`, init's vfs_windows). Slots left are for whole
+// disks past the BLOCK_DEVICES above (`whole` there, 352-KRN-0473).
 pub const SLOT_VFS_PARTS_FIRST: usize = 16;
 pub const VFS_PARTS: usize = 6;
 // Shell: application slots plus process control, the input privilege and the COM1 port range.

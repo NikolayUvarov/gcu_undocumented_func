@@ -159,6 +159,45 @@ fn directories_and_programs() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 351-LNK-0013: a tree put whole, its directories and files in the order of their names; again, nothing is sent but what
+/// changed; under another name; and what has no place there refused.
+#[test]
+fn a_tree_put_whole() {
+    let d = scratch("tree");
+    let rel = d.join("cli/rel");
+    for sub in ["blobs", "channels", "releases/6/x86_64", "timestamps", "empty"] { std::fs::create_dir_all(rel.join(sub)).unwrap(); }
+    let files = [("blobs/aa", vec![7u8; 5000]), ("blobs/bb", vec![]), ("channels/stable", b"channel".to_vec()), ("releases/6/x86_64/MANIFEST", b"manifest".to_vec()),
+                 ("timestamps/stable", b"timestamp".to_vec())];
+    for (name, data) in &files { std::fs::write(rel.join(name), data).unwrap(); }
+    std::fs::write(d.join("srv.log"), "").unwrap();
+    let s = serve("pty", &d.join("srv"), &d.join("srv.log"));
+    let (ok, out) = run(&s.port, &["put", "-r", rel.to_str().unwrap()], b"");
+    assert!(ok && out.contains("as rel: 8 directories, 5 files, 5 of them sent, 5024 bytes"), "{out}");
+    for (name, data) in &files { assert_eq!(&std::fs::read(d.join("srv/rel").join(name)).unwrap(), data, "{name}"); }
+    assert!(d.join("srv/rel/empty").is_dir());
+    let places: Vec<usize> = files.iter().map(|(name, _)| out.find(&format!(" as rel/{name}: ")).unwrap_or_else(|| panic!("{name}: {out}"))).collect();
+    assert!(places.is_sorted(), "a release's timestamp goes last: {out}");
+
+    std::fs::write(rel.join("timestamps/stable"), b"a newer one").unwrap();
+    let (ok, out) = run(&s.port, &["put", "-r", rel.to_str().unwrap()], b"");
+    assert!(ok && out.contains("5 files, 1 of them sent, 11 bytes"), "{out}");
+    assert_eq!(std::fs::read(d.join("srv/rel/timestamps/stable")).unwrap(), b"a newer one");
+    let (ok, out) = run(&s.port, &["put", "-r", rel.to_str().unwrap(), "a/b/", "--force"], b"");
+    assert!(ok && out.contains("as a/b: 8 directories, 5 files, 5 of them sent"), "{out}");
+    assert_eq!(std::fs::read(d.join("srv/a/b/blobs/aa")).unwrap(), vec![7u8; 5000]);
+
+    let (ok, out) = run(&s.port, &["put", "-r", rel.join("blobs/aa").to_str().unwrap()], b"");
+    assert!(!ok && out.contains("not a directory"), "{out}");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&rel, rel.join("loop")).unwrap();
+        let (ok, out) = run(&s.port, &["put", "-r", rel.to_str().unwrap()], b"");
+        assert!(!ok && out.contains("a link to a directory"), "{out}");
+    }
+    drop(s);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 /// 205-LNK-0058: the other end's note after its name in the hello, as MIND Core's link gives on a live boot: `hello`
 /// shows the name alone in quotes and the note after it; a put and a listing say it too, apart from their output.
 #[test]

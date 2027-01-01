@@ -67,15 +67,24 @@ The public keys built in are the root set's alone: `$MIND_ROOT_KEYS` (`threshold
 
 The other slot is not written while the running slot is on trial and not yet confirmed on the disk: it is then the fallback. A request runs to its end before the next one is read.
 
-**A write the store refuses** (801-UPD-0051). The updater writes it again at the same offset with the same bytes. It tries three more times, after 200, 500 and 1000 ms, and only then refuses the install or the fetch.
+**A write the store refuses** (801-UPD-0051). The updater writes it again at the same offset with the same bytes: three more times, after 200, 500 and 1000 ms. Then it refuses the install or the fetch.
 - This covers every write of staging: a bundle's chunk (`install-write`), a file fetched over HTTPS, a file from a directory, a bundle or the block store, an application copied from the volume, and the slot's metadata files.
-- Each refusal goes into the log with the file, the offset and the reason (`… BYTES AT <offset> REFUSED (<why>): WRITTEN AGAIN IN <ms> MS, TRY <k> OF 4`), and a write refused every time with `… REFUSED 4 TIMES`.
 - A chunk written twice cannot pass wrong: the bundle is still checked by size and SHA-256 at commit, and every slot file by the manifest.
-- The boot records are not covered: each is read back after it is written.
+
+**A server that trickles** (351-UPD-0071). A connection that brought less than 64 KiB in five minutes counts as cut, as one with no byte for 15 s does. The file goes on over the next connection, five in all, and then the fetch ends with `network`. A line of 2 kbit/s still passes.
+
+**A drive that went silent** (100005-UPD-0070). `vfs_server` does not ask a drive that did not answer for 10 s: requests fail at once with `Io`. After such an answer the updater tries two more times, 11 s apart, six tries in all.
+- This covers every step that reaches the disk: opening, shortening, removing, listing, writing, flushing and reading back, for the slot, a bundle and the boot records. Another refusal than `Io` ends such a step at once; a write has its three more tries.
+- `vfs_server` compares the medium before it asks a drive again. Another medium closes the volumes, and every later try fails with nothing written.
+- A drive that never answers ends the step after 23.7 s of pauses and the driver's own limits. The slot is then not staged, and the confirmed one stays.
+- A file that cannot be read back is refused with `write` and kept, so that the next fetch goes on from it. It is not taken for one that differs from the manifest.
+- A boot record that cannot be read is not taken for an empty one, since the next record would go over it and it may be the confirmed one: `apply`, `rollback` and a fetch are refused with `write`.
+
+**In the log** each refusal names the file, the step, the reason and how long it took (`… BYTES AT <offset> REFUSED (<why>) AFTER <ms> MS: DONE AGAIN IN <ms> MS, TRY <k> OF <n>`), and the last one says `… REFUSED <n> TIMES`. A refusal after 0 or 1 ms was not sent to the drive.
 
 **Confirming a trial.** On a trial boot the kernel restarts the machine at its deadline unless `init` confirmed the boot (351-KRN-0014). Where the Effector agent runs with a server configured, `init` lifts the kernel's deadline the same way but holds the trial until the server accepts the agent's heartbeat, within 10 min of its READY (801-KRN-0242).
 - **It asks `init`.** Every second the updater asks `init` how the boot went (`init.wit` 1.13 `boot`, 000-KRN-0102; 351-UPD-0021). `init` answers at once: confirmed, refused, or still deciding.
-  - Confirmed: the updater writes the record that confirms the running slot at once, the same slot and fallback, confirmed (`[UPDATER] SLOT … CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT`). It removes `system/updater/refused` if a trial was refused before.
+  - Confirmed: the updater writes the record that confirms the running slot at once, the same slot and fallback, confirmed (`[UPDATER] SLOT … CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT`). It removes `system/updater/refused` if a trial was refused before. A record the disk refuses is tried again every 12 s until it is there, said once (`[UPDATER] SLOT … NOT CONFIRMED ON THE DISK YET`, 100005-UPD-0070); meanwhile the slot stays on trial and the other one its fallback.
   - Deciding: it asks again (`[UPDATER] INIT HOLDS THE TRIAL BOOT FOR THE EFFECTOR SERVER'S WORD`).
   - Refused (801-UPD-0037):
     1. It keeps the reason in `system/updater/refused`: the refused version and slot, the fallback, `init`'s reason and this boot's log on `log:`.
@@ -121,6 +130,10 @@ MC-9.3 asks that the recovery images and the objects they need be kept from ordi
 
   The pins of the others end (`[UPDATER] STORE: VERSION 4 LET GO (PIN 1)`), and the log lists what stays (`[UPDATER] STORE KEEPS VERSIONS 6, 5`). Nothing ends while the running slot is on trial, since the other slot is then its fallback. While the running version is not known, nothing ends.
 - **A store that does not answer** (801-UPD-0065), for one while it mounts a large or slow medium, holds up nothing. The updater gives it 3 s at its start, says `[UPDATER] STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES`, serves its clients and asks again every 10 s. A later call the store leaves unanswered for 60 s closes it the same way. `rollback` and `apply` find no kept release meanwhile.
+- **A store with room for one release (351-UPD-0072).** The last known good one stays, and the log says so. Before a fetch writes over the other slot, the running release takes its place: the fetch makes it the one to go back to.
+  - Only when the other slot checks whole, since a power cut between the two leaves the store with none.
+  - Not in the store's first minute, when it gives no room back. An automatic run waits for it.
+  - A release that cannot lie on the store's disk beside what is kept is not written at all.
 - **A damaged slot written again.** `rollback` checks the other slot first. If it is not as its manifest lists it, the last known good release the store keeps is written there again as from any source (`Source::Store`): its channel against the release keys of the key file the updater holds (351-UPD-0027) and its version, its manifest against the channel and the boot key, and every file by size and SHA-256. An application the running slot holds as listed is copied from there. The channel's expiry is not asked, as for a rollback. Then the slot is checked as the bootloader will check it, and booted on trial.
   - `apply` does the same for a staged slot that is not as its manifest lists it (351-UPD-0034), with the release staged there: only the version the slot's channel named at the updater's start or the last fetch, above the running one, and only if the store keeps it. Its channel's expiry is then asked as for any apply. Without such a release the apply is refused as before (`digest`, or `not-staged`).
 

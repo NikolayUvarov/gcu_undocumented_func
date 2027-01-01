@@ -49,6 +49,8 @@ pub trait Port {
     fn acl_in(&mut self, each: &mut dyn FnMut(&[u8])) -> Result<(), PortError>;
     fn acl_out(&mut self, packet: &[u8]) -> Result<(), PortError>;
     fn say(&mut self, line: core::fmt::Arguments);
+    /// The controller is given back to whoever lent it, before the program ends to start over.
+    fn give_back(&mut self) {}
     /// A firmware file into `out`, None when it is missing or not the one pinned; its length.
     fn firmware(&mut self, which: Firmware, out: &mut [u8]) -> Option<usize>;
 }
@@ -195,9 +197,9 @@ pub fn start(port: &mut dyn Port, bring: &mut Bring, mut stack: Stack, listen: b
     Ok(Some(Driver::new(stack, packet)))
 }
 
-/// The loop's step: wait this long and step again, or stop for good.
+/// The loop's step: wait this long and step again, stop for good, or start over: the controller, or its endpoint, is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Next { Sleep(u64), Idle }
+pub enum Next { Sleep(u64), Idle, Gone }
 
 /// The active path: the stack, the ACL stream, the polls' failures in a row.
 pub struct Driver { pub stack: Stack, events: hci::Events, stream: acl::Stream, failures: u32, out: [u8; acl::PACKET_MAX], pub keys_changed: bool }
@@ -216,7 +218,7 @@ impl Driver {
         let polled = port.events(&mut |packet| events.feed(packet, |code, p| stack.event(code, p)));
         match polled {
             Ok(()) => self.failures = 0,
-            Err(PortError::Gone) => { port.say(format_args!("THE CONTROLLER IS GONE: STOPPED")); return Next::Idle; }
+            Err(PortError::Gone) => { port.say(format_args!("THE CONTROLLER IS GONE")); return Next::Gone; }
             Err(PortError::Failed) => {
                 self.failures += 1;
                 if self.failures >= FAILED_POLLS { port.say(format_args!("{} FAILED POLLS OF THE EVENTS IN A ROW: STOPPED", self.failures)); return Next::Idle; }
@@ -225,7 +227,7 @@ impl Driver {
         // ACL data come only on a link: the bulk IN endpoint is polled only while one is up.
         if self.stack.links() > 0 {
             let (stack, stream) = (&mut self.stack, &mut self.stream);
-            if port.acl_in(&mut |packet| stream.feed(packet, |p| stack.acl(p))) == Err(PortError::Gone) { port.say(format_args!("THE CONTROLLER IS GONE: STOPPED")); return Next::Idle; }
+            if port.acl_in(&mut |packet| stream.feed(packet, |p| stack.acl(p))) == Err(PortError::Gone) { port.say(format_args!("THE CONTROLLER IS GONE")); return Next::Gone; }
         }
         self.stack.tick(now);
         while let Some(n) = self.stack.ctl.next_command(&mut self.out) {

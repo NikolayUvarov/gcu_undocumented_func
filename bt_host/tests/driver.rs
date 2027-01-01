@@ -153,7 +153,7 @@ fn run(fake: &mut Fake, d: &mut driver::Driver, ms: u64) -> Option<u32> {
     let end = fake.now + ms;
     let mut steps = 0;
     while fake.now < end {
-        match d.step(fake, &mut |_| {}) { Next::Sleep(w) => fake.sleep(w), Next::Idle => return None }
+        match d.step(fake, &mut |_| {}) { Next::Sleep(w) => fake.sleep(w), Next::Idle | Next::Gone => return None }
         steps += 1;
     }
     Some(steps)
@@ -286,7 +286,7 @@ fn a_flood_of_events_keeps_the_pace() {
 }
 
 #[test]
-fn a_controller_gone_stops_the_loop() {
+fn a_controller_gone_is_told_from_a_stop() {
     struct Gone(Fake, u32);
     impl Port for Gone {
         fn now(&mut self) -> u64 { self.0.now }
@@ -307,6 +307,7 @@ fn a_controller_gone_stops_the_loop() {
     g.0.quiet_after_bring_up = true;
     let mut d = driver::start(&mut g, &mut bring, stack, false, 64).unwrap().unwrap();
     let mut steps = 0;
-    while let Next::Sleep(w) = d.step(&mut g, &mut |_| {}) { g.sleep(w); steps += 1; assert!(steps < 1_000); }
-    assert!(g.0.logged("THE CONTROLLER IS GONE: STOPPED"));
+    let end = loop { match d.step(&mut g, &mut |_| {}) { Next::Sleep(w) => { g.sleep(w); steps += 1; assert!(steps < 1_000); } end => break end } };
+    assert_eq!(end, Next::Gone, "bt_hci starts over (700-BLT-0018)");
+    assert!(g.0.logged("THE CONTROLLER IS GONE"));
 }

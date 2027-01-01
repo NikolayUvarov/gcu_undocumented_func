@@ -201,7 +201,7 @@ What a program may write, and how it asks. The durable archive itself, with its 
 | The files of every volume, to read | `SLOT_VFS`, filled for every program; it writes nothing | — | — |
 | One directory the user names | `REQUEST_FILE`: the directory of the file in its first argument, or the directory named (260-APP-0185); `ram:` without either. Writable where the user may write: `ram:`, `log:` and `data/` | `data/` and `log:` survive a restart; `ram:` never does | `vfs.wit` `volume`: the volume's size and free space |
 | The user's files | `REQUEST_FILES`: the shell's own client, writing on `ram:`, `log:` and in `data/`. `camera` and `record` ask for it | as above | as above |
-| Its own directory | `REQUEST_OWN`: `system/own/<name>/` on the boot volume, made at each start, reached by no other program; only for a program run by its name from the booted slot, the volume's root or `data/apps/` (000-KRN-0170) | survives a restart | the boot volume's free space; no quota per program yet |
+| Its own directory | `REQUEST_OWN`: `system/own/<name>/` on the boot volume, or `own:<name>/` in the block store where the owner's `store.txt` says `own store` (311-KRN-0237; the program sees no difference but the store's bound on a file, 64 MiB), made at each start, reached by no other program; only for a program run by its name from the booted slot, the volume's root or `data/apps/` (000-KRN-0170) | survives a restart | the boot volume's free space; no quota per program yet |
 | The store | `REQUEST_BLOCKSTORE`, or `REQUEST_BLOCKSTORE_READ` to read only; files over the store through `storefs` (`vfs.wit` 2.6 over `fs/<volume>`) | as the store's durability says (`blockstore.wit` `stats`) | `blockstore.wit` `stat` |
 
 **Not there today:**

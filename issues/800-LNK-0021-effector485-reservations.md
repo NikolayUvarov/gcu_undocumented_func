@@ -43,4 +43,4 @@ The lease is kept by `effector485` alone, the cable's one master. It coordinates
 
 ## Related
 
-[800-LNK-0011](800-LNK-0011-effector485.md), [800-LNK-0017](../issues-done/800-LNK-0017-effector485-page.done), [800-LNK-0020](800-LNK-0020-the-remote-links-marks-on-the-screen.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md), 750-EFF-0012, 550-DRV-0039.
+[800-LNK-0011](../issues-done/800-LNK-0011-effector485.done), [800-LNK-0017](../issues-done/800-LNK-0017-effector485-page.done), [800-LNK-0020](800-LNK-0020-the-remote-links-marks-on-the-screen.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/effector.md](../docs/effector.md), 750-EFF-0012, 550-DRV-0039.

@@ -37,4 +37,4 @@ In `main` at 289e84b. The gate of 10d3ec3 (`main` 1753bf4 merged), 2026-10-20, p
 
 ## Related
 
-000-KRN-0083 (the 1 ms tick). The stale comment in `03_run_qemu.sh`:39 ("audio_gw drives an AC97") goes with [551-DRV-0010](../issues/551-DRV-0010-hda-controller-and-codecs.md). `ata`'s "up to 256 sectors" goes to the drivers track ([requests-DRV.md](../issues/requests-DRV.md)).
+000-KRN-0083 (the 1 ms tick). The stale comment in `03_run_qemu.sh`:39 ("audio_gw drives an AC97") goes with [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.done). `ata`'s "up to 256 sectors" goes to the drivers track ([requests-DRV.md](../issues/requests-DRV.md)).

@@ -91,20 +91,24 @@ pub struct Place { pub out: usize, pub out_step: usize, pub input: usize, pub in
 
 /// The shapes (178-DRV-0155): each one convolution, or two in one submit, against the CPU's integer simulation. Their
 /// weights lie within 7 of the zero point and their inputs over the whole range, so the outputs spread rather than
-/// saturate. A stride-2 shape runs as the stride-1 job Mesa lowers it to, its input reshuffled by the CPU (no TP unit).
-/// A per-channel shape's weights are requantized to one scale (Mesa's way); the simulation uses what the core gets.
+/// saturate. A per-channel shape's weights are requantized to one scale (Mesa's way); the simulation uses what the core
+/// gets. A `wide` shape has 16-bit weights, 256 times as fine (178-DRV-0183).
 #[derive(Clone, Copy, Debug)]
-pub struct Shape { pub name: &'static str, pub side: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub stride: u32, pub pad: bool, pub relu: bool, pub depthwise: bool, pub per_channel: bool }
+pub struct Shape { pub name: &'static str, pub side: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub stride: u32, pub pad: bool, pub relu: bool, pub depthwise: bool, pub per_channel: bool, pub wide: bool }
 pub const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
-    Shape { name, side, in_ch, out_ch, kernel, stride, pad, relu, depthwise: false, per_channel: false }
+    Shape { name, side, in_ch, out_ch, kernel, stride, pad, relu, depthwise: false, per_channel: false, wide: false }
 }
 pub const fn depthwise(name: &'static str, side: u32, ch: u32, kernel: u32, pad: bool) -> Shape { Shape { depthwise: true, ..shape(name, side, ch, ch, kernel, 1, pad, false) } }
+/// A shape with 16-bit weights.
+pub const fn wide(s: Shape) -> Shape { Shape { wide: true, ..s } }
 const fn per_channel(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, pad: bool) -> Shape { Shape { per_channel: true, ..shape(name, side, in_ch, out_ch, kernel, 1, pad, false) } }
-pub const SHAPES: [Shape; 9] = [shape("3X3 VALID 3>16", 16, 3, 16, 3, 1, false, false), shape("3X3 SAME 16>16 RELU", 16, 16, 16, 3, 1, true, true),
+pub const SHAPES: [Shape; 13] = [shape("3X3 VALID 3>16", 16, 3, 16, 3, 1, false, false), shape("3X3 SAME 16>16 RELU", 16, 16, 16, 3, 1, true, true),
     shape("3X3 SAME 16>16", 16, 16, 16, 3, 1, true, false), shape("1X1 3>16", 16, 3, 16, 1, 1, false, false),
     shape("1X1 16>16", 16, 16, 16, 1, 1, false, false), shape("3X3 STRIDE 2 SAME 3>16", 32, 3, 16, 3, 2, true, false),
     depthwise("DEPTHWISE 3X3 SAME 16", 16, 16, 3, true), depthwise("DEPTHWISE 3X3 VALID 12", 16, 12, 3, false),
-    per_channel("PER-CHANNEL 3X3 SAME 3>8", 16, 3, 8, 3, true)];
+    per_channel("PER-CHANNEL 3X3 SAME 3>8", 16, 3, 8, 3, true), Shape { stride: 2, ..depthwise("DEPTHWISE 3X3 STRIDE 2 SAME 16", 16, 16, 3, true) },
+    wide(shape("3X3 SAME 3>16, 16-BIT WEIGHTS", 16, 3, 16, 3, 1, true, false)), wide(depthwise("DEPTHWISE 3X3 SAME 16, 16-BIT WEIGHTS", 16, 16, 3, true)),
+    wide(shape("5X5 STRIDE 2 SAME 3>12 RELU, 16-BIT WEIGHTS", 15, 3, 12, 5, 2, true, true))];
 /// Two layers in one submit: the second reads the first's output.
 pub const TWO_LAYERS: [Shape; 2] = [shape("TWO LAYERS: 3X3 SAME 3>16 RELU", 16, 3, 16, 3, 1, true, true), shape("THEN 1X1 16>16", 16, 16, 16, 1, 1, false, false)];
 pub const SHAPE_QUANT: [job::Quant; 3] = [job::Quant { scale: 1.0 / 64.0, zero: 128 }, job::Quant { scale: 1.0 / 128.0, zero: 120 }, job::Quant { scale: 1.0 / 16.0, zero: 100 }];
@@ -112,11 +116,19 @@ pub const SHAPE_QUANT: [job::Quant; 3] = [job::Quant { scale: 1.0 / 64.0, zero: 
 pub fn shape_weight(n: usize, o: usize) -> u8 { (113 + (n * 29 + o * 7 + 3) % 15) as u8 }
 pub fn shape_bias(o: usize) -> i32 { o as i32 * 100 - 700 }
 pub fn shape_input(n: usize) -> u8 { ((n * 37 + 11) % 256) as u8 }
+/// A `wide` shape's 16-bit weight, its scale and its bias's 256 times finer.
+pub fn shape_weight16(n: usize, o: usize) -> i16 { (shape_weight(n, o) as i16 - 120) * 256 + ((n * 37 + o * 11) % 256) as i16 - 128 }
+/// A layer's parameters as the interface takes them: weight `n` of a shape of `each` weights a channel, and a bias.
+pub fn shape_weight_bytes(s: &Shape, n: usize, each: usize) -> ([u8; 2], usize) { if s.wide { (shape_weight16(n, n / each).to_le_bytes(), 2) } else { ([shape_weight(n, n / each), 0], 1) } }
+pub fn shape_layer_bias(s: &Shape, o: usize) -> i32 { shape_bias(o) * if s.wide { 256 } else { 1 } }
 /// A per-channel shape's weight scales and zero points.
 pub fn shape_scale(o: usize) -> f32 { (1 + o % 4) as f32 / 256.0 }
 pub fn shape_zero(o: usize) -> u8 { (113 + o % 7) as u8 }
 /// A layer's quantization: its input is the layer before's output.
-pub fn shape_quant(layer: usize) -> [job::Quant; 3] { if layer == 0 { SHAPE_QUANT } else { [SHAPE_QUANT[2], SHAPE_QUANT[1], SHAPE_QUANT[2]] } }
+pub fn shape_quant(s: &Shape, layer: usize) -> [job::Quant; 3] {
+    let weight = if s.wide { job::Quant { scale: SHAPE_QUANT[1].scale / 256.0, zero: 0 } } else { SHAPE_QUANT[1] };
+    [SHAPE_QUANT[if layer == 0 { 0 } else { 2 }], weight, SHAPE_QUANT[2]]
+}
 /// Where a shape's parts lie: two descriptors and two coefficient regions in the head, the input, the first output (the
 /// second job's input) and the second output, then the guard to the pool's end.
 pub const SHAPE_HEAD: usize = 0x6000;
@@ -145,23 +157,23 @@ pub fn round_with(v: f64, m: Rounding) -> f64 {
     }
 }
 
-// The integer simulation of convolution `c` with stride `stride` at output (o, y, x): "same" pads by k/2 around for
-// stride 1, after the image for stride 2 (as TFLite); outside the image reads the input zero point. `transposed` swaps
-// the kernel's x and y.
-pub fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
-    let (k, w, h) = (c.kernel as usize, c.width as usize, c.height as usize);
+// The integer simulation of convolution `c` at output (o, y, x), padded as `Conv::pad_before` says; outside the image it
+// reads the input zero point. `transposed` swaps the kernel's x and y.
+pub fn conv_sim(c: &job::Conv, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
+    let (k, w, h, stride) = (c.kernel as usize, c.width as usize, c.height as usize, c.stride as usize);
     let ic = if c.depthwise { 1 } else { c.in_ch as usize };
-    let before = if c.pad && stride == 1 { k / 2 } else { 0 };
-    let (zi, zw) = (c.input.zero as i64, c.weight.zero as i64);
+    let before = |n: u32| c.pad_before(n) as isize;
+    let zi = c.input.zero as i64;
     let mut acc = c.bias[o] as i64;
     for z in 0..ic { for ky in 0..k { for kx in 0..k {
-        let (iy, ix) = ((y * stride + ky) as isize - before as isize, (x * stride + kx) as isize - before as isize);
+        let (iy, ix) = ((y * stride + ky) as isize - before(c.height), (x * stride + kx) as isize - before(c.width));
         let zc = if c.depthwise { o } else { z };
         let v = if iy >= 0 && ix >= 0 && (iy as usize) < h && (ix as usize) < w { input(zc, iy as usize, ix as usize) as i64 } else { zi };
         let (a, b) = if transposed { (kx, ky) } else { (ky, kx) };
-        acc += (c.weights[((o * ic + z) * k + a) * k + b] as i64 - zw) * (v - zi);
+        acc += c.weight_at(((o * ic + z) * k + a) * k + b) as i64 * (v - zi);
     } } }
-    let mut out = round_with(acc as f64 * c.conv_scale() as f64, m) + c.output.zero as f64;
+    let rounded = if m == Rounding::HalfEven { job::requantize_sum(acc, c.conv_scale()) as f64 } else { round_with(acc as f64 * c.conv_scale() as f64, m) };
+    let mut out = rounded + c.output.zero as f64;
     if c.relu { out = out.max(c.output.zero as f64); }
     out.clamp(0.0, 255.0) as u8
 }
@@ -186,13 +198,13 @@ fn shape_check(pool: *mut u8, s: &Shape, c: &job::Conv, l: usize, input: &dyn Fn
     let mut k = Checked::default();
     for o in 0..s.out_ch as usize { for y in 0..side { for x in 0..side {
         let i = (o * side + y) * side + x;
-        let want = conv_sim(c, s.stride as usize, input, o, y, x, false, Rounding::HalfEven);
+        let want = conv_sim(c, input, o, y, x, false, Rounding::HalfEven);
         if let Some(keep) = keep.as_deref_mut() { keep[i] = want; }
         let got = rd(pool, SHAPE_OUTPUTS[l] + i);
         let d = (got as i32 - want as i32).unsigned_abs();
         k.total += 1; k.exact += (d == 0) as usize; k.worst = k.worst.max(d);
-        k.transposed += if s.kernel > 1 { (got == conv_sim(c, s.stride as usize, input, o, y, x, true, Rounding::HalfEven)) as usize } else { (d == 0) as usize };
-        for (n, m) in ROUNDINGS.into_iter().enumerate() { k.rounding[n] += (got == if m == Rounding::HalfEven { want } else { conv_sim(c, s.stride as usize, input, o, y, x, false, m) }) as usize; }
+        k.transposed += if s.kernel > 1 { (got == conv_sim(c, input, o, y, x, true, Rounding::HalfEven)) as usize } else { (d == 0) as usize };
+        for (n, m) in ROUNDINGS.into_iter().enumerate() { k.rounding[n] += (got == if m == Rounding::HalfEven { want } else { conv_sim(c, input, o, y, x, false, m) }) as usize; }
         if i < 8 { k.got8[i] = got; k.sim8[i] = want; }
     } } }
     k
@@ -202,31 +214,30 @@ fn shape_check(pool: *mut u8, s: &Shape, c: &job::Conv, l: usize, input: &dyn Fn
 fn shape_layer<'a>(s: &Shape, l: usize, w: &'a mut [u8], bias: &'a mut [i32], raw: &'a mut [u8]) -> Result<job::Conv<'a>, job::Refused> {
     let n = (s.out_ch * (if s.depthwise { 1 } else { s.in_ch }) * s.kernel * s.kernel) as usize;
     let o = s.out_ch as usize;
-    let q = shape_quant(l);
-    for i in 0..n { raw[i] = shape_weight(i, i / (n / o)); }
-    let original: [i32; 16] = core::array::from_fn(shape_bias);
-    let conv = |weight: job::Quant, weights: &'a [u8], bias: &'a [i32]| job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel,
-        pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false, input: q[0], weight, output: q[2], weights, bias };
+    let q = shape_quant(s, l);
+    let original: [i32; 16] = core::array::from_fn(|o| shape_layer_bias(s, o));
+    let conv = |weight: job::Quant, weights: job::Weights<'a>, bias: &'a [i32]| job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel,
+        pad: s.pad, relu: s.relu, stride: s.stride, depthwise: s.depthwise, fc: false, input: q[0], weight, output: q[2], weights, bias };
     let weight = if s.per_channel {
         let scales: [f32; 16] = core::array::from_fn(shape_scale);
         let zeros: [u8; 16] = core::array::from_fn(shape_zero);
-        let user = job::Conv { weights: &raw[..n], bias: &original[..o], ..conv(q[1], &[], &[]) };
+        for i in 0..n { raw[i] = shape_weight(i, i / (n / o)); }
+        let user = job::Conv { weights: job::Weights::Bits8(&raw[..n]), bias: &original[..o], ..conv(q[1], job::Weights::Bits8(&[]), &[]) };
         job::requantize(&user, &job::PerChannel { scales: &scales[..o], zeros: &zeros[..o] }, &mut w[..n], &mut bias[..o])?
     } else {
-        w[..n].copy_from_slice(&raw[..n]);
+        for i in 0..n { let (bytes, size) = shape_weight_bytes(s, i, n / o); w[size * i..size * (i + 1)].copy_from_slice(&bytes[..size]); }
         bias[..o].copy_from_slice(&original[..o]);
         q[1]
     };
-    Ok(conv(weight, &w[..n], &bias[..o]))
+    Ok(conv(weight, if s.wide { job::Weights::Bits16(&w[..2 * n]) } else { job::Weights::Bits8(&w[..n]) }, &bias[..o]))
 }
 
 // One shape (one or two layers) built (with `patches` in its first descriptor), run and checked; counted unless a probe.
 #[allow(clippy::too_many_arguments)]
 fn shape_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, layers: &[Shape], patches: &[Patch], tag: &str, count: bool, r: &mut Report, say: &mut Say) {
-    let mut w = [[0u8; MAX_WEIGHTS]; 2];
+    let mut w = [[0u8; 2 * MAX_WEIGHTS]; 2];
     let mut raw = [[0u8; MAX_WEIGHTS]; 2];
     let mut bias = [[0i32; 16]; 2];
-    let mut lowered = [0u8; 4 * MAX_WEIGHTS / 2];
     let first = layers[0];
     let two = layers.len() == 2;
     let (w0, w1) = w.split_at_mut(1);
@@ -237,16 +248,8 @@ fn shape_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64
     fill(pool, 0, SHAPE_HEAD, 0);
     fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
     let image = |z: usize, y: usize, x: usize| shape_input((z * first.side as usize + y) * first.side as usize + x);
-    let job0 = if first.stride == 2 {
-        let Ok(l) = job::lower_stride2(&c0, &mut lowered) else { say(format_args!("{}: NOT LOWERED", first.name)); return };
-        let side = first.side as usize;
-        job::reshuffle2(&l, |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, SHAPE_INPUT + i, v));
-        l
-    } else {
-        for i in 0..(first.side * first.side * first.in_ch) as usize { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
-        c0
-    };
-    let op0 = job::Op { conv: job0, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+    for i in 0..(first.side * first.side * first.in_ch) as usize { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
+    let op0 = job::Op { conv: c0, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
     let head = unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) };
     let built = match c1 {
         Some(c1) => job::build_ops(&job::A733, &[op0, job::Op { conv: c1, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[1], coefficients: SHAPE_COEFFICIENTS[1], input: SHAPE_OUTPUTS[0], output: SHAPE_OUTPUTS[1] } }], base, POOL_NEEDED, head),
@@ -334,14 +337,10 @@ fn int16_job(pool: *mut u8, base: u64, c: &job::Conv, s: &Stream16, kernel: u32,
     let mut scratch = [0u8; 2048];
     let end = match *s {
         Stream16::Bits8 => {
-            let room = job::coefficient_room(&job::A733, c);
-            let end = job::coefficients(&job::A733, c, scratch.get_mut(..room)?).ok()?;
+            let end = job::coefficients(&job::A733, c, &mut scratch).ok()?;
             job::widen_biases(&mut scratch, end, c.out_ch).ok()?
         }
-        Stream16::Bits16 { weights, bias } => {
-            let room = job::coefficient_room16(&job::A733, c);
-            job::coefficients16(&job::A733, c, weights, bias, scratch.get_mut(..room)?).ok()?
-        }
+        Stream16::Bits16 { weights, bias } => job::coefficients16(&job::A733, c, |i| weights[i], |oc| bias[oc], &mut scratch).ok()?,
     };
     fill(pool, at, SHAPE_COEFFICIENTS[1], 0);
     for (i, &v) in scratch[..end].iter().enumerate() { wr(pool, at + i, v); }
@@ -469,8 +468,8 @@ fn fc_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, r
     let mut w = [0u8; 4096];
     for (i, slot) in w.iter_mut().enumerate() { *slot = shape_weight(i, i / 256); }
     let b: [i32; 16] = core::array::from_fn(shape_bias);
-    let c = job::Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: true,
-        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w, bias: &b };
+    let c = job::Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, stride: 1, depthwise: false, fc: true,
+        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: job::Weights::Bits8(&w), bias: &b };
     fill(pool, 0, SHAPE_HEAD, 0);
     fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
     for i in 0..256 { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
@@ -507,8 +506,8 @@ fn band_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64,
     for (i, slot) in w.iter_mut().enumerate() { *slot = shape_weight(i, i / 144); }
     let b: [i32; 16] = core::array::from_fn(shape_bias);
     let q = SHAPE_QUANT;
-    let whole = job::Conv { width: BAND_SIDE as u32, height: BAND_SIDE as u32, in_ch: 16, out_ch: 16, kernel: 3, pad: true, relu: false, tiling_stride: 1, depthwise: false, fc: false,
-        input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
+    let whole = job::Conv { width: BAND_SIDE as u32, height: BAND_SIDE as u32, in_ch: 16, out_ch: 16, kernel: 3, pad: true, relu: false, stride: 1, depthwise: false, fc: false,
+        input: q[0], weight: q[1], output: q[2], weights: job::Weights::Bits8(&w), bias: &b };
     let band = job::Conv { width: BAND_SIDE as u32 + 2, height: BAND_ROWS as u32 + 2, pad: false, ..whole };
     let image = |z: usize, y: usize, x: usize| shape_input((z * BAND_SIDE + y) * BAND_SIDE + x);
     let (mut exact, mut worst, mut slowest, mut stray) = (0usize, 0u32, 0u64, 0usize);
@@ -530,7 +529,7 @@ fn band_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64,
         slowest = slowest.max(ns);
         for o in 0..16 { for y in 0..BAND_ROWS { for x in 0..BAND_SIDE {
             let got = rd(pool, SHAPE_OUTPUTS[0] + (o * BAND_ROWS + y) * BAND_SIDE + x);
-            let want = conv_sim(&whole, 1, &image, o, y0 + y, x, false, Rounding::HalfEven);
+            let want = conv_sim(&whole, &image, o, y0 + y, x, false, Rounding::HalfEven);
             let d = (got as i32 - want as i32).unsigned_abs();
             exact += (d == 0) as usize; worst = worst.max(d);
         } } }
@@ -562,7 +561,7 @@ fn add_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, 
     let (mut exact, mut worst, mut to_sum) = (0, 0u32, 0u32);
     for o in 0..4 { for y in 0..16 { for x in 0..16 {
         let got = rd(pool, SHAPE_OUTPUTS[0] + (o * 16 + y) * 16 + x);
-        let want = conv_sim(&c, 1, &input, o, y, x, false, Rounding::HalfEven);
+        let want = conv_sim(&c, &input, o, y, x, false, Rounding::HalfEven);
         let d = (got as i32 - want as i32).unsigned_abs();
         exact += (d == 0) as u32; worst = worst.max(d);
         let sum = qa.scale as f64 * (input(o, y, x) as f64 - qa.zero as f64) + qb.scale as f64 * (input(o + 4, y, x) as f64 - qb.zero as f64);
@@ -583,12 +582,12 @@ pub const PROBE_BIAS: [i32; 3] = [-25000, 20000, 160000];
 pub const PROBE_WEIGHT: u8 = 202;
 pub fn zero_weights(c: &job::Conv) -> [u8; 9] { [c.weight.zero; 9] }
 pub fn one_weight(c: &job::Conv) -> [u8; 9] { core::array::from_fn(|i| if i / 3 == i % 3 { c.weight.zero + PROBE_WEIGHT } else { c.weight.zero }) }
-pub fn four_channels(c: &job::Conv) -> [u8; 12] { core::array::from_fn(|i| if i % 4 == 3 { c.weight.zero } else { c.weights[3 * (i / 4) + i % 4] }) }
+pub fn four_channels(c: &job::Conv) -> [u8; 12] { core::array::from_fn(|i| if i % 4 == 3 { c.weight.zero } else { (c.weight_at(3 * (i / 4) + i % 4) + c.weight.zero as i32) as u8 }) }
 
 // What the integer simulation gives for input bytes `x` on output channel `c`.
 fn simulated(c: &job::Conv, x: [u8; 4], channel: usize) -> u8 {
     let n = c.in_ch as usize;
-    let acc: i64 = (0..n).map(|k| (x[k] as i64 - c.input.zero as i64) * (c.weights[n * channel + k] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[channel] as i64;
+    let acc: i64 = (0..n).map(|k| (x[k] as i64 - c.input.zero as i64) * c.weight_at(n * channel + k) as i64).sum::<i64>() + c.bias[channel] as i64;
     (job::round_half_even(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
 }
 
@@ -772,19 +771,19 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
 
     // The probes, against their own simulation.
     let zeros = zero_weights(&conv);
-    let bias_only = job::Conv { weights: &zeros, bias: &PROBE_BIAS, ..conv };
+    let bias_only = job::Conv { weights: job::Weights::Bits8(&zeros), bias: &PROBE_BIAS, ..conv };
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &bias_only);
     say(format_args!("PROBE BIAS {:?}: {:?} IN {} US", PROBE_BIAS, outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.probe_bias_steps = Some(channels(pool, &bias_only, &quantized, "PROBE BIAS", say)); }
     let one = one_weight(&conv);
-    let one_job = job::Conv { weights: &one, bias: &[0, 0, 0], ..conv };
+    let one_job = job::Conv { weights: job::Weights::Bits8(&one), bias: &[0, 0, 0], ..conv };
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &one_job);
     say(format_args!("PROBE ONE WEIGHT ({} ON THE DIAGONAL): {:?} IN {} US", PROBE_WEIGHT, outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.probe_weight_steps = Some(channels(pool, &one_job, &quantized, "PROBE ONE WEIGHT", say)); }
     // A fourth input channel at its zero point, its weights at theirs: in case this core takes input channels in pairs.
     for i in 0..plane { wr(pool, LAYOUT.input + 3 * plane + i, conv.input.zero); }
     let four = four_channels(&conv);
-    let four_job = job::Conv { in_ch: 4, weights: &four, ..conv };
+    let four_job = job::Conv { in_ch: 4, weights: job::Weights::Bits8(&four), ..conv };
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &four_job);
     say(format_args!("FOUR INPUT CHANNELS (THE FOURTH AT ITS ZERO POINT): {:?} IN {} US", outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.four_channels_steps = Some(channels(pool, &four_job, &quantized, "FOUR CHANNELS", say)); }

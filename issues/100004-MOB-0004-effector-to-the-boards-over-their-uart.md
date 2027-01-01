@@ -1,6 +1,6 @@
 # 100004-MOB-0004 — Effector to the boards over their UART0, from Windows, Linux and MIND Core hosts
 
-**Type:** integration (a board, the link, Effector) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done); `LNK`: [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) (the channel's case), [800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md), [800-LNK-0042](800-LNK-0042-mind-core-as-the-master-of-a-serial-line.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md); `EFF`: the Effector project's task 108 ([100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)) and MIND Core's `effector` as a serial host (100004's message to `EFF`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.1, MC-7.1, MC-7.4, MC-7.5, MC-12.1
+**Type:** integration (a board, the link, Effector) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done); `LNK`: [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) (the channel's case), [800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md), [800-LNK-0042](800-LNK-0042-mind-core-as-the-master-of-a-serial-line.md), [800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done); `EFF`: the Effector project's task 108 ([100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)) and MIND Core's `effector` as a serial host (100004's message to `EFF`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.1, MC-7.1, MC-7.4, MC-7.5, MC-12.1
 
 ## Problem
 
@@ -27,7 +27,7 @@
    - The boot's lines come before `link` answers, as console text.
 2. **A Windows or Linux host:**
    - `effector485 daemon` on the adapter's port: `hello`, `log`, `put`, `get`, `run`, `shell`, `reboot`;
-   - U-Boot's prompt through its console ([800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md)).
+   - U-Boot's prompt through its console ([800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done)).
 3. **Through the Effector server:** the same operations from an agent session on another machine, once the Effector agent's serial module exists (the Effector project's task 108, [100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md)).
 4. **A MIND Core host** (the MacBook, the Ryzen, the DEXP when they run MIND Core):
    - the adapter on `usb_serial` ([800-LNK-0041](800-LNK-0041-usb-serial-cp210x-pl2303-and-several-converters.md));
@@ -141,4 +141,4 @@ A card with `--slots --mmc-write` from `fast-test` 493fb43a9; a release over the
 
 ## Related
 
-[docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [100000](100000-a-phone-the-pinephone-first.md).
+[docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), [100000](100000-a-phone-the-pinephone-first.md).

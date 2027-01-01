@@ -91,3 +91,16 @@ fn a_services_secrets_never_meet_a_programs() {
     assert!(!a.starts_with(b) && !b.starts_with(a));
     assert!(program_ok(b"blockstore"));
 }
+
+// 261-NET-0143: a program's own keys are in a place and under a key that no call for its secrets reaches.
+#[test]
+fn a_programs_own_keys_never_meet_its_secrets() {
+    let seed = [7u8; 32];
+    for other in [Kind::Program, Kind::Service] {
+        assert_ne!(Kind::OwnKeys.dir(), other.dir());
+        assert!(!Kind::OwnKeys.dir().starts_with(&format!("{}/", other.dir())) && !other.dir().starts_with(&format!("{}/", Kind::OwnKeys.dir())));
+        let (a, b) = (Kind::OwnKeys.label(), other.label());
+        assert!(!a.starts_with(b) && !b.starts_with(a));
+        assert_ne!(Kind::OwnKeys.key_material(&seed, "mail"), other.key_material(&seed, "mail"));
+    }
+}

@@ -1,4 +1,4 @@
-# Mesa 5ebfd870's v8 encoder on the layers of real size of tools/npu_mesa_golden/main.c: lengths and FNV-1a hashes (golden.sh DIR large; 178-DRV-0155)
+# Mesa's v8 encoder (5ebfd870; the stride of 2 as its merge request 47528 has the core do it) on the layers of real size of tools/npu_mesa_golden/main.c: lengths and FNV-1a hashes (golden.sh DIR large; 178-DRV-0155, 178-DRV-0183)
 shape k3s1-same-32-64-relu
 lowered 64 32 3 64 64
 weights 18432 9384817cbd6ad827
@@ -21,12 +21,12 @@ coef_cache_size 1344 bo_size 3200
 coefficients 1344 7181a9e792e19468
 descriptor 136 84e5ac99ef9e9fd5
 shape k3s2-same-16-64
-lowered 33 64 2 32 64
-weights 16384 b665a41f7f69660a
-tiling 32 4 superblocks 1
-coef_cache_size 15680 bo_size 33920
-coefficients 15680 4462ce42fe0b8ab5
-descriptor 136 386c3e36ed90452b
+lowered 64 16 3 32 64
+weights 9216 50e67843ef513eea
+tiling 64 4 superblocks 1
+coef_cache_size 10048 bo_size 19584
+coefficients 10048 aaa0df86623c2c40
+descriptor 136 a9802a4860cc2eef
 shape k5s1-same-16-32
 lowered 64 16 5 64 32
 weights 12800 bafd2eea468715c4
@@ -41,3 +41,129 @@ tiling 62 4 superblocks 1
 coef_cache_size 2368 bo_size 5248
 coefficients 2368 9ada437b8fbf93ba
 descriptor 136 342c1e2db0141e50
+shape k3s2-same-1-8-relu
+lowered 96 1 3 48 8
+weights 72 cc36212e6e601645
+tiling 48 4 superblocks 1
+coef_cache_size 608 bo_size 1152
+coefficients 608 b1c860d8e3ed272c
+descriptor 136 32c92a397edf4302
+shape dw3-same-8-relu
+lowered 48 8 3 48 8
+weights 72 358c051f4b8d2bef
+tiling 48 4 superblocks 1
+coef_cache_size 608 bo_size 1152
+coefficients 608 234e1041adb81cd3
+descriptor 136 843c5b58ffe29a3c
+shape k1-8-16-relu
+lowered 48 8 1 48 16
+weights 128 69d9d50bfe59cead
+tiling 48 4 superblocks 1
+coef_cache_size 640 bo_size 1152
+coefficients 640 435784b39998d7a7
+descriptor 136 e5ddff63e49dd4d8
+shape dw3s2-same-16-relu
+lowered 48 16 3 24 16
+weights 144 eca8980eeab25931
+tiling 48 4 superblocks 1
+coef_cache_size 640 bo_size 1152
+coefficients 640 84f0850af01da529
+descriptor 136 21b326bd7ace135d
+shape dw3s2-same-32-relu
+lowered 24 32 3 12 32
+weights 288 8186c8430ee9525a
+tiling 24 4 superblocks 1
+coef_cache_size 704 bo_size 2176
+coefficients 704 1790a25a13514cf3
+descriptor 136 d90f70006c9de32b
+shape dw3s2-same-64-relu
+lowered 12 64 3 6 64
+weights 576 e77cc974dcb73242
+tiling 12 4 superblocks 1
+coef_cache_size 1344 bo_size 3200
+coefficients 1344 7181a9e792e19468
+descriptor 136 3576f75aabb3882d
+shape k1-64-128-relu
+lowered 6 64 1 6 128
+weights 8192 27c61e9de63712b2
+tiling 6 4 superblocks 1
+coef_cache_size 10304 bo_size 18560
+coefficients 10304 6a4294ea48267fbb
+descriptor 136 4a1bd42ef7d9a3bb
+shape dw3-same-128-relu
+lowered 6 128 3 6 128
+weights 1152 cfdc5cfd8894e17d
+tiling 6 4 superblocks 1
+coef_cache_size 2112 bo_size 5248
+coefficients 2112 bedb131820d95db0
+descriptor 136 ba12e15dcf4d1e2d
+shape k1-128-128-relu
+lowered 6 128 1 6 128
+weights 16384 80d0309d6e7da456
+tiling 6 4 superblocks 1
+coef_cache_size 18496 bo_size 34944
+coefficients 18496 61e99bc457790e54
+descriptor 136 142299162eb702d3
+shape dw3s2-same-128-relu
+lowered 6 128 3 3 128
+weights 1152 cfdc5cfd8894e17d
+tiling 6 4 superblocks 1
+coef_cache_size 2112 bo_size 5248
+coefficients 2112 bedb131820d95db0
+descriptor 136 d16cbed5a9bcf8ad
+shape k1-128-256-relu
+lowered 3 128 1 3 256
+weights 32768 75c8c03693a4b39a
+tiling 3 3 superblocks 2
+coef_cache_size 36928 bo_size 69760
+coefficients 36928 41e325b71dd434c2
+descriptor 136 3f222afc48a72ab2
+shape dw3-same-256-relu
+lowered 3 256 3 3 256
+weights 2304 0707198a0a385350
+tiling 3 3 superblocks 2
+coef_cache_size 3648 bo_size 9344
+coefficients 3648 219ceaf9ee336e21
+descriptor 136 e84e88b1371b26e2
+shape k1-256-256-relu
+lowered 3 256 1 3 256
+weights 65536 9f2980ecc0107a0d
+tiling 3 3 superblocks 2
+coef_cache_size 70208 bo_size 135296
+coefficients 70208 3dd02f5015394a4c
+descriptor 136 914e6dfc1c95c261
+shape k3s1-same-16-16-wide
+lowered 96 16 3 96 16
+weights 2304 1cad2886fe935a1e
+tiling 48 4 superblocks 1
+coef_cache_size 2688 bo_size 5248
+coefficients 2688 e865d92570a5cf98
+descriptor 136 2cd9c3294d2d9e68
+shape dw3s2-same-16-wide
+lowered 128 16 3 64 16
+weights 144 eca8980eeab25931
+tiling 64 4 superblocks 1
+coef_cache_size 640 bo_size 1152
+coefficients 640 84f0850af01da529
+descriptor 136 d68b8bb4c38f957b
+shape dw3s2-valid-60
+lowered 33 60 3 16 60
+weights 540 351a783b5879638a
+tiling 32 4 superblocks 1
+coef_cache_size 1328 bo_size 3200
+coefficients 1328 abdabba19da54083
+descriptor 136 6e611dfa9e4b4c8e
+shape k7s2-valid-3-16
+lowered 64 3 7 29 16
+weights 2352 cab389c43e350f3e
+tiling 58 2 superblocks 1
+coef_cache_size 2688 bo_size 5248
+coefficients 2688 16c98f2578219b7d
+descriptor 136 9c6ea58db29b7ba2
+shape k1s2-16-32
+lowered 32 16 1 16 32
+weights 512 6405769e4066f803
+tiling 32 4 superblocks 1
+coef_cache_size 1216 bo_size 2176
+coefficients 1216 88777c3f4e2c68f2
+descriptor 136 57b91e49dd7464e0

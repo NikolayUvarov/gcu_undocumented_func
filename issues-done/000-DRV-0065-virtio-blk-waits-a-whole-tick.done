@@ -9,7 +9,7 @@ Numbered from the network track's request of 2026-10-20 in `requests-DRV.md`.
 - **What was measured.** On aarch64 (`virtio_blk` boot disk, QEMU TCG on un-rizen), `download` read an 8 MiB file back in 512 requests of 16 KiB. It took 5,080 ms, nearly all of it in the file service's reads, about 10 ms each.
 - **Why.** `virtio_blk/src/main.rs`'s `wait` spins 1,000 times, then calls `mind::time::sleep(1)`. On aarch64 the tick is 10 ms, so every request that QEMU has not finished within the spins costs a whole tick. Under TCG that is nearly every one.
 - **What it costs.** The file service reads at about 1.6 MB/s on aarch64. On x86 (1 ms tick) the same check reads 30 MiB in about 5 s.
-- **The same pattern** is in `ahci`'s `wait` ([000-DRV-0064](../issues/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md)).
+- **The same pattern** is in `ahci`'s `wait` ([000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done)).
 
 ## Plan
 
@@ -25,7 +25,7 @@ No real machine is needed.
 
 ## Related
 
-[351-NET-0034](351-NET-0034-the-download-check-flushed-bounded-and-logged.done), [000-DRV-0064](../issues/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md).
+[351-NET-0034](351-NET-0034-the-download-check-flushed-bounded-and-logged.done), [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done).
 
 ## Resolution
 

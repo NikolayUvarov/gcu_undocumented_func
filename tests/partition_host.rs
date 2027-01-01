@@ -223,6 +223,13 @@ fn store_txt_names_a_partition_in_either_form() {
     assert_eq!(named(b""), Ok(None));
     assert_eq!(named(b"# nothing named\n"), Ok(None));
     assert!(named(b"disk 1234abcd-03").is_err(), "another word");
+    // The programs' own directories in the store are a line of their own, before or after it (311-KRN-0237).
+    assert_eq!(named(b"own store\npartition 1234abcd-03\n"), Ok(Some(Id::Mbr { signature: SIGNATURE, number: 3 })));
+    assert_eq!(named(b" own  store \r\n"), Ok(None));
+    assert!(named(b"own\n").is_err() && named(b"own store now\n").is_err() && named(b"own disk\n").is_err());
+    for (text, there) in [("own store", true), ("# own store\n", false), ("partition 1234abcd-03\n\town\tstore\r\n", true), ("own", false), ("own store now", false), ("", false)] {
+        assert_eq!(partition::own_in_store(text.as_bytes()), there, "{text:?}");
+    }
     assert!(named(b"partition").is_err(), "no PARTUUID");
     assert!(named(b"partition 1234abcd-03 extra").is_err(), "a word too many");
     for bad in ["1234abcd-00", "1234abc-03", "1234abcd-003", "1234abcg-03", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0-1"] {
@@ -265,4 +272,33 @@ fn the_store_on_the_boot_volumes_disk_is_taken_among_two() {
     assert_eq!(choose(&[true, false], 2), None, "two disks hold a volume like the boot volume: not known which booted");
     assert_eq!(choose(&[false, true], 0), None, "the boot volume's disk not known");
     assert_eq!(choose(&[], 1), None);
+}
+
+// 000-DRV-0179: the disk the system was started from, by what the firmware said of its partition.
+#[test]
+fn the_boot_disk_is_known_by_its_signature_and_its_partitions_place() {
+    let mut signature = [0u8; 16];
+    signature[..4].copy_from_slice(&SIGNATURE.to_le_bytes());
+    let table = stick(true).table();
+    assert!(boot_disk(&table, 2048, 2048, &signature) && boot_disk(&table, 4096, 2048, &signature));
+    assert!(!boot_disk(&table, 2048, 4096, &signature), "another size");
+    assert!(!boot_disk(&table, 2049, 2048, &signature), "another start");
+    assert!(!boot_disk(&table, 2048, 0, &signature), "no size: the firmware named no partition");
+    // The same layout under another signature, as two disks from one tool have it.
+    let mut other = stick(true);
+    other.0[0][440] ^= 1;
+    assert!(!boot_disk(&other.table(), 2048, 2048, &signature));
+    assert!(!boot_disk(&Disk::new(8192).table(), 2048, 2048, &signature), "a blank disk");
+    // One FAT volume over the whole disk boots too, and the firmware names no partition: no disk is the one, whatever
+    // else is connected, so a driver keeps its first.
+    let mut whole = Disk::new(8192);
+    whole.0[0][..3].copy_from_slice(&[0xEB, 0x3C, 0x90]);
+    whole.0[0][11..13].copy_from_slice(&512u16.to_le_bytes());
+    (whole.0[0][13], whole.0[0][16], whole.0[0][510], whole.0[0][511]) = (4, 2, 0x55, 0xAA);
+    assert!(whole.table().scheme == Scheme::None && !boot_disk(&whole.table(), 0, 0, &[0; 16]) && !boot_disk(&table, 0, 0, &[0; 16]));
+    // GPT: the partition's own GUID, not the type's and not another partition's at that place.
+    let disk = gpt(8192, &[(guid(EFI_SYSTEM), guid(UNIQUE), 2048, 4095, "MIND"), (GPT_STORE, [7; 16], 4096, 6143, "STORE")]);
+    assert!(boot_disk(&disk.table(), 2048, 2048, &guid(UNIQUE)));
+    assert!(!boot_disk(&disk.table(), 2048, 2048, &guid(EFI_SYSTEM)) && !boot_disk(&disk.table(), 4096, 2048, &guid(UNIQUE)));
+    assert!(!boot_disk(&disk.table(), 2048, 2048, &signature), "an MBR signature on a GPT disk");
 }

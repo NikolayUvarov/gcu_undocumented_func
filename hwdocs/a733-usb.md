@@ -82,6 +82,15 @@ Logs are private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: image 
   was reading the camera when it restarted, so they are most likely the rest of that stream. The port's reset does not
   empty the camera.
 
+### Two isochronous streams on one EHCI (205-DRV-0170)
+
+On EHCI 1 the capture stick's sound (256 bytes a millisecond) ran beside its own video (3072 bytes a microframe) and
+beside V's bulk stream too, whichever started first (image AB, log `6a3b3d9a…`): the sound without an error or a
+packet dropped, the video 158 good / 1 broken in 16 s, 98 / 1 in 10 s and 198 / 1 in 20 s, against 79 / 0 in 8 s alone.
+The one broken frame is the stream's first, 4 KB longer than a frame; the stick sent such a one without the sound too
+(image Z). V gave 330 / 5: the five are pieces before its first whole frame, as on image Z, this being its first stream
+after Ubuntu's.
+
 ## Open (205-DRV-0138's leftovers)
 
 - A key report from the maintainer's Logitech receiver behind the hub (needs his hands).

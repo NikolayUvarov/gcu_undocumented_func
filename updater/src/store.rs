@@ -82,6 +82,13 @@ impl Store {
         Ok(pins.as_slice().iter().filter_map(|p| Cid::from_bytes(p.root.as_slice()).ok().map(|root| (p.id, root, p.size))).collect())
     }
 
+    /// Whether `new` bytes and what the updater keeps are together more than the medium has (351-UPD-0072). One that does not
+    /// answer is not taken for a small one.
+    pub fn outgrown(&self, new: u64) -> bool {
+        let kept = self.pins().map_or(0, |pins| pins.iter().map(|p| p.2).sum::<u64>());
+        answer(|| blockstore::stat(STORE)).is_ok_and(|s| kept.saturating_add(new) > s.sectors.saturating_mul(512))
+    }
+
     /// Pins `root` for the updater; the pin's id.
     pub fn pin(&self, root: &Cid) -> Result<u32, Option<blockstore::Error>> { answer(|| blockstore::pin(STORE, &root.to_bytes())).map(|p| p.id) }
 

@@ -4,6 +4,7 @@
 //! machine for one session: the others' operations that change it wait, reads pass. Several machines may share the
 //! cable, each at its address (800-LNK-0026): an operation and a lease are for one of them, named by its `agent_id`.
 use crate::json::{obj, s, Value};
+use crate::stage::Place;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,15 +18,19 @@ pub const OUTPUT_KEPT: usize = 256 * 1024;
 /// A program's limit when the request names none, and the largest.
 pub const RUN_TIMEOUT: u64 = 600;
 pub const RUN_TIMEOUT_MAX: u64 = 86_400;
+/// `stage`'s limit when the request names none: the tree's put, some 10 minutes at 460 800 bit/s, and the update.
+pub const STAGE_TIMEOUT: u64 = 3600;
 /// Ended operations kept in the state file; the oldest go first.
 const ENDED_KEPT: usize = 500;
+/// The output kept of all ended operations together, the newest first: the state file is written whole at each change.
+const OUTPUTS_KEPT: usize = 2 * 1024 * 1024;
 
 /// The kinds, and the fields each needs besides `kind`, `idempotency_key` and `reason`.
-pub const KINDS: [(&str, &[&str]); 19] = [
+pub const KINDS: [(&str, &[&str]); 20] = [
     ("hello", &[]), ("put", &["file"]), ("get", &["name", "file"]), ("list", &[]), ("stat", &["name"]), ("mkdir", &["name"]),
     ("move", &["from", "to"]), ("delete", &["name"]), ("rmdir", &["name"]), ("run", &["name"]), ("install", &["file"]),
     ("uninstall", &["name"]), ("log", &[]), ("reboot", &[]), ("shell", &["line"]), ("replace", &["unit"]),
-    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]),
+    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]), ("stage", &["dir"]),
 ];
 /// The kinds that only read the other end: they pass a lease that is not theirs.
 pub const READS: [&str; 5] = ["hello", "log", "list", "stat", "get"];
@@ -62,6 +67,8 @@ pub struct Op {
     pub run: Option<u32>,
     pub cursor: u64,
     pub deadline: Option<u64>,
+    /// `stage` after its put: how far the other end's log is read for the updater's verdict.
+    pub place: Option<Place>,
     /// The lease it was sent under: while that lasts, it runs when other sessions' operations wait.
     pub session: Option<String>,
 }
@@ -80,6 +87,7 @@ impl Op {
         self.status = status.to_string();
         self.finished = Some(now());
         self.cancel = None;
+        self.place = None;
     }
 
     pub fn fail(&mut self, error: &str) {
@@ -107,6 +115,7 @@ impl Op {
         if full {
             if let Some(run) = self.run { v.set("run", Value::Num(run as f64)); v.set("cursor", Value::Num(self.cursor as f64)); }
             if let Some(d) = self.deadline { v.set("deadline", Value::Num(d as f64)); }
+            if let Some(p) = &self.place { v.set("place", s(&p.text())); }
         }
         v
     }
@@ -125,6 +134,7 @@ impl Op {
             finished: num("finished_at"), output: stdout, output_bytes: bytes, result,
             cancel: v.get("cancel").and_then(|c| Some((c.str("idempotency_key")?.to_string(), c.str("reason")?.to_string()))),
             run: num("run").map(|r| r as u32), cursor: num("cursor").unwrap_or(0), deadline: num("deadline"),
+            place: v.str("place").and_then(Place::parse),
             session: v.str("reservation_session_id").map(str::to_string),
         })
     }
@@ -232,12 +242,44 @@ pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Li
 /// Why a machine that is online is given nothing but reads for now (000-LNK-0066, 000-LNK-0069).
 const BUSY: &str = "its shell runs a line: until it ends only reads are asked of the machine";
 
+/// How a `stage` ends that heard nothing more of its update, and what it leaves.
+const NO_VERDICT: &str = "the updater gave no verdict in the time given";
+const LEFT: &str = "the release stays at the other end, whose updater may still take it\n";
+
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";
 
 /// Where a machine's lease is kept.
 fn lease_file(dir: &Path, agent: &str) -> PathBuf {
     dir.join(if agent == "link" { "reservation.json".to_string() } else { format!("reservation-{agent}.json") })
+}
+
+/// Writes `file` whole: a new file put on the disk, then renamed over the old, so neither a crash nor a power cut leaves
+/// a part of one (800-LNK-0070: without the flush a restart of the PC left the new name on a file of zeros).
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let part = file.with_extension("json.part");
+    let mut out = std::fs::File::create(&part)?;
+    std::io::Write::write_all(&mut out, text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&part, file)
+}
+
+/// What `read` makes of the JSON in `file`; none when there is no such file. A damaged file is set aside under a name of
+/// its own and said, not a reason to refuse the start: the cable is a machine's way back (800-LNK-0070).
+fn read_kept<T>(file: &Path, lost: &str, read: impl Fn(&Value) -> Option<T>) -> Result<Option<T>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| crate::json::parse(t))
+        .and_then(|v| read(&v).ok_or_else(|| "not what is kept there".to_string()));
+    let why = match parsed { Ok(v) => return Ok(Some(v)), Err(why) => why };
+    let aside = file.with_extension(format!("damaged-{}", crate::ops::now()));
+    std::fs::rename(file, &aside).map_err(|e| format!("{}: damaged ({why}), and not set aside: {e}", file.display()))?;
+    eprintln!("effector485: {}: damaged ({why}); kept as {}. {lost}", file.display(), aside.display());
+    Ok(None)
 }
 
 #[derive(Debug)]
@@ -250,13 +292,11 @@ impl State {
     pub fn load(dir: &Path, port: &str, addresses: &[u8]) -> Result<State, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let file = dir.join("operations.json");
-        let mut ops = Vec::new();
-        if file.exists() {
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let Value::Arr(items) = crate::json::parse(&text).map_err(|e| format!("{}: {e}", file.display()))? else { return Err(format!("{}: not a list", file.display())) };
-            ops = items.iter().filter_map(Op::from_json).collect();
-        }
-        for op in ops.iter_mut().filter(|o| o.status == "running" && o.run.is_none()) {
+        let mut ops = read_kept(&file, "The queue and the results start empty: an idempotency key used before is new again", |v| match v {
+            Value::Arr(items) => Some(items.iter().filter_map(Op::from_json).collect::<Vec<Op>>()),
+            _ => None,
+        })?.unwrap_or_default();
+        for op in ops.iter_mut().filter(|o| o.status == "running" && o.run.is_none() && o.place.is_none()) {
             op.fail("the daemon stopped while this ran; whether it finished on the other end is not known");
             op.status = "lost".into();
         }
@@ -270,37 +310,43 @@ impl State {
         // A lease outlives a restart; one whose time is up ends at the first look.
         let mut leases = Vec::new();
         for link in &links {
-            let leased = lease_file(dir, &link.agent);
-            if !leased.exists() { continue; }
-            let text = std::fs::read_to_string(&leased).map_err(|e| format!("{}: {e}", leased.display()))?;
-            let v = crate::json::parse(&text).map_err(|e| format!("{}: {e}", leased.display()))?;
-            let mut l = Lease::from_json(&v).ok_or_else(|| format!("{}: not a reservation", leased.display()))?;
+            let lost = "The lease it held is gone: its holder reserves the machine again";
+            let Some(mut l) = read_kept(&lease_file(dir, &link.agent), lost, Lease::from_json)? else { continue };
             l.agent = link.agent.clone();
             leases.push(l);
         }
         let consoles = (0..links.len() + usize::from(links.len() > 1)).map(|_| crate::console::Console::new()).collect();
-        Ok(State { ops, next, file, links, dirty: false, changes: Arc::default(), leases, consoles, hello_held: None })
+        let mut state = State { ops, next, file, links, dirty: false, changes: Arc::default(), leases, consoles, hello_held: None };
+        // A file an older daemon left with every output in it.
+        state.prune();
+        Ok(state)
     }
 
-    /// Writes the state file when something changed: a new file renamed over the old, so a crash leaves one whole.
+    /// Writes the state file when something changed.
     pub fn save(&mut self) {
         if !self.dirty { return; }
         let text = Value::Arr(self.ops.iter().map(|o| o.json(None, true)).collect()).text();
-        let part = self.file.with_extension("json.part");
-        if std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &self.file)).is_ok() { self.dirty = false; }
+        if write_whole(&self.file, &text).is_ok() { self.dirty = false; }
         else { eprintln!("effector485: {} could not be written", self.file.display()); }
     }
 
-    /// The oldest ended operations dropped beyond ENDED_KEPT. It moves every later index, so only the worker calls it,
-    /// between operations, where no index is held: a route that pruned inside `save` read past the end and poisoned
-    /// the state's lock (800-LNK-0022).
+    /// The oldest ended operations dropped beyond ENDED_KEPT, and the outputs of the older ones beyond OUTPUTS_KEPT:
+    /// `output_bytes` still says how much there was. It moves every later index, so only the worker calls it, between
+    /// operations, where no index is held: a route that pruned inside `save` read past the end and poisoned the state's
+    /// lock (800-LNK-0022).
     pub fn prune(&mut self) {
-        let ended: Vec<usize> = (0..self.ops.len()).filter(|&i| self.ops[i].ended()).collect();
-        if ended.len() <= ENDED_KEPT { return; }
-        let drop: std::collections::HashSet<usize> = ended[..ended.len() - ENDED_KEPT].iter().copied().collect();
-        let mut i = 0;
-        self.ops.retain(|_| { i += 1; !drop.contains(&(i - 1)) });
-        self.touch();
+        let (mut ended, mut bytes, mut changed) = (0, 0, false);
+        for op in self.ops.iter_mut().rev().filter(|o| o.ended()) {
+            ended += 1;
+            bytes += op.output.len();
+            if bytes > OUTPUTS_KEPT && !op.output.is_empty() { op.output = Vec::new(); changed = true; }
+        }
+        if ended > ENDED_KEPT {
+            let mut over = ended - ENDED_KEPT;
+            self.ops.retain(|o| { let drop = over > 0 && o.ended(); over -= usize::from(drop); !drop });
+            changed = true;
+        }
+        if changed { self.touch(); }
     }
 
     pub fn touch(&mut self) { self.dirty = true; self.changed(); }
@@ -348,7 +394,7 @@ impl State {
         let agent = self.agent_of(request)?;
         let needs = KINDS.iter().find(|(k, _)| *k == kind).ok_or_else(|| format!("no kind {kind:?}: {}", KINDS.map(|k| k.0).join(", ")))?.1;
         for field in needs { if request.str(field).is_none_or(str::is_empty) { return Err(format!("a {kind} needs \"{field}\"")); } }
-        for field in ["file"] {
+        for field in ["file", "dir"] {
             if let Some(f) = request.str(field) { if !Path::new(f).is_absolute() { return Err(format!("\"{field}\" must be an absolute path on this machine")); } }
         }
         if let Some(t) = request.num("timeout_seconds") { if t < 1.0 || t > RUN_TIMEOUT_MAX as f64 { return Err(format!("\"timeout_seconds\" is 1 to {RUN_TIMEOUT_MAX}")); } }
@@ -359,7 +405,7 @@ impl State {
         self.ops.push(Op {
             id, agent, kind: kind.into(), params, key: key.into(), reason: reason.into(), status: "queued".into(), created: now(),
             started: None, finished: None, output: Vec::new(), output_bytes: 0, result: Value::Obj(Vec::new()), cancel: None,
-            run: None, cursor: 0, deadline: None, session,
+            run: None, cursor: 0, deadline: None, place: None, session,
         });
         self.touch();
         Ok(Submitted::New(self.ops.len() - 1))
@@ -473,6 +519,16 @@ impl State {
     /// Ends the leases whose time is up.
     pub fn expire(&mut self, now: u64) {
         while let Some(i) = self.leases.iter().position(|l| l.expires <= now) { self.end(i, "expired"); }
+        // A `stage` that waits for the updater ends here, whether or not the other end answers: nothing there is stopped.
+        let mut ended = false;
+        for op in self.ops.iter_mut().filter(|o| o.status == "running" && o.place.is_some()) {
+            if op.cancel.is_some() { op.finish("cancelled"); }
+            else if op.deadline.is_some_and(|d| now >= d) { op.result.set("error", s(NO_VERDICT)); op.finish("timeout"); }
+            else { continue; }
+            op.print(LEFT.as_bytes());
+            ended = true;
+        }
+        if ended { self.touch(); }
     }
 
     fn end(&mut self, i: usize, how: &str) -> Lease {
@@ -491,8 +547,7 @@ impl State {
                 let mut v = l.json(l.created);
                 if let Value::Obj(fields) = &mut v { fields.retain(|(k, _)| k != "remaining_seconds"); }
                 v.set("pin", s(&l.pin));
-                let part = file.with_extension("json.part");
-                std::fs::write(&part, v.text()).and_then(|_| std::fs::rename(&part, &file))
+                write_whole(&file, &v.text())
             }
             None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         };
@@ -558,6 +613,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // 800-LNK-0071: a day of log pulls made a state file of 57 MB, written whole at each change.
+    #[test]
+    fn the_outputs_of_older_operations_are_let_go() {
+        let dir = std::env::temp_dir().join(format!("effector485-outputs-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut st = State::load(&dir, "test", &[0]).unwrap();
+        for n in 0..20 {
+            let r = parse(&format!(r#"{{"kind":"log","idempotency_key":"k{n}","reason":"r"}}"#)).unwrap();
+            let Ok(Submitted::New(i)) = st.submit(&r, None) else { panic!("submit {n}") };
+            st.ops[i].print(&vec![b'a'; super::OUTPUT_KEPT + 5]);
+            if n > 0 { st.ops[i].finish("completed"); }
+        }
+        st.prune();
+        // The one that has not ended keeps its output; of the ended ones the newest eight do.
+        let kept: Vec<usize> = (0..20).filter(|&i| !st.ops[i].output.is_empty()).collect();
+        assert_eq!(kept, [0, 12, 13, 14, 15, 16, 17, 18, 19]);
+        assert!(st.ops.iter().all(|o| o.output_bytes == super::OUTPUT_KEPT as u64 + 5));
+        st.save();
+        assert!(std::fs::metadata(dir.join("operations.json")).unwrap().len() < 3 * 1024 * 1024);
+        // A key used before is still known, after a restart too.
+        let mut again = State::load(&dir, "test", &[0]).unwrap();
+        assert_eq!((again.ops.len(), again.ops[1].output_bytes, again.ops[1].output.len()), (20, super::OUTPUT_KEPT as u64 + 5, 0));
+        assert!(matches!(again.submit(&parse(r#"{"kind":"log","idempotency_key":"k3","reason":"r"}"#).unwrap(), None), Ok(Submitted::Again(3))));
+        // Nothing more to let go: the file is not written again.
+        again.prune();
+        assert!(!again.dirty);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     // 800-LNK-0026: several machines on the cable; an operation and a lease are for one of them.
     #[test]
     fn several_machines_each_with_its_queue_and_lease() {
@@ -600,6 +684,28 @@ mod tests {
         let fewer = State::load(&dir, "test", &[1]).unwrap();
         assert_eq!((fewer.ops[one].status.as_str(), fewer.ops[two].status.as_str()), ("queued", "lost"));
         assert!(fewer.leases.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // What a power cut left on 2026-12-30: the file at its length, all zeros. The daemon starts, with the file kept aside.
+    #[test]
+    fn a_damaged_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("effector485-damaged-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let request = parse(r#"{"kind":"mkdir","name":"x","idempotency_key":"k","reason":"test"}"#).unwrap();
+        for damage in [&[0u8; 300][..], b"[{", b"{}", b"\xFF\xFE", b""] {
+            let mut st = State::load(&dir, "test", &[0]).unwrap();
+            assert!(st.ops.is_empty() && st.leases.is_empty(), "{damage:?}");
+            assert!(matches!(st.submit(&request, None), Ok(Submitted::New(_))));
+            st.reserve("link", 5, "test", "LNK", super::now()).unwrap();
+            st.save();
+            assert_eq!(State::load(&dir, "test", &[0]).map(|s| (s.ops.len(), s.leases.len())), Ok((1, 1)));
+            for file in ["operations.json", "reservation.json"] { std::fs::write(dir.join(file), damage).unwrap(); }
+        }
+        State::load(&dir, "test", &[0]).unwrap();
+        let mut kept: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        kept.retain(|n| !n.contains(".damaged-"));
+        assert_eq!(kept, Vec::<String>::new(), "only the files set aside are left");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -21,6 +21,7 @@ pub mod arrow; // the pointer on a program's own screen
 pub mod assertion;
 pub mod audio;
 pub mod battery;
+pub mod acpi_i2c; // an I2C device and its controller in the ACPI tables, for i2c_hid (100006-KRN-0417)
 pub mod block;
 pub mod block_protocol;
 pub mod blockstore;

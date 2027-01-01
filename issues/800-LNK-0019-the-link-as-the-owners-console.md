@@ -65,4 +65,4 @@ Evidence for the configurations named only (MC-12.1). What the cable may do in t
 
 ## Related
 
-[800-LNK-0015](../issues-done/800-LNK-0015-shell-commands-over-the-link.done), [800-LNK-0014](800-LNK-0014-build-and-write-in-the-repository.md) (`--mode=`), [750-KRN-0143](750-KRN-0143-init-follows-the-development-and-maintenance-modes.md), [750-EFF-0013](750-EFF-0013-development-and-maintenance-modes.md), `shell/src/clients.rs`, [docs/effector/README.md](../docs/effector/README.md).
+[800-LNK-0015](../issues-done/800-LNK-0015-shell-commands-over-the-link.done), [800-LNK-0014](../issues-done/800-LNK-0014-build-and-write-in-the-repository.done) (`--mode=`), [750-KRN-0143](750-KRN-0143-init-follows-the-development-and-maintenance-modes.md), [750-EFF-0013](750-EFF-0013-development-and-maintenance-modes.md), `shell/src/clients.rs`, [docs/effector/README.md](../docs/effector/README.md).

@@ -44,7 +44,7 @@ QEMU_TAG=v$QEMU_VERSION
 QEMU_COMMIT=11aa0b1ff115b86160c4d37e7c37e6a6b13b77ea   # the tag's commit (2024-03-04)
 QEMU_SIGNER=6EE195D1886E8FFB810D4324457CE0A0804465C5   # Michael Tokarev, who signs QEMU's stable tags (his primary key)
 QEMU_BUILD_PACKAGES=(ninja-build python3-venv python3-tomli python3-distlib flex bison gnupg libglib2.0-dev zlib1g-dev
-                     libpixman-1-dev libslirp-dev libfdt-dev libpng-dev libaio-dev)
+                     libpixman-1-dev libslirp-dev libfdt-dev libpng-dev libaio-dev libusbredirparser-dev)
 # Python 3.11 for the host tests where python3 is older; scripts/ci_local.sh puts this venv first for them.
 HOST_PYTHON=/opt/mind-python3.11
 
@@ -118,10 +118,11 @@ fi
 
 # 5. Ubuntu 22.04: QEMU 8.2.2 from its tag, whose signature is checked against the signer's fingerprint and whose commit
 #    against the pinned one, installed in /opt and linked into /usr/local/bin ahead of the system's 6.2. Skipped when it
-#    is there already.
+#    is there already, with usb-redir, through which the tests plug in USB devices of their own (000-KRN-0482).
 if part qemu && [[ $VERSION_ID == 22.04 ]]; then
     built=$("$QEMU_PREFIX/bin/qemu-system-x86_64" --version 2>/dev/null || true)
-    if [[ $built == *"version $QEMU_VERSION"* && -x $QEMU_PREFIX/bin/qemu-system-aarch64 && -x $QEMU_PREFIX/bin/qemu-img ]]; then
+    redirects=$("$QEMU_PREFIX/bin/qemu-system-x86_64" -device help 2>/dev/null | grep -c '"usb-redir"' || true)
+    if [[ $built == *"version $QEMU_VERSION"* && $redirects == 1 && -x $QEMU_PREFIX/bin/qemu-system-aarch64 && -x $QEMU_PREFIX/bin/qemu-img ]]; then
         echo ">>> QEMU $QEMU_VERSION: there, in $QEMU_PREFIX"
     else
         install_missing "${QEMU_BUILD_PACKAGES[@]}"
@@ -141,7 +142,7 @@ if part qemu && [[ $VERSION_ID == 22.04 ]]; then
         mkdir "$work/build"
         (cd "$work/build" &&
          "$work/qemu/configure" --prefix="$QEMU_PREFIX" --target-list=x86_64-softmmu,aarch64-softmmu \
-             --enable-slirp --enable-fdt=system --disable-docs --disable-werror >/dev/null &&
+             --enable-slirp --enable-fdt=system --enable-usb-redir --disable-docs --disable-werror >/dev/null &&
          make -j"$(nproc)" >/dev/null && make install >/dev/null) ||
             { echo "!!! QEMU $QEMU_VERSION did not build (the messages above); nothing was installed in $QEMU_PREFIX" >&2; exit 4; }
         echo ">>> QEMU $QEMU_VERSION installed in $QEMU_PREFIX"
