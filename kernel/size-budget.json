@@ -1,5 +1,5 @@
 {
-  "budget": 10185,
+  "budget": 10208,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -215,6 +215,11 @@
       "date": "2026-12-30",
       "to": 10185,
       "why": "000-KRN-0277 (6 common lines). Whether a CPU of the machine is held back by its host shows only in the ticks the kernel's CPUs take and in which of them has a task to run; no program sees either. The console's back-pressure, which is the kernel's, needs it to tell a slow reader from one that is gone. 10185 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2027-01-01",
+      "to": 10208,
+      "why": "000-KRN-0490 (3 common lines) and 000-KRN-0491 (20 common lines). Which task runs next and who else names a page are questions only the kernel can answer, and each was asked at every switch or every shared buffer by a walk over all tasks or all capability slots. Now the first looks at ready tasks alone, and a table counts its entries that name memory, kept right by its one writer; a bare call costs 42 % of the instructions it did and one with a frame 44 %. 10208 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
