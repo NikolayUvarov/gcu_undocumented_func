@@ -12752,7 +12752,7 @@ def write_check(vm):
     vm.serial(enter=False)
     # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
     keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
-    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 7 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
     keys(f4, "SAID=Saved")
     assert "with write's own signs for what Markdown has none for" in vm.log
     # Copies with their looks, and as Markdown for others.
@@ -13542,7 +13542,7 @@ def write_letters_check(args):
             keys(b"\x1b[1;5H", "PARAGRAPH=1/2 AT=0/14 ")
             keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
             keys(b"\x1bOQ", "DIALOG=FORM")
-            keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
+            keys(down * 11 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
             time.sleep(.5)
             after = lines()
             vm.keep("write-letters", vm.screenshot())
@@ -13591,6 +13591,73 @@ def write_letters_check(args):
         assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
         assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
     print(f"PASS: 60 letters sent to write at once taken with {pictures} pictures; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_capitals_check(args):
+    """000-APP-0410: words of a letter in `write` are shown in capitals and in small ones, chosen in the dialog of looks and in the
+    menu, with their letters in the text as they were; so they are in a `.docx` and an `.odt` file, which are opened with them again, in a
+    web page and in a PDF file, where the letters are the large ones."""
+    if not raw_tools():
+        print("SKIP: write's check of capitals needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-capitals-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"Letters of Strand and more.\n"})
+        copy, more, over = b"\x1b[14;2~", b"\x1b[1;2C", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def shown(words):
+            # The cursor goes out of the words' way.
+            keys(b"\x1b[F", "PARAGRAPH=1/1 AT=27/27 ")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            assert any(words in line for line in screen), (words, screen)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/1 ", timeout=40)
+            keys(b"\x1b[H" + more * 7, "SELECTED=1:0-1:7")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(b"\t" * 7 + b" \r", "UNDO=1/0 CHANGED")
+            shown("LETTERS of Strand and more.")
+            keys(b"\x1b[H" + b"\x1b[C" * 11 + more * 6, "SELECTED=1:11-1:17")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(b"\t" * 8 + b" \r", "UNDO=2/0 CHANGED")
+            shown("LETTERS of Strand and more.")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf", "a.docx", "a.odt"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", "FILE=data/a.odt SAID=Saved " if name == "a.odt" else "FILE=data/a.docx SAID=Saved " if name == "a.docx" else f"SAID=A copy in {name}: ")
+            keys(b"\x1b[21~", "[WRITE] DONE")
+            # Each is opened again and is what it was.
+            for name in ("a.docx", "a.odt"):
+                time.sleep(.3)
+                vm.collect(); vm.output = ""
+                keys(f"write data/{name}\n".encode(), "PARAGRAPH=1/1 ", timeout=40)
+                shown("LETTERS of Strand and more.")
+                keys(b" too", "AT=31/31 ")
+                keys(b"\x1bOS", "SAID=Saved ")
+                keys(b"\x1b[21~", "[WRITE] DONE")
+            vm.hmp("quit")
+            vm.process.wait(5)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], capture_output=True, check=True).stdout
+        assert raw("a.md").decode().rstrip().endswith("[Letters]{.caps} of [Strand]{.smallcaps} and more."), raw("a.md")
+        page = raw("a.html").decode()
+        assert '<span style="text-transform:uppercase">Letters</span> of <span style="font-variant:small-caps">Strand</span> and more.' in page, page[-600:]
+        word = zipfile.ZipFile(io.BytesIO(raw("a.docx"))).read("word/document.xml").decode()
+        runs = {words: looks for looks, words in re.findall(r"<w:r>(?:<w:rPr>(.*?)</w:rPr>)?<w:t[^>]*>(.*?)</w:t></w:r>", word)}
+        assert "<w:caps/>" in runs["Letters"] and "<w:smallCaps/>" in runs["Strand"] and not any("aps" in looks for words, looks in runs.items() if words not in ("Letters", "Strand")) and " too" in "".join(runs), runs
+        text = zipfile.ZipFile(io.BytesIO(raw("a.odt"))).read("content.xml").decode()
+        styles = dict(re.findall(r'<style:style style:name="([^"]*)"[^>]*><style:text-properties([^>]*)>', text))
+        spans = {words: styles[name] for name, words in re.findall(r'<text:span text:style-name="([^"]*)">([^<]*)</text:span>', text)}
+        assert 'fo:text-transform="uppercase"' in spans["Letters"] and 'fo:font-variant="small-caps"' in spans["Strand"] and " too" in text, (spans, text[-900:])
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        sizes = {float(size) for size in re.findall(rb"/F\w+ ([\d.]+) Tf", drawn)}
+        assert len(sizes) == 2 and abs(min(sizes) / max(sizes) - .8) < .01, f"small capitals are letters of four fifths: {sizes}"
+    print("PASS: capitals in write (000-APP-0410): words in capitals and in small ones by the dialog of looks, shown so with their letters kept, in a text, a web page, a PDF file, and in .docx and .odt files that are opened and changed again", flush=True)
 
 
 def write_room_check(args):
@@ -41469,6 +41536,7 @@ def main():
             write_paper_check(args)
             write_styles_check(args)
             write_letters_check(args)
+            write_capitals_check(args)
             write_room_check(args)
             write_close_check(args)
             write_widths_check(args)

@@ -16,8 +16,8 @@ impl Dice {
     pub fn one<'a, T>(&mut self, of: &'a [T]) -> &'a T { &of[self.roll(of.len())] }
 }
 
-pub const SCRAPS: [&str; 64] = [
-    "слово", "word", "a", "b1", " ", " ", " ", "  ", "*", "**", "***", "_", "__", "~", "~~", "`", "``", "[", "]", "(", ")", "<", ">", "&", "&amp;", "!", "\\", "\\\\", "#", "# ", "## ", "+", "+ ", "- ", "-", "---", "=", "===", "|", "| - |",
+pub const SCRAPS: [&str; 65] = [
+    "слово", "word", "Straße", "a", "b1", " ", " ", " ", "  ", "*", "**", "***", "_", "__", "~", "~~", "`", "``", "[", "]", "(", ")", "<", ">", "&", "&amp;", "!", "\\", "\\\\", "#", "# ", "## ", "+", "+ ", "- ", "-", "---", "=", "===", "|", "| - |",
     ":", ":::", "{", "}", "{.underline}", ".", "1. ", "2) ", "10", "\"", "'", ",", "e\u{301}", "№", "—", "\t", "http://a.b/c", "<b>", "</b>", "<!--", "-->", "[ ] ", "^", "«",
 ];
 
@@ -53,7 +53,7 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
     for _ in 0..dice.roll(6) {
         let mut look = Look::default();
         for mark in [STRONG, EMPHASIS, STRUCK, CODE] { if dice.roll(4) == 0 { look.marks |= mark; } }
-        if own { for mark in [UNDERLINE, RAISED, LOWERED] { if dice.roll(7) == 0 { look.marks |= mark; } } if dice.roll(7) == 0 { look.colour = Some([200, 0, 16]); } if dice.roll(9) == 0 { look.behind = Some([255, 255, 0]); }
+        if own { for mark in [UNDERLINE, RAISED, LOWERED, CAPITALS, SMALL] { if dice.roll(7) == 0 { look.marks |= mark; } } if dice.roll(7) == 0 { look.colour = Some([200, 0, 16]); } if dice.roll(9) == 0 { look.behind = Some([255, 255, 0]); }
             if dice.roll(9) == 0 && look.marks & CODE == 0 { look.font = Some([Font::Serif, Font::Sans][dice.roll(2)]); } if dice.roll(9) == 0 { look.size = Some([180, 205, 220, 260, 640][dice.roll(5)]); } }
         if dice.roll(6) == 0 { look.link = document.thing(Thing::Link { to: ["http://a.b/c", "", "a b", "x(y)", "#sec|t", "\\<&amp;"][dice.roll(6)].into(), title: words(dice, 1) }); }
         match dice.roll(12) {

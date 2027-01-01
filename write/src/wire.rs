@@ -53,7 +53,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
         for n in [one.origin.block(), one.origin.nth(), one.at, one.comment as usize, one.turn as usize, one.look.object as usize] { number(&mut out, n as u64); }
         text(&mut out, &one.name);
         for id in [one.look.link, one.look.face] { number(&mut out, u64::from(id)); }
-        out.push(one.look.marks);
+        out.extend(one.look.marks.to_le_bytes());
         for colour in [one.look.colour, one.look.behind] { out.push(u8::from(colour.is_some())); out.extend(colour.into_iter().flatten()); }
         out.push(one.look.font.map_or(0, |font| font as u8 + 1));
         number(&mut out, one.look.size.unwrap_or(0).into());
@@ -122,7 +122,8 @@ fn document(from: &mut Reader) -> Option<Read> {
         let (origin, at, comment) = (Origin::of(from.small()?, from.small()?), from.small()?, from.small()?);
         let turn = match from.byte()? { 0 => Turn::Begins, 1 => Turn::Ends, 2 => Turn::Stands, _ => return None };
         let (object, name) = (from.small()?, from.text()?);
-        let (link, face, marks) = (from.small()?, from.small()?, from.byte()?);
+        let (link, face, marks) = (from.small()?, from.small()?, Marks::from_le_bytes([from.byte()?, from.byte()?]));
+        if marks >= SMALL << 1 { return None; }
         let mut colour = || Some(match from.byte()? { 0 => None, 1 => Some([from.byte()?, from.byte()?, from.byte()?]), _ => return None });
         let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, font: match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, size: match from.small()? { 0 => None, size => Some(size) }, ..Look::default() };
         Some(Marked { origin, at, comment, name, turn, look })

@@ -15,7 +15,7 @@ pub fn noted(paragraph: &Paragraph) -> bool { paragraph.within.iter().any(|frame
 pub fn size(styles: &Styles, paragraph: &Paragraph) -> u16 { let size = styles.of(sort(paragraph)).size; if noted(paragraph) { size * 9 / 11 } else { size } }
 
 /// How the words of a paragraph look of which nothing is said.
-pub struct Usual { font: Font, size: u16, colour: Option<[u8; 3]>, /** What its kind makes of them. */ pub marks: u8 }
+pub struct Usual { font: Font, size: u16, colour: Option<[u8; 3]>, /** What its kind makes of them. */ pub marks: Marks }
 
 impl Usual {
     pub fn of(styles: &Styles, paragraph: &Paragraph) -> Self {

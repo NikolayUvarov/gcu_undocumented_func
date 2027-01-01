@@ -48,7 +48,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | What | How it is written |
 |---|---|
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, `{above=12pt line=150% left=10mm}`, several in one pair of braces |
-| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
+| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.caps` and `.smallcaps` (capitals and small ones, 000-APP-0410: the letters stay as they are typed), `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A caption of a picture or a table | `{.caption}` before the paragraph (below) |
 | A number that counts its series | `[#]{.number of="Figure"}` (below) |
@@ -438,7 +438,7 @@ A document is a row of paragraphs, not a tree. Each paragraph has
 - the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note, a head or a foot of the pages. Two paragraphs stand in one
   quote or cell when the same number is there;
 - what it says of itself beside its kind: where its lines stand, its room, lines and indents, a new page;
-- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind,
+- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, in capitals or small ones, a colour, a colour behind,
   letters and a size of their own, a link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
 - the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
   the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks

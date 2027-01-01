@@ -1062,7 +1062,7 @@ impl<'a> Writer<'a> {
     fn look(&mut self, own: &mut Said, look: &Look, link: bool, ground: &Ground) {
         let styles = self.styles;
         let now = |own: &Said| styles.look(&joined(own));
-        let is = |own: &Said, marks: u8| ground.marked(&now(own).0.says, look, marks);
+        let is = |own: &Said, marks: Marks| ground.marked(&now(own).0.says, look, marks);
         let lettered = |own: &Said| ground.letters(&now(own).0.says, look);
         let has = |own: &Said, name: &str| own.iter().any(|(other, _)| other == name);
         if look.link == 0 && styles.link(&now(own).0.style) { drop(own, &["w:rStyle"]); }
@@ -1090,6 +1090,14 @@ impl<'a> Writer<'a> {
             if is(own, marks) { continue; }
             drop(own, names);
             if !is(own, marks) { put(own, names[0], &WORDS, if look.marks & marks != 0 || marks & (STRONG | EMPHASIS) != 0 && ground.bold(look, marks) { yes } else { no }.into()); }
+        }
+        if !is(own, CAPITALS | SMALL) {
+            drop(own, &["w:caps", "w:smallCaps"]);
+            // What a style says of one of them is taken back with its own name.
+            for (mark, name) in [(CAPITALS, "w:caps"), (SMALL, "w:smallCaps")] {
+                let on = look.marks & mark != 0;
+                if on != (now(own).0.says.on & mark != 0) { put(own, name, &WORDS, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" })); }
+            }
         }
         let hex = |[r, g, b]: [u8; 3]| format!("{r:02X}{g:02X}{b:02X}");
         if !ground.inked(&now(own).0.says, look) {
