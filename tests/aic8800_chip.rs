@@ -264,8 +264,8 @@ impl Sdio for Direct {
     fn pause(&mut self, ns: u64) { self.now += ns; }
 }
 
-fn control() -> (msg::Control<Direct>, Rc<RefCell<Fw>>) {
+fn control() -> (msg::Control<'static, Direct>, Rc<RefCell<Fw>>) {
     let d = Direct::new();
     let fw = d.fw.clone();
-    (msg::Control::new(d), fw)
+    (msg::Control::new(d, Box::leak(vec![0; msg::RX_MAX].into_boxed_slice())), fw)
 }

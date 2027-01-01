@@ -821,7 +821,7 @@ fn the_same_exchange_runs_through_sunxi_mmc_s_sdio_and_the_controller() {
     assert_eq!(host.bus.card.block_size(1), 512);
     assert_eq!((host.bus.card.cccr[0x02] & 2, host.bus.card.cccr[0xF2], host.bus.card.cccr[0x04]), (2, 0x7F, 0x07));
     host.bus.seen.clear();
-    let mut ctl = msg::Control::new(host);
+    let mut ctl = msg::Control::new(host, Box::leak(vec![0; msg::RX_MAX].into_boxed_slice()));
     let mut cfm = [0u8; 8];
     ctl.call(msg::DBG_MEM_READ_REQ, &msg::mem_read(fw::CHIP_ID_ADDR), &mut cfm, &mut |_| {}).unwrap();
     assert_eq!(msg::mem_read_cfm(&cfm), Ok((fw::CHIP_ID_ADDR, 0x0007_1234)));
