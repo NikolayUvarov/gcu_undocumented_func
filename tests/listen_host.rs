@@ -5,6 +5,8 @@ extern crate alloc;
 
 #[path = "../netstack/src/listen.rs"]
 mod listen;
+#[path = "../netstack/src/stream.rs"]
+mod stream;
 
 use listen::{admit, Listener, Refusal, BACKLOG_MAX, HALF_OPEN_MS, LISTENING_MAX};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -201,4 +203,85 @@ fn a_listener_that_cannot_listen_leaves_nothing() {
     let mut net = Net::new();
     assert!(Listener::new(&mut net.sockets, 0, 3, BUFFER).is_none(), "port 0 cannot listen");
     assert_eq!(net.sockets.iter().count(), 0);
+}
+
+// A thread's own memory: how many bytes it may still take, whatever for.
+struct Memory;
+thread_local! { static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX / 2) } }
+unsafe impl std::alloc::GlobalAlloc for Memory {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let left = LEFT.try_with(|l| l.get()).unwrap_or(usize::MAX / 2);
+        if layout.size() > left { return std::ptr::null_mut(); }
+        let _ = LEFT.try_with(|l| l.set(left - layout.size()));
+        std::alloc::System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: std::alloc::Layout) {
+        let _ = LEFT.try_with(|l| l.set(l.get().saturating_add(layout.size())));
+        std::alloc::System.dealloc(pointer, layout)
+    }
+}
+#[global_allocator]
+static MEMORY: Memory = Memory;
+
+/// 205-NET-0150: a connection sends from 32 KiB under Reno; where the memory for that is not there it gets 8 KiB, and without that
+/// it is refused, never the stack ended.
+#[test]
+fn a_socket_short_of_memory_is_smaller_and_then_refused() {
+    const KIB: usize = 1024;
+    let socket = stream::socket(128 * KIB).unwrap();
+    assert_eq!((socket.recv_capacity(), socket.send_capacity()), (128 * KIB, stream::SEND));
+    assert_eq!(socket.congestion_control(), tcp::CongestionControl::Reno);
+    let with = |left: usize| {
+        LEFT.with(|l| l.set(left));
+        let made = stream::socket(128 * KIB).map(|s| (s.recv_capacity(), s.send_capacity()));
+        LEFT.with(|l| l.set(usize::MAX / 2));
+        made
+    };
+    assert_eq!(with(stream::SPARE + (128 + 32) * KIB), Some((128 * KIB, 32 * KIB)));
+    assert_eq!(with(stream::SPARE + (128 + 31) * KIB), Some((128 * KIB, 8 * KIB)));
+    assert_eq!(with(stream::SPARE + 127 * KIB), Some((8 * KIB, 32 * KIB)));
+    assert_eq!(with(stream::SPARE + 16 * KIB), Some((8 * KIB, 8 * KIB)));
+    assert_eq!(with(stream::SPARE + 15 * KIB), None);
+}
+
+/// Connections are opened until the memory is spent: the last ones have less, the next is refused, and those there are go on. The
+/// room of one that ended serves a new one.
+#[test]
+fn connections_opened_until_the_memory_is_spent_leave_the_stack_going() {
+    const KIB: usize = 1024;
+    LEFT.with(|l| l.set(6 * 1024 * KIB));
+    let mut net = Net::new();
+    let mut listener = Listener::new(&mut net.sockets, PORT, 4, 8 * KIB).unwrap();
+    let open = |net: &mut Net, listener: &mut Listener, port: u16| -> Option<(SocketHandle, SocketHandle, (usize, usize))> {
+        let mut socket = stream::socket(128 * KIB)?;
+        let sizes = (socket.recv_capacity(), socket.send_capacity());
+        let local = IpListenEndpoint { addr: Some(IpAddress::v4(FAR[0], FAR[1], FAR[2], FAR[3])), port };
+        socket.connect(net.iface.context(), (IpAddress::v4(NEAR[0], NEAR[1], NEAR[2], NEAR[3]), PORT), local).unwrap();
+        let ours = net.sockets.add(socket);
+        net.run(listener, near);
+        if listener.ready.is_empty() { net.sockets.remove(ours); return None; } // the listener has no socket left either
+        Some((ours, listener.ready.remove(0).0, sizes))
+    };
+    let mut held = Vec::with_capacity(64);
+    while let Some(pair) = open(&mut net, &mut listener, 50_000 + held.len() as u16) { held.push(pair); assert!(held.len() < 60, "the memory is never spent"); }
+    let whole = held.iter().filter(|(.., sizes)| *sizes == (128 * KIB, stream::SEND)).count();
+    assert!(whole >= 20 && held.len() > whole, "{} whole of {}", whole, held.len());
+    assert!(stream::socket(128 * KIB).is_none(), "the next is refused");
+    let talks = |net: &mut Net, listener: &mut Listener, held: &[(SocketHandle, SocketHandle, (usize, usize))]| for &(ours, theirs, _) in held {
+        assert_eq!(net.sockets.get_mut::<tcp::Socket>(ours).send_slice(&[7; 6000]), Ok(6000));
+        let (mut got, end) = (0, net.now + 2000);
+        while got < 6000 && net.now < end {
+            net.wait(listener, 100, near);
+            got += net.sockets.get_mut::<tcp::Socket>(theirs).recv(|data| { assert!(data.iter().all(|b| *b == 7)); (data.len(), data.len()) }).unwrap();
+        }
+        assert_eq!(got, 6000);
+    };
+    talks(&mut net, &mut listener, &held);
+    let (ours, theirs, _) = held.remove(0);
+    for handle in [ours, theirs] { net.sockets.remove(handle); }
+    net.run(&mut listener, near);
+    let new = open(&mut net, &mut listener, 51_000).expect("the room of the one that ended");
+    held.push(new);
+    talks(&mut net, &mut listener, &held);
+    LEFT.with(|l| l.set(usize::MAX / 2));
 }

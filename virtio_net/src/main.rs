@@ -260,6 +260,9 @@ fn mac_text(mac: u64) -> [u8; 17] {
     text
 }
 
+// Received frames waiting: those kept here, and one for a lent ring that holds some.
+fn waiting(d: &Device, ring: &Option<(Mapping, Ring)>) -> u32 { d.count as u32 + ring.as_ref().is_some_and(|(_, r)| r.receiving()) as u32 }
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut device = Device::probe();
@@ -280,6 +283,10 @@ fn main(_info: &'static BootInfo) {
         None => mind::println!("[VIRTIO_NET] NO DEVICE"),
     }
     loop {
+        // Clients parked in `wait` are answered once a frame is waiting, here or in the stack's ring (205-NET-0146).
+        if let Some(waiting) = device.as_ref().map(|d| waiting(d, &ring)).filter(|&n| n > 0) {
+            for waiter in waiters.iter_mut() { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, waiting); } }
+        }
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
         if let Some(d) = device.as_mut() {
             if matches!(&received, Ok(request) if request.irq.is_some()) {
@@ -292,8 +299,6 @@ fn main(_info: &'static BootInfo) {
             // A ring whose lender ended is dropped at once: received frames go to `receive` again (the shell's ARP).
             if ring.is_some() && !mind::process::alive(owner) { ring = None; mind::println!("[VIRTIO_NET] FRAME RING DROPPED: ITS CLIENT ENDED"); }
             if let Some((_, r)) = ring.as_ref().filter(|_| now - kicked < RING_IDLE_MS) { d.pump(r); }
-            // Clients parked in `wait` are answered once a frame is waiting.
-            if d.count > 0 { for waiter in waiters.iter_mut() { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, d.count as u32); } } }
         }
         let Ok(request) = received else { continue };
         if request.irq.is_some() { continue; }
@@ -350,7 +355,7 @@ fn main(_info: &'static BootInfo) {
                 net::reply_receive(call, got.map(|len| &frame[..len]).ok_or(net::Error::Empty))
             }
             (net::Request::Wait, Some(d)) => {
-                if d.count > 0 { net::reply_wait(call, d.count as u32) } else {
+                if waiting(d, &ring) > 0 { net::reply_wait(call, waiting(d, &ring)) } else {
                     let mut call = call;
                     match (waiters.iter().position(Option::is_none), call.defer()) {
                         (Some(index), Ok(())) => { waiters[index] = Some(call); Ok(()) }

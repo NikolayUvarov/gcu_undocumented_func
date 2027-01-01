@@ -26,5 +26,5 @@ fn each_restart_writes_only_what_is_kept() {
 
 #[test]
 fn no_other_service_keeps_a_node() {
-    for service in ["", "usb_host", "a733_npu", "a733_gmac", "sunxi_ir", "sunxi_i2c", "aic8800", "rtc", "gpio", "wlan", "sun8i_emac#1"] { assert!(units(service).is_empty(), "{service}"); }
+    for service in ["", "usb_host", "a733_npu", "sunxi_ve", "a733_gmac", "sunxi_ir", "sunxi_i2c", "aic8800", "rtc", "gpio", "wlan", "sun8i_emac#1"] { assert!(units(service).is_empty(), "{service}"); }
 }

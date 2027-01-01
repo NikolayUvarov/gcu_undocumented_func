@@ -71,7 +71,7 @@ FIRMWARE_STARTS = 4  # on an overloaded host it stopped twice in a row
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "sunxi_i2c#2", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "i2c_hid", "sunxi_ve", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -242,7 +242,7 @@ class VM:
                 self.send_bytes(b"\x1b")
                 self.expect("MIND> ", timeout=30, after="(LATER: THEY WAIT FOR IT")
             global BASE
-            BASE = len(self.services())
+            BASE = self.last_service()
         except BaseException:
             self.close()
             raise
@@ -304,6 +304,24 @@ class VM:
         for down in (True, False):
             self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
             time.sleep(wait)
+
+    def last_service(self):
+        # The last PID the services and their threads took before the first program. netstack starts a thread for each card once
+        # its driver is attached (205-NET-0146), which a loaded machine may do after the prompt. No list shows a thread, but it
+        # takes a PID: a number missing from `ps`, or, the last one of all, known by netstack's line. Waited for, 5 s at most.
+        deadline = time.monotonic() + 5
+        while True:
+            rows = [(int(pid), name, state) for pid, name, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", self.command("ps", raw=True), re.M)]
+            first = min((pid for pid, name, _ in rows if name not in SERVICES), default=math.inf)
+            listed = {pid for pid, name, _ in rows if pid < first}
+            last = max(listed, default=0)
+            cards = sum(name in ("virtio_net", "virtio_net#1") and state != "EXITED" for _, name, state in rows)
+            missing = cards - (last - len(listed - {0}))
+            if missing <= 0 or time.monotonic() > deadline:
+                return last
+            if self.log.count("WOKEN BY ITS DRIVER WHEN A FRAME COMES") >= cards:
+                return last + missing
+            time.sleep(.1)
 
     def services(self):
         # Real service PIDs from the ps table (the harness does not translate its rows); an exited row never hides a live one.
@@ -1717,8 +1735,8 @@ def normal_suite(vm):
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
     # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1; 178-KRN-0341
-    # part B: nor the A733's NPU (and no `npu-job`).
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "a733_npu"):
+    # part B: nor the A733's NPU (and no `npu-job`); 205-KRN-0477: nor its video engine.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "sunxi_i2c#2", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "a733_npu", "sunxi_ve"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 205-DRV-0141, 205-KRN-0400: aic8800 says why in its own words; wlan takes wlansim, the first radio that runs.
@@ -3073,7 +3091,8 @@ def monitors_check(vm):
     a screenshot sends Enter to the program in front."""
     baseline = heap_used(vm)
     clock = int(re.search(r"PID=(\d+) NAME=clock BACKGROUND", vm.command("run clock &"))[1])
-    tasks = BASE + 2  # the services, clock and the monitor
+    # The services, clock and the monitor; a service's threads are in no list (205-NET-0146).
+    tasks = 1 + sum(state != "EXITED" for state in re.findall(r"^\d+ [\w#-]+ (\S+)", vm.command("ps", raw=True), re.M))
     require(vm.command(f"budget {clock} 20 100"), f"BUDGET PID={clock} 20 MS PER 100 MS")  # top shows it (000-APP-0034)
     # top: the task table agrees with ps; details, sorting, filter and tree.
     vm.send("top\n")
@@ -11023,7 +11042,9 @@ def cameras_suite(args):
     with "2"), tests/video_stub reads the first for 15 s while another reads the second for 3 s, each its own pattern (its
     counter half a minute ahead); the camera a program holds is busy for a third, and a number past the two is not
     found. 158-DRV-0083 (video.wit 1.1): a pattern's three modes listed, each opened in turn with frames of its size,
-    and `opened` names the mode. With APP's `camera -c` (158-APP-0147) in the tree, the same through `camera`."""
+    and `opened` names the mode. With APP's `camera -c` (158-APP-0147) in the tree, the same through `camera`.
+    205-KRN-0477: a USB controller beside it, so that the gateway holds usb_host's client as well as vfs_server's: both
+    were granted into its slot 3, and with USB in the machine video/synthetic was not found."""
     if not raw_tools():
         print("SKIP: cameras suite needs mkfs.fat, fsck.fat and mtools", flush=True)
         return
@@ -11034,14 +11055,15 @@ def cameras_suite(args):
         # QEMU's HD Audio: the microphone camera -a records hears a test tone where this host's QEMU and ALSA can give
         # one, silence at its rate otherwise (205-APP-0196). QEMU's ALSA reads its configuration from its environment.
         tone = tone_microphone(args, Path(temp)) if args.arch == "x86_64" else None
-        sound_card = {"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        sound_card = {} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        extra = (*(tone[0] if tone else ()), "-device", "qemu-xhci,id=cxhci")
         if args.arch == "x86_64" and not tone:
             print("NOTE: cameras: QEMU's microphone gives silence: this host's QEMU or ALSA cannot give it a test tone", flush=True)
         before = os.environ.get("ALSA_CONFIG_PATH")
         try:
             if tone:
                 os.environ["ALSA_CONFIG_PATH"] = tone[1]
-            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra, **sound_card)
         finally:
             if before is None:
                 os.environ.pop("ALSA_CONFIG_PATH", None)
@@ -11049,6 +11071,7 @@ def cameras_suite(args):
                 os.environ["ALSA_CONFIG_PATH"] = before
         try:
             require(vm.service_logs("video_gw", "SYNTHETIC SOURCE"), "[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk, TWO PATTERNS")
+            assert "usb_host" in vm.services(), vm.services()
             require(vm.command("videostub 2 1", timeout=30), "VIDEO STUB: OPEN CAMERA 2 320X240 AT 10/S: NotFound (2 CAMERAS LISTED)")
             # The first pattern is read for 15 s in the background: the second's run and the third's refusal fall in it.
             started = re.search(r"PID=(\d+) NAME=videostub BACKGROUND", vm.command("run videostub 0 15 &"))
@@ -11081,7 +11104,7 @@ def cameras_suite(args):
             followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
             beside = cameras_beside_check(vm)
-            sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
+            sound = camera_sound_check(vm, tone[2] if tone else None) if tone or sound_card else None
             segmented = camera_segments_check(vm) if sound else None
             require(vm.command("sync"), "OK")
         finally:
@@ -33025,11 +33048,15 @@ def static_setup_check(args, disk):
         device = "virtio-net-pci,netdev=n0" + (f",mac={mac}" if mac else "")
         vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", peer.netdev, "-device", device])
         try:
-            require(vm.service_logs("netstack", "WAITING FOR DHCP"), "[NETSTACK] CARD 0")
-            start = time.monotonic()
+            log = vm.service_logs("netstack", "WAITING FOR DHCP")
+            require(log, "[NETSTACK] CARD 0")
             if mac is None:
-                require(vm.service_logs("netstack", "[NETSTACK] STATIC"), "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
-                waited = time.monotonic() - start
+                # The harness looks at the boot for a while first, so one read may have had both lines; the time between them is the log's.
+                log += "" if "[NETSTACK] STATIC" in log else vm.service_logs("netstack", "[NETSTACK] STATIC")
+                require(log, "[NETSTACK] STATIC 10.0.2.15/24 GATEWAY 10.0.2.2 DNS 10.0.2.3 ON CARD 0")
+                told = vm.command("dmesg -s netstack", raw=True)
+                began, ended = (float(re.search(rf"\[ *(\d+\.\d+)\][^\n]*{line}", told)[1]) for line in ("WAITING FOR DHCP", r"\[NETSTACK\] STATIC"))
+                waited = ended - began
             else:
                 # Three times as long as QEMU's MAC needed, and at least 8 s: still no address.
                 time.sleep(max(8, 3 * waited))
@@ -33455,10 +33482,14 @@ def slow_radio_check(args):
                 time.sleep(1)
             else:
                 raise AssertionError(("the radio never answered", radio))
-            require(vm.service_logs("wlan", "[WLAN] RADIO "), "[WLAN] RADIO 02:00:00:57:4C:01")
+            station = until("wlan", r"\[WLAN\] RADIO ", 30)
+            require(station, "[WLAN] RADIO 02:00:00:57:4C:01")
             # 550-NET-0035 stage B: once the radio answers, the station's first scan listens for the country, and a join
-            # meanwhile is refused as busy; so the check waits for the country the access point announces.
-            require(vm.service_logs("wlan", "[WLAN] COUNTRY "), "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
+            # meanwhile is refused as busy; so the check waits for the country the access point announces. `logs` drains the
+            # log, so on a slow host the country may have come with the radio's line.
+            if "[WLAN] COUNTRY " not in station:
+                station += until("wlan", r"\[WLAN\] COUNTRY ", 60)
+            require(station, "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
             # Where the station's last scan missed the network, the join scans by itself, up to three times 3 s apart,
             # then joins (550-APP-0098, 550-APP-0251): the last scan it made heard the network.
             join = "wifi join MIND-TEST --passphrase-file data/wifijoin.txt"
@@ -33467,6 +33498,10 @@ def slow_radio_check(args):
             scans = re.findall(r"\[WIFI\] (?:THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED|NOT HEARD YET MIND-TEST: SCAN [23] OF 3), \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
             assert not scans or scans[-1] == "IT AMONG THEM", joined
             require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.4.15"), "[NETSTACK] DHCP 10.0.4.15/24 GATEWAY 10.0.4.1")
+            # 550-NET-0147: the network's server left the first DISCOVER unanswered; the stack asked again after 4 s.
+            again = re.search(r"\[WLANSIM\] THE FIRST DHCP DISCOVER NOT ANSWERED\n(?:.*\n)*?.*DHCP DISCOVER AGAIN AFTER (\d+) MS",
+                              until("wlansim", r"DHCP DISCOVER AGAIN AFTER \d+ MS", 20))
+            assert again and 3_900 <= int(again[1]) <= 6_000, again
             # The station's radio goes silent: the station's card stops answering, and the wired card keeps working.
             vm.command("ping 10.0.4.99")
             require(vm.service_logs("wlansim", "[WLANSIM] SILENT FOR 20 S"), "[WLANSIM] SILENT FOR 20 S")
@@ -33504,6 +33539,7 @@ def slow_radio_check(args):
         finally:
             vm.close()
             web.shutdown()
+    print(f"PASS: a first DHCP DISCOVER with no answer (550-NET-0147): the stack asked again after {again[1]} ms and had its lease", flush=True)
     print(f"PASS: a lease no server renewed (100005-NET-0132): the stack said after {ended[1]} s that the station's lease had ended with its link up, "
           f"{ended[2]} frames taken since it began, and took a new one", flush=True)
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
@@ -37831,6 +37867,8 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        # The frames came by the driver's `wait`, which a thread of the stack holds, not only at the stack's own looks (205-NET-0146).
+        require(vm.command("dmesg -s netstack"), "[NETSTACK] CARD 0: WOKEN BY ITS DRIVER WHEN A FRAME COMES")
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
         # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
@@ -43347,6 +43385,33 @@ def store_disk_check(args, disk):
     print("PASS: the block store's index on an 8 GiB disk has its 2^20 slots (its memory quota fits them)", flush=True)
 
 
+def dma_check(args, disk):
+    """205-KRN-0476: a DMA region mapped cached and DMA_SYNC. tests/dma_stub runs in usb_host's place, whose registers and
+    region of 512 KiB it holds: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
+    DMA_SYNC takes ranges of up to 256 KiB within the mapping made so, and refuses every other range, mapping and direction;
+    what is written through one mapping is read through the other. QEMU's CPUs have no caches to be out of step: that a
+    device sees what the driver wrote, and the driver what the device wrote, is shown on the A733 (docs/boards)."""
+    stub = ROOT / IMAGE / "fixture-dma.elf" if args.arch == "aarch64" else \
+        Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-dma-target/x86_64-unknown-none/release/dma_stub"
+    if not stub.exists():
+        print("SKIP: dma: no tests/dma_stub build (scripts/x86_fixtures.sh, build_aarch64.sh --fixtures)", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="mind-dma-") as temp:
+        volume = Path(temp) / "volume"
+        shutil.copytree(disk, volume, ignore=shutil.ignore_patterns("smoke-*"))
+        shutil.copyfile(stub, volume / "usb_host.elf")
+        sign_manifest.sign_volume(volume)
+        vm = VM(args, str(volume), extra=("-device", "qemu-xhci"))
+        try:
+            log = vm.service_logs("usb_host", "[DMA] ENDED")
+        finally:
+            vm.close()
+    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] 524288 BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true",
+                "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
+    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, 512 KiB each way through DMA_SYNC; "
+          "registers, memory, other flags, ranges that leave the mapping, more than 256 KiB, other mappings and other directions refused", flush=True)
+
+
 def efivar_check(args, disk):
     """351-KRN-0027 (x86, OVMF), 351-KRN-0028 (aarch64, AAVMF): efivar reads the firmware's boot variables through the
     kernel's UEFI runtime services, only after the user allows it; BootNext set to the firmware's own shell boots that
@@ -44725,6 +44790,9 @@ def main():
                 rec_opus_check(args)  # 269-APP-0273, on a fourth
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
+                continue
+            if suite == "dma":  # a test driver in usb_host's place (205-KRN-0476)
+                dma_check(args, disk)
                 continue
             if suite == "efivar":  # aarch64 (AAVMF); on x86 the boot suite runs it
                 efivar_check(args, disk)

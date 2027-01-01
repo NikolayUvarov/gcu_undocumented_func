@@ -4,32 +4,31 @@ use crate::{a733_mmc, abi::NODE_MORE, fdt, nodes};
 pub const COMPATIBLE: &str = "allwinner,npu";
 pub const RANGE: [u64; 2] = [0x0360_0000, 0x1000];
 pub const LINE: u32 = 65;
-const CCU: (&str, u64, u64) = ("allwinner,sun60iw2-ccu", 0x0200_2000, 0x2000);
-const R_CCU: (&str, u64, u64) = ("allwinner,sun60iw2-r-ccu", 0x0701_0000, 0x340);
-const PCK: (&str, u64, u64) = ("allwinner,sun60iw2-pck", 0x0706_0000, 0xb000);
-const PCK_DOMAINS: &str = "allwinner,sun60iw2-pck-600";
+pub(crate) const CCU: (&str, u64, u64) = ("allwinner,sun60iw2-ccu", 0x0200_2000, 0x2000);
+pub(crate) const R_CCU: (&str, u64, u64) = ("allwinner,sun60iw2-r-ccu", 0x0701_0000, 0x340);
+pub(crate) const PCK: (&str, u64, u64) = ("allwinner,sun60iw2-pck", 0x0706_0000, 0xb000);
+pub(crate) const PCK_DOMAINS: &str = "allwinner,sun60iw2-pck-600";
 // The tree's clocks (npu, pll-npu, npu-gate, npu-mbus-gate, npu-ahb-gate) and resets (core, AXI, AHB) in the CCU.
 const CLOCKS: [u32; 5] = [0x86, 0x27, 0x87, 0x51, 0x45];
 const RESETS: [u32; 3] = [0x1f, 0x1e, 0x1d];
 const CLOCK_NAMES: &[u8] = b"clk_npu\0clk_parent\0clk_bus\0clk_mbus_gate\0clk_ahb_gate\0";
 const RESET_NAMES: &[u8] = b"npu_rst\0npu_axi_rst\0npu_ahb_rst\0";
 const DOMAIN: u32 = 4;
-const R_PPU_CLOCK: u32 = 0x13;
+pub(crate) const R_PPU_CLOCK: u32 = 0x13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding { pub npu: usize, pub ccu: usize, pub r_ccu: usize, pub pck: usize }
 
 fn cells(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ { bytes.chunks_exact(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])) }
 
-fn at(node: Option<fdt::Node>, (name, base, size): (&str, u64, u64)) -> bool {
+pub(crate) fn at(node: Option<fdt::Node>, (name, base, size): (&str, u64, u64)) -> bool {
     node.is_some_and(|n| n.enabled() && n.compatible(&[name]) && n.first_reg() == Some((base, size)))
 }
 
 // Each `phandle index` pair of `prop` names node `want` and the expected indices in order.
-fn pairs(tree: &fdt::Tree, prop: Option<&[u8]>, want: (&str, u64, u64), indices: &[u32]) -> bool {
+pub(crate) fn pairs(tree: &fdt::Tree, prop: Option<&[u8]>, want: (&str, u64, u64), indices: &[u32]) -> bool {
     let Some(bytes) = prop.filter(|b| b.len() == 8 * indices.len()) else { return false };
-    let words: [u32; 10] = { let mut w = [0; 10]; for (slot, v) in w.iter_mut().zip(cells(bytes)) { *slot = v; } w };
-    (0..indices.len()).all(|i| words[2 * i + 1] == indices[i] && at(tree.by_phandle(words[2 * i]), want))
+    bytes.chunks_exact(8).zip(indices).all(|(pair, &index)| { let mut c = cells(pair); at(c.next().and_then(|handle| tree.by_phandle(handle)), want) && c.next() == Some(index) })
 }
 
 /// The NPU on the A733's tree, with the CCU, R_CCU and PCK-600 nodes its steps write; another tuple is refused.
@@ -93,7 +92,7 @@ pub struct Restore { pub r_ppu_off: bool }
 /// The nodes init writes for the NPU and never mints for a service: the PCK-600 and the R_CCU (KRN's review).
 pub fn kept_by_init(b: &Binding) -> [usize; 2] { [b.pck, b.r_ccu] }
 
-fn step<E>(io: &mut impl FnMut(Write) -> Result<u32, E>, s: Write) -> Result<u32, Fault<E>> {
+pub(crate) fn step<E>(io: &mut impl FnMut(Write) -> Result<u32, E>, s: Write) -> Result<u32, Fault<E>> {
     let now = io(s).map_err(Fault::Io)?;
     if now & s.mask != s.value & s.mask { return Err(Fault::Refused("READBACK", s.block, s.offset, now)); }
     Ok(now)
