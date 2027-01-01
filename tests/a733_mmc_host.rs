@@ -162,7 +162,9 @@ fn sdc1_has_its_own_irq_pins_and_shared_radio_supplies() {
 // in reset before releasing it; Bluetooth's wake is low before that, its level set before the pin drives (205-BLT-0017).
 #[test]
 fn radio_setup_keeps_uart1_and_other_pins_and_bluetooths_wake_low() {
-    use radio::{Block, SETUP, CLOCK, GATE, MSI_LITE1, PG_MUX, PG_DRIVE, PG_PULL, PM_MUX, PM_DATA};
+    use radio::{Block, CLOCK, GATE, MSI_LITE1, PG_MUX, PG_DRIVE, PG_PULL, PM_MUX, PM_DATA};
+    for source in [radio::OSCILLATOR, radio::PERIPHERALS] {
+    #[allow(non_snake_case)] let SETUP = radio::setup(source);
     for w in SETUP {
         assert_eq!(w.value & !w.mask, 0);
         match (w.block, w.offset) {
@@ -178,10 +180,22 @@ fn radio_setup_keeps_uart1_and_other_pins_and_bluetooths_wake_low() {
     let at = |b: Block, o: usize, v: u32| SETUP.iter().position(|w| w.block == b && w.offset == o && w.value == v).unwrap();
     assert!(at(Block::Ccu, MSI_LITE1, 0x3_0001) < at(Block::Ccu, CLOCK, 0), "the bridge before the controller");
     assert!(at(Block::Ccu, CLOCK, 0) < at(Block::Ccu, GATE, 0x0001_0001));
-    assert!(at(Block::Ccu, GATE, 0x0001_0001) < at(Block::Ccu, CLOCK, 0x8000_0000));
+    assert!(at(Block::Ccu, GATE, 0x0001_0001) < at(Block::Ccu, CLOCK, source.select));
+    // The source and its dividers are chosen with the gate closed.
+    assert_eq!(SETUP[at(Block::Ccu, CLOCK, source.select) - 1].value, source.select & 0x7FFF_FFFF);
     let wake = SETUP.iter().position(|w| w.offset == PM_DATA && w.mask == 1 << 3).unwrap();
     let (low, high) = (SETUP.iter().position(|w| w.offset == PM_DATA && w.mask == 1 << 1).unwrap(), at(Block::RPins, PM_DATA, 1 << 1));
     assert!(wake + 1 == at(Block::RPins, PM_MUX, 0x1000) && wake + 1 < low, "low before it drives, and before the enable");
     assert!(at(Block::RPins, PM_MUX, 0x10) < low && low + 1 == high && high == SETUP.len() - 1);
     assert!(SETUP[low].settle_ms >= 10 && SETUP[high].settle_ms >= 50);
+    }
+}
+
+// 205-DRV-0193: PLL-PERI0 as the Orange Pi 4 Pro's firmware leaves it (read under MIND, 2026-12-31) feeds the radio's bus; one off, not
+// locked, not let out or at another rate does not, nor does PLL-PERI1's value there.
+#[test]
+fn the_radios_clock_comes_from_a_running_1200_mhz_pll_alone() {
+    assert_eq!(radio::clock(0xFF12_6310), radio::PERIPHERALS);
+    for off in [0x4112_6310u32, 0, 0x7F12_6310, 0xEF12_6310, 0xF112_6310, 0xFF12_6210, 0xFF22_6310, 0xFF12_6311, 0xFF12_6312, !0] { assert_eq!(radio::clock(off), radio::OSCILLATOR, "{off:#x}"); }
+    assert_eq!((radio::PERIPHERALS.select, radio::PERIPHERALS.card_hz), (0x8100_0003, 400_000_000 / 4 / 2));
 }
