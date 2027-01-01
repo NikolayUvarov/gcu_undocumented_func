@@ -132,11 +132,72 @@ fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
         (host::DMAC, 1), (host::CMD, host::START), (host::STATUS, host::CARD_BUSY | host::FIFO_EMPTY),
         (host::STATUS, 0),
     ] {
+        // A transfer cut short is another driver's while the FIFO is not the CPU's; the rest is refused either way.
+        let transfer = register.0 == host::CMD || register.0 == host::STATUS;
+        for by_cpu in if transfer { &[false][..] } else { &[false, true] } {
+            let (mut s, mut t) = port(Default::default());
+            host::Bus::write(&mut s.model, host::GCTRL, if *by_cpu { host::BY_CPU } else { 0 });
+            s.inject = Some(if register.0 == host::GCTRL && *by_cpu { (host::GCTRL, register.1 | host::BY_CPU) } else { register });
+            let found = discover(&mut s, &mut t, SETUP);
+            if register.0 == host::VERSION { assert_eq!(found, Err(Start::Controller(!0))); } else { assert!(matches!(found, Err(Start::Active(_))), "{found:?}"); }
+            assert_eq!(s.writes, 0);
+        }
+    }
+}
+
+// Function 1 once its firmware runs: its receive FIFO has something at every read.
+struct Running;
+impl model::Function for Running {
+    fn read(&mut self, address: u32) -> u8 { assert_eq!(address, 0x0F); 0x5A }
+    fn write(&mut self, _: u32, _: u8) { panic!("nothing is written here") }
+}
+
+#[test]
+fn a_driver_stopped_in_the_middle_of_a_transfer_is_followed_by_one_that_starts() {
+    use host::Bus;
+    // What the A733 was left with on 2027-01-01 when the driver was killed in a read: the FIFO full, the CPU's, and no DMA.
+    const LEFT: [u32; 5] = [0xa000_0110, 0, 0, 0x2375, 0x0801_ad09];
+    for stopped in ["in a read", "before a write's command", "with its command not taken"] {
         let (mut s, mut t) = port(Default::default());
-        s.inject = Some(register);
-        let found = discover(&mut s, &mut t, SETUP);
-        if register.0 == host::VERSION { assert_eq!(found, Err(Start::Controller(!0))); } else { assert!(matches!(found, Err(Start::Active(_))), "{found:?}"); }
-        assert_eq!(s.writes, 0);
+        assert_eq!(discover(&mut s, &mut t, SETUP), Ok(D80 { wlan: 1, bsp: 2 }));
+        let before = s.model.card.resets;
+        s.model.write(host::GCTRL, host::BY_CPU | host::INT_ENABLE);
+        s.model.write(host::IMASK, host::CARD_INTERRUPT);
+        match stopped {
+            "in a read" => {
+                s.model.card.functions[1] = Some(Box::new(Running));
+                s.model.write(host::BLKSZ, 256);
+                s.model.write(host::BYTCNT, 256);
+                s.model.write(host::CARG, sdio::extended(false, 1, false, false, 0x0F, 256));
+                s.model.write(host::CMD, host::START | host::RESPONSE | host::CHECK_CRC | host::DATA | host::WAIT_DATA | 53);
+                s.model.read(host::STATUS);
+            }
+            "before a write's command" => s.model.write(host::FIFO, !0),
+            _ => s.inject = Some((host::CMD, host::START | 52)),
+        }
+        let found = discover::found(&mut s).unwrap();
+        assert!(found.stopped.is_some(), "{stopped}");
+        assert_eq!(s.model.card.resets, before, "{stopped}: looked at, not touched");
+        s.inject = None;
+        // The next start: the controller and the card are reset, and the card is found as the first time.
+        assert_eq!(discover(&mut s, &mut t, SETUP), Ok(D80 { wlan: 1, bsp: 2 }), "{stopped}");
+        assert_eq!(s.model.card.resets, before + 1, "{stopped}");
+        assert_eq!(s.model.imask, 0, "{stopped}");
+        assert_eq!(discover::found(&mut s).unwrap().stopped, None, "{stopped}");
+    }
+    struct Board([u32; 5]);
+    impl Bus for Board {
+        fn read(&mut self, offset: usize) -> u32 {
+            match offset { host::VERSION => discover::VERSIONS[1], host::GCTRL => self.0[0], host::IMASK => self.0[1], host::DMAC => self.0[2], host::CMD => self.0[3], host::STATUS => self.0[4], _ => 0 }
+        }
+        fn write(&mut self, _: usize, _: u32) { panic!("looked at, not touched") }
+    }
+    assert_eq!(discover::found(&mut Board(LEFT)), Ok(discover::Found { version: discover::VERSIONS[1], stopped: Some(LEFT) }));
+    // The same with DMA on is never taken over: it may still write to memory.
+    for (at, bits) in [(0, host::DMA_ENABLE), (2, 1 << 7), (2, 1)] {
+        let mut words = LEFT;
+        words[at] |= bits;
+        assert_eq!(discover::found(&mut Board(words)), Err(Start::Active(words)));
     }
 }
 

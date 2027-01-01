@@ -21,7 +21,7 @@ The radio was still joined for the station that had ended. The driver answered `
 ## Acceptance criteria
 
 - [x] Host test (`aic8800/src/radio/tests.rs`, `limits_that_come_while_joined_end_the_link_and_are_applied`): limits while joined and in the middle of a join; a join while joined; the keys taken out and the access point told before each; the new station's own join goes up. It fails on the driver before this change.
-- [ ] The A733: `wlan` killed in the middle of a download, the new one's limits applied, and a join by the user goes up with traffic.
+- [x] The A733 (2027-01-01, RI34, at 5 GHz): `wlan` killed twice in the middle of a download. Each time the new one's limits were applied (`COUNTRY 00 FROM THE STATION: 38 LIMITS, 27 LISTEN-ONLY: CHANNELS SET`), and the user's join had its gateway after 4.1 and 4.6 s, then 5116 and 5020 KiB/s down.
 
 ## What this does not do
 
