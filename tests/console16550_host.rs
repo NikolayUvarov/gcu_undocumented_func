@@ -11,7 +11,7 @@ mod board {
     pub const UART_16550: usize = 1;
     pub static UART_SHIFT: AtomicUsize = AtomicUsize::new(0);
     pub static UART_WIDTH: AtomicUsize = AtomicUsize::new(1);
-    // The H5's UART1, the second console channel (100004-KRN-0378): none here.
+    // The second console channel (100004-KRN-0378, 205-KRN-0390): set by its own test alone.
     pub static SECOND_UART: AtomicUsize = AtomicUsize::new(0);
     pub static SECOND_LINE: AtomicUsize = AtomicUsize::new(0);
     pub static SECOND_CCU: AtomicUsize = AtomicUsize::new(0);
@@ -25,6 +25,12 @@ mod abi;
 #[allow(dead_code)]
 #[path = "../common/nodes.rs"]
 mod nodes;
+// The kernel's clock: each look at it is a millisecond later, so a bound on time is a count here.
+mod clock {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    pub static LOOKS: AtomicU64 = AtomicU64::new(0);
+    pub fn now_ns() -> u64 { LOOKS.fetch_add(1, Ordering::Relaxed) * 1_000_000 }
+}
 #[path = "../kernel/src/arch/aarch64/serial.rs"]
 #[allow(dead_code)]
 mod serial;
@@ -116,4 +122,35 @@ fn a_16550_in_memory_by_shift_and_width() {
             assert_eq!(signal_of(|| { let mut out = [0u8; 1]; unsafe { serial::console_take(&mut out) }; }), Some(SIGSEGV), "{} IIR {:#x}", what, iir);
         }
     }
+}
+
+// The second channel's rate (205-KRN-0390): the 25 ms its caller may wait with the scheduler's lock held (MC-5.4), and only
+// while the other end takes bytes. What a busy UART refuses is not in this register file: LCR takes every write here.
+#[test]
+fn the_second_uarts_rate_waits_for_the_transmitter_25_ms_at_most() {
+    use core::sync::atomic::Ordering;
+    let registers = Box::leak(Box::new([0u32; 32]));
+    let at = registers.as_mut_ptr();
+    let get = |n: usize| unsafe { at.add(n).read_volatile() };
+    let put = |n: usize, value: u32| unsafe { at.add(n).write_volatile(value) };
+    assert!(!unsafe { serial::second_rate(115_200) }, "no second UART");
+    board::set(&board::SECOND_UART, at as usize);
+    // LSR.TEMT (0x40), MSR.CTS (0x10), and the looks at the clock: the first sets the end of the wait.
+    for (lsr, msr, looks) in [(0x60, 0x10, 1..=1), (0x60, 0, 1..=1), (0, 0, 1..=1), (0, 0x10, 25..=27)] {
+        for (rate, divisor) in [(115_200, 13), (1_500_000, 1)] {
+            let what = format!("LSR {lsr:#x} MSR {msr:#x} rate {rate}");
+            for n in 0..32 { put(n, 0xEE); }
+            put(5, lsr); put(6, msr);
+            let before = clock::LOOKS.load(Ordering::Relaxed);
+            assert!(unsafe { serial::second_rate(rate) }, "{what}");
+            let looked = clock::LOOKS.load(Ordering::Relaxed) - before;
+            assert!(looks.contains(&looked), "{what}: {looked} looks");
+            assert_eq!((get(0), get(1), get(3)), (divisor, 0, 0x03), "{what}: the divisor, then 8N1 without DLAB");
+            assert!((0..32).all(|n| [0, 1, 3, 5, 6].contains(&n) || get(n) == 0xEE), "{what}: no other register written");
+        }
+    }
+    // No divisor within 2 %: refused, nothing written.
+    for n in 0..32 { put(n, 0xEE); }
+    assert!(!unsafe { serial::second_rate(3_000_000) });
+    assert!((0..32).all(|n| get(n) == 0xEE));
 }

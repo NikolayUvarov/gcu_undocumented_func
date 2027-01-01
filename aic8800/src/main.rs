@@ -224,18 +224,32 @@ fn read_rails() -> Result<Rails, &'static str> {
     Ok(Rails::Read { bldo5_uv, cldo1_uv })
 }
 
-// PM1 alone in R_PIO's PM data register (bank M at +0x30: data at +0x40), read, cleared, set; the other PM bits kept.
-fn pulse_reg_on() -> Result<u32, &'static str> {
+// R_PIO's page with PM1 and PM3 outputs, as init made them.
+fn pins() -> Result<Mmio, &'static str> {
     if cap_info(a733_rails::R_PIO_SLOT).0 != CAP_KIND_MMIO { return Err("NO R_PIO PAGE"); }
     let pins = Mmio::map(a733_rails::R_PIO_SLOT).map_err(|_| "R_PIO NOT MAPPED")?;
     if pins.len() < a733_rails::PM_DATA + 4 { return Err("R_PIO PAGE SHORT"); }
-    if pins.read32(a733_rails::PM_MUX) & 0xF0 != 0x10 { return Err("PM1 IS NOT AN OUTPUT"); }
+    if pins.read32(a733_rails::PM_MUX) & 0xF0F0 != 0x1010 { return Err("PM1 AND PM3 ARE NOT OUTPUTS"); }
+    Ok(pins)
+}
+
+// PM1 alone in R_PIO's PM data register (bank M at +0x30: data at +0x40), read, cleared, set, with Bluetooth's wake low from
+// the start; the other PM bits kept.
+fn pulse_reg_on() -> Result<u32, &'static str> {
+    let pins = pins()?;
     let data = pins.read32(a733_rails::PM_DATA);
-    pins.write32(a733_rails::PM_DATA, data & !a733_rails::WLAN_REG_ON);
+    pins.write32(a733_rails::PM_DATA, data & !(a733_rails::WLAN_REG_ON | a733_rails::BT_WAKE));
     let _ = mind::time::sleep(a733_rails::REG_ON_LOW_MS);
     let low = pins.read32(a733_rails::PM_DATA);
     pins.write32(a733_rails::PM_DATA, low | a733_rails::WLAN_REG_ON);
     let _ = mind::time::sleep(a733_rails::REG_ON_HIGH_MS);
+    Ok(pins.read32(a733_rails::PM_DATA))
+}
+
+// PM3 high: with the patches in, this edge wakes the chip's Bluetooth, which bt_hci asks over UART1 (205-BLT-0017).
+fn wake_bluetooth() -> Result<u32, &'static str> {
+    let pins = pins()?;
+    pins.write32(a733_rails::PM_DATA, pins.read32(a733_rails::PM_DATA) | a733_rails::BT_WAKE);
     Ok(pins.read32(a733_rails::PM_DATA))
 }
 
@@ -366,7 +380,13 @@ fn run(args: &str) {
             say_registers(&mut ctl.sdio, "AFTER THE FIRST REQUEST", !confirmed);
         }
     };
-    let radio = match fw::start_observed(&mut ctl, &config, &mut stray, &mut look) {
+    let started = fw::start_observed(&mut ctl, &config, &mut stray, &mut look);
+    // Whether the Wi-Fi started or not: the Bluetooth half runs from the patches.
+    match wake_bluetooth() {
+        Ok(data) => say(format_args!("BLUETOOTH'S WAKE RAISED (PM DATA {:#04x})", data)),
+        Err(why) => say(format_args!("BLUETOOTH'S WAKE NOT RAISED: {}", why)),
+    }
+    let radio = match started {
         Ok(r) => r,
         Err(e) => { say(format_args!("RADIO START FAILED: {:?}; STRAY {}", e, stray)); return; }
     };
