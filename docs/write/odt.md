@@ -136,6 +136,7 @@ written into those of the spans by the rules of `.docx` files. What differs:
 
 - A size may be any; one that is a part of the size around it (`fo:font-size="80%"`) is not looked at.
 - A font is named by its family (`fo:font-family`), so that no list of fonts has to have it.
+- How far apart letters are (000-APP-0422) is `fo:letter-spacing`, a length or `normal`; a part of something (`10%`) is not looked at.
 
 **Room, lines and indents of single paragraphs** (258-APP-0358) are read by the rules of `.docx` files too, from the automatic style a paragraph has and from a
 named style that is not the one of its kind. What differs:

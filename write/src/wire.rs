@@ -5,7 +5,7 @@ use crate::containers::sound;
 use crate::doc::*;
 use crate::ends::{Headed, Shown, OTHERS};
 use crate::editing::{weight, Place, ROOM};
-use crate::packed::{number, pack, papered, styled, text, unpack, Reader};
+use crate::packed::{apart, number, pack, papered, styled, text, unpack, Reader};
 use crate::pictures::{self, Taken};
 use crate::styles::{Font, SORTS};
 use alloc::collections::BTreeMap;
@@ -70,6 +70,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
         for colour in [one.look.colour, one.look.behind] { out.push(u8::from(colour.is_some())); out.extend(colour.into_iter().flatten()); }
         out.push(one.look.font.map_or(0, |font| font as u8 + 1));
         number(&mut out, one.look.size.unwrap_or(0).into());
+        number(&mut out, apart(one.look.apart));
     }
     number(&mut out, source.stood.len() as u64);
     for (id, stood) in &source.stood { number(&mut out, u64::from(*id)); for (origin, at) in stood { for n in [origin.block(), origin.nth(), *at] { number(&mut out, n as u64); } } }
@@ -152,7 +153,7 @@ fn document(from: &mut Reader) -> Option<Read> {
         let (link, face, marks) = (from.small()?, from.small()?, Marks::from_le_bytes([from.byte()?, from.byte()?]));
         if marks >= SMALL << 1 { return None; }
         let mut colour = || Some(match from.byte()? { 0 => None, 1 => Some([from.byte()?, from.byte()?, from.byte()?]), _ => return None });
-        let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, font: match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, size: match from.small()? { 0 => None, size => Some(size) }, ..Look::default() };
+        let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, font: match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, size: match from.small()? { 0 => None, size => Some(size) }, apart: from.apart()?, ..Look::default() };
         Some(Marked { origin, at, comment, name, turn, look })
     }).collect::<Option<Vec<Marked>>>()?;
     let stood = (0..from.count(7)?).map(|_| {

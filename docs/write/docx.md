@@ -213,7 +213,7 @@ defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in sin
   body the words outside lists, tables and notes count, and all that have the usual style. A style counts only if it makes the kind by itself.
 - **A font is one of three sorts:** its name tells, or the file's table of fonts (`w:family`, `w:pitch`); the names of a theme's fonts
   (`w:asciiTheme`) come from the theme. The name itself stays in the file.
-- **What the table holds** is what [format.md](format.md) lists in section 2. Borders, tabs, the room between letters and the like stay in the style
+- **What the table holds** is what [format.md](format.md) lists in section 2. Letters that are higher or wider (`w:position`, `w:w`), their pairs (`w:kern`) and the like stay in the style
   and are not shown. Sizes are of half a point there: `write` tells before a save that another one is rounded.
 - **Another look goes into the styles, not into the paragraphs:** the kind's style gets what is different, at its place in the schema's
   order, and the text keeps its bytes. A font that the file has already for such letters is taken by its name; otherwise it is
@@ -234,7 +234,8 @@ A new file has the document's paper, and styles under the names Word gives its o
 - **A size** is of half a point. A finer one is rounded, which is told before a save.
 - **Words that say what their kind has anyway** go on saying it, so another size of the kind is not theirs, as in Word. Only a copy in Markdown or
   as a web page leaves it out. A run that nobody touched keeps its bytes.
-- **A style of characters** that gives letters or a size goes from words that are to have none; what else it gave them is said of them then.
+- **A style of characters** that gives letters, a size or room between them goes from words that are to have none; what else it gave them is said of them then.
+- **How far apart letters are** (000-APP-0422) is `w:spacing` of words, in twentieths of a point: of a run, of its style or of a kind of paragraphs, by the same rules. More than 100 points, or 20 closer, is as much as that here. What a drawing says of its own words (`spc` of `a:rPr`, in shapes and in titles of charts) is not looked at.
 
 **Room, lines and indents of single paragraphs** (258-APP-0358) are what a paragraph says itself (`w:spacing`, `w:ind`), what its list says, and what its
 style has otherwise than the style of its kind. That goes for the letters, sizes and colours of its words as well: a paragraph of a style `Address`

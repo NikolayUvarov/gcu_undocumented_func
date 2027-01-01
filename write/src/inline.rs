@@ -498,10 +498,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.seal();
                 return 1 + used;
             }
-            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)).filter(|(given, _)| given.of_words()) {
+            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size, given.apart) != (None, None, None)).filter(|(given, _)| given.of_words()) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
-                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, ink: Look { colour: given.colour, behind: given.behind, font: given.font, size: given.size, ..Look::default() }, ..Span::default() });
+                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, ink: Look { colour: given.colour, behind: given.behind, font: given.font, size: given.size, apart: given.apart, ..Look::default() }, ..Span::default() });
                 self.seal();
                 return 1 + used;
             }
@@ -608,10 +608,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             while let Some(span) = coloured.next_if(|span| span.from == nth) {
                 let (_, ink, mut done) = held.last().copied().unwrap_or_default();
                 if let Some((gone, hand)) = span.done { done[usize::from(gone)] = Some(hand); }
-                held.push((span.to, Look { colour: span.ink.colour.or(ink.colour), behind: span.ink.behind.or(ink.behind), font: span.ink.font.or(ink.font), size: span.ink.size.or(ink.size), ..ink }, done));
+                held.push((span.to, Look { colour: span.ink.colour.or(ink.colour), behind: span.ink.behind.or(ink.behind), font: span.ink.font.or(ink.font), size: span.ink.size.or(ink.size), apart: span.ink.apart.or(ink.apart), ..ink }, done));
             }
             if let Some(&(_, ink, done)) = held.last() {
-                (look.colour, look.behind, look.font, look.size) = (ink.colour, ink.behind, ink.font.filter(|_| look.marks & CODE == 0), ink.size);
+                (look.colour, look.behind, look.font, look.size, look.apart) = (ink.colour, ink.behind, ink.font.filter(|_| look.marks & CODE == 0), ink.size, ink.apart);
                 if done != [None; 2] { let [came, gone] = done.map(|hand| hands.get(&hand?).cloned()); look.change = changes.id(self.document, Change { came, gone }); }
             }
             for _ in 0..piece.signs { rich.push(match piece.sign { b'*' => "*", b'_' => "_", _ => "~" }, look); }

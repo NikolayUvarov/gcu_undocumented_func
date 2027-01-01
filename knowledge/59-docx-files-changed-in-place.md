@@ -301,6 +301,14 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **Nine of the turned pictures beside LibreOffice's,** from the PDF files of both: as large within 2.2 pt, and at the same place within 2.3 pt. Two that stand in the line of words (0641, 1740) begin 12 and 36 pt farther to the left in `write`. A picture wider than the text (1030: 441.9 pt in 425.2) `write` makes as wide as the text.
 - **PNG pictures with interlaced rows:** 15 in 13 files. GIF ones and these are decoded since 2026-12-31: [knowledge/71](71-gif-and-interlaced-png-pictures.md).
 
+## Letters farther apart or closer
+
+- **`w:spacing` in `w:rPr`** is how much is added after each letter, in 20ths of a point, less than 0 for closer (ECMA-376 part 1, 17.3.2.35). The element of the same name in `w:pPr` is another one: the room around a paragraph and the height of its lines.
+- **How many real files have it** (2027-01-01, [000-APP-0422](../issues-done/000-APP-0422-letters-farther-apart-or-closer.done)), of 1986: 171 in `styles.xml`, mostly in kinds that no paragraph of theirs has; 30 in the text, 11 in feet and 4 in heads of pages. In 36 files letters of the text stand so: 27 172 letters by what their own words say, 2 400 by their kind. The most frequent values are 5 (10 files), -4 and 4 (5 each); the least is -74, the greatest 200.
+- **LibreOffice 24.2.7.2 does as the standard says.** From places of letters in its PDF files less the width that the font has for them: 30 gives 1.48 points, -5 gives -0.25, 36 and 34 give 1.78 and 1.69, 56 gives 2.77.
+- **`write` beside it:** in `write`'s PDF files of these 36 files the lines with the same words as LibreOffice's are off in width by 3.62 % before and 0.50 % after in 0965, 15.20 and 0.13 % in 0233, 2.78 and 0.29 % in 0369, 1.57 and 0.08 % in 0224, 1.17 and 0.10 % in 1405: these have the same letters in both. Where the fonts differ (Calibri is Carlito there and Arimo here) the widths say nothing of the room between letters: 1408 and 1311 are farther off than before. The number of pages is the same as before in all 36.
+- **Others that change letters,** not shown by `write`: `w:position` (higher or lower) in the styles of 38 files and the text of 22, `w:w` (wider) in 21 and 6, `w:kern` (pairs of letters closer) in 474 and 34.
+
 ## Addresses that lead from the file's directory
 
 2026-12-31, [000-APP-0387](../issues-done/000-APP-0387-gif-and-interlaced-png-pictures-and-links-from-elsewhere.done). A relation with `TargetMode="External"` and a relative `Target` leads from the directory the file is in, so it has to be changed when the file is saved in another one.

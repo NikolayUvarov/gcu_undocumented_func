@@ -18,7 +18,7 @@ use mind::xml::{local, Event, Reader, Tag};
 /// The fonts of a new file for each sort of letters: every system has them, or others of the same widths.
 pub const FONTS: [&str; 3] = ["Times New Roman", "Arial", "Courier New"];
 /// What is so where the file says nothing (ECMA-376-1, 17.7.5).
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), apart: Some(0), bold: Some(false), italic: Some(false), underlined: Some(false), capitals: Some(false), small: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
 /// The room that a program chooses itself (`w:beforeAutospacing`), as Word does.
 const ITSELF: u16 = 280;
 
@@ -166,6 +166,7 @@ pub fn own(block: &str, words: &str) -> Own {
         match name {
             "w:rFonts" => own.typeface = typeface(&tag),
             "w:sz" => says.size = size(&tag),
+            "w:spacing" => says.apart = apart(&tag),
             "w:b" => says.bold = Some(on(&tag)),
             "w:i" => says.italic = Some(on(&tag)),
             "w:u" => says.underlined = Some(on(&tag) && said(&tag, "val").is_some()),
@@ -193,6 +194,9 @@ pub fn font(of: &mut Said, typeface: Option<&str>) {
 }
 /// The same for a size; only one in half points can be said.
 pub fn points(of: &mut Said, size: Option<u16>) { for name in ["w:sz", "w:szCs"] { match size { Some(size) => put(of, name, &WORDS, format!("<{name} w:val=\"{}\"/>", (size + 5) / 10)), None => drop(of, &[name]) } } }
+/// How much farther apart letters are, in 20ths of a point; said of words.
+pub fn apart(tag: &Tag) -> Option<i16> { number(tag, "val").map(|n| (n + if n < 0.0 { -0.5 } else { 0.5 }).clamp(-32_000.0, 32_000.0) as i16) }
+pub fn spaced(of: &mut Said, apart: i16) { put(of, "w:spacing", &WORDS, format!("<w:spacing w:val=\"{apart}\"/>")); }
 fn named(own: &mut Attributes, typeface: &str) {
     for (name, theme) in [("w:ascii", "w:asciiTheme"), ("w:hAnsi", "w:hAnsiTheme"), ("w:cs", "w:cstheme")] {
         own.retain(|(other, _)| other != name && other != theme);
@@ -217,6 +221,7 @@ fn styled(whole: &str, more: &Put) -> String {
         put(&mut words, "w:rFonts", &WORDS, whole);
     }
     if says.size.is_some() { points(&mut words, says.size); }
+    if let Some(apart) = says.apart { spaced(&mut words, apart); }
     if let Some(ink) = says.colour { let [r, g, b] = ink; put(&mut words, "w:color", &WORDS, if ink == [0; 3] { "<w:color w:val=\"auto\"/>".into() } else { format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>") }); }
     const ORDER: [&str; 22] = ["w:name", "w:aliases", "w:basedOn", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden", "w:unhideWhenUsed", "w:qFormat", "w:locked", "w:personal", "w:personalCompose", "w:personalReply", "w:rsid", "w:pPr", "w:rPr", "w:tblPr", "w:trPr", "w:tcPr", "w:tblStylePr"];
     for (name, all) in [("w:pPr", &block), ("w:rPr", &words)] { if all.is_empty() { drop(&mut style, &[name]); } else { put(&mut style, name, &ORDER, format!("<{name}>{}</{name}>", joined(all))); } }

@@ -304,6 +304,9 @@ pub fn looked(seed: u64) -> Styles {
         let (at, yes) = (marks.roll(styles.all.len()), Some(marks.roll(4) > 0));
         match marks.roll(3) { 0 => styles.all[at].underlined = yes, 1 => styles.all[at].capitals = yes, _ => styles.all[at].small = yes }
     } }
+    // Letters apart as well (000-APP-0422).
+    let mut apart = Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
+    if apart.roll(3) == 0 { let at = apart.roll(styles.all.len()); styles.all[at].apart = Some([0, -10, 5, 20, 45][apart.roll(5)]); }
     styles.numbers = numbered(seed);
     styles.sound().unwrap()
 }
@@ -342,6 +345,10 @@ pub fn any(seed: u64) -> Document {
     if own && seed % 5 == 3 { ended(&mut Dice(seed.wrapping_mul(0x8EBC_6AF0_9C88_C6E3) | 1), &mut document); }
     if own { for paragraph in &mut document.paragraphs { match dice.roll(12) { 0 => paragraph.align = Align::Both, 1 => paragraph.page = Opens::page(), _ => {} } } }
     if own { for (nth, paragraph) in document.paragraphs.iter_mut().enumerate() { if (seed + nth as u64) % 9 == 4 { paragraph.own = allowed(paragraph, Says { number: Some(false), ..paragraph.own }); } } }
+    if own && seed % 3 == 1 {
+        let mut apart = Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
+        for run in document.paragraphs.iter_mut().filter(|p| !p.raw()).flat_map(|p| &mut p.rich.runs) { if run.look.object == 0 && apart.roll(6) == 0 { run.look.apart = Some([0, -10, 5, 20, 45][apart.roll(5)]); } }
+    }
     // Links that lead to headings.
     let heads: Vec<String> = document.paragraphs.iter().filter(|p| matches!(p.kind, Kind::Heading(_))).map(|p| slug(&p.text().replace(OBJECT, ""))).collect();
     if !heads.is_empty() { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to == "#sec|t" && dice.roll(3) > 0 { *to = format!("#{}", dice.one(&heads)); } } } }

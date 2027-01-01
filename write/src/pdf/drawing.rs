@@ -257,7 +257,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     // Some words by themselves.
     fn words(&mut self, to: &mut Canvas, chars: &[char], (way, ink): (Way, u32), x: i32, y: i32, element: Option<(&str, u32)>) {
         let sets = self.fonts.set(chars, &|_| way).0;
-        let dress = Dress { way, full: way.size, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
+        let dress = Dress { way, apart: 0, full: way.size, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
         to.marked(element, true);
         let mut run = None;
         for (nth, set) in sets.iter().enumerate() {

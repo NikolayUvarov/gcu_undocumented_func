@@ -10,7 +10,7 @@ use crate::paper::Paper;
 use crate::pose::Pose;
 use crate::site::{Across, Down, Site, WRAPS};
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
-use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
+use crate::styles::{Font, Line, Says, Styles, APART, FONTS, SIZES, SORTS};
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -18,12 +18,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 31;
+pub const FORM: u32 = 32;
 /// So deep words may stand in figures of words in figures.
 pub const DEEP: usize = 4;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
+
+/// How far letters are apart: 0 if nothing is said of it, and 1 for the least there is.
+pub(crate) fn apart(apart: Option<i16>) -> u64 { apart.map_or(0, |apart| (i32::from(apart) - i32::from(*APART.start()) + 1).max(1) as u64) }
 
 fn align(align: Align) -> u8 { match align { Align::Own => 0, Align::Left => 1, Align::Centre => 2, Align::Right => 3, Align::Both => 4 } }
 fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both].get(usize::from(n)).copied() }
@@ -43,7 +46,7 @@ pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) {
 fn spoken(out: &mut Vec<u8>, says: &Says) {
     let signed = |n: i16| (i32::from(n) + 32_768) as u32;
     let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
-    let all: [Option<u32>; 18] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from), says.close.map(u32::from), says.underlined.map(u32::from), says.capitals.map(u32::from), says.small.map(u32::from)];
+    let all: [Option<u32>; 19] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from), says.close.map(u32::from), says.underlined.map(u32::from), says.capitals.map(u32::from), says.small.map(u32::from), says.apart.map(signed)];
     number(out, all.iter().enumerate().fold(0, |there, (nth, one)| there | u64::from(one.is_some()) << nth));
     for one in all.into_iter().flatten() { number(out, u64::from(one)); }
 }
@@ -193,11 +196,11 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         for Run { len, look } in &p.rich.runs {
             number(&mut out, *len as u64);
             // What few words have is said by one bit more.
-            let more = look.font.is_some() || look.size.is_some();
+            let more = look.font.is_some() || look.size.is_some() || look.apart.is_some();
             out.extend(look.marks.to_le_bytes());
             out.extend([u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
-            if more { out.push(look.font.map_or(0, |font| font as u8 + 1)); number(&mut out, look.size.unwrap_or(0).into()); }
+            if more { out.push(look.font.map_or(0, |font| font as u8 + 1)); number(&mut out, look.size.unwrap_or(0).into()); number(&mut out, apart(look.apart)); }
             for id in [look.link, look.object, look.face, look.said, look.change] { if id != 0 { number(&mut out, u64::from(id)); } }
         }
     }
@@ -214,6 +217,7 @@ impl<'a> Reader<'a> {
         None
     }
     pub fn small<T: TryFrom<u64>>(&mut self) -> Option<T> { T::try_from(self.number()?).ok() }
+    pub fn apart(&mut self) -> Option<Option<i16>> { Some(match self.small::<u16>()? { 0 => None, n => Some(i16::try_from(i32::from(n) - 1 + i32::from(*APART.start())).ok().filter(|apart| APART.contains(apart))?) }) }
     // How many of something there are, of which each takes so many bytes at least.
     pub fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
     pub fn paper(&mut self) -> Option<Paper> { Paper { wide: self.small()?, high: self.small()?, margins: [self.small()?, self.small()?, self.small()?, self.small()?], ends: [self.small()?, self.small()?] }.sound() }
@@ -234,15 +238,15 @@ impl<'a> Reader<'a> {
         stops::sound(all.clone()).filter(|sound| **sound == all)
     }
     fn says(&mut self) -> Option<Says> {
-        let there = self.number().filter(|there| there >> 18 == 0)?;
-        let mut all = [None; 18];
+        let there = self.number().filter(|there| there >> 19 == 0)?;
+        let mut all = [None; 19];
         for (nth, one) in all.iter_mut().enumerate() { if there >> nth & 1 > 0 { *one = Some(self.small::<u32>()?); } }
         fn put<T>(one: Option<u32>, made: impl Fn(u32) -> Option<T>) -> Option<Option<T>> { Some(match one { Some(n) => Some(made(n)?), None => None }) }
         let (yes, short) = (|n: u32| (n < 2).then_some(n == 1), |n: u32| u16::try_from(n).ok());
         let signed = |n: u32| i16::try_from(i64::from(n) - 32_768).ok();
         let line = |n: u32| { let high = short(n / 3)?; Some([Line::Part(high), Line::Least(high), Line::Exact(high)][n as usize % 3]) };
-        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered, close, underlined, capitals, small] = all;
-        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, underlined: put(underlined, yes)?, capitals: put(capitals, yes)?, small: put(small, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, close: put(close, yes)?, page: put(page, yes)?, number: put(numbered, yes)? })
+        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered, close, underlined, capitals, small, apart] = all;
+        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, apart: put(apart, signed)?, bold: put(bold, yes)?, italic: put(italic, yes)?, underlined: put(underlined, yes)?, capitals: put(capitals, yes)?, small: put(small, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, close: put(close, yes)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
     fn walls(&mut self) -> Option<Walls> {
         let ink = |from: &mut Self| Some([from.byte()?, from.byte()?, from.byte()?]);
@@ -398,12 +402,12 @@ fn unpacked(bytes: &[u8], deep: usize) -> Option<(Document, Place)> {
             let (marks, flags) = (Marks::from_le_bytes([from.byte()?, from.byte()?]), from.byte()?);
             if marks >= SMALL << 1 { return None; }
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
-            let (font, size) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }) } else { (None, None) };
+            let (font, size, apart) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }, from.apart()?) } else { (None, None, None) };
             let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });
             let said = if flags & 32 != 0 { from.small().filter(|&id| matches!(thing(id), Some(Thing::Said(_))))? } else { 0 };
             let change = if flags & 64 != 0 { change(from.small()?)? } else { 0 };
             if [link, object].iter().any(|&id| id != 0 && thing(id).is_none()) { return None; }
-            runs.push(Run { len, look: Look { marks, colour, behind, font, size, link, object, face, said, change } });
+            runs.push(Run { len, look: Look { marks, colour, behind, font, size, apart, link, object, face, said, change } });
         }
         if at != text.len() { return None; }
         paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, own, stops, walls: around, info: info.into(), origin, face, end, name: name.into() });
