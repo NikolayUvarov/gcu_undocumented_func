@@ -3,7 +3,7 @@
 use super::cells::{given, One};
 use super::{boxes, captions, contents, figures, refers};
 use super::fields::{stretch, Fields, Place};
-use super::package::{Stretches, PARTS};
+use super::package::{part_of, Stretches};
 use super::styles::{inside, Dress, Words};
 use super::{fields, section, spread, Around, Relation, Relations};
 use crate::attributes::{self, Attributes};
@@ -11,7 +11,7 @@ use crate::boxes::Boxed;
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::ends::ENDS;
+use crate::ends::{End, On, ENDS};
 use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
 use crate::office::refers::Field;
 use crate::office::xml::{children, find, first, past};
@@ -81,9 +81,8 @@ fn counting(content: String, parts: &Stretches, around: &Around, series: &Series
         boxed(&mut document.paragraphs, depth);
     }
     let mut beside = Left::new();
-    if around.others > 0 { beside.push(("heads and feet of pages, which other sections have".into(), around.others)); }
-    // Here pages are counted from the first one on.
-    if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = super::ends::numbered(&content[parts[0].clone()]); if otherwise > 0 { beside.push(("other numbers of pages, or other digits for them".into(), otherwise)); } }
+    if around.left > 0 { beside.push(("heads and feet of pages, which other sections have".into(), around.left)); }
+    if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = super::ends::unnumbered(&content[parts[0].clone()]); if otherwise > 0 { beside.push(("other digits for the numbers of pages, or numbers of chapters with them".into(), otherwise)); } }
     for (names, what) in [(&["<w:rPrChange ", "<w:pPrChange ", "<w:sectPrChange "][..], "changes of how words and paragraphs look, made by hands that are told"), (&["<w:tblPrChange ", "<w:tblGridChange ", "<w:trPrChange ", "<w:tcPrChange ", "<w:cellIns ", "<w:cellDel ", "<w:cellMerge "][..], "changes of tables, made by hands that are told")] { if names.iter().any(|one| content.contains(one)) { leave(&mut beside, what); } }
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
@@ -229,12 +228,14 @@ impl<'a> Reader<'a> {
         Ok(tail.unwrap_or(self.xml.start))
     }
 
-    // The heads and feet that are shown, in their order; one with nothing in it has an empty paragraph.
+    // The heads and feet, in their order; one with nothing in it has an empty paragraph.
     fn ends(&mut self, parts: &Stretches) -> Done {
-        for (nth, end) in ENDS.into_iter().enumerate() {
-            let range = parts[PARTS - 6 + nth].clone();
-            if range.is_empty() && !self.around.blank[nth] { continue; }
-            (self.part, self.end, self.within, self.numbers) = (PARTS - 6 + nth, range.end, alloc::vec![Frame::End(end)], self.around.numbers.clone());
+        let others = self.around.others.iter().enumerate().map(|(nth, foot)| End { foot: *foot, on: On::Other(nth as u16) });
+        for end in ENDS.into_iter().chain(others) {
+            let part = part_of(end);
+            let Some(range) = parts.get(part).cloned() else { continue };
+            if range.is_empty() && !self.around.blank.get(end.nth()).is_some_and(|blank| *blank) { continue; }
+            (self.part, self.end, self.within, self.numbers) = (part, range.end, alloc::vec![Frame::End(end)], self.around.numbers.clone());
             (self.page, self.code, self.coded, self.sign) = (None, false, false, None);
             self.lists.clear();
             self.waiting.clear();

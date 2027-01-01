@@ -87,7 +87,7 @@ fn list(bytes: &[u8]) -> String { let body = body(bytes); let end = "</text:tabl
 fn renamed(document: &mut Document, from: &str, to: &str) { let p = document.paragraphs.iter_mut().find(|p| p.text().trim_matches(OBJECT) == from).unwrap(); let look = p.rich.runs.iter().map(|run| run.look).find(|look| look.object == 0).unwrap(); let mut rich = Rich::default(); rich.push(to, look); (p.rich, p.origin) = (rich, None); }
 /// Written with the headings on the second page and those after it.
 fn paged(document: &Document) -> Vec<u8> {
-    let written = odt::write(document, None, NONE, &|document| (0..crate::contents::heads(document).len()).map(|nth| nth + 2).collect()).unwrap();
+    let written = odt::write(document, None, NONE, &|document| (0..crate::contents::heads(document).len()).map(|nth| Some(crate::ends::Folio::of(nth + 2))).collect()).unwrap();
     assert_eq!(written.lost, None);
     written.bytes
 }

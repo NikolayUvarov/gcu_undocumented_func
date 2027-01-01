@@ -2,8 +2,8 @@
 //! anew with what the file says of them. What was written is read again and compared; what says something else then is written
 //! with less of the file's own.
 use super::{blank, captions, cells, contents, looks, refers};
-use super::ends::{Plan, Shown as Which};
-use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
+use super::ends::Plan;
+use super::package::{packed, part_of, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, image, noted, over, parsed, shown, sides, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
 use super::ranks::{self, Rank, Ranks};
@@ -11,7 +11,7 @@ use super::{numbering, remarks, section, spread, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::contents::Paged;
 use crate::doc::*;
-use crate::ends::{copy, ENDS};
+use crate::ends::{copy, End, Shown as Which, ENDS};
 use crate::headings::{plain, LEVELS};
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, REFERRED, UNSTYLED};
@@ -112,7 +112,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
 }
 
 fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged, anew: bool) -> Result<Written, &'static str> {
-    let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 1 + PARTS;
+    let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && super::parts::there_is(&document.source);
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let mut texts = match &old { Some(old) => Texts::beside(old, &document.source.text, &document.source.ahead[2..])?, None => Texts::blank() };
     let around = texts.around();
@@ -224,7 +224,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { seen: false, styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, out: around.out };
+        let now = Around { seen: false, styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: texts.ends.headed.others.iter().map(|other| other.1).collect(), left: 0, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -321,7 +321,7 @@ fn carried(of: &mut Fitted, around: &Around, leads: &mut Leads) {
     let (notes, body, ends) = (of.notes.clone(), of.boxes.values().map(|range| range.end).max().unwrap_or(of.body), of.ends.clone());
     for at in 0..of.document.paragraphs.len() {
         // New notes are footnotes.
-        let part = if at < body { 0 } else if let Some(nth) = ends.iter().position(|range| range.contains(&at)) { PARTS - 6 + nth } else { notes.iter().find(|(_, range)| range.contains(&at)).map_or(1, |(id, _)| of.document.originals.get(id).and_then(|raw| raw.split('\0').nth(1)?.parse().ok()).unwrap_or(1)) };
+        let part = if at < body { 0 } else if let Some(nth) = ends.iter().position(|range| range.contains(&at)) { End::of(nth).map_or(0, part_of) } else { notes.iter().find(|(_, range)| range.contains(&at)).map_or(1, |(id, _)| of.document.originals.get(id).and_then(|raw| raw.split('\0').nth(1)?.parse().ok()).unwrap_or(1)) };
         if of.document.paragraphs[at].origin.is_some_and(|origin| of.intact.contains(&origin.block())) { continue; }
         for nth in 0..of.document.paragraphs[at].rich.runs.len() {
             let id = of.document.paragraphs[at].rich.runs[nth].look.object;
@@ -476,8 +476,8 @@ pub fn say(out: &mut String, text: &str) {
 
 impl<'a> Writer<'a> {
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
-    /// The paper that a paragraph of the text is on; the heads and the feet have the first.
-    fn on(&self, at: usize) -> Paper { self.papers[if at < self.of.body { sheets::part(self.papers, at) } else { 0 }].1 }
+    /// The paper that a paragraph of the text is on; the heads and the feet have the first, but for those of other sections.
+    fn on(&self, at: usize) -> Paper { if at < self.of.body { self.papers[sheets::part(self.papers, at)].1 } else { sheets::at(&self.of.document, at) } }
     /// Whether it says itself that a page begins with it.
     fn turns(&self, at: usize) -> bool { self.paragraph(at).page.on() && !self.begins.contains(&at) }
     /// How the file has a face; nothing if all is said anew.
@@ -494,7 +494,7 @@ impl<'a> Writer<'a> {
         let tail = self.of.sections.tail.as_deref().unwrap_or(tail);
         let spaces = spaces(texts.strict);
         // What the file has keeps the names it has: more of them are for what is written anew.
-        let anew = |part: usize| !ours || groups.iter().any(|group| group.way != Way::Raw && match group.of { Story::Body | Story::Box(_) => part == 0, Story::Note(_) => matches!(part, 1 | 2), Story::End(nth) => part == PARTS - 6 + nth });
+        let anew = |part: usize| !ours || groups.iter().any(|group| group.way != Way::Raw && match group.of { Story::Body | Story::Box(_) => part == 0, Story::Note(_) => matches!(part, 1 | 2), Story::End(nth) => End::of(nth).is_some_and(|end| part == part_of(end)) });
         self.out = if anew(0) { spaced(head.into(), spaces) } else { head.into() };
         self.out.reserve_exact(self.about(groups) + tail.len());
         self.boxes = groups.iter().filter_map(|group| if let Story::Box(id) = group.of { Some((id, group.way)) } else { None }).collect();
@@ -502,15 +502,16 @@ impl<'a> Writer<'a> {
         self.listed();
         self.out.push_str(tail);
         captions::numbered(&mut self.out, self.series);
-        let mut parts = Stretches::default();
+        let mut parts: Stretches = alloc::vec![0..0; texts.parts.len()];
         parts[0] = 0..self.out.len();
         for part in 1..3 {
             let from = self.out.len();
             self.notes(part, groups, if anew(part) { spaces } else { &[] });
             parts[part] = from..self.out.len();
         }
-        for (nth, end) in ENDS.iter().enumerate() {
-            let (part, from) = (PARTS - 6 + nth, self.out.len());
+        let headed = &texts.ends.headed;
+        for end in ENDS.into_iter().chain((0..headed.others.len()).map(|nth| headed.other(nth))) {
+            let (nth, part, from) = (end.nth(), part_of(end), self.out.len());
             if !groups.iter().any(|group| group.of == Story::End(nth) && !(group.way == Way::Raw && source.blocks[group.block].bytes.is_empty() && texts.parts[part].is_empty())) { continue; }
             self.part = part;
             let (old, spaces) = (&source.text[texts.parts[part].clone()], if anew(part) { spaces } else { &[] });
@@ -1305,7 +1306,7 @@ impl<'a> Writer<'a> {
         let (width, site, pose) = self.of.stands.get(&id).copied().unwrap_or_default();
         if let Some(raw) = raw {
             // It may have come from another part.
-            for part in 0..PARTS {
+            for part in 0..self.leads.all.len() {
                 let Some(Thing::Image { from: old, words: said, title: called, .. }) = image(raw, &self.leads.all[part]) else { continue };
                 if old != *from { continue; }
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };

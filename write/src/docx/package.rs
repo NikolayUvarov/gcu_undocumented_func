@@ -3,12 +3,12 @@ use super::boxes::Theme;
 use super::looks::Letters;
 use super::remarks::Parts;
 use super::styles::Styles;
-use super::ends::{self, Shown};
+use super::ends;
 use super::{blank, numbering, Around, Relation, Relations};
 use crate::elsewhere::Home;
+use crate::ends::{End, Headed, On, Shown, OTHERS};
 use crate::office::xml::{added, escaped, first, past, readdressed, usual, Spaces};
 use crate::office::GENERATOR;
-use crate::paper::Paper;
 use crate::pictures::Part;
 use crate::stops::STEP;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -31,29 +31,36 @@ pub const SPACES: [(&str, &str); 15] = [
 /// Those a new part or a changed one needs.
 pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } else { &SPACES[..5] } }
 
-/// How many parts have text: the text itself, its footnotes and its endnotes, and the heads and feet of pages in the order of `ENDS`.
+/// How many parts have text at the least: the text itself, its footnotes and its endnotes, and the heads and feet of pages in the order of
+/// `ENDS`. Those that other sections have come after these.
 pub const PARTS: usize = 9;
+/// Which of them a head or a foot is.
+pub fn part_of(end: End) -> usize { match end.on { On::Other(nth) => PARTS + usize::from(nth), _ => PARTS - 6 + end.nth() } }
 /// Where these are, which stand one after another; an empty stretch: it is not there.
-pub type Stretches = [Range<usize>; PARTS];
+pub type Stretches = Vec<Range<usize>>;
+/// Where the only part of a text is.
+pub fn alone(text: &str) -> Stretches { let mut parts = alloc::vec![0..0; PARTS]; parts[0] = 0..text.len(); parts }
 
-/// The names of the parts: the text, its styles, its lists and its settings, its theme and what is said of its fonts, the notes, those with comments, and the heads and feet that are shown.
+/// The names of the parts: the text, its styles, its lists and its settings, its theme and what is said of its fonts, the notes, those with comments, the heads and feet of the section that stands for the text, and those of others.
 #[derive(Clone, Debug, Default)]
-pub struct Names { pub main: String, pub styles: String, pub theme: String, pub fonts: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4], pub ends: [String; 6] }
+pub struct Names { pub main: String, pub styles: String, pub theme: String, pub fonts: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4], pub ends: [String; 6], pub others: Vec<String> }
 
 impl Names {
     /// The name of a part with text.
-    pub fn text(&self, nth: usize) -> &String { match nth { 0 => &self.main, 1 | 2 => &self.notes[nth - 1], _ => &self.ends[nth - 3] } }
+    pub fn text(&self, nth: usize) -> &String { match nth { 0 => &self.main, 1 | 2 => &self.notes[nth - 1], 3..PARTS => &self.ends[nth - 3], _ => &self.others[nth - PARTS] } }
+    /// How many parts there are.
+    pub fn count(&self) -> usize { PARTS + self.others.len() }
 }
 
 /// The parts beside the text; one that is not there is empty. `strict`: the names are those of the standard's strict form;
 /// `all`: the names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub theme: Theme, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
+pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub theme: Theme, pub numbering: String, pub settings: String, pub relations: Vec<String>, pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
 
-/// The heads and feet of a file: what is shown of them, in the order of `ENDS`; the section they are of, and how many there
-/// are; its paper; how many parts with others there are; and those that cannot be read.
+/// The heads and feet of a file: what its sections say of them; how many parts there are that are not read, as they cannot be or are too
+/// many, and which those are.
 #[derive(Clone, Debug, Default)]
-pub struct Ended { pub shown: [Shown; 6], pub main: usize, pub count: usize, pub paper: Option<Paper>, pub others: usize, broken: BTreeSet<String> }
+pub struct Ended { pub headed: Headed, pub left: usize, broken: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -98,12 +105,12 @@ impl Texts {
             name => return Err(match local(name) { b"workbook" => "this is a workbook, which calc opens", b"presentation" => "this is a presentation, which write does not read", _ => "this is no text of the kind write knows" }),
         }
         let mut content = main;
-        let mut parts = Stretches::default();
-        parts[0] = 0..content.len();
+        let mut parts = alone(&content);
         let ends = Texts::ended(files, &mut names, &content)?;
-        for nth in 1..PARTS {
+        parts.resize(names.count(), 0..0);
+        for (nth, part_) in parts.iter_mut().enumerate().skip(1) {
             let more = usual(part(files, names.text(nth))?, &SPACES);
-            parts[nth] = content.len()..content.len() + more.len();
+            *part_ = content.len()..content.len() + more.len();
             content.reserve_exact(more.len());
             content.push_str(&more);
         }
@@ -113,10 +120,11 @@ impl Texts {
     /// What is beside a text that was read before. `parts`: where its notes, its heads and its feet are.
     pub fn beside(files: &Files, content: &str, others: &[Range<usize>]) -> Result<Texts, &'static str> {
         let mut names = Texts::named(files)?;
-        let mut parts = Stretches::default();
-        parts[0] = 0..others[0].start;
-        parts[1..].clone_from_slice(others);
+        let mut parts = alone(&content[..others[0].start]);
+        parts.truncate(1);
+        parts.extend_from_slice(others);
         let ends = Texts::ended(files, &mut names, &content[parts[0].clone()])?;
+        parts.resize(names.count(), 0..0);
         Texts::around_it(files, names, content, parts, ends)
     }
     // Which heads and feet the pages have, and their parts.
@@ -124,19 +132,28 @@ impl Texts {
         let leads = relations(&part(files, &related(&names.main))?, &names.main);
         let settings = part(files, &names.settings).map(|text| usual(text, &SPACES)).unwrap_or_default();
         let sections = ends::sections(main);
-        let mut found = Ended { count: sections.len(), ..Ended::default() };
+        let even = even(&settings);
+        let mut found = Ended::default();
+        let sound = |name: &String| part(files, name).is_ok_and(|text| ends::sound(&usual(text, &SPACES)));
         loop {
             let of = |id: &str| headed(&leads, id).filter(|name| files.has(name) && !found.broken.contains(name));
             let says: Vec<ends::Says> = sections.iter().map(|(raw, _)| ends::Says::of(raw, &of)).collect();
-            let (at, paper) = ends::main(&sections, &of);
-            let shown = ends::shown(&says, even(&settings), at);
-            let bad: Vec<String> = shown.iter().filter_map(|one| match one { Shown::Part(name) => Some(name), _ => None }).filter(|name| !part(files, name).is_ok_and(|text| ends::sound(&usual(text, &SPACES)))).cloned().collect();
-            let others = ends::used(&says, even(&settings)).into_iter().filter(|name| !shown.iter().any(|one| matches!(one, Shown::Part(other) if other == name))).count();
-            (found.main, found.paper, found.others, found.shown) = (at, paper, others + found.broken.len(), shown);
-            if bad.is_empty() { break; }
-            found.broken.extend(bad);
+            let at = ends::main(&sections, &of).0;
+            let shown = ends::shown(&says, even, at);
+            let others: Vec<(String, bool)> = ends::used(&says, even).into_iter().filter(|(name, _)| !shown.iter().any(|one| one.part() == Some(name))).collect();
+            let bad: Vec<String> = shown.iter().filter_map(Shown::part).chain(others.iter().take(OTHERS.into()).map(|other| &other.0)).filter(|name| !sound(name)).cloned().collect();
+            if !bad.is_empty() { found.broken.extend(bad); continue; }
+            found.left = found.broken.len() + others.len().saturating_sub(OTHERS.into());
+            let start = main.as_ptr() as usize;
+            found.headed = Headed { main: at, others, even, sections: sections.iter().map(|(raw, _)| { let at = raw.as_ptr() as usize - start; at..at + raw.len() }).collect(), ..Headed::default() };
+            found.headed.leads = leads.keys().filter_map(|id| Some((id.clone(), of(id)?))).collect();
+            found.headed.shown = shown;
+            break;
         }
-        for (name, one) in names.ends.iter_mut().zip(&found.shown) { if let Shown::Part(part) = one { *name = part.clone(); } }
+        let headed = &mut found.headed;
+        headed.others.truncate(OTHERS.into());
+        for (name, one) in names.ends.iter_mut().zip(&headed.shown) { if let Shown::Part(part) = one { *name = part.clone(); } }
+        names.others = headed.others.iter().map(|other| other.0.clone()).collect();
         Ok(found)
     }
     /// Where the text leads to.
@@ -146,7 +163,7 @@ impl Texts {
     /// What a new file has.
     pub fn blank() -> Texts {
         let of = |name: &str| format!("word/{name}.xml");
-        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: core::array::from_fn(|nth| if nth == 0 { blank::RELATIONS.into() } else { String::new() }), ends: Ended { count: 1, ..Ended::default() }, ..Texts::default() }
+        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: (0..PARTS).map(|nth| if nth == 0 { blank::RELATIONS.into() } else { String::new() }).collect(), parts: alone(""), ..Texts::default() }
     }
     fn named(files: &Files) -> Result<Names, &'static str> {
         let root = relations(&part(files, "_rels/.rels")?, "");
@@ -162,8 +179,7 @@ impl Texts {
     fn around_it(files: &Files, names: Names, content: &str, parts: Stretches, ends: Ended) -> Result<Texts, &'static str> {
         let strict = first(content).is_some_and(|root| said(&root, "w").is_some_and(|space| space.starts_with("http://purl.oclc.org/")));
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
-        let mut relations: [String; PARTS] = Default::default();
-        for (nth, to) in relations.iter_mut().enumerate() { *to = of(names.text(nth))?; }
+        let relations = (0..names.count()).map(|nth| of(names.text(nth))).collect::<Result<_, _>>()?;
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
         let theme = read(&names.theme).unwrap_or_default();
         let letters = Letters::read(&theme, &read(&names.fonts).unwrap_or_default());
@@ -205,7 +221,7 @@ impl Texts {
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { seen: false, series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others }
+        Around { seen: false, series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: (0..self.names.count()).map(|nth| of(nth, self.names.text(nth))).collect(), comments: super::remarks::names(&self.remarks), blank: self.ends.headed.shown.each_ref().map(|one| *one == Shown::Blank), others: self.ends.headed.others.iter().map(|other| other.1).collect(), left: self.ends.left }
     }
 }
 
@@ -253,10 +269,10 @@ const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 
 /// Where the text and its notes lead to, with what was added.
 #[derive(Clone, Default)]
-pub struct Leads { pub all: [Relations; PARTS], pub new: [Vec<(String, Relation)>; PARTS], strict: bool }
+pub struct Leads { pub all: Vec<Relations>, pub new: Vec<Vec<(String, Relation)>>, strict: bool }
 
 impl Leads {
-    pub fn new(all: &[Relations; PARTS], strict: bool) -> Leads { Leads { all: all.clone(), strict, ..Leads::default() } }
+    pub fn new(all: &[Relations], strict: bool) -> Leads { Leads { all: all.into(), new: alloc::vec![Vec::new(); all.len()], strict } }
     /// The name of a relation of a part that leads there.
     pub fn to(&mut self, part: usize, kind: &str, to: &str, outside: bool) -> String { let of = format!("{}{kind}", if self.strict { STRICT } else { KINDS }); self.lead(part, Relation { kind: kind.into(), of, to: to.into(), outside }) }
     fn lead(&mut self, part: usize, relation: Relation) -> String {
@@ -360,7 +376,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretch
     let clean = |old: &str, from: &str| { let known = relations(old, from); sifted(old, b"Relationship", |tag, _| known.get(&owned(tag, "Id")).filter(|one| !one.outside && (gone.contains(&one.to) || one.kind == "origin")).map(|_| String::new())) };
     let kinds = if texts.strict { STRICT } else { KINDS };
     let mut related_ones: Vec<(String, String)> = Vec::new();
-    for nth in 0..PARTS {
+    for nth in 0..names.count() {
         let name = names.text(nth);
         if name.is_empty() || nth > 2 && parts[nth].is_empty() { continue; }
         let mut more: Vec<(String, Relation)> = leads.new[nth].clone();
@@ -413,7 +429,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretch
     texts_there.extend(gone_ends);
     let mut out = Archive::new(when);
     let mut met: BTreeSet<String> = gone;
-    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.settings, settings)].into_iter().chain((0..PARTS).map(|nth| (names.text(nth), &content[parts[nth].clone()]))).chain([(&names.remarks[0], remarks.comments.as_str()), (&names.remarks[1], remarks.extended.as_str()), (&names.remarks[2], remarks.ids.as_str()), (&names.remarks[3], remarks.extensible.as_str())]);
+    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.settings, settings)].into_iter().chain((0..names.count()).map(|nth| (names.text(nth), &content[parts[nth].clone()]))).chain([(&names.remarks[0], remarks.comments.as_str()), (&names.remarks[1], remarks.extended.as_str()), (&names.remarks[2], remarks.ids.as_str()), (&names.remarks[3], remarks.extensible.as_str())]);
     for (name, text) in texts_there.iter().map(|(name, text)| (name, text.as_str())).chain(long) {
         if name.is_empty() || text.is_empty() || !met.insert(name.clone()) { continue; }
         out.file(name, true);

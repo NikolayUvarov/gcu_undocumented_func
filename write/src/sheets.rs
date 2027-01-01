@@ -3,6 +3,7 @@
 use crate::containers;
 use crate::doc::*;
 use crate::editing::{fixed, Done, Editor};
+use crate::ends::On;
 use crate::paper::Paper;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -47,17 +48,19 @@ pub fn home(document: &Document, nth: usize) -> usize {
 /// Which of those papers holds at a paragraph.
 pub fn part(papers: &[(usize, Paper)], nth: usize) -> usize { papers.partition_point(|(first, _)| *first <= nth).max(1) - 1 }
 /// The paper a paragraph is on.
-pub fn at(document: &Document, nth: usize) -> Paper { let all = papers(document); all[part(&all, home(document, nth))].1 }
+pub fn at(document: &Document, nth: usize) -> Paper { let all = papers(document); other(document, &document.paragraphs[nth]).unwrap_or_else(|| all[part(&all, home(document, nth))].1) }
+/// That of a head or a foot that only some sections of its file have.
+fn other(document: &Document, paragraph: &Paragraph) -> Option<Paper> { match crate::ends::of(paragraph)?.on { On::Other(nth) => document.source.headed.papers.get(usize::from(nth)).copied(), _ => None } }
 
 /// The papers that what stands in the text is on, by the numbers of the things, if there are several: those of a note are on that of
 /// its sign.
 pub fn things(document: &Document) -> BTreeMap<Id, Paper> {
     let (all, mut out) = (papers(document), BTreeMap::new());
-    if all.len() < 2 { return out; }
+    if all.len() < 2 && document.source.headed.papers.iter().all(|paper| *paper == all[0].1) { return out; }
     // A box may be called in a note, and a note in a box.
     for _ in 0..3 {
         for (nth, paragraph) in document.paragraphs.iter().enumerate() {
-            let own = if let Some(id) = paragraph.within.first().and_then(Frame::called) { out.get(&id).copied() } else { Some(all[if apart(paragraph) { 0 } else { part(&all, nth) }].1) };
+            let own = if let Some(id) = paragraph.within.first().and_then(Frame::called) { out.get(&id).copied() } else { other(document, paragraph).or_else(|| Some(all[if apart(paragraph) { 0 } else { part(&all, nth) }].1)) };
             let Some(own) = own else { continue };
             out.extend(paragraph.rich.runs.iter().map(|run| run.look.object).filter(|id| *id != 0).map(|id| (id, own)));
         }

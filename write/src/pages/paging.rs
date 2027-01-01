@@ -3,6 +3,8 @@
 use super::columns::band_of;
 use super::flow::{Flow, Piece, Place, What};
 use super::*;
+use crate::ends::{Folio, Stands, Start};
+use mind::numbers::Form;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use mind::faces::Fonts;
@@ -23,13 +25,13 @@ pub struct Bar { pub x: i32, pub y: i32, pub wide: i32, pub high: i32, pub ink: 
 
 /// A page: what stands on it.
 #[derive(Default)]
-pub struct Page { pub number: usize, /** Which part of the document it is of, and the sheet that has. */ pub part: usize, pub sheet: Sheet, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<Put>, pub notes: Vec<Put>, pub strips: Vec<Strip>, pub bars: Vec<Bar>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
+pub struct Page { pub number: usize, /** Which part of the document it is of, and the sheet that has. */ pub part: usize, pub sheet: Sheet, /** In which section it is, and its number there, if that is known, and how that is written. */ pub stands: Stands, pub form: Form, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<Put>, pub notes: Vec<Put>, pub strips: Vec<Strip>, pub bars: Vec<Bar>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
 
 impl Page {
     /// All that stands on it, from the text's left edge and the sheet's upper one on.
     pub fn all(&self) -> impl Iterator<Item = ([i32; 2], &Piece)> { self.pieces.iter().chain(&self.notes).map(|put| ([put.x, self.top + put.y], &put.piece)).chain(self.ends.iter().map(|(y, piece)| ([0, *y], piece))) }
-    /// Its number in the document, if that is known.
-    pub fn known(&self) -> Option<usize> { self.sure.then_some(self.number) }
+    /// The number it says, if that is known.
+    pub fn known(&self) -> Option<Folio> { self.stands.number.map(|number| Folio { number, form: self.form }) }
     /// The paragraphs that begin on it. Which of them are headings of lists is asked when the lists are made: a change behind a page
     /// can make headings of its paragraphs, or take them from the lists.
     pub fn begins(&self, set: &Setting) -> Vec<Begins> {
@@ -51,15 +53,15 @@ fn begun(piece: &Piece, all: &mut Vec<usize>) {
     }
 }
 
-/// The page each heading begins on, of the lists that pages have, one page after another.
-pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<Begins>>) -> Rc<[usize]> {
-    let mut all = alloc::vec![0; set.contents.heads.len()];
-    for (page, begins) in pages.enumerate() { for head in begins.iter().filter_map(|&(id, nth)| set.contents.of(if id == 0 { nth } else { apart(set, id)? + nth })) { if all[head] == 0 { all[head] = page + 1; } } }
+/// The number of the page each heading begins on, of the lists that pages have, one page after another.
+pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = (&'p Vec<Begins>, Option<Folio>)>) -> Rc<[Option<Folio>]> {
+    let mut all = alloc::vec![None; set.contents.heads.len()];
+    for (begins, page) in pages { for head in begins.iter().filter_map(|&(id, nth)| set.contents.of(if id == 0 { nth } else { apart(set, id)? + nth })) { if all[head].is_none() { all[head] = page; } } }
     all.into()
 }
 
 #[derive(Clone)]
-pub struct Pager { /** The part of the document that is set, and which columns. */ part: usize, band: usize, flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** It began with the document. */ sure: bool, /** How far the document was looked at, and the notes named there, for what then went over leaf after all. */ seen: usize, beyond: Vec<Id> }
+pub struct Pager { /** The part of the document that is set, and which columns. */ part: usize, band: usize, flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** What the last page says, or the section that began on it last, if that is known; and the last section that has something on a page. */ last: Option<u32>, met: Option<usize>, /** How far the document was looked at, and the notes named there, for what then went over leaf after all. */ seen: usize, beyond: Vec<Id> }
 
 /// The room a strip is filled in: how far below the sheet's upper edge it begins, its width, how high it is with its notes, and how
 /// much of that its text may have.
@@ -84,7 +86,7 @@ impl Pager {
     /// One that begins with this paragraph, as if there were none before it.
     pub fn from(set: &Setting, first: usize) -> Self {
         let (part, band) = (set.part_of(first), band_of(&set.bands, first));
-        Self { part, band, flow: Flow::new(Self::place(set, part, band, first)), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0, sure: first == 0, seen: 0, beyond: Vec::new() }
+        Self { part, band, flow: Flow::new(Self::place(set, part, band, first)), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0, last: (first == 0).then_some(0), met: first.checked_sub(1).map(|before| set.ends.section(before)), seen: 0, beyond: Vec::new() }
     }
 
     // The text of a part that stands in the same columns, from a paragraph on.
@@ -158,13 +160,32 @@ impl Pager {
         Some(gap)
     }
 
+    // Where the next page stands: in the section of what comes first on it.
+    fn stands(&self, set: &Setting) -> Stands {
+        let (sections, next) = (&set.ends.sections, self.last.map(|last| last.saturating_add(1)));
+        if sections.is_empty() { return Stands { section: 0, first: next == Some(1), number: next }; }
+        let front = self.held.iter().find_map(Piece::front).or_else(|| self.flow.front(set, set.part_ends(self.part)));
+        let section = front.map_or(self.met.unwrap_or(0), |nth| set.ends.section(nth));
+        let first = self.met.is_none_or(|met| section > met);
+        Stands { section, first, number: match sections[section].start { Start::At(number) if first => Some(number), Start::Even if first => next.map(|next| next + next % 2), Start::Odd if first => next.map(|next| next | 1), _ => next } }
+    }
+    // The page is made. A section that began further down on it has its first number there.
+    fn stood(&mut self, set: &Setting, page: &Page) {
+        (self.number, self.last) = (page.number, page.stands.number);
+        if set.ends.sections.is_empty() { return; }
+        let from = page.stands.section;
+        let to = page.pieces.iter().rev().find_map(|put| put.piece.paragraph()).map_or(from, |nth| set.ends.section(nth)).max(from);
+        for section in &set.ends.sections[from + 1..to + 1] { if let Start::At(number) = section.start { self.last = Some(number); } }
+        self.met = self.met.max(Some(to));
+    }
+
     // A page, and whether there is more if it has nothing.
     fn page(&mut self, set: &Setting, fonts: &mut Fonts) -> (Option<Page>, bool) {
         self.beyond.clear();
-        let number = self.number + 1;
-        let (top, bottom) = set.rooms.margins(&set.sheet, &set.ends, self.sure.then_some(number));
+        let (number, stands) = (self.number + 1, self.stands(set));
+        let (top, bottom) = set.rooms.margins(&set.sheet, &set.ends, &stands);
         let high = (set.sheet.height - top - bottom).max(POINT * 36);
-        let mut page = Page { number, part: self.part, sheet: set.sheet, sure: self.sure, top, high, ..Page::default() };
+        let mut page = Page { number, part: self.part, sheet: set.sheet, form: set.ends.sections.get(stands.section).map_or_else(Form::default, |section| section.form), stands, top, high, ..Page::default() };
         // How far down the text goes, and the notes of each band: how high they are, and those of its strips.
         let (mut y, mut feet): (i32, Vec<(i32, Vec<(usize, Vec<Piece>)>)>) = (0, Vec::new());
         // How things stood when the band above was begun, where that was, and its room.
@@ -204,7 +225,7 @@ impl Pager {
         // A document without a word is one page.
         if page.pieces.is_empty() && feet.iter().all(|foot| foot.1.is_empty()) && (more || self.number > 0 || self.part + 1 < set.parts.len()) { return (None, more); }
         page.feet(feet);
-        self.number += 1;
+        self.stood(set, &page);
         (Some(page), more)
     }
 

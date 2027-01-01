@@ -292,6 +292,8 @@ impl Table {
         Self { ruled, cells: cells.into(), at: 0, columns: Rc::new(Columns { first, depth, edges, x: begins, room: [from, to] }), sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
     pub fn end(&self) -> usize { self.end }
+    /// Whether it has no more rows.
+    pub fn over(&self) -> bool { self.at >= self.cells.len() && self.begun.is_empty() }
     /// The paragraph it begins with, if none of it was given yet.
     pub fn fresh(&self) -> Option<usize> { (self.at == 0).then_some(self.columns.first) }
     /// Whether boxes stand beside the words of its head.

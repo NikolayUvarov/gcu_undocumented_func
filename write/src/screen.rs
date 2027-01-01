@@ -528,9 +528,9 @@ impl Screen {
             (2, 16) => return self.ask(Asked::Box),
             (2, 17) => return self.ask(Asked::Pose),
             (2, item) => {
-                // The page that is seen, where pages are.
-                let page = self.page();
-                match item { 8 | 9 => self.editor.head(page, item == 9), _ => self.editor.counted(if item == 10 { Count::Page } else { Count::Pages }, page) }
+                // Of the page that is seen, where pages are.
+                let end = self.end(item != 8);
+                match item { 8 | 9 => self.editor.head(end, item == 9), _ => self.editor.counted(if item == 10 { Count::Page } else { Count::Pages }, end) }
             }
             (3, 0..=8) => editor.mark(MARKS[item].1),
             (3, 9 | 10) => return self.ask(Asked::Looks),

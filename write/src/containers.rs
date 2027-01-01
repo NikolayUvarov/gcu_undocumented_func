@@ -401,11 +401,11 @@ impl Editor {
         self.put(at..at, alloc::vec![paragraph]);
         self.put_cursor(at, 0);
     }
-    /// The cursor goes to the head or the foot of a page, by its number from 1 on. If there is none, all pages have one from
+    /// The cursor goes to the head or the foot that a page has, or to that of all pages. If there is none, all pages have one from
     /// now on; the number that stands below a text without a foot stays in it.
-    pub fn head(&mut self, page: Option<usize>, foot: bool) -> Done {
+    pub fn head(&mut self, own: Option<End>, foot: bool) -> Done {
         let ends = Ends::new(&self.document);
-        if let Some(range) = ends.on(page, foot).and_then(|end| ends.get(end)) { self.go(Place { paragraph: range.start, at: 0 }, false); return Ok(()); }
+        if let Some(range) = own.and_then(|end| ends.get(end)).or_else(|| ends.get(End { foot, on: On::All })) { self.go(Place { paragraph: range.start, at: 0 }, false); return Ok(()); }
         self.step(|editor| { editor.new_end(End { foot, on: On::All }, if foot && !ends.numbers { &[Count::Page] } else { &[] }); Ok(()) })
     }
     /// What a caption at the cursor is of, the paragraphs of that, and how deep they stand: the picture there, or the table around;
@@ -466,10 +466,10 @@ impl Editor {
         })
     }
     /// The page's number, or how many there are, at the cursor in a head or a foot; from the text it goes to the end of the
-    /// foot that this page has.
-    pub fn counted(&mut self, count: Count, page: Option<usize>) -> Done {
+    /// foot that its page has, or of that of all pages.
+    pub fn counted(&mut self, count: Count, own: Option<End>) -> Done {
         let ends = Ends::new(&self.document);
-        let foot = ends.on(page, true).and_then(|end| ends.get(end)).map(|range| range.end - 1);
+        let foot = own.and_then(|end| ends.get(end)).or_else(|| ends.get(End { foot: true, on: On::All })).map(|range| range.end - 1);
         let from_text = ends::of(self.here()).is_none();
         self.step(|editor| {
             let place = match foot.filter(|_| from_text) {

@@ -7,6 +7,7 @@ use crate::desk::{Chosen, Desk, Edge, Talks, Zoom};
 use crate::pose::Pose;
 use crate::doc::*;
 use crate::editing::Place;
+use crate::ends::{self, End};
 use crate::screen::{Asked, Outcome, Screen};
 use crate::site::Site;
 use alloc::string::String;
@@ -105,8 +106,12 @@ impl Screen {
         desk.works(&self.editor).or(if desk.main.complete && !whole { Some(true) } else { None })
     }
 
-    /// The page the cursor is on, from 1 on, where pages are shown.
-    pub(crate) fn page(&mut self) -> Option<usize> { if self.pages() { self.desk.as_mut()?.number(&self.editor).0 } else { None } }
+    /// Which head or foot the page has that the cursor is on; where no pages are, one of its section.
+    pub(crate) fn end(&mut self, foot: bool) -> Option<End> {
+        if self.pages() { return self.desk.as_mut()?.end(&self.editor, foot); }
+        let ends = crate::docx::ends::known(&self.editor.document);
+        ends.on(&ends::Stands { section: ends.section(self.editor.cursor().paragraph), ..Default::default() }, foot)
+    }
     /// The page the cursor is on and how many there are, for a person or for the log.
     pub(crate) fn page_in_words(&mut self, log: bool) -> String {
         let Some(desk) = &mut self.desk else { return String::from(if log { "VIEW=PAGES" } else { "" }) };

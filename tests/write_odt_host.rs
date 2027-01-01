@@ -180,7 +180,7 @@ use random::*;
 /// No picture is beside the documents.
 const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
 /// No pages are known.
-const NOWHERE: &dyn Fn(&Document) -> Vec<usize> = &|_| Vec::new();
+const NOWHERE: &dyn Fn(&Document) -> Vec<Option<ends::Folio>> = &|_| Vec::new();
 fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = odt::read(bytes)?; document.source.package = bytes.to_vec(); Ok(document) }
 
 /// The parts of a file, by their names.

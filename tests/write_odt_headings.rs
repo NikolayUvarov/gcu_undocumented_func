@@ -219,7 +219,7 @@ fn an_outline_that_counts_otherwise_moves_nothing() {
 fn contents_have_the_numbers_once() {
     let mut document = blocks::read("---\nwrite: 2\n---\n\n{.contents levels=2}\nContents\n\n# One\n\n## a\n\n# Two\n").unwrap();
     document.styles.numbers = WAYS[1].rules();
-    let written = odt::write(&document, None, NONE, &|document| vec![1; document.paragraphs.len()]).unwrap();
+    let written = odt::write(&document, None, NONE, &|document| vec![Some(crate::ends::Folio::of(1)); document.paragraphs.len()]).unwrap();
     whole(&written);
     let text = text(&written.bytes);
     let lines = &text[text.find("<text:index-body>").unwrap()..text.find("</text:index-body>").unwrap()];

@@ -1,8 +1,11 @@
 //! Heads and feet of pages in `.docx` files (258-APP-0363): what is read of them, how they are changed, made and taken off, and
 //! which pages of a file have which, for tests/write_docx_host.rs.
 use super::*;
-use crate::ends::{End, Ends, ENDS};
+use crate::docx::ends::known;
+use crate::ends::{End, Ends, Stands, ENDS};
 
+/// The first pages of two sections.
+const PAGES: [Stands; 6] = { const fn page(section: usize, first: bool, number: u32) -> Stands { Stands { section, first, number: Some(number) } } [page(0, true, 1), page(0, false, 2), page(0, false, 3), page(1, true, 4), page(1, false, 5), page(1, false, 6)] };
 const HEAD: End = ENDS[0];
 const FOOT: End = ENDS[1];
 const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -189,7 +192,12 @@ fn other_sections_keep_theirs() {
     let document = opened(&bytes).unwrap();
     // Most of the text is in the second section, and the first page is the first section's.
     assert_eq!(told(&document), ["page-head: Of the second", "page-foot: #", "first-page-head: Of the first"]);
-    assert_eq!(document.source.beside, [("heads and feet of pages, which other sections have".to_string(), 1)]);
+    assert_eq!(document.source.beside, []);
+    // That of the last section stands beside these, and each page has its own.
+    assert_eq!(document.paragraphs.iter().filter(|p| ends::others(p)).map(|p| p.text().to_string()).collect::<Vec<_>>(), ["Of the last"]);
+    let ends = known(&document);
+    let has = |section: usize| ends.get(ends.on(&Stands { section, first: false, number: Some(9) }, false).unwrap()).map(|range| document.paragraphs[range.start].text().to_string()).unwrap();
+    assert_eq!([0, 1, 2].map(has), ["Of the first", "Of the second", "Of the last"]);
     let edit = |change: &dyn Fn(&mut Document)| { let mut document = document.clone(); change(&mut document); after(&document) };
     // The words of the paragraph that a section ends with are the section's.
     let ended = |section: &str, text: &str| format!("<w:p><w:pPr>{section}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
@@ -198,6 +206,10 @@ fn other_sections_keep_theirs() {
     // Those behind a text box in it too.
     let boxed = body.replace("<w:r><w:t>Many words", "<w:r><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\"><v:textbox><w:txbxContent><w:p><w:r><w:t>In</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r><w:r><w:t>Many words");
     assert_eq!(told(&opened(&file(&boxed, &parts, false)).unwrap()), ["page-head: Of the first"]);
+    // All of it comes from the reader, also where no part is named for the first page, which then has nothing at its foot.
+    let bare = words("Title") + &turn(&section(&(names("header", "default", "header1") + &names("footer", "default", "footer1") + &names("header", "first", "header2")), "<w:titlePg/>")) + &words("Much more text than before") + &section(&names("header", "default", "header3"), "");
+    for bytes in [&bytes, &file(&bare, &parts, false), &file(&bare, &parts, true)] { let read = files::read(bytes); assert_eq!(format!("{:?}", wire::take(&wire::put(&read))), format!("{read:?}")); }
+    assert_eq!(told(&opened(&file(&bare, &parts, false)).unwrap()), ["page-head: Of the last", "page-foot: #", "first-page-head: Of the second", "first-page-foot: "]);
     // A change goes into the part, and the sections stay as they are.
     let (now, again) = edit(&|document| put(document, HEAD, "New: "));
     assert_eq!(told(&again), ["page-head: New: Of the second", "page-foot: #", "first-page-head: Of the first"]);
@@ -270,13 +282,13 @@ fn any_change_comes_back() {
         for _ in 0..1 + dice.roll(5) {
             match dice.roll(4) {
                 0 => { let own = [dice.roll(2) == 0, dice.roll(2) == 0]; editor.heads(own, editor.document.paper).unwrap(); }
-                1 => { let page = [None, Some(1), Some(2), Some(3)][dice.roll(4)]; editor.head(page, dice.roll(2) == 0).unwrap(); typed(&mut editor, "w"); }
-                2 => { let page = [None, Some(1), Some(2), Some(3)][dice.roll(4)]; editor.counted([Count::Page, Count::Pages][dice.roll(2)], page).unwrap(); }
+                1 => { let (page, foot) = (*dice.one(&PAGES), dice.roll(2) == 0); let own = known(&editor.document).on(&page, foot); editor.head(own, foot).unwrap(); typed(&mut editor, "w"); }
+                2 => { let own = known(&editor.document).on(dice.one(&PAGES), true); editor.counted([Count::Page, Count::Pages][dice.roll(2)], own).unwrap(); }
                 _ => { let end = *dice.one(&ENDS); editor.document.paragraphs.retain(|p| ends::of(p) != Some(end)); editor = Editor::new(editor.document.clone()); }
             }
         }
         // What any page has, before and after: pages may have it by other words.
-        let pages = |document: &Document| { let ends = Ends::new(document); [1, 2, 3].map(|page| [false, true].map(|foot| ends.on(Some(page), foot).and_then(|end| ends.get(end)).map_or(String::new(), |range| document.paragraphs[range].iter().map(|p| p.text().to_string()).collect::<Vec<_>>().join("|")))) };
+        let pages = |document: &Document| { let ends = known(document); PAGES.map(|page| [false, true].map(|foot| ends.on(&page, foot).and_then(|end| ends.get(end)).map_or(String::new(), |range| document.paragraphs[range].iter().map(|p| p.text().to_string()).collect::<Vec<_>>().join("|")))) };
         let written = made(&editor.document);
         let again = opened(&written.bytes).unwrap();
         lost += usize::from(!written.left.is_empty());
@@ -288,19 +300,16 @@ fn any_change_comes_back() {
     assert_eq!(lost, 0, "what the sections could not say");
 }
 
-/// Pages are counted from the first one on here: a file that numbers them otherwise is told of, and stays so.
+/// Numbers of pages that are not as the file says are told of, and nothing of it is changed.
 #[test]
-fn other_numbers_are_told() {
+fn numbers_of_other_kinds_are_told() {
     let numbers = |more: &str| names("footer", "default", "footer1") + "<!---->" + more;
     let foot = format!("<w:p>{}</w:p>", field("PAGE"));
     let beside = |body: &str, foot: &str| { let bytes = file(body, &[("footer1", foot)], false); let document = opened(&bytes).unwrap(); assert_eq!(others(&made(&document).bytes, &bytes), [] as [&str; 0]); document.source.beside };
     let one = |more: &str| words("Text") + &section(&numbers(more), "");
-    for (more, told) in [("", false), ("<w:pgNumType/>", false), ("<w:pgNumType w:start=\"1\"/>", false), ("<w:pgNumType w:start=\"0\"/>", true), ("<w:pgNumType w:fmt=\"decimal\"/>", false), ("<w:pgNumType w:fmt=\"lowerRoman\" w:start=\"1\"/>", true)] {
-        assert_eq!(beside(&one(more), &foot), if told { vec![("other numbers of pages, or other digits for them".to_string(), 1)] } else { vec![] }, "{more}");
+    for (more, told) in [("", false), ("<w:pgNumType/>", false), ("<w:pgNumType w:start=\"1\"/>", false), ("<w:pgNumType w:start=\"0\"/>", false), ("<w:pgNumType w:fmt=\"decimal\"/>", false), ("<w:pgNumType w:fmt=\"lowerRoman\" w:start=\"1\"/>", false), ("<w:pgNumType w:fmt=\"hebrew1\"/>", true), ("<w:pgNumType w:chapStyle=\"1\"/>", true)] {
+        assert_eq!(beside(&one(more), &foot), if told { vec![("other digits for the numbers of pages, or numbers of chapters with them".to_string(), 1)] } else { vec![] }, "{more}");
         // No page shows a number.
         assert!(beside(&one(more), &words("Foot")).is_empty());
     }
-    // A later section that begins at 1 again.
-    let two = turn(&section(&numbers("<w:pgNumType w:start=\"1\"/>"), "")) + &words("Text") + &section("", "<w:pgNumType w:start=\"1\"/>");
-    assert_eq!(beside(&two, &foot).len(), 1);
 }

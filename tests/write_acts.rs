@@ -2,6 +2,7 @@
 use crate::containers::List;
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
+use crate::ends::{Ends, Stands};
 use crate::paper::Paper;
 use crate::random::{remark, Dice};
 use crate::sheets::For;
@@ -61,9 +62,11 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
             return "stops";
         }
         45 => {
-            let page = Some(1 + dice.roll(4)).filter(|page| *page < 4);
-            if dice.roll(2) == 0 { let _ = e.head(page, dice.roll(2) == 0); return "head"; }
-            let _ = e.counted(*dice.one(&[Count::Page, Count::Pages]), page);
+            let number = Some(1 + dice.roll(4) as u32).filter(|page| *page < 4);
+            let on = |e: &Editor, foot: bool| Ends::new(&e.document).on(&Stands { section: 0, first: number == Some(1), number }, foot);
+            if dice.roll(2) == 0 { let foot = dice.roll(2) == 0; let own = on(e, foot); let _ = e.head(own, foot); return "head"; }
+            let own = on(e, true);
+            let _ = e.counted(*dice.one(&[Count::Page, Count::Pages]), own);
             return "number";
         }
         46 => {

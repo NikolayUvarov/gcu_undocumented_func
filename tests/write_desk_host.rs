@@ -321,7 +321,8 @@ fn pages_of(editor: &Editor) -> Vec<(String, String)> {
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page); }
     let count = all.len();
     let begins: Vec<Vec<pages::paging::Begins>> = all.iter().map(|page| page.begins(&set)).collect();
-    let set = Setting { leads: pages::paging::leads(&set, begins.iter()), ..set };
+    let folios: Vec<Option<ends::Folio>> = all.iter().map(|page| page.known()).collect();
+    let set = Setting { leads: pages::paging::leads(&set, begins.iter().zip(folios)), ..set };
     all.into_iter().map(|page| { let page = page.dressed(&set, Some(count), &mut fonts); (said(&page), ends_said(&page)) }).collect()
 }
 

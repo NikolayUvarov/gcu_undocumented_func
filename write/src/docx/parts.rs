@@ -7,6 +7,7 @@ use super::ends::{self, sections};
 use super::package::PARTS;
 use super::section::{alike, paper, papered, Columns};
 use crate::doc::*;
+use crate::ends::Start;
 use crate::office::xml::{attributes, children, first, inside, text};
 use crate::paper::Paper;
 use crate::sheets;
@@ -29,16 +30,22 @@ pub fn turns(raw: &str) -> bool {
     let kind = children(inside(section(raw))).into_iter().find(|(name, _)| *name == "w:type").and_then(|(_, whole)| first(whole));
     !matches!(kind.as_ref().and_then(|tag| said(tag, "val")), Some("continuous" | "nextColumn"))
 }
+/// Which number the first page of a section has by how it begins: the next one that is even or odd, or the next one.
+pub fn pair(raw: &str) -> Start {
+    let kind = children(inside(section(raw))).into_iter().find(|(name, _)| *name == "w:type").and_then(|(_, whole)| first(whole));
+    match kind.as_ref().and_then(|tag| said(tag, "val")) { Some("evenPage") => Start::Even, Some("oddPage") => Start::Odd, _ => Start::On }
+}
 /// Whether a section says nothing but its paper and that it begins a page, or goes on in it: so much every kind of file can say. Heads
 /// and feet that are not those of all pages are told for themselves.
 pub fn plain(raw: &str) -> bool { says(raw, false) }
-/// Whether its pages are as it says: in its columns too.
+/// Whether its pages are as it says: in its columns and with its numbers too.
 pub fn shown(raw: &str) -> bool { says(raw, true) }
-fn says(raw: &str, columns: bool) -> bool {
+fn says(raw: &str, on_pages: bool) -> bool {
     children(inside(section(raw))).into_iter().all(|(name, whole)| match name {
         "w:pgSz" | "w:pgMar" | "w:docGrid" | "w:headerReference" | "w:footerReference" | "w:titlePg" => true,
-        "w:type" => first(whole).is_none_or(|tag| matches!(said(&tag, "val"), None | Some("nextPage" | "continuous")) || columns && said(&tag, "val") == Some("nextColumn")),
-        "w:cols" if columns => true,
+        "w:type" => first(whole).is_none_or(|tag| matches!(said(&tag, "val"), None | Some("nextPage" | "continuous")) || on_pages && matches!(said(&tag, "val"), Some("nextColumn" | "evenPage" | "oddPage"))),
+        "w:cols" if on_pages => true,
+        "w:pgNumType" if on_pages => ends::counted(whole),
         "w:cols" => first(whole).is_none_or(|tag| matches!(said(&tag, "num"), None | Some("1"))),
         _ => false,
     })
@@ -116,6 +123,12 @@ pub fn read(document: &mut Document, main: core::ops::Range<usize>, part: &dyn F
         }
         document.source.sections = papers;
     } else { document.paper = ends::main(&all, part).1.unwrap_or_default(); }
+    // The heads and feet that other sections have are on the paper of the first of these.
+    let (headed, sections) = (&mut document.source.headed, &document.source.sections);
+    if !headed.others.is_empty() {
+        let placed = ends::placed(&all.iter().map(|(raw, _)| ends::Says::of(raw, part)).collect::<Vec<_>>(), headed.even);
+        headed.papers = headed.others.iter().map(|(name, _)| placed.iter().find(|one| one.0 == *name).and_then(|one| sections.get(one.2)).map_or(document.paper, |papers| papers[1])).collect();
+    }
     drop(all);
     document.source.text = text;
 }
@@ -129,16 +142,32 @@ pub fn begins(document: &Document, count: usize, tail: &str, settled: &Settled) 
     ends.iter().zip(next).filter(|(_, raw)| turns(raw)).filter_map(|((end, _), _)| after(document, *end).filter(|&nth| nth < count)).collect()
 }
 
-/// The columns of each section of a text: from which paragraph on it is.
-pub fn columns(document: &Document) -> Vec<(usize, Columns)> {
+/// Whether a document has what its file says around its text.
+pub fn there_is(source: &Source) -> bool { source.format == Format::Docx && source.ahead.len() == 1 + PARTS + source.headed.others.len() }
+/// What is said of each section of a text as it is now: from which paragraph on it is.
+pub fn told(document: &Document) -> Vec<(usize, &str)> {
     let source = &document.source;
-    if source.format != Format::Docx || source.ahead.len() != 1 + PARTS { return Vec::new(); }
-    let mut all: Vec<(usize, Columns)> = Vec::new();
+    if !there_is(source) { return Vec::new(); }
+    let mut all: Vec<(usize, &str)> = Vec::new();
     let mut from = 0;
-    for (nth, paragraph) in document.paragraphs.iter().enumerate() { if let Some((_, raw)) = ended(document, paragraph).last() { all.push((from, Columns::of(raw))); from = nth + 1; } }
-    all.push((from, Columns::of(&source.text[source.ahead[1].clone()])));
+    for (nth, paragraph) in document.paragraphs.iter().enumerate() { if let Some((_, raw)) = ended(document, paragraph).last() { all.push((from, *raw)); from = nth + 1; } }
+    all.push((from, section(&source.text[source.ahead[1].clone()])));
     all
 }
+/// Which section of the file each of these is: one that is said the same way, the next of such.
+pub fn met(document: &Document, all: &[(usize, &str)]) -> Vec<Option<usize>> {
+    let source = &document.source;
+    let (last, had) = (source.headed.sections.len().checked_sub(1), &source.headed.sections);
+    let mut next = 0;
+    all.iter().enumerate().map(|(nth, (_, raw))| {
+        if nth + 1 == all.len() { return last; }
+        let from = (next..had.len()).chain(0..next.min(had.len())).find(|&at| source.text[had[at].clone()] == **raw);
+        if let Some(from) = from { next = from + 1; }
+        from
+    }).collect()
+}
+/// The columns of each section of a text: from which paragraph on it is.
+pub fn columns(document: &Document) -> Vec<(usize, Columns)> { told(document).into_iter().map(|(from, raw)| (from, Columns::of(raw))).collect() }
 
 /// Whether a paragraph is there for the end of a section alone, and its words end before it.
 pub fn alone(document: &Document, nth: usize) -> bool {
@@ -161,7 +190,7 @@ pub fn settle(document: &Document, other: &mut Document) -> Settled {
     let headed = headed(other);
     sheets::settled(other, |a, b| if headed { a == b } else { alike(a, b) });
     let source = &document.source;
-    let ours = source.format == Format::Docx && source.ahead.len() == 1 + PARTS;
+    let ours = there_is(source);
     let (main, tail) = if ours { (&source.text[..source.ahead[2].start], &source.text[source.ahead[1].clone()]) } else { ("", blank::TAIL) };
     let had = if ours { sections(main) } else { Vec::new() };
     // Some of them stand where nothing here can say so: only their paper is made another one.

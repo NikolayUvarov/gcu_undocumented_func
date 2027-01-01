@@ -1,16 +1,18 @@
 //! The heads and feet of pages in a `.docx` file (258-APP-0363): each section names parts of its own for them or has those of
-//! the section before it. A document here shows those of the section that most of its text is in. No system calls: tested on
-//! the host by tests/write_docx_host.rs.
-use super::package::{Leads, Stretches, Texts};
+//! the section before it. Those of the section that most of a text is in are the document's own here, and those that other
+//! sections have stand beside them, each once (000-APP-0419). No system calls: tested on the host by tests/write_docx_host.rs.
+use super::package::{part_of, Leads, Stretches, Texts};
+use super::parts;
 use super::section::{alike, paper};
 use crate::doc::*;
-use crate::ends::{self, End, ENDS};
+use crate::ends::{self, End, Ends, Headed, Section, Shown, ENDS};
 use crate::office::xml::{children, escaped, first, inside, past};
 use crate::paper::{Paper, ENDS as ENDS_AT};
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::numbers::Form;
 use mind::package::{owned, said};
 use mind::xml::{Event, Reader};
 
@@ -20,12 +22,6 @@ const BEFORE: [&str; 15] = ["w:headerReference", "w:footerReference", "w:footnot
 /// The part that a section names for each head and foot, in the order of [`ENDS`], and whether its first page has its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Says { pub parts: [Option<String>; 6], pub first: bool }
-
-/// What stands on pages in the place of a head or a foot: what all pages have there, nothing, or what is in a part.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Shown { #[default] Same, Blank, Part(String) }
-
-impl Shown { fn part(&self) -> Option<&String> { match self { Shown::Part(name) => Some(name), _ => None } } }
 
 /// Which head or foot a reference is for.
 fn end(name: &str, whole: &str) -> Option<usize> {
@@ -80,11 +76,20 @@ fn weight(text: &str) -> usize {
     words + text.match_indices("<w:p").filter(|(at, _)| begins(at + 4)).count()
 }
 
-/// How many sections number their pages otherwise than on from the page before, or by other digits (ECMA-376-1, 17.6.12).
-pub fn numbered(main: &str) -> usize {
-    let says = |raw: &str| children(inside(raw)).into_iter().filter(|(name, _)| *name == "w:pgNumType").find_map(|(_, whole)| first(whole)).map_or((None, false), |tag| (said(&tag, "start").map(String::from), said(&tag, "fmt").is_some_and(|digits| digits != "decimal")));
-    sections(main).iter().enumerate().filter(|(nth, (raw, _))| { let (start, digits) = says(raw); digits || start.is_some_and(|start| *nth > 0 || start != "1") }).count()
+/// How a section numbers its pages: from which number on, if it does not go on from the page before, and by which digits
+/// (ECMA-376-1, 17.6.12).
+fn numbered(raw: &str) -> (Option<u32>, Form) {
+    let Some(tag) = children(inside(raw)).into_iter().filter(|(name, _)| *name == "w:pgNumType").find_map(|(_, whole)| first(whole)) else { return Default::default() };
+    (said(&tag, "start").and_then(|start| start.trim().parse().ok()).filter(|start| *start <= MOST), digits(said(&tag, "fmt").unwrap_or("")).unwrap_or_default())
 }
+/// The highest number that a page is given.
+const MOST: u32 = 0x7FFF_FFFF;
+// Some of those of ECMA-376-1, 17.18.59.
+fn digits(name: &str) -> Option<Form> { match Form::named(name.as_bytes()) { Form::Bullet | Form::Nothing => None, Form::Decimal if !matches!(name, "" | "decimal") => None, form => Some(form) } }
+/// Whether pages are numbered here as is said of them: not by digits that are not known, and not with the numbers of chapters.
+pub fn counted(whole: &str) -> bool { first(whole).is_none_or(|tag| said(&tag, "fmt").is_none_or(|name| digits(name).is_some()) && said(&tag, "chapStyle").is_none()) }
+/// How many sections number their pages otherwise than it is done here.
+pub fn unnumbered(main: &str) -> usize { sections(main).iter().filter(|(raw, _)| children(inside(raw)).into_iter().any(|(name, whole)| name == "w:pgNumType" && !counted(whole))).count() }
 
 /// The section that stands for the text, and its paper: of those on the paper that most of the text is on the first with the
 /// heads and feet that most of it has. `all`: how much text each has.
@@ -123,14 +128,88 @@ pub fn shown(all: &[Says], even: bool, main: usize) -> [Shown; 6] {
     }
     out
 }
-/// The parts that pages of any section have.
-pub fn used(all: &[Says], even: bool) -> BTreeSet<String> {
-    let (mut now, mut used): ([Option<&String>; 6], _) = (Default::default(), BTreeSet::new());
-    for one in all {
-        for (now, own) in now.iter_mut().zip(&one.parts) { *now = own.as_ref().or(*now); }
-        used.extend(now.iter().enumerate().filter(|(nth, _)| match nth / 2 { 0 => true, 1 => one.first, _ => even }).filter_map(|(_, part)| part.cloned()));
+/// What each section has, what it says itself or the one before it has.
+fn had(all: &[Says]) -> Vec<[Option<&String>; 6]> {
+    let mut now: [Option<&String>; 6] = Default::default();
+    all.iter().map(|one| { for (now, own) in now.iter_mut().zip(&one.parts) { *now = own.as_ref().or(*now); } now }).collect()
+}
+/// Nothing is said of parts that no page of the file has, once some page would have one. `had`: those of its pages.
+fn bared(all: &mut [Says], even: bool, had: &BTreeSet<String>, wanted: &[Shown; 6]) {
+    let strange = |name: &String| !had.contains(name) && !wanted.iter().any(|one| one.part() == Some(name));
+    if used(all, even).iter().any(|(name, _)| strange(name)) { for part in all.iter_mut().flat_map(|one| &mut one.parts) { if part.as_ref().is_some_and(strange) { *part = None; } } }
+}
+/// Which of the sections is the one that stands for the text, or has its words since that was taken out: the next one. `from`: which
+/// section of the file each is.
+fn stands_for(from: &[Option<usize>], main: usize) -> Option<usize> {
+    let of = |is: &dyn Fn(usize) -> bool| from.iter().position(|from| from.is_some_and(is));
+    of(&|from| from == main).or_else(|| of(&|from| from > main))
+}
+/// The parts that pages of any section have, whether each is a foot, and the first section that has it, in their order.
+pub fn placed(all: &[Says], even: bool) -> Vec<(String, bool, usize)> {
+    let (mut out, mut met): (Vec<(String, bool, usize)>, BTreeMap<&String, ()>) = (Vec::new(), BTreeMap::new());
+    for (at, has) in had(all).into_iter().enumerate() {
+        for (nth, part) in has.into_iter().enumerate().filter(|(nth, _)| match nth / 2 { 0 => true, 1 => all[at].first, _ => even }) {
+            if let Some(part) = part { if met.insert(part, ()).is_none() { out.push((part.clone(), nth % 2 > 0, at)); } }
+        }
     }
-    used
+    out
+}
+pub fn used(all: &[Says], even: bool) -> Vec<(String, bool)> { placed(all, even).into_iter().map(|(name, foot, _)| (name, foot)).collect() }
+
+/// What a document has now of heads and feet of its own, as its file is to say it. `names`: their parts, empty for one that gets a part.
+struct Wants { shown: [Shown; 6], names: [String; 6], /** What the document has no longer. */ gone: [bool; 6], more: Vec<(End, Option<End>)> }
+
+/// `says`: the sections of the file.
+fn wants(document: &Document, own: &Ends, headed: &Headed, says: &[Says]) -> Wants {
+    let (had, mut has) = (&headed.shown, ENDS.map(|end| own.get(end).is_some()));
+    let mut wants = Wants { shown: Default::default(), names: had.each_ref().map(|one| one.part().cloned().unwrap_or_default()), gone: [false; 6], more: Vec::new() };
+    // The pages of the file that say nothing of their own have what all have as long as nobody makes it otherwise.
+    if (0..6).any(|nth| has[nth] != (had[nth] != Shown::Same)) {
+        for nth in 2..6 { if !has[nth] && has[nth % 2] && has[nth ^ 1] { has[nth] = true; wants.more.push((ENDS[nth], Some(ENDS[nth % 2]))); } }
+    }
+    // Where the sections before have some, that of the main one without any is an empty one.
+    for foot in 0..2 {
+        if has[foot] || !says[..headed.main.min(says.len())].iter().any(|one| one.parts[foot].is_some()) { continue; }
+        has[foot] = true;
+        wants.more.push((ENDS[foot], None));
+    }
+    for nth in 0..6 {
+        let blank = || own.get(ENDS[nth]).is_some_and(|range| range.len() == 1 && document.paragraphs[range.start].origin.is_some_and(|origin| document.source.blocks.get(origin.block()).is_some_and(|block| block.bytes.is_empty())));
+        if !has[nth] { if had[nth].part().is_some() { wants.gone[nth] = true; } continue; }
+        if had[nth] == Shown::Blank && blank() { wants.shown[nth] = Shown::Blank; continue; }
+        wants.shown[nth] = Shown::Part(wants.names[nth].clone());
+    }
+    wants
+}
+
+/// The heads and feet of a document, and which of them the pages of each section of its file have as it is now, with their numbers; no
+/// sections, where all pages have the same but the first and those of even numbers, counted from 1.
+pub fn known(document: &Document) -> Ends {
+    let mut ends = Ends::new(document);
+    let all = parts::told(document);
+    let numbers: Vec<(Option<u32>, Form)> = all.iter().map(|(_, raw)| numbered(raw)).collect();
+    if all.is_empty() || all.len() == 1 && matches!(numbers[0], (None | Some(1), Form::Decimal)) { return ends; }
+    let (source, headed) = (&document.source, &document.source.headed);
+    let part = |id: &str| headed.leads.get(id).cloned();
+    let says = |raw: &str| Says::of(raw, &part);
+    let file: Vec<Says> = headed.sections.iter().map(|range| says(&source.text[range.clone()])).collect();
+    let mut wants = wants(document, &ends, headed, &file);
+    // Those that get a part are called by a name that none has.
+    for nth in 0..6 { if wants.names[nth].is_empty() { wants.names[nth] = format!("\0{nth}"); if let Shown::Part(name) = &mut wants.shown[nth] { *name = wants.names[nth].clone(); } } }
+    let mut now: Vec<Says> = all.iter().map(|(_, raw)| says(raw)).collect();
+    let main = stands_for(&parts::met(document, &all), headed.main).unwrap_or(all.len() - 1);
+    let even = turned(&mut now, headed.even, main, &wants.shown);
+    bared(&mut now, even, &used(&file, headed.even).into_iter().map(|(name, _)| name).collect(), &wants.shown);
+    let of = |nth: usize, name: Option<&String>| -> Option<End> {
+        let Some(name) = name else { return (wants.shown[nth] == Shown::Blank).then_some(ENDS[nth]) };
+        if let Some(at) = wants.names.iter().position(|other| other == name) { return wants.more.iter().find(|(end, _)| *end == ENDS[at]).map_or(Some(ENDS[at]), |(_, copy)| *copy); }
+        headed.others.iter().position(|other| other.0 == *name).map(|nth| headed.other(nth))
+    };
+    let sections = had(&now).into_iter().zip(all.iter().zip(&now).zip(numbers)).map(|(has, (((first, raw), says), (start, form)))| Section { first: *first, has: core::array::from_fn(|nth| of(nth, has[nth])), title: says.first, start: start.map_or_else(|| parts::pair(raw), ends::Start::At), form }).collect();
+    (ends.sections, ends.even) = (sections, even);
+    // How a section stands to the one before it says nothing of the first one.
+    if let Some(first) = ends.sections.first_mut().filter(|first| !matches!(first.start, ends::Start::At(_))) { first.start = ends::Start::On; }
+    ends
 }
 
 /// The sections with other heads and feet, so that `wanted` is what is shown; and whether pages of even numbers have their own then.
@@ -146,8 +225,18 @@ pub fn turned(all: &mut [Says], even: bool, main: usize, wanted: &[Shown; 6]) ->
     }
     let own = |all: &[Says], foot: usize, nth: usize| match &wanted[nth] { Shown::Part(part) => Some(part.clone()), Shown::Blank => None, Shown::Same => all[..=main].iter().rev().find_map(|one| one.parts[foot].clone()) };
     if shown(all, even, main)[4..] != wanted[4..] {
-        even = wanted[4..].iter().any(|one| *one != Shown::Same);
-        if even { for foot in 0..2 { for one in &mut all[..=main] { one.parts[4 + foot] = None; } all[0].parts[4 + foot] = own(all, foot, 4 + foot); } }
+        let on = wanted[4..].iter().any(|one| *one != Shown::Same);
+        for foot in 0..2 {
+            if !on { break; }
+            // One for the whole text is said by the first section.
+            let at = if all[1..=main].iter().any(|one| one.parts[foot].is_some()) || even && all[..=main].iter().any(|one| one.parts[4 + foot].is_some()) { main } else { 0 };
+            // Until now these pages had in each section what all of it have.
+            if !even { for one in all.iter_mut() { one.parts[4 + foot] = one.parts[foot].clone(); } }
+            let new = own(all, foot, 4 + foot);
+            if new.is_none() { for one in &mut all[..=main] { one.parts[4 + foot] = None; } }
+            all[at].parts[4 + foot] = new;
+        }
+        even = on;
     }
     if shown(all, even, main)[2..4] != wanted[2..4] {
         let title = wanted[2..4].iter().any(|one| *one != Shown::Same);
@@ -184,62 +273,50 @@ pub fn said_anew(raw: &str, was: &Says, now: &Says, mut name: impl FnMut(&str, b
 #[derive(Default)]
 pub struct Plan {
     pub wanted: [Shown; 6],
+    /// The parts that pages of the file have.
+    had: BTreeSet<String>,
     /// Heads and feet that stand on the first page, or on even ones, only because all pages have them: such a page has none in
     /// the file unless it has one of its own. Each as another one is, or empty.
     pub more: Vec<(End, Option<End>)>,
-    /// What the text no longer has: the names of the parts.
-    gone: Vec<String>,
+    /// What the text no longer has: the names of the parts, and whether each is a foot.
+    gone: Vec<(String, bool)>,
 }
 
 impl Plan {
     /// `texts`: gets the names of the new parts, and forgets those that are gone.
     pub fn new(document: &Document, texts: &mut Texts, leads: &Leads) -> Plan {
-        let mut plan = Plan::default();
-        let own = ends::Ends::new(document);
-        let mut has = ENDS.map(|end| own.get(end).is_some());
-        let had = texts.ends.shown.clone();
-        // The pages of the file that say nothing of their own have what all have as long as nobody makes it otherwise.
-        if (0..6).any(|nth| has[nth] != (had[nth] != Shown::Same)) {
-            for nth in 2..6 { if !has[nth] && has[nth % 2] && has[nth ^ 1] { has[nth] = true; plan.more.push((ENDS[nth], Some(ENDS[nth % 2]))); } }
-        }
-        // Where the sections before have some, that of the main one without any is an empty one.
-        let main = &document.source.text[texts.parts[0].clone()];
-        let says: Vec<Says> = if had.iter().any(|one| *one != Shown::Same) { sections(main).iter().map(|(raw, _)| Says::of(raw, &|id| texts.end(&leads.all[0], id))).collect() } else { Vec::new() };
-        for foot in 0..2 {
-            if has[foot] || !says[..texts.ends.main.min(says.len())].iter().any(|one| one.parts[foot].is_some()) { continue; }
-            has[foot] = true;
-            plan.more.push((ENDS[foot], None));
-            // The part may be that of the sections before.
-            if says[texts.ends.main].parts[foot].is_none() { forget(texts, foot); }
-        }
+        let (own, headed) = (Ends::new(document), texts.ends.headed.clone());
+        let says: Vec<Says> = headed.sections.iter().map(|range| Says::of(&document.source.text[range.clone()], &|id| texts.end(&leads.all[0], id))).collect();
+        let Wants { shown, mut names, gone, more } = wants(document, &own, &headed, &says);
+        let mut plan = Plan { wanted: shown, more, gone: Vec::new(), had: used(&says, headed.even).into_iter().map(|(name, _)| name).collect() };
+        for nth in (0..6).filter(|nth| gone[*nth]) { plan.gone.push((core::mem::take(&mut names[nth]), ENDS[nth].foot)); forget(texts, part_of(ENDS[nth])); }
+        for (nth, (name, foot)) in headed.others.iter().enumerate() { if own.get(headed.other(nth)).is_none() { plan.gone.push((name.clone(), *foot)); forget(texts, part_of(headed.other(nth))); } }
         for nth in 0..6 {
-            let blank = || own.get(ENDS[nth]).is_some_and(|range| range.len() == 1 && document.paragraphs[range.start].origin.is_some_and(|origin| document.source.blocks.get(origin.block()).is_some_and(|block| block.bytes.is_empty())));
-            if !has[nth] { if let Shown::Part(name) = &had[nth] { plan.gone.push(name.clone()); forget(texts, nth); } continue; }
-            if had[nth] == Shown::Blank && blank() { plan.wanted[nth] = Shown::Blank; continue; }
-            if texts.names.ends[nth].is_empty() {
+            let Shown::Part(name) = &mut plan.wanted[nth] else { continue };
+            if name.is_empty() {
                 let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
                 let kind = if ENDS[nth].foot { "footer" } else { "header" };
-                let name = (1..).map(|nth| format!("{folder}{kind}{nth}.xml")).find(|name| !texts.all.contains(name) && !texts.names.ends.contains(name)).unwrap_or_default();
-                texts.names.ends[nth] = name;
+                *name = (1..).map(|nth| format!("{folder}{kind}{nth}.xml")).find(|name| !texts.all.contains(name) && !names.contains(name)).unwrap_or_default();
+                names[nth] = name.clone();
             }
-            plan.wanted[nth] = Shown::Part(texts.names.ends[nth].clone());
         }
+        texts.names.ends = names;
         plan
     }
 
-    /// The text whose sections name these parts, whether even pages have their own, and the parts that no page has any more, each
-    /// with nothing in it; `None`: the sections cannot say it. `from`: which section of the file each is.
+    /// The text whose sections name these parts, whether even pages have their own, and the parts that are gone, each with nothing in
+    /// it, as sections may name them still; `None`: the sections cannot say it. `from`: which section of the file each is.
     pub fn told(&self, content: String, parts: &mut Stretches, texts: &Texts, leads: &mut Leads, from: &[Option<usize>]) -> (String, bool, Option<Vec<(String, String)>>) {
         let xml = &content[parts[0].clone()];
         let all = sections(xml);
         let of = |leads: &Leads, id: &str| texts.end(&leads.all[0], id);
-        let main = from.iter().position(|from| *from == Some(texts.ends.main)).filter(|_| all.len() == from.len()).unwrap_or_else(|| self::main(&all, &|id| of(leads, id)).0);
+        let main = stands_for(from, texts.ends.headed.main).filter(|_| all.len() == from.len()).unwrap_or_else(|| self::main(&all, &|id| of(leads, id)).0);
         let was: Vec<Says> = all.iter().map(|(raw, _)| Says::of(raw, &|id| of(leads, id))).collect();
         let mut now = was.clone();
         let even = turned(&mut now, texts.even(), main, &self.wanted);
+        bared(&mut now, even, &self.had, &self.wanted);
         let fits = shown(&now, even, main) == self.wanted;
-        let used = used(&now, even);
-        let gone = self.gone.iter().filter(|name| !used.contains(*name)).map(|name| { let foot = name.contains("foot"); (name.clone(), format!("{}<w:p/></w:{}>", if foot { super::blank::END.replace("<w:hdr ", "<w:ftr ") } else { super::blank::END.into() }, if foot { "ftr" } else { "hdr" })) }).collect();
+        let gone = self.gone.iter().map(|(name, foot)| (name.clone(), format!("{}<w:p/></w:{}>", if *foot { super::blank::END.replace("<w:hdr ", "<w:ftr ") } else { super::blank::END.into() }, if *foot { "ftr" } else { "hdr" }))).collect();
         let gone = fits.then_some(gone);
         if was == now { return (content, even, gone); }
         let mut out = String::with_capacity(content.len() + 1024);
@@ -259,7 +336,8 @@ impl Plan {
         (out, even, gone)
     }
 }
-fn forget(texts: &mut Texts, nth: usize) { texts.names.ends[nth].clear(); texts.parts[3 + nth] = 0..0; texts.relations[3 + nth].clear(); }
+// The part has no text any more, and leads nowhere.
+fn forget(texts: &mut Texts, part: usize) { texts.parts[part] = 0..0; texts.relations[part].clear(); }
 
 /// Whether a part is a head or a foot that can be read.
 pub fn sound(xml: &str) -> bool {
