@@ -423,7 +423,11 @@ impl Wlan {
         mind::println!("[WLAN] FULLMAC RADIO {}, {} CHANNELS OF ITS OWN, {} UNDER ITS LIMITS NOW: ITS FIRMWARE SCANS, JOINS AND MAKES THE HANDSHAKE",
                        Bssid(own), channels.len(), info.channels.as_slice().len());
         self.offered = None;
-        self.full = Some(Box::new(fullmac::Station::new(own, channels)));
+        let mut station = Box::new(fullmac::Station::new(own, channels));
+        if let Some(ended) = station.meets(info.channel, &mut Fm(self.deadline)) {
+            mind::println!("[WLAN] THE RADIO WAS JOINED ON CHANNEL {} FOR A STATION THAT ENDED: {}", info.channel, if ended.is_ok() { "LEFT" } else { "IT DID NOT LEAVE" });
+        }
+        self.full = Some(station);
         self.full_said = (0, 0);
         self.took(own, channels);
     }
@@ -1088,6 +1092,8 @@ impl Wlan {
         let kept = self.network().is_some_and(|bss| held.confirm(bss.ssid(), bssid, |ssid, pmk| {
             match self.deadline.call(|| keystore::wifi_remember(KEYSTORE, ssid, pmk)) {
                 Ok(Ok(())) => true,
+                // It has the network, and could not write it: a boot on trial, say (550-NET-0153).
+                Ok(Err(keystore::Error::NoKey)) => { why = "KEYSTORE KEEPS IT FOR THIS BOOT ONLY"; false }
                 Ok(Err(_)) => { why = "KEYSTORE REFUSED"; false }
                 Err(_) => { why = "KEYSTORE DID NOT ANSWER"; false }
             }

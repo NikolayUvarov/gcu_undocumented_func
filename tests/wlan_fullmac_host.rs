@@ -686,6 +686,20 @@ fn a_new_station_sends_on_1_to_11_alone_until_a_country() {
     assert_eq!(barred.scan(0, &mut radio), Err(Error::Unsupported));
 }
 
+// 550-NET-0153: `wlan` was killed while joined, and the radio's firmware keeps the link.
+#[test]
+fn a_fresh_station_ends_the_link_of_one_that_ended() {
+    let mut radio = Fake::default();
+    let mut station = Station::new(OWN, &[1, 6, 36]);
+    assert_eq!(station.meets(0, &mut radio), None);
+    assert_eq!(radio.leaves, 0, "a radio that is not joined is not asked");
+    assert_eq!(station.meets(36, &mut radio), Some(Ok(())));
+    assert_eq!((radio.leaves, station.state()), (1, State::Off));
+    // The radio's word of it changes nothing.
+    let note = station.event(&Event { happened: Happened::LinkDown, bssid: 0, channel: 0, cause: Cause::Left, reason: 0 }, 0, &mut radio);
+    assert_eq!((note, radio.leaves, station.state()), (Note::Ended(Cause::Left, 0), 1, State::Off));
+}
+
 #[test]
 fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
     // 100005-NET-0131 (MOB's A110): the driver ended after the lease and no link-down came; the station withdraws it.
