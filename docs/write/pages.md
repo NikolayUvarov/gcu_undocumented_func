@@ -111,6 +111,7 @@ A long document has thousands of pages, and a key may change where each of them 
 ## 4. Pictures
 
 - They are read from beside the document or out of its file, made as small as they are seen, and kept, 8 million dots in all.
+  - **EMF and WMF** pictures (000-APP-0414, `libmind/src/metafile/`) say what is drawn and not which dots there are. They are drawn as large as they are shown, so they are sharp at any size, and on white at night too, as their lines are made for paper. What is in them and what is not: [docx.md](docx.md), section 2.
   - Beside it is the document's directory and what is below it: the shell lends `write` nothing else (MC-3.4). For a picture in the directory above (`../pic.png`) its words are shown.
 - A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
@@ -127,7 +128,8 @@ A long document has thousands of pages, and a key may change where each of them 
     - They are shown, not edited: no cursor goes there, and neither "Find", the count of words nor the spelling looks at them. They have the looks that the styles had when the file was opened.
   - **Pictures in groups** stand between the shapes in the order of the file, cut, mirrored and turned as it says.
   - **Charts** of a `.docx` file (000-APP-0413) are drawn and treated as shapes are ([docx.md](docx.md), section 2).
-  - What of one is not drawn, such as WordArt or a picture of a kind that `write` does not know, the line below names when the file is opened as it does for all that is not shown; before a PDF is made, too.
+  - **Objects of other programs** in a `.docx` file (000-APP-0414), such as a part of a workbook, a formula or a button, are the pictures that the file has of them. One in the line of words stands as far below or above it as the file says (`w:position`), as formulas do.
+  - What of one is not drawn, such as WordArt or a picture of a kind that `write` does not know (TIFF, SVG), the line below names when the file is opened as it does for all that is not shown; before a PDF is made, too.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
 - **Its caption** (258-APP-0372) is put below it, or above a table, by "Caption with a number" in the menu "Insert": the word, its number, and what is typed.
   - A picture stays on the page with the caption after it, and a caption with the picture or the table after it, if they have room on one page. Of two that it could belong to, it belongs to the picture before it.
@@ -214,6 +216,7 @@ A long document has thousands of pages, and a key may change where each of them 
   `write_pose_check`: one drawn higher by the middle of its side, and cut, mirrored and turned by the menu, at the same dots from both kinds of files, and what the files have of it.
   `write_box_check`: a text box by the dialog, typed in, carried by its edge, and at the same dots from a `.docx` and an `.odt` file.
   `write_figures_check`: a group with a shape that is half seen through and an arrow, a turned triangle in the line of words and a line across half of the text, from a `.docx` file, dot by dot; the words of an upright and of a turned box and a turned picture in a second group; one taken by a press and taken out by a key; the file after a change, and its PDF.
+  `write_metafiles_check`: a WMF picture and the EMF one of an object from a `.docx` file, the places and the colours of their shapes, how far the object is below the line, both taken by a press, and what the file and a PDF have of them.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
   `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.

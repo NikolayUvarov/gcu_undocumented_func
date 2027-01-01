@@ -214,6 +214,8 @@ pub mod letters; // the fonts the system brings, for the pages of `read` and `wr
 #[cfg(feature = "alloc")]
 pub mod faces; // glyphs of a page's letters in their places and as dots, for `read` and `write` (266-APP-0325)
 #[cfg(feature = "alloc")]
+pub mod metafile; // pictures that are lists of things to draw, EMF and WMF, for `write` (000-APP-0414)
+#[cfg(feature = "alloc")]
 pub mod hyphen; // where a Russian or English word may be broken, for `read` and `write` (266-APP-0274)
 #[cfg(feature = "alloc")]
 pub mod breaking; // where a paragraph's lines end, for `read` and `write` (266-APP-0325)

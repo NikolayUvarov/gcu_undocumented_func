@@ -933,6 +933,7 @@ impl<'a> Reader<'a> {
 
     // The runs of a paragraph, each until its end.
     fn run(&mut self, pen: &Pen) -> Done {
+        let (strange, begins) = (self.strange, self.rich.text.len());
         let mut raw = "";
         let (mut look, mut hidden) = self.looked("", pen);
         loop {
@@ -1002,6 +1003,8 @@ impl<'a> Reader<'a> {
                     if known { let raw = &self.text[bytes]; self.kept(COMMENT, String::new(), raw, Stands::Mark, look); }
                 }
                 b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" => {
+                    // How far down an object stands is seen, and it has no letters that could look otherwise.
+                    if tag.name == b"w:object" && self.rich.text.len() == begins { self.strange = strange; }
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
                     let image = image(raw, &self.around.relations[self.part]);

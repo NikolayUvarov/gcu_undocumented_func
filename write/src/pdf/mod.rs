@@ -6,6 +6,7 @@ mod figures;
 pub mod file;
 pub mod letters;
 pub mod pictures;
+mod sheets;
 mod tree;
 
 use crate::contents::Contents;

@@ -15,7 +15,7 @@ fn line(ink: [u8; 3], thick: i32) -> Option<Line> { Some(Line { tint: Tint::whol
 /// Of 60 by 30 points: a red ground on its left half, and a blue frame around it all.
 fn sample(site: Option<Site>) -> Figure {
     let parts = vec![Part { steps: through(&[(0, 0), (30, 0), (30, 30), (0, 30)], true), ground: Some(Tint::whole(RED)), line: None }, Part { steps: through(&[(0, 0), (60, 0), (60, 30), (0, 30)], true), ground: None, line: line(BLUE, 3) }];
-    Figure { wide: 60 * POINT, high: 30 * POINT, site, parts, inner: Vec::new(), whole: true }
+    Figure { wide: 60 * POINT, high: 30 * POINT, lower: 0, site, parts, inner: Vec::new(), whole: true }
 }
 /// A box with these words, as those in shapes are kept.
 fn boxed(text: &str, braces: &str) -> (Rc<Document>, u32) {
@@ -27,7 +27,7 @@ fn boxed(text: &str, braces: &str) -> (Rc<Document>, u32) {
 fn worded(text: &str, braces: &str, place: [i32; 4], turn: u16, long: bool, ground: Option<[u8; 3]>) -> Figure {
     let (of, id) = boxed(text, braces);
     let parts = vec![Part { steps: through(&[(0, 0), (200, 0), (200, 100), (0, 100)], true), ground: ground.map(Tint::whole), line: None }];
-    Figure { wide: 200 * POINT, high: 100 * POINT, site: None, parts, inner: vec![Inner { after: 1, what: Inside::Words(Words { of, id, place: place.map(|n| n * POINT), turn, long, ground }) }], whole: true }
+    Figure { wide: 200 * POINT, high: 100 * POINT, lower: 0, site: None, parts, inner: vec![Inner { after: 1, what: Inside::Words(Words { of, id, place: place.map(|n| n * POINT), turn, long, ground }) }], whole: true }
 }
 fn kept(figure: Figure) -> Thing { Thing::Kept(Kept { what: "shape".into(), words: String::new(), file: "<w:pict/>".into(), stands: Stands::Object, drawn: Some(Rc::new(figure)) }) }
 /// The words of a text with it in place of each `@`.
@@ -103,6 +103,29 @@ fn a_figure_is_on_its_page() {
     assert_eq!(night(bare), [false, false]);
 }
 
+/// One that is among the words has its foot on their line, or so far below or above it as the file says; the line has room for both.
+#[test]
+fn a_figure_is_as_far_down_as_it_says() {
+    let of = |lower: i32| {
+        let mut s = with("none @ of", Figure { lower: lower * POINT, ..sample(None) });
+        press(&mut s, KEY_END);
+        let (dots, wide, _) = sheets(&mut s, 100, 50);
+        let [left, top, _, low, _] = spread(&dots, wide, |dot| dot == ink(BLUE)).unwrap();
+        // The letters before it, all of which stand on the line.
+        let words: Vec<u32> = dots.chunks(wide).flat_map(|row| row[left - 40..left - 4].to_vec()).collect();
+        let [_, high, _, line, _] = spread(&words, 36, |dot| (dot >> 8 & 0xFF) < 0x80).unwrap();
+        // The line around it is two dots thick on each side.
+        (low as i32 - 2 - line as i32, top.min(high))
+    };
+    let (foot, top) = of(0);
+    assert!(foot.abs() <= 1, "{foot}");
+    for lower in [9, 24, 30, -6, -12] {
+        let (now, first) = of(lower);
+        assert!((now - foot - lower * 4 / 3).abs() <= 1, "{lower}: {now} {foot}");
+        assert!(first.abs_diff(top) <= 3, "{lower}: {first} {top}");
+    }
+}
+
 /// Where dots of a colour are among those of a page: the least and the most of both ways, and how many there are.
 fn spread(dots: &[u32], wide: usize, of: impl Fn(u32) -> bool) -> Option<[usize; 5]> {
     let on: Vec<(usize, usize)> = (0..dots.len()).filter(|at| of(dots[*at])).map(|at| (at % wide, at / wide)).collect();
@@ -160,7 +183,7 @@ fn words_in_a_figure_are_on_its_page() {
 fn pictures_in_a_figure_are_on_its_page() {
     let of = |pose: Pose, after: usize, from: &str| {
         let parts = vec![Part { steps: through(&[(0, 0), (200, 0), (200, 100), (0, 100)], true), ground: Some(Tint::whole(RED)), line: None }];
-        let figure = Figure { wide: 200 * POINT, high: 100 * POINT, site: None, parts, inner: vec![Inner { after, what: Inside::Picture { from: from.into(), place: [80, 40, 40, 20].map(|n| n * POINT), pose } }], whole: true };
+        let figure = Figure { wide: 200 * POINT, high: 100 * POINT, lower: 0, site: None, parts, inner: vec![Inner { after, what: Inside::Picture { from: from.into(), place: [80, 40, 40, 20].map(|n| n * POINT), pose } }], whole: true };
         let mut s = with("@ end", figure);
             press(&mut s, KEY_END);
         (s.load, s.root) = (|path: &str, most: usize| if path.ends_with("a cat.png") { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None }, "ram:".into());
@@ -181,7 +204,7 @@ fn pictures_in_a_figure_are_on_its_page() {
 #[test]
 fn a_figure_is_taken_by_a_press() {
     let site = Some(Site { across: Across::At(300), down: Down::Lower(200), wrap: Wrap::Over });
-    let level = Figure { wide: 60 * POINT, high: 0, site, parts: vec![Part { steps: through(&[(0, 0), (60, 0)], false), ground: None, line: line(BLUE, 1) }], inner: Vec::new(), whole: true };
+    let level = Figure { wide: 60 * POINT, high: 0, lower: 0, site, parts: vec![Part { steps: through(&[(0, 0), (60, 0)], false), ground: None, line: line(BLUE, 1) }], inner: Vec::new(), whole: true };
     for (figure, on, off) in [(sample(site), vec![(10, 20), (0, 20), (78, 20), (60, 39)], vec![(60, 20), (90, 20), (20, 60)]), (level, vec![(5, 0), (70, 3), (40, -3)], vec![(40, 12), (100, 0)])] {
         let mut s = with(&format!("@{}", "words of it ".repeat(60)), figure);
         let (dots, wide, _) = sheets(&mut s, 100, 50);
@@ -237,7 +260,8 @@ fn a_figure_is_kept_with_its_document() {
             } }
         }).collect();
         let site = *dice.one(&[None, Some(Site::LEFT), Some(Site { across: Across::At(-40), down: Down::Sheet(300), wrap: Wrap::Behind }), Some(Site { across: Across::Right, down: Down::Lower(77), wrap: Wrap::Both })]);
-        let figure = Figure { wide: dice.roll(300_000) as i32, high: dice.roll(300_000) as i32, site, parts, inner, whole: dice.roll(2) == 0 };
+        let figure = Figure { wide: dice.roll(300_000) as i32, high: dice.roll(300_000) as i32, lower: 0, site, parts, inner, whole: dice.roll(2) == 0 };
+        let figure = Figure { lower: if figure.high > 0 { dice.roll(2 * figure.high as usize) as i32 - figure.high } else { 0 }, ..figure };
         // Whatever it is, it is drawn.
         let mut s = with("one @ two @ three", figure.clone());
         sheets(&mut s, 100, 50);

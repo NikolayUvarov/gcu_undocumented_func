@@ -51,6 +51,21 @@ impl Matrix {
 pub fn floor(x: f64) -> f64 { let n = x as i64 as f64; if n > x { n - 1.0 } else { n } }
 pub fn ceil(x: f64) -> f64 { -floor(-x) }
 
+/// How far a point is turned from the right, as the hand of a clock goes.
+pub fn angle(x: f64, y: f64) -> f64 {
+    if x == 0.0 && y == 0.0 { return 0.0; }
+    // Halved until the series is short; the sum of what is left is right to the last figures of a page.
+    let (a, b) = (x.abs(), y.abs());
+    let mut part = if a > b { b / a } else { a / b };
+    for _ in 0..3 { part /= 1.0 + sqrt(1.0 + part * part); }
+    let (mut all, mut one, mut nth) = (0.0, part, 1.0);
+    while nth < 30.0 { all += one / nth; one *= -part * part; nth += 2.0; }
+    let near = all * 8.0;
+    let near = if a > b { near } else { core::f64::consts::PI / 2.0 - near };
+    let near = if x < 0.0 { core::f64::consts::PI - near } else { near };
+    if y < 0.0 { -near } else { near }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step { Move(f64, f64), Line(f64, f64), Curve([f64; 6]), Close }
 

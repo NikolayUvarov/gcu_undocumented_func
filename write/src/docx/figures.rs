@@ -151,8 +151,8 @@ impl Easel<'_> {
     // A picture of the file by the name of its relation, in this part of what `to` puts on the page.
     fn pictured(&mut self, id: Option<&str>, within: [f64; 4], to: &Matrix, cut: [i16; 4]) {
         let from = id.and_then(|id| self.leads.get(id)).filter(|lead| !lead.outside).map(|lead| lead.to.as_str()).unwrap_or("");
-        // What is no picture of dots is not drawn yet.
-        let known = from.rsplit('.').next().is_some_and(|kind| ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp"].iter().any(|one| kind.eq_ignore_ascii_case(one)));
+        // SVG and TIFF are not drawn.
+        let known = from.rsplit('.').next().is_some_and(|kind| ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp", "emf", "wmf"].iter().any(|one| kind.eq_ignore_ascii_case(one)));
         if !known || self.inner.len() >= MOST { self.whole = false; return; }
         let ((x, y), [wide, high], mirrored, turn) = placed(to, within);
         let (wide, high) = (held(wide).max(1), held(high).max(1));
@@ -336,7 +336,9 @@ impl Easel<'_> {
     // --- The older way ---
 
     fn older(&mut self, raw: &str, paper: &Paper) -> Option<Figure> {
-        if names(raw) != "w:pict" { return None; }
+        // Of what another program made there is a picture for those that do not know it.
+        let object = names(raw) == "w:object";
+        if !object && names(raw) != "w:pict" || object && find(raw, "v:imagedata").is_none() { return None; }
         let mut all = children(inside(raw)).into_iter().filter(|(name, _)| name.starts_with("v:") && *name != "v:shapetype");
         let (name, whole) = all.next()?;
         if all.next().is_some() { self.whole = false; }
@@ -351,6 +353,7 @@ impl Easel<'_> {
         } else {
             let side = |name: &str| told(&style, name).map_or(0.0, |side| f64::from(length(side) * EMUS));
             (place.wide, place.high) = (side("width"), side("height"));
+            if object && place.wide * place.high == 0.0 { if let Some(tag) = first(raw) { let side = |name| said(&tag, name).and_then(|side| side.parse::<f64>().ok()).unwrap_or(0.0) * POINTS / 20.0; (place.wide, place.high) = (side("dxaOrig"), side("dyaOrig")); } }
         }
         let sides = (place.wide as f32 / EMUS, place.high as f32 / EMUS);
         if !(0.0..1e9).contains(&place.wide) || !(0.0..1e9).contains(&place.high) { return None; }
@@ -603,12 +606,18 @@ fn numbered(kind: &str) -> Option<&'static str> {
 /// How the figures of a document that was read are drawn; `deep`: in how many others it is.
 pub fn drawn(document: &mut Document, ways: &mut Ways, deep: usize) {
     let mut all: BTreeMap<usize, Vec<(Id, Figure, Vec<(usize, Raw)>)>> = BTreeMap::new();
+    let faces: BTreeMap<Id, Id> = document.paragraphs.iter().flat_map(|paragraph| &paragraph.rich.runs).filter(|run| run.look.object != 0).map(|run| (run.look.object, run.look.face)).collect();
     for (index, thing) in document.things.iter().enumerate() {
         let Thing::Kept(kept) = thing else { continue };
-        if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
+        if kept.stands != Stands::Object || !["<w:drawing", "<w:pict", "<w:object", "<mc:AlternateContent"].iter().any(|name| kept.file.starts_with(name)) { continue; }
         let id = (index + 1) as Id;
         let part = document.originals.get(&id).and_then(|part| part.parse().ok()).filter(|part| *part < PARTS).unwrap_or(0);
-        let Some((figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.files, ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
+        let Some((mut figure, words)) = figure(&kept.file, &document.source.paper_of(id, &kept.file), ways.files, ways.theme, &ways.kinds, &ways.around.relations[part]) else { continue };
+        // Its run says how far it is moved up, in halves of a point.
+        if figure.site.is_none() {
+            let up = faces.get(&id).and_then(|face| if let Some(Thing::Style(raw)) = document.get(*face) { let own = find(raw, "w:position")?; said(&first(&raw[own.whole])?, "val")?.parse::<f64>().ok() } else { None });
+            figure.lower = held(-up.unwrap_or(0.0) * f64::from(POINT) / 2.0).clamp(-figure.high, figure.high);
+        }
         // The words of a part are one document for all of its shapes.
         all.entry(part).or_default().push((id, figure, words));
     }

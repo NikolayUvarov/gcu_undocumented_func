@@ -229,7 +229,7 @@ impl Easel<'_, '_> {
             let stands = y - dress.up;
             for set in run {
                 let at = line.from + set.at;
-                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(text, picture, x + set.x, y - picture.high); } continue; }
+                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(text, picture, x + set.x, y + picture.y - picture.high); } continue; }
                 if let Some(tab) = text.tab(at) { self.leads(tab, dress.way, x + set.x, stands, ink); continue; }
                 match set.shape {
                     // Lines and blocks of a program's text touch one another.
