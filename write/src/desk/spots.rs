@@ -6,7 +6,7 @@ use crate::editing::Place;
 use crate::ends;
 use crate::pages::flow::{Of, Piece, Sign, What};
 use crate::pages::table::Columns;
-use crate::pages::paging::Page;
+use crate::pages::paging::{Page, Strip};
 use crate::pages::text::{Line, Shown, Text};
 use crate::pages::{lead, Setting, POINT};
 use alloc::rc::Rc;
@@ -17,7 +17,7 @@ use mind::shape::mark;
 
 /// A line of a paragraph, or the one across a page. A press between `from` and `to` and between `above` and `below` is one
 /// on it.
-pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub part: Part, /** Where on the sheet that begins which it stands in: the text, or a box. */ pub left: i32 }
+pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub part: Part, /** Where on the sheet that begins which it stands in: the text, a column, or a box. */ pub left: i32, /** In which of the page's strips. */ pub strip: usize }
 
 /// Which part of a page a line is in: the notes stand below the text, boxes anywhere, heads and feet in the margins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +57,11 @@ impl Leaf {
         let mut leaf = Self { page: Page::default(), spots: Vec::new(), listed: Vec::new(), boxes: Vec::new(), borders: Vec::new(), framed: Vec::new() };
         let (left, top) = (page.sheet.left, page.top);
         let room = (left, page.sheet.width - page.sheet.right);
-        for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, Part::Text); }
-        for (y, piece) in &page.notes { leaf.add(piece, left, top + y, room, Part::Note); }
+        for (part, puts) in [(Part::Text, &page.pieces), (Part::Note, &page.notes)] { for put in puts.iter().filter(|put| !put.again) {
+            let (from, left) = (leaf.spots.len(), left + put.x);
+            leaf.add(&put.piece, left, top + put.y, if page.strips.len() > 1 { (left, left + page.strips[put.strip].wide) } else { room }, part);
+            for spot in &mut leaf.spots[from..] { spot.strip = put.strip; }
+        } }
         // Where the pieces of the foot begin is told by the paragraphs.
         for (y, piece) in &page.ends { let from = leaf.spots.len(); leaf.add(piece, left, *y, room, Part::Head); for spot in &mut leaf.spots[from..] { if ends::of(&set.document.paragraphs[spot.paragraph]).is_some_and(|end| end.foot) { spot.part = Part::Foot; } } }
         leaf.page = page;
@@ -67,7 +70,7 @@ impl Leaf {
 
     fn add(&mut self, piece: &Piece, left: i32, y: i32, (from, to): (i32, i32), part: Part) {
         let (paragraph, line, x) = match &piece.what {
-            What::Space | What::Edge(_) | What::Page => return,
+            What::Space | What::Edge(_) | What::Page | What::Column => return,
             What::Rule { nth, x, .. } => (*nth, None, left + x),
             What::Line { text, nth, .. } if text.head.is_some() => { if let Some(head) = text.head { self.listed.push(Listed { paragraph: text.paragraph, head, line: *nth, y, high: piece.high, from, to }); } return; }
             What::Line { text, nth, x } => (text.paragraph, Some((text.clone(), *nth)), left + x),
@@ -90,7 +93,7 @@ impl Leaf {
         let (mut high, mut from, mut to) = (piece.high, from, to);
         if let Some((text, nth)) = &line { let line = &text.lines[*nth]; if let Some((first, last)) = line.part { let begins = x - if *nth == 0 { text.stand.first } else { 0 }; (high, from, to) = (line.up + line.down, begins + first, begins + last); } }
         let boxes = line.as_ref().filter(|(_, nth)| *nth == 0).map(|(text, _)| text.clone());
-        self.spots.push(Spot { paragraph, line, x, y, high, from, to, above: y, below: y + high, part, left });
+        self.spots.push(Spot { paragraph, line, x, y, high, from, to, above: y, below: y + high, part, left, strip: 0 });
         let Some(text) = boxes else { return };
         for picture in &text.pictures {
             let Some(What::Rows(band)) = text.inside(picture).map(|piece| &piece.what) else { continue };
@@ -118,7 +121,33 @@ impl Leaf {
         let own = |nth: &usize| match end { Some(end) => self.spots[*nth].part == end, None => !self.spots[*nth].part.end() };
         if all.iter().any(own) { all.retain(own); } else if all.iter().any(|&nth| !self.spots[nth].part.end()) { all.retain(|&nth| !self.spots[nth].part.end()); }
         let far = |at: i32, from: i32, to: i32| if at < from { from - at } else { (at - to + 1).max(0) };
+        if let (true, None, false) = (self.page.strips.len() > 1, end, inside.is_some()) {
+            // Beside the lines of one column is that column, and not the next one. Notes stand below all of them.
+            let on = |spot: &Spot| (spot.above..spot.below).contains(&y) && (spot.from..spot.to).contains(&x);
+            let note = all.iter().copied().find(|&nth| self.spots[nth].part == Part::Note && on(&self.spots[nth]));
+            let strip = note.map(|nth| self.spots[nth].strip).or_else(|| self.strip_at(x, y, &|strip| all.iter().any(|&nth| self.spots[nth].strip == strip)));
+            if let Some(strip) = strip { all.retain(|&nth| self.spots[nth].strip == strip); }
+        }
         all.into_iter().min_by_key(|&nth| { let spot = &self.spots[nth]; (far(y, spot.above, spot.below), far(x, spot.from, spot.to)) })
+    }
+    /// The strip of the page that a point is in, or the nearest one of those that `has` takes: one of the lowest that begin above it.
+    fn strip_at(&self, x: i32, y: i32, has: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let (x, y, strips) = (x - self.page.sheet.left, y - self.page.top, &self.page.strips);
+        let all = || (0..strips.len()).filter(|&nth| has(nth));
+        let from = all().map(|nth| strips[nth].y).filter(|&from| from <= y).max().or_else(|| all().map(|nth| strips[nth].y).min())?;
+        all().filter(|&nth| strips[nth].y == from).min_by_key(|&nth| Self::aside(&strips[nth], x))
+    }
+    fn aside(strip: &Strip, x: i32) -> i32 { if x < strip.x { strip.x - x } else { (x - strip.x - strip.wide).max(0) } }
+    /// The strip whose lines follow those of another one, or come before them, of those that `has` takes: the next column, or the one
+    /// nearest to `x` of those below.
+    pub fn strip_beside(&self, from: usize, x: i32, down: bool, has: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let strips = &self.page.strips;
+        let own = strips.get(from)?.y;
+        let all = |beside: bool| (0..strips.len()).filter(move |&nth| has(nth) && (nth > from) == down && nth != from && (strips[nth].y == own) == beside);
+        let near = |nth: &usize| nth.abs_diff(from);
+        if let Some(next) = all(true).min_by_key(near) { return Some(next); }
+        let level = strips[all(false).min_by_key(near)?].y;
+        all(false).filter(|&nth| strips[nth].y == level).min_by_key(|&nth| Self::aside(&strips[nth], x - self.page.sheet.left))
     }
     /// The line of a list of contents at a point.
     pub fn listed_at(&self, x: i32, y: i32) -> Option<&Listed> { self.listed.iter().find(|one| (one.y..one.y + one.high).contains(&y) && (one.from..one.to).contains(&x)) }

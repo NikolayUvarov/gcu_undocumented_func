@@ -20,8 +20,8 @@ fn lines(s: &mut Screen, page: usize) -> Vec<(usize, String, i32, i32)> {
     s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| {
         let Some(leaf) = desk.leaf(page, set) else { return Vec::new() };
         let mut all = Vec::new();
-        for (_, piece) in &leaf.page.pieces {
-            let crate::pages::flow::What::Line { text, nth, x } = &piece.what else { continue };
+        for put in &leaf.page.pieces {
+            let crate::pages::flow::What::Line { text, nth, x } = &put.piece.what else { continue };
             let Some(head) = text.head else { continue };
             let line = text.lines[*nth];
             let last = text.glyphs(&line, &mut desk.fonts).1.pop().unwrap();

@@ -33,19 +33,22 @@ impl Round {
 pub struct Rounds { pub grounds: Vec<([i32; 4], u32)>, pub lines: Vec<([i32; 4], Stroke)> }
 
 impl Rounds {
-    pub fn of<'p>(pieces: impl Iterator<Item = (i32, &'p Piece)>) -> Self {
+    /// Of pieces with where each begins: how far from the left, and how far down.
+    pub fn of<'p>(pieces: impl Iterator<Item = ([i32; 2], &'p Piece)>) -> Self {
         let mut all = Self::default();
         let mut last: Option<Run> = None;
-        for (y, piece) in pieces {
-            let Some(round) = piece.round.as_deref() else { if let Some(run) = last.take() { all.add(run); } continue };
+        for ([x, y], piece) in pieces {
+            // In the next column another one begins.
+            if last.as_ref().is_some_and(|run| y < run.end) { if let Some(run) = last.take() { all.add(run); } }
+            let Some(round) = piece.round.as_deref().map(|round| Round { x: round.x + x, ..*round }) else { if let Some(run) = last.take() { all.add(run); } continue };
             let edge = |opens: bool| matches!(piece.what, What::Edge(own) if own == opens);
             let end = y + piece.high;
             match &mut last {
-                Some(run) if run.round.same(round) && !edge(true) => {
+                Some(run) if run.round.same(&round) && !edge(true) => {
                     (run.end, run.closed) = (end, edge(false));
                     match run.grounds.last_mut() { Some((_, to, ground)) if *ground == round.ground => *to = end, _ => run.grounds.push((y, end, round.ground)) }
                 }
-                _ => { if let Some(run) = last.replace(Run { round: *round, y, end, opened: edge(true), closed: edge(false), grounds: Vec::from([(y, end, round.ground)]) }) { all.add(run); } }
+                _ => { if let Some(run) = last.replace(Run { round, y, end, opened: edge(true), closed: edge(false), grounds: Vec::from([(y, end, round.ground)]) }) { all.add(run); } }
             }
         }
         if let Some(run) = last { all.add(run); }

@@ -131,7 +131,7 @@ impl Canvas {
 }
 
 // The lines around paragraphs and what is behind these.
-fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>) {
+fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = ([i32; 2], &'p Piece)>) {
     let all = Rounds::of(pieces);
     for ([x, y, wide, high], ground) in all.grounds { to.fill(left + x, top + y, wide, high, ground); }
     for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { to.rule([left + x0, top + y0, left + x1, top + y1], line, ends); }
@@ -148,10 +148,11 @@ impl<'a, 'f> Drawing<'a, 'f> {
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = page.sheet;
         let mut to = Canvas::new(self.file.number(), sheet.height);
-        for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
-        for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
-        if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
-        for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, page.top + y, piece, false)?; }
+        for part in [&page.pieces, &page.notes] { rounds(&mut to, sheet.left, page.top, part.iter().map(|put| ([put.x, put.y], &put.piece))); }
+        rounds(&mut to, sheet.left, 0, page.ends.iter().map(|(y, piece)| ([0, *y], piece)));
+        for put in &page.pieces { self.piece(&mut to, sheet.left + put.x, page.top + put.y, &put.piece, put.again)?; }
+        for bar in &page.bars { to.fill(sheet.left + bar.x, page.top + bar.y, bar.wide, bar.high, bar.ink); }
+        for put in &page.notes { self.piece(&mut to, sheet.left + put.x, page.top + put.y, &put.piece, false)?; }
         // What stands in the margins is no part of the text that is read out.
         for (y, piece) in &page.ends { self.piece(&mut to, sheet.left, *y, piece, true)?; }
         if let Some(down) = sheet.number().filter(|_| self.numbered && page.counted(self.set)) {
@@ -188,7 +189,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => Style::body(self.set.document).up };
         for sign in &piece.signs { self.sign(to, left, y + line, sign, again); }
         match &piece.what {
-            What::Space | What::Edge(_) | What::Page => {}
+            What::Space | What::Edge(_) | What::Page | What::Column => {}
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, up: to.high - (y - POINT * 6).max(0) }); }
@@ -213,7 +214,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 if band.lines.is_none() { to.lines.push_str(&format!("{} {} {} {} re\n", points(left + cell.x), points(to.high - y - down - high), points(cell.wide), points(high))); }
                 let around = to.ground;
                 to.ground = cell.behind.or(around);
-                rounds(to, left, y + down, cell.placed());
+                rounds(to, left, y + down, cell.placed().map(|(y, piece)| ([0, y], piece)));
                 for (own, piece) in cell.placed() { self.piece(to, left, y + down + own, piece, again)?; }
                 to.ground = around;
               }

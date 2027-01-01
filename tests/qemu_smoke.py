@@ -15713,6 +15713,108 @@ def write_metafiles_check(args):
     print("PASS: a WMF picture of a .docx file and the EMF one of an object are on write's pages, each of their shapes where it belongs and the object as far below the line as the file says; a press takes each, the file keeps them, a PDF has them as outlines, a web page has both as dots, and read shows the first", flush=True)
 
 
+def write_columns_check(args):
+    """000-APP-0418: the sections of a `.docx` file whose text stands in columns are on the pages of `write`: as high as one another
+    where text goes on below them, with the line between them that the file asks for, and filled one after another before the end, where
+    a break within a paragraph goes on in the next one. The cursor and a press of the mouse find the lines of each; what is typed
+    moves the rest from one to the next. The file keeps its sections, and a PDF file has the columns too."""
+    if not raw_tools():
+        print("SKIP: write's check of columns needs mkfs.fat and mtools", flush=True)
+        return
+    office, kinds = "http://schemas.openxmlformats.org/package/2006", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    # Lines of 20 points each, on a ground of their own colour.
+    shaded = lambda ground: f'<w:shd w:val="clear" w:color="auto" w:fill="{ground}"/>'
+    def paragraph(body, ground="", end=""): return f'<w:p><w:pPr>{shaded(ground) if ground else ""}<w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/>{end}</w:pPr>{body}</w:p>'
+    text = lambda said: f"<w:r><w:t>{said}</w:t></w:r>"
+    paper = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/>'
+    lined, plain = '<w:cols w:num="2" w:sep="1" w:space="720"/>', '<w:cols w:num="2" w:space="720"/>'
+    section = lambda columns, kind: f'<w:sectPr><w:type w:val="{kind}"/>{paper}{columns}</w:sectPr>'
+    document = (f'{head}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + paragraph(text("Above"), end=section("", "nextPage")) + paragraph(text("first"), "E01010") + paragraph(text("second"))
+        + paragraph(text("third"), "10B010") + paragraph(text("fourth"), end=section(lined, "continuous")) + paragraph(text("Below"), "E0D010", section("", "continuous"))
+        + paragraph(text("before") + '<w:r><w:br w:type="column"/></w:r>' + text("after"), "1010E0") + section(plain, "continuous") + "</w:body></w:document>")
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", f'{head}<Types xmlns="{office}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", f'{head}<Relationships xmlns="{office}/relationships"><Relationship Id="rId1" Type="{kinds}/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", document)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-columns-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": package.getvalue()})
+        copy, away = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # Where each ground is: the runs of its dots on its first row, how far down that is and how many rows there are; and the dark line that
+        # stands between two runs of it.
+        def grounds():
+            time.sleep(.5)
+            rows, found = seen.rows(250, 60, 780, 500), {}
+            for name, colour in (("red", "E01010"), ("green", "10B010"), ("yellow", "E0D010"), ("blue", "1010E0")):
+                colour = bytes.fromhex(colour)
+                own = [(y, [x for x in range(780) if row[x * 3:x * 3 + 3] == colour]) for y, row in enumerate(rows) if colour in row]
+                own = [(y, all) for y, all in own if len(all) > 60]
+                assert own, f"no {name} ground"
+                ends = [x for x in own[0][1] if x - 1 not in own[0][1]], [x + 1 for x in own[0][1] if x + 1 not in own[0][1]]
+                found[name] = (list(zip(*ends)), own[0][0], own[-1][0] - own[0][0] + 1)
+            return rows, found
+        near = lambda one, wanted, by=1: abs(one - wanted) <= by
+        # Between the lines of words the whole width is of the ground.
+        def stand(found, second):
+            (red, top, high), (green, other, _), (yellow, below, _), (blue, last, tall) = (found[name] for name in ("red", "green", "yellow", "blue"))
+            left = red[0][0]
+            line = 20 / 72 * 96
+            assert len(red) == len(green) == len(yellow) == 1 and len(blue) == 2, found
+            assert near(red[0][1] - left, 288) and near(green[0][0] - left, 336) and near(green[0][1] - left, 624) and (near(yellow[0][0], left) and near(yellow[0][1] - left, 624)), found
+            assert near(blue[0][0], left) and near(blue[0][1] - left, 288) and near(blue[1][0] - left, 336) and near(blue[1][1] - left, 624), found
+            assert near(high, line) and near(other - top, second[0] * line) and near(below - top, second[1] * line) and near(last - below, line) and near(tall, line), (found, second)
+            return left, top
+        try:
+            opened = keys(b"write data/a.docx\n", "PARAGRAPH=1/7 ", timeout=40)
+            assert "not shown" not in opened, opened
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(b"\x1b[1;5F", "PARAGRAPH=7/7 ")
+            rows, found = grounds()
+            vm.keep("write-columns", vm.screenshot())
+            # Two lines stand in each column; the blue paragraph is parted by its break and stands in both.
+            left, top = stand(found, (0, 2))
+            dark = lambda rows, x: [y for y, row in enumerate(rows) if max(row[x * 3:x * 3 + 3]) < 0x90]
+            between = {x: dark(rows, x) for x in range(left + 294, left + 331)}
+            between = {x: own for x, own in between.items() if own}
+            assert len(between) in (1, 2) and all(near(x - left, 312, 2) and near(own[0], top) and near(len(own), 53, 2) for x, own in between.items()), (between, found)
+            # Down from the end of the first column is the beginning of the second one; a press is for the column it is in.
+            press = lambda x, y, wanted: (vm.tablet_at(250 + x, 60 + y), time.sleep(.2), vm.tablet_click(), status_line(vm, wanted, timeout=20))[3]
+            press(left + 280, top + 40, "PARAGRAPH=3/7 AT=6/6 ")
+            keys(b"\x1b[B", "PARAGRAPH=4/7 ")
+            keys(b"\x1b[A", "PARAGRAPH=3/7 ")
+            press(left + 620, top + 10, "PARAGRAPH=4/7 AT=5/5 ")
+            press(left + 620, top + 53 + 27 + 13, "PARAGRAPH=7/7 ")
+            # Two more lines: the first column has three, and the green one is the second of the other.
+            press(left + 280, top + 40, "PARAGRAPH=3/7 AT=6/6 ")
+            keys(b"\rmore\rand more", "PARAGRAPH=5/9 AT=8/8 ")
+            stand(grounds()[1], (1, 3))
+            vm.keep("write-columns-more", vm.screenshot())
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.pdf\r", "SAID=A copy in b.pdf: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(away + b"b.docx\r", "FILE=data/b.docx SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], stdout=subprocess.PIPE, check=True).stdout
+        body = zipfile.ZipFile(io.BytesIO(raw("b.docx"))).read("word/document.xml").decode()
+        assert [body.count(one) for one in (lined, plain, '<w:br w:type="column"/>', "<w:sectPr")] == [1, 1, 1, 4] and ">and more</w:t>" in body, body
+        pages = b"".join(zlib.decompressobj().decompress(one) for one in re.findall(rb"/FlateDecode[^>]*>>\s*stream\r?\n(.*?)\s*endstream", raw("b.pdf"), re.S) if one[:1] == b"\x78")
+        grounds = [(ink.decode(), *map(float, box)) for ink, *box in re.findall(rb"([\d.]+ [\d.]+ [\d.]+) rg[^a-z]*?([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", pages)]
+        left = 1417 / 20
+        green = [box for box in grounds if box[0].startswith(".063 .69")]
+        assert green and near(green[0][1], left + 251.9, .5) and near(green[0][3], 215.9, .5), grounds
+    print("PASS: write shows the columns of a .docx file's sections: even, with the line between them, parted by a break, and moved by what is typed", flush=True)
+
+
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
     saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
@@ -45266,6 +45368,7 @@ def main():
             write_figures_check(args)
             write_charts_check(args)
             write_metafiles_check(args)
+            write_columns_check(args)
             write_elsewhere_check(args)
             write_box_check(args)
             write_sheets_check(args)

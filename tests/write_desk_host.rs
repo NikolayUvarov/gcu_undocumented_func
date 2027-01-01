@@ -290,7 +290,7 @@ fn said(page: &Page) -> String {
         out.push_str(&format!("\n{:depth$}{y}+{} {:?} {:?}", "", piece.high, piece.sides, piece.signs));
         if let Some(round) = &piece.round { out.push_str(&format!(" {round:?}")); }
         match &piece.what {
-            What::Space | What::Page => {}
+            What::Space | What::Page | What::Column => {}
             What::Edge(above) => out.push_str(if *above { " edge above" } else { " edge below" }),
             What::Rule { nth, x, wide } => out.push_str(&format!(" rule {nth} {x} {wide}")),
             What::Line { text, nth, x } => { let line = &text.lines[*nth]; out.push_str(&format!(" {} {x}+{} {} {} {:?}", text.paragraph, line.x, line.wide, line.up, text.chars[line.from..line.to].iter().collect::<String>())); }
@@ -298,14 +298,13 @@ fn said(page: &Page) -> String {
         }
     }
     fn one(out: &mut String, y: i32, piece: &Piece, depth: usize) { of(out, &(y, piece.clone()), depth) }
-    let mut out = format!("page {} {} {:?}", page.number, page.again, page.line);
-    for piece in &page.pieces { of(&mut out, piece, 1); }
-    out.push_str("\nnotes");
-    for piece in &page.notes { of(&mut out, piece, 1); }
+    let mut out = format!("page {} {:?} {:?}", page.number, page.strips, page.bars);
+    for (what, puts) in [("", &page.pieces), ("\nnotes", &page.notes)] { out.push_str(what); for put in puts { out.push_str(&format!("\n{} {} {}", put.strip, put.x, put.again)); one(&mut out, put.y, &put.piece, 1); } }
+    for (y, piece) in &page.ends { one(&mut out, *y, piece, 1); }
     out
 }
 /// The head and the foot of a page.
-fn ends_said(page: &Page) -> String { said(&Page { pieces: page.ends.clone(), ..Page::default() }) }
+fn ends_said(page: &Page) -> String { said(&Page { ends: page.ends.clone(), ..Page::default() }) }
 fn editor(seed: u64) -> Editor { on_small(random::any(seed)) }
 fn on_small(mut document: Document) -> Editor { document.paper = SMALL; Editor::new(document) }
 /// The sheet of a page by its number.
@@ -765,7 +764,7 @@ fn nothing_lies_over_a_picture_at_an_edge() {
         for leaf in leaves(&document, [40, 100, 300][seed as usize % 3], &mut fonts) {
             let sheet = leaf.page.sheet;
             // The pictures of one paragraph may be more than a page has room for.
-            if leaf.page.pieces.iter().chain(&leaf.page.notes).any(|(_, piece)| piece.needs() > leaf.page.high) { continue; }
+            if leaf.page.pieces.iter().chain(&leaf.page.notes).any(|put| put.piece.needs() > leaf.page.high) { continue; }
             // One is 12 points wide at least, in a cell that is narrower as well.
             let all: Vec<_> = aside_at(&leaf, &mut fonts).into_iter().filter(|(place, ..)| place[2] > 12 * POINT).collect();
             let among = |a: Part, b: Part| a == b || !a.boxed() && !b.boxed();

@@ -200,6 +200,12 @@ impl Desk {
         // A list whose numbers have more figures now is set anew from its beginning.
         let wider = self.known.numbers.otherwise(&known.numbers);
         if !wider.is_empty() { first = document.paragraphs[..first].iter().position(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if wider.contains(&item.list)))).unwrap_or(first); }
+        // So is text that stands in other columns now.
+        for (old, new) in (0..).map(|nth| (self.known.bands.get(nth), known.bands.get(nth))).take_while(|(old, new)| [old, new].into_iter().flatten().any(|band| band.first < first)) {
+            if old == new { continue; }
+            first = [old, new].into_iter().flatten().map(|band| band.first).fold(first, usize::min);
+            break;
+        }
         // So is the text from the first heading on that has another number.
         if let Some(head) = self.known.numbers.apart(&known.numbers) { first = first.min(head); }
         // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
@@ -569,13 +575,28 @@ impl Desk {
     }
     // The line above or below one, or the first or last of a page: the nearest to `x` of those that are as far.
     fn beside(document: &Document, leaf: &Leaf, from: Option<usize>, part: Part, x: i32, down: bool) -> Option<usize> {
+        if leaf.page.strips.len() > 1 && matches!(part, Part::Text | Part::Note) {
+            let has = |strip: usize| leaf.spots.iter().any(|spot| spot.strip == strip && spot.part == part && spot.held());
+            // The columns are read one after another: below the last line of one is the first of the next.
+            if let Some(nth) = from {
+                let strip = leaf.spots[nth].strip;
+                return Self::within(document, leaf, from, (part, Some(strip)), x, down).or_else(|| Self::within(document, leaf, None, (part, Some(leaf.strip_beside(strip, x, down, &has)?)), x, down));
+            }
+            let all = 0..leaf.page.strips.len();
+            let strip = if down { all.into_iter().find(|&strip| has(strip)) } else { all.rev().find(|&strip| has(strip)) };
+            return Self::within(document, leaf, None, (part, strip), x, down);
+        }
+        Self::within(document, leaf, from, (part, None), x, down)
+    }
+    // The same among the lines of one of the page's strips.
+    fn within(document: &Document, leaf: &Leaf, from: Option<usize>, (part, strip): (Part, Option<usize>), x: i32, down: bool) -> Option<usize> {
         let own = from.map(|nth| &leaf.spots[nth]);
         let rows = |paragraph: usize| document.paragraphs[paragraph].within.iter().filter_map(|frame| if let Frame::Cell(cell) = frame { Some(*cell) } else { None });
         // Cells of a row are beside one another, not below.
         let level = |a: usize, b: usize| rows(a).zip(rows(b)).find(|(a, b)| (a.table, a.row, a.column) != (b.table, b.row, b.column)).is_some_and(|(a, b)| a.table == b.table && a.row < b.row + b.down.max(1) as u32 && b.row < a.row + a.down.max(1) as u32);
         let fits = |nth: &usize| {
             let spot = &leaf.spots[*nth];
-            if spot.part != part || !spot.held() { return false; }
+            if spot.part != part || strip.is_some_and(|strip| strip != spot.strip) || !spot.held() { return false; }
             let Some(own) = own else { return true };
             // A line of no height, that of a list of contents without a title, is where the next one begins.
             (if down { spot.y >= own.y + own.high / 2 } else { spot.y + spot.high <= own.y + own.high / 2 }) && (own.high > 0 || (Some(*nth) > from) == down && Some(*nth) != from) && !level(own.paragraph, spot.paragraph)
@@ -642,7 +663,7 @@ impl Desk {
     fn at(&mut self, set: &Setting, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<(Place, bool)> {
         let (seen, x, y, on) = self.point(set, x, y)?;
         // A line of a list of contents is a part of its title.
-        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text, left: 0 }));
+        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text, left: 0, strip: 0 }));
         if let Some(paragraph) = title { return Some((Place { paragraph, at: set.document.paragraphs[paragraph].text().len() }, on)); }
         let spot = seen.leaf.spot_at(x, y, among)?;
         self.ended = (seen.nth, self.run().first(seen.nth));
