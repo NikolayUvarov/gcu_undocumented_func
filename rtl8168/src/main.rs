@@ -154,6 +154,9 @@ impl pump::Card for Transmit<'_> {
     fn queue(&mut self, frame: &[u8]) -> bool { self.send(frame).is_ok() }
 }
 
+// Received frames waiting: those kept here, and one for a lent ring that holds some (205-NET-0146).
+fn waiting(d: &Device, ring: &Option<(Mapping, Ring)>) -> u32 { d.held.count() as u32 + ring.as_ref().is_some_and(|(_, r)| r.receiving()) as u32 }
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let irq = Irq(SLOT_IRQ);
@@ -178,6 +181,12 @@ fn main(_info: &'static BootInfo) {
     let mut ring: Option<(Mapping, Ring)> = None;
     let (mut owner, mut kicked) = (0u64, 0u64);
     loop {
+        // Clients parked in `wait`, answered also for the frames a kick brought.
+        if let Some(d) = device.as_ref() {
+            if waiting(d, &ring) != 0 || !d.running() {
+                for waiter in &mut waiters { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, if d.running() { waiting(d, &ring) } else { 0 }); } }
+            }
+        }
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
         if let Some(d) = device.as_mut() {
             if matches!(&received, Ok(request) if request.irq.is_some()) { d.counters.interrupts = d.counters.interrupts.saturating_add(1); }
@@ -185,10 +194,6 @@ fn main(_info: &'static BootInfo) {
             // A ring whose lender ended is dropped: received frames go to `receive` again.
             if ring.is_some() && !mind::process::alive(owner) { ring = None; mind::println!("[RTL8168] FRAME RING DROPPED: ITS CLIENT ENDED"); }
             if let Some((_, r)) = ring.as_ref().filter(|_| now().saturating_sub(kicked) < RING_IDLE_MS) { d.pump(r); }
-            let held = d.held.count();
-            if held != 0 || !d.running() {
-                for waiter in &mut waiters { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, if d.running() { held as u32 } else { 0 }); } }
-            }
         }
         let Ok(request) = received else { continue; };
         if request.irq.is_some() { if interrupts { let _ = irq.ack(); } continue; }
@@ -242,7 +247,7 @@ fn main(_info: &'static BootInfo) {
             },
             net::Request::Wait => {
                 let ready = device.as_ref().filter(|d| d.running());
-                if ready.is_none() || ready.is_some_and(|d| d.held.count() != 0) { net::reply_wait(call, ready.map_or(0, |d| d.held.count() as u32)) }
+                if ready.is_none_or(|d| waiting(d, &ring) != 0) { net::reply_wait(call, ready.map_or(0, |d| waiting(d, &ring))) }
                 else {
                     let mut call = call;
                     match (waiters.iter().position(Option::is_none), call.defer()) {

@@ -569,6 +569,18 @@ mod tests {
         assert!(asking.due(5, 10), "a clock that went back asks rather than waits");
     }
 
+    #[test]
+    fn the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought() {
+        // 205-NET-0146: no ask, nothing to tell; several between two tellings count as one that brought something if any did.
+        let mut asking = wlan_turn::Asking::default();
+        assert_eq!(asking.told(), None);
+        asking.asked(false, 1);
+        assert_eq!((asking.told(), asking.told()), (Some(false), None));
+        asking.asked(true, 2); asking.asked(false, 3);
+        assert_eq!((asking.told(), asking.told()), (Some(true), None));
+        assert!(!asking.due(4, 10), "telling changes nothing of when the radio is asked");
+    }
+
     // A FullMAC turn as `wlan`'s `pump_full` makes it: its events while due, then frames while the queue has room.
     fn full_turn(now: u64, radio: &mut usize, queued: &mut usize, room: &mut wlan_turn::Room, asking: &mut wlan_turn::Asking) -> bool {
         if !asking.due(now, 10) { return false; }

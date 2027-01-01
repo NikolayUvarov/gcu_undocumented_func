@@ -2271,7 +2271,8 @@ impl Init {
             }
             // The stack holds only a client of the card driver (B.6): frames, no device.
             "netstack" => {
-                grants.add(SLOT_SERVICE, self.server(&mut minted, "netstack")?, ALL);
+                // With the badge right: it mints the client its own waiting threads call through, BADGE_LOOP (205-NET-0146).
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "netstack")?, ALL | CAP_BADGE);
                 for (slot, driver) in [SLOT_DEV0, SLOT_DEV1].into_iter().zip(self.wired_cards()) {
                     if let Some(driver) = driver { self.lend(&mut grants, slot, driver)?; }
                 }

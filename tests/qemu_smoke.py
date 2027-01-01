@@ -242,7 +242,7 @@ class VM:
                 self.send_bytes(b"\x1b")
                 self.expect("MIND> ", timeout=30, after="(LATER: THEY WAIT FOR IT")
             global BASE
-            BASE = len(self.services())
+            BASE = self.last_service()
         except BaseException:
             self.close()
             raise
@@ -304,6 +304,18 @@ class VM:
         for down in (True, False):
             self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
             time.sleep(wait)
+
+    def last_service(self):
+        # The last PID the services and their threads took before the first program. netstack starts one for each card once its
+        # driver is attached (205-NET-0146), which a loaded machine may do after the prompt: waited for, 5 s at most.
+        deadline = time.monotonic() + 5
+        while True:
+            rows = re.findall(r"^(\d+) ([\w#-]+) (\S+)", self.command("ps", raw=True), re.M)
+            live = [name for _, name, state in rows if state != "EXITED"]
+            if live.count("netstack") in (0, 1 + sum(name in ("virtio_net", "virtio_net#1") for name in live)) or time.monotonic() > deadline:
+                first = min((int(pid) for pid, name, _ in rows if name not in SERVICES), default=math.inf)
+                return max((int(pid) for pid, name, _ in rows if name in SERVICES and int(pid) < first), default=0)
+            time.sleep(.1)
 
     def services(self):
         # Real service PIDs from the ps table (the harness does not translate its rows); an exited row never hides a live one.
@@ -37764,6 +37776,8 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        # The frames came by the driver's `wait`, which a thread of the stack holds, not only at the stack's own looks (205-NET-0146).
+        require(vm.command("dmesg -s netstack"), "[NETSTACK] CARD 0: WOKEN BY ITS DRIVER WHEN A FRAME COMES")
         lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
         # The minute of the lost frames says what was sent again and how long nothing was sent. A fast machine gets here before
